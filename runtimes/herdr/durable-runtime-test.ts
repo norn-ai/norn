@@ -679,6 +679,7 @@ for (const kind of ['claude', 'agy'] as const) {
           session_id: 'session-1',
           source: kind,
           turn_id: 'first',
+          inputs: ['first'],
           type: 'reply',
           phase: 'progress',
           id: '42',
@@ -1989,7 +1990,7 @@ for (const kind of ['claude', 'agy'] as const) {
         .filter((e) => e.type === 'reply' || e.type === 'turn.ended' || e.type === 'exited')
         .map((e) => [e.type, e.turnId, e.deliveries]),
       [
-        ['reply', 'native', []],
+        ['reply', 'native', undefined],
         ['exited', 'native', ['one', 'two']],
       ],
     );
@@ -2403,7 +2404,8 @@ for (const kind of ['claude', 'agy'] as const)
         .map((e) => [e.type, 'continuesTurnId' in e ? e.continuesTurnId : undefined, e.deliveries]),
       [
         ['turn.started', 'old', []],
-        ['reply', undefined, []],
+        ['reply', undefined, undefined],
+        ['reply.attributed', undefined, ['one']],
         ['turn.ended', 'old', ['one']],
       ],
     );
@@ -4128,4 +4130,218 @@ test('detach recovers a paused close without advancing a broken cursor', async (
   const last = f.runtime.store.read().at(-1);
   assert.ok(last?.type === 'exited' && last.reason === 'detached');
   assert.equal(f.state.acks.size, 0);
+});
+
+for (const kind of ['claude', 'codex', 'agy'] as const)
+  test(kind + ' cross-page reply attribution precedes later text and survives lost ack', async (t) => {
+    const f = await setup(t);
+    const p = await f.runtime.start({ ...f.spec, kind }, 'op');
+    await f.runtime.deliver(p.process, input);
+    const segment = (seq: number) =>
+      kind === 'codex'
+        ? reply(seq, String(seq))
+        : statusFact(kind, seq, 'native', {
+            type: 'reply',
+            phase: 'progress',
+            id: String(seq),
+            text: 'hello',
+            inputs: ['native'],
+          });
+    const pages = [segment(1)];
+    f.state.pages.set(log, pages);
+    await f.runtime.collect();
+    const first = f.runtime.store.read().at(-1);
+    assert.ok(first?.type === 'reply' && first.attributionPending);
+    assert.equal(first.deliveries, undefined);
+    await f.restart();
+    pages.push(segment(2));
+    await f.runtime.collect();
+    const second = f.runtime.store.read().at(-1);
+    assert.ok(second?.type === 'reply' && second.attributionPending);
+    const finish = kind === 'codex' ? end(4) : statusEnd(kind, 4, 'native', 'completed', 'status_idle');
+    const last = segment(3);
+    Object.assign(finish.event, { final: last.source_id });
+    f.state.pages.set(log, [...pages, last, tagged(finish, tokens(f)[0])]);
+    f.state.before = (m) => (m === 'agent.ack' ? null : undefined);
+    await assert.rejects(f.runtime.collect());
+    f.state.before = () => undefined;
+    await f.restart();
+    assert.equal(f.runtime.store.db.prepare('select 1 from pending_replies').get(), undefined);
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .slice(-6)
+        .map((e) => [e.type, e.type === 'reply.attributed' ? e.replyCursor : null, e.deliveries]),
+      [
+        ['reply', null, undefined],
+        ['reply', null, undefined],
+        ['reply.attributed', first.cursor, ['one']],
+        ['reply.attributed', second.cursor, ['one']],
+        ['reply', null, ['one']],
+        ['turn.ended', null, ['one']],
+      ],
+    );
+  });
+
+for (const exiting of [false, true])
+  test('cross-page reply attribution isolates terminal and later joined inputs ' + exiting, async (t) => {
+    const f = await setup(t);
+    const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+    await f.runtime.deliver(p.process, input);
+    await f.runtime.deliver(p.process, { ...input, id: 'two' }, { intoRunningTurn: true });
+    const part = (seq: number, inputs: string[]) =>
+      statusFact('claude', seq, 'manual', { type: 'reply', id: String(seq), phase: 'progress', text: 'text', inputs });
+    const inputs = ['manual', 'joined', 'later'];
+    const pages = [part(1, ['manual']), part(2, ['manual', 'joined'])];
+    f.state.pages.set(log, pages);
+    await f.runtime.collect();
+    const [a, b] = f.runtime.store.read().slice(-2);
+    const boundary = exiting
+      ? statusExit('claude', 3, { turn_id: 'manual', inputs })
+      : statusEnd('claude', 3, 'manual', 'unconfirmed', 'next_input');
+    Object.assign(boundary.event, { inputs });
+    f.state.pages.set(log, [...pages, tagged(boundary, null, ...tokens(f))]);
+    await f.restart();
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .slice(-3)
+        .map((e) => [e.type, e.type === 'reply.attributed' ? e.replyCursor : null, e.deliveries]),
+      [
+        ['reply.attributed', a.cursor, []],
+        ['reply.attributed', b.cursor, ['one']],
+        [exiting ? 'exited' : 'turn.ended', null, ['one', 'two']],
+      ],
+    );
+  });
+
+test('agy background_stop resolves progress before a continuation', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'agy' }, 'op');
+  await f.runtime.deliver(p.process, input);
+  const first = statusFact('agy', 1, 'old', {
+    type: 'reply',
+    phase: 'progress',
+    id: 'a',
+    text: 'text',
+    inputs: ['old'],
+  });
+  f.state.pages.set(log, [first]);
+  await f.runtime.collect();
+  const last = tagged(statusEnd('agy', 2, 'old', 'completed', 'background_stop', true), tokens(f)[0]);
+  Object.assign(last.event, { final: first.source_id });
+  f.state.pages.set(log, [first, last, ...continuation('agy', 3, 'old', 'system')]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .slice(-5)
+      .map((e) => [e.type, e.deliveries]),
+    [
+      ['reply.attributed', ['one']],
+      ['turn.ended', ['one']],
+      ['turn.started', []],
+      ['reply', []],
+      ['turn.ended', []],
+    ],
+  );
+});
+
+test('continuation binding survives separate pages before a later join', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  await f.runtime.deliver(p.process, input);
+  const [start, early, finish] = continuation('claude', 1, 'old', 'system', ['a']);
+  Object.assign(start.event, { inputs: ['a'] });
+  tagged(start, ...tokens(f));
+  f.state.pages.set(log, [start]);
+  await f.restart();
+  f.state.pages.set(log, [start, early]);
+  await f.runtime.collect();
+  assert.deepEqual(f.runtime.store.read().at(-1)?.deliveries, ['one']);
+  await f.runtime.deliver(p.process, { ...input, id: 'two' }, { intoRunningTurn: true });
+  const later = statusFact('claude', 3, 'system', {
+    type: 'reply',
+    phase: 'progress',
+    id: 'later',
+    text: 'later',
+    inputs: ['a', 'b'],
+  });
+  f.state.pages.set(log, [start, early, later]);
+  await f.restart();
+  finish.seq = 4;
+  Object.assign(finish.event, { inputs: ['a', 'b'], final: later.source_id });
+  f.state.pages.set(log, [start, early, later, tagged(finish, ...tokens(f))]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .slice(-3)
+      .map((e) => [e.type, e.deliveries]),
+    [
+      ['reply', undefined],
+      ['reply.attributed', ['one', 'two']],
+      ['turn.ended', ['one', 'two']],
+    ],
+  );
+});
+
+test('pending reply needs native identities', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(p.process, input);
+  const bad = reply(1);
+  Object.assign(bad.event, { inputs: [null] });
+  f.state.pages.set(log, [bad]);
+  await assert.rejects(f.runtime.collect());
+  assert.equal(f.state.acks.size, 0);
+});
+
+test('pending reply without exit evidence never goes to queued deliveries', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(p.process, input);
+  f.state.pages.set(log, [reply(1)]);
+  await f.runtime.collect();
+  f.state.pages.set(log, [reply(1), { ...readerlessExit('session-1'), seq: 2 }]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .slice(-3)
+      .map((e) => [e.type, e.deliveries]),
+    [
+      ['reply', undefined],
+      ['journal', undefined],
+      ['exited', ['one']],
+    ],
+  );
+  assert.equal(f.runtime.store.db.prepare('select 1 from pending_replies').get(), undefined);
+});
+
+test('same page terminal prefix excludes a managed input joined before the end', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  await f.runtime.deliver(p.process, input);
+  const first = statusFact('claude', 1, 'manual', {
+    type: 'reply',
+    id: 'early',
+    text: 'manual',
+    phase: 'progress',
+    inputs: ['manual'],
+  });
+  const last = statusEnd('claude', 2, 'manual', 'completed', 'status_idle');
+  Object.assign(last.event, { inputs: ['manual', 'managed'] });
+  f.state.pages.set(log, [first, tagged(last, null, ...tokens(f))]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .slice(-2)
+      .map((e) => [e.type, e.deliveries]),
+    [
+      ['reply', []],
+      ['turn.ended', ['one']],
+    ],
+  );
 });

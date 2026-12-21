@@ -34,6 +34,10 @@ export function outstanding(p: Registration) {
 // Never delay a progress reply waiting for a later page.
 function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
   const matches = new Map<string, { turn: string; input: string; primary: boolean }>();
+  const boundaries = new Set<string>();
+  const active = p.continuation?.id ?? p.turn?.id;
+  for (const [native, input] of p.continuation?.bindings ?? [])
+    matches.set(native, { turn: p.continuation!.id, input, primary: false });
   const insert = store.db.prepare('insert or ignore into native_inputs values(?,?)');
   const assigned = new Set<string>();
   for (const item of events) {
@@ -50,6 +54,7 @@ function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
         (named(turn_id) || (e.type === 'exited' && !inputs.length)),
     );
     if (!named(turn_id)) continue;
+    if (e.type !== 'turn.started') boundaries.add(turn_id);
     for (const [i, native] of inputs.entries()) {
       const digest = prompt_ids[i];
       requireFact(digest === null || (named(digest) && /^[0-9a-f]{64}$/.test(digest)));
@@ -60,7 +65,7 @@ function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
       matches.set(native, { turn: turn_id, input: prompt.input, primary: i === 0 && !e.continues_turn_id });
     }
   }
-  return (turn: string, inputs: unknown) => {
+  function identify(turn: string, inputs: unknown) {
     let input: string | undefined;
     const joined: string[] = [];
     if (Array.isArray(inputs))
@@ -71,12 +76,33 @@ function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
         else joined.push(match.input);
       }
     return { input, joined };
-  };
+  }
+  // A process has at most one open turn. Resolve its earlier segments before any
+  // new text on the boundary page. Each segment saw only a prefix of the inputs.
+  if (active && boundaries.has(active)) {
+    const rows = store.db.prepare('select seq,inputs from pending_replies where process=? order by seq');
+    for (const row of rows.iterate(p.process)) {
+      const { input, joined } = identify(active, JSON.parse(String(row.inputs)));
+      store.append(p, {
+        type: 'reply.attributed',
+        turnId: active,
+        replyCursor: store.stream + ':' + row.seq,
+        deliveries: input === undefined ? joined : [input, ...joined],
+      });
+    }
+    clearReplies(store, p);
+  }
+  return { identify, boundaries, matches };
+}
+
+function clearReplies(store: RuntimeStore, p: Registration) {
+  store.db.prepare('delete from pending_replies where process=?').run(p.process);
 }
 
 export function exit(store: RuntimeStore, p: Registration, reason?: string, times?: EventTimes, turnId?: string) {
   for (const id of p.requests) withdraw(store, p, id);
   const deliveries = outstanding(p);
+  clearReplies(store, p);
   p.state = 'exited';
   delete p.closePending;
   delete p.cleanup;
@@ -115,7 +141,7 @@ function apply(
   e: Record<string, unknown>,
   waiting: AgentRequest[],
   gap: unknown,
-  identify: ReturnType<typeof attribution>,
+  { identify, boundaries, matches }: ReturnType<typeof attribution>,
 ) {
   requireFact(p.state === 'live' && (readerless(id, e, p) || (named(e.session_id) && e.session_id === p.session)));
   const times = {
@@ -178,7 +204,13 @@ function apply(
         !p.continuation &&
         !p.turn?.id,
     );
-    p.continuation = { id: turnId, parent, joined: attributed.joined };
+    const bindings: [string, string][] = [];
+    if (Array.isArray(e.inputs))
+      for (const native of e.inputs) {
+        const match = matches.get(native);
+        if (match?.turn === turnId) bindings.push([native, match.input]);
+      }
+    p.continuation = { id: turnId, parent, joined: attributed.joined, bindings };
     store.append(p, {
       type: 'turn.started',
       turnId,
@@ -216,8 +248,19 @@ function apply(
         named(e.text) &&
         (e.phase === 'progress' || (p.kind === 'codex' && e.phase === 'final')),
     );
-    emit({
+    const inputs = e.inputs;
+    requireFact(Array.isArray(inputs) && inputs.every(named));
+    const pending =
+      p.pending?.length && !boundaries.has(turnId) && inputs.some((native) => matches.get(native)?.turn !== turnId);
+    const position = store.append(p, {
       type: 'reply',
+      turnId,
+      ...times,
+      ...(pending
+        ? { attributionPending: true }
+        : {
+            deliveries: attributed.input === undefined ? attributed.joined : [attributed.input, ...attributed.joined],
+          }),
       text: e.text,
       sourceId: id,
       phase: e.phase,
@@ -225,6 +268,8 @@ function apply(
       sourceTruncated: e.source_truncated === true,
       displayTruncated: e.display_truncated === true,
     });
+    if (pending)
+      store.db.prepare('insert into pending_replies values(?,?,?)').run(p.process, position, JSON.stringify(inputs));
   } else if (e.type === 'tool' || hook) {
     const phase = hook ? (e.action === 'tool_start' ? 'start' : 'end') : e.phase;
     const result = hook
@@ -278,7 +323,12 @@ function apply(
     } else if (e.reason === 'unconfirmed') {
       requireFact(evidence === 'next_input' || evidence === 'isolated');
     } else {
-      requireFact(evidence === 'status_idle' || evidence === 'next_input' || evidence === 'exit');
+      requireFact(
+        evidence === 'status_idle' ||
+          evidence === 'next_input' ||
+          evidence === 'exit' ||
+          (p.kind === 'agy' && evidence === 'background_stop'),
+      );
     }
     if (final !== null)
       requireFact(
@@ -366,7 +416,7 @@ export function commitPage(
     (p.awaitingIdle && !pause && atTail)
   )
     store.tx(() => {
-      const identify = attribution(store, p, events);
+      const attributionPage = attribution(store, p, events);
       for (const item of events) {
         requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');
         requireFact(isRecord(item.event) && (key(item.source_id) || readerless(item.source_id, item.event, p)));
@@ -376,7 +426,7 @@ export function commitPage(
           bindSession(store, p, item.source_id[1]);
         p.position++;
         if (store.remember(log_id, p.position, item.source_id, item.event))
-          apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte, identify);
+          apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte, attributionPage);
       }
       // The sampled status belongs to the tail, not to an earlier page.
       // Only a turn.ended record can settle an isolated input. Repeated

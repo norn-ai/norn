@@ -1276,6 +1276,7 @@ export class Sessions {
           break;
         case 'started':
         case 'resume':
+        case 'reply.attributed':
         case 'turn.started':
         case 'turn.ended':
         case 'tool':
@@ -1368,10 +1369,15 @@ export class Sessions {
         this.#emit(s, { type: 'turn.started', inputs });
         break;
       }
-      case 'reply':
-        if (event.deliveries) {
-          if (s.continuing) s.continuing = event.deliveries;
-          for (const d of event.deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
+      case 'reply.attributed':
+        // Only membership changes. The original reply is already visible.
+        for (const d of event.deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
+        break;
+      case 'reply': {
+        const deliveries = event.attributionPending ? [] : event.deliveries;
+        if (deliveries) {
+          if (s.continuing) s.continuing = deliveries;
+          for (const d of deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
         }
         s.turnReplied = true;
         const handoff = s.renew?.handoff && this.#store.input(s.id, s.renew.handoff);
@@ -1380,16 +1386,17 @@ export class Sessions {
           s.renew &&
           handoff &&
           handoff.state === 'current' &&
-          (!event.deliveries || (handoff.delivery && event.deliveries.includes(handoff.delivery)))
+          (!deliveries || (handoff.delivery && deliveries.includes(handoff.delivery)))
         ) {
           s.renew.carried = [...(s.renew.carried ?? []), event.text];
         }
         this.#emit(
           s,
           { type: 'reply', text: event.text, ...(event.truncated && { truncated: true as const }) },
-          event.deliveries,
+          deliveries,
         );
         break;
+      }
       case 'tool': {
         const { process, at, cursor, ...tool } = event;
         this.#emit(s, tool);
