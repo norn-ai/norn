@@ -79,8 +79,6 @@ npm start
 3. 在「项目」和「Agent 配置」里建好项目和配置；
 4. 在飞书里给机器人发消息或把它拉进群，按提示绑定。
 
-已有安装首次从 6A 切到 6B，先按[迁移与回退步骤](docs/releases.md#首次切到-6b)停发、备份并核对各机记录。
-
 常规更新时，把要上线的提交推到 `main`，GitHub Actions 打包出发布版后，在控制面所在的机器上运行 `norn update`，控制面和所有机器一起换过去；回滚用 `norn update --to <提交>`，见 [docs/releases.md](docs/releases.md)。
 
 环境变量、客户端配置、运行时、所有者通道、Agent 命令的安装步骤，详见 [docs/setup.md](docs/setup.md)。

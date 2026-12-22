@@ -654,7 +654,7 @@ test('the server refuses to start with a BRIDGE_URL that is not an http(s) origi
     removeDir(dir);
   }
 });
-test('the server refuses to start on a state directory that a release before norn-ebdfd59e95ee wrote: it exits with the release to update to first, before it writes anything there, so that the release before still starts on it', async () => {
+test('the server refuses to start on a state directory that a release before norn-d3558129952d wrote: it exits with the release to update to first, before it writes anything there, so that the release before still starts on it', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'));
   // A topic that follows its agent itself, as the releases before topics ran on sessions wrote it.
   const older = {
@@ -693,7 +693,7 @@ test('the server refuses to start on a state directory that a release before nor
     const timer = setTimeout(() => server.kill(), 5000);
     const code = await new Promise((r) => server.once('exit', r));
     clearTimeout(timer);
-    assert.match(err, /状态目录来自更早的发布版：先更新到 norn-ebdfd59e95ee，再更新到这个发布版/);
+    assert.match(err, /状态目录来自更早的发布版：先更新到 norn-d3558129952d，再更新到这个发布版/);
     assert.notEqual(code, 0);
     assert.deepEqual(files(), before);
   } finally {
@@ -820,6 +820,55 @@ test('the server starts on a state directory that norn-ebdfd59e95ee left: it pas
       ],
       [false, false, false, false],
     );
+  } finally {
+    await server.stop();
+    removeDir(dir);
+  }
+});
+
+test('the server starts on a state directory that the cutover to the event streams of the machines left: it takes away the batch, the imports and the seal of the cutover, keeps how far it read each machine, and serves at once', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    port = await freePort(),
+    origin = `http://127.0.0.1:${port}`;
+  fs.mkdirSync(state);
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-b', enabled: true }] }),
+  );
+  fs.writeFileSync(path.join(state, 'runtime-seal.json'), JSON.stringify({ batch: 'b1' }));
+  // A batch that every machine imported and the owner opened, and the position of the machine in its event stream since.
+  const db = new DatabaseSync(path.join(state, 'tasks.db'));
+  db.exec(`create table runtime_migration(batch text primary key, snapshot text, paused integer, complete integer);
+    create table runtime_imports(machine text primary key, old_cursor text, old_max integer, receipt text, plan text, sessions text,
+      confirmed integer default 0, error text);
+    create table session_runtime_cursors(machine text primary key, cursor text not null);
+    insert into runtime_migration values('b1', 'snapshot', 0, 1);
+    insert into runtime_imports(machine, old_cursor, old_max, receipt, sessions, confirmed) values('m', '7', 7, '{}', '[]', 1);
+    insert into session_runtime_cursors values('m', 'stream-m:12')`);
+  db.close();
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const response = await fetch(origin + '/api/state', { headers: { authorization: 'Bearer ' + key } });
+    assert.equal(response.status, 200);
+    assert.equal(fs.existsSync(path.join(state, 'runtime-seal.json')), false);
+    const after = new DatabaseSync(path.join(state, 'tasks.db'), { readOnly: true });
+    try {
+      const tables = after
+        .prepare(
+          "select name from sqlite_schema where type = 'table' and name in ('runtime_migration', 'runtime_imports')",
+        )
+        .all();
+      assert.deepEqual(tables, []);
+      const cursors = after.prepare('select * from session_runtime_cursors').all();
+      assert.deepEqual(
+        cursors.map((row) => ({ ...row })),
+        [{ machine: 'm', cursor: 'stream-m:12' }],
+      );
+    } finally {
+      after.close();
+    }
   } finally {
     await server.stop();
     removeDir(dir);

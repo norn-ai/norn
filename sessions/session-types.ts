@@ -99,7 +99,7 @@ export type SessionEventBody =
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
   | { type: 'migration.notice'; message: string }
   | { type: 'journal.rebound'; reason: string }
-  | { type: 'stuck'; reason: StuckReason; journalReason?: string; message?: string }
+  | { type: 'stuck'; reason: StuckReason; journalReason?: string }
   | {
       type: 'turn.ended';
       inputs: string[];

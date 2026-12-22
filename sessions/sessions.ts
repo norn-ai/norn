@@ -819,16 +819,10 @@ export class Sessions {
   paused(machine: string) {
     return this.#paused.has(machine);
   }
-  unavailable(
-    machine: string,
-    reason: 'machine_offline' | 'runtime_unreachable',
-    message: string,
-    unavailableMs = 0,
-    migrating = false,
-  ) {
+  unavailable(machine: string, reason: 'machine_offline' | 'runtime_unreachable', message: string, unavailableMs = 0) {
     if (this.#stopped) return;
     this.#paused.set(machine, { reason, message });
-    if (!migrating && reason === 'runtime_unreachable') this.#deps.failed?.(machine, message);
+    if (reason === 'runtime_unreachable') this.#deps.failed?.(machine, message);
     this.#heads.delete(machine);
     this.#loops.get(machine)?.abort();
     this.#loops.delete(machine);
@@ -841,7 +835,6 @@ export class Sessions {
             this.#now() - (Number.isFinite(unavailableMs) ? Math.min(30000, Math.max(0, unavailableMs)) : 0),
           ),
           reason,
-          ...(migrating && { migrating }),
           message,
           notified: s.outage?.notified ?? previous?.notified ?? (s.stuck === 'machine_offline' ? s.stuck : undefined),
         };
@@ -896,7 +889,7 @@ export class Sessions {
       if (!s.inTurn && !this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length) continue;
       this.#change(() => {
         wait.notified = wait.reason;
-        this.#emit(s, { type: 'stuck', reason: wait.reason, ...(wait.migrating && { message: wait.message }) });
+        this.#emit(s, { type: 'stuck', reason: wait.reason });
         this.#store.saveSession(s);
       });
     }

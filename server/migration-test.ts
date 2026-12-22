@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Store } from './storage.ts';
-import { workspacesOfState, refuseOlderState } from './migration.ts';
+import { workspacesOfState, refuseOlderState, dropCutoverRecords } from './migration.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import type { Ask } from '../asks/contracts.ts';
@@ -331,22 +331,39 @@ test('the workspace record starts from the topics, the runs of schedules and the
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-// The start check (see refuseOlderState): a state directory that a release before norn-ebdfd59e95ee left, which no release since migrates,
+// The start check (see refuseOlderState): a state directory that a release before norn-d3558129952d left, which no release since migrates,
 // is refused with the release to go through, and the check writes nothing there, so that the release before still starts on it.
-const olderRefusal = '状态目录来自更早的发布版：先更新到 norn-ebdfd59e95ee，再更新到这个发布版';
+const olderRefusal = '状态目录来自更早的发布版：先更新到 norn-d3558129952d，再更新到这个发布版';
 
-// A state directory whose state file holds state and, when apiRunColumns is given, whose database of the task core has the table of the
-// runs through the interface with those columns.
-function stateDirectory(state: object, apiRunColumns?: string[]) {
+// A state directory whose state file holds state and, when database is given, whose database of the task core is made by those
+// statements.
+function stateDirectory(state: object, database?: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-older-'));
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify(state));
-  if (apiRunColumns) {
+  if (database) {
     const db = new DatabaseSync(path.join(dir, 'tasks.db'));
-    db.exec(`create table api_runs(${apiRunColumns.map((column) => column + ' text').join(', ')})`);
+    db.exec(database);
     db.close();
   }
   return dir;
 }
+
+// The tables that the polled runtime of 6A kept its processes, the inputs that it delivered and its events in, and the table of the batch
+// of the cutover to the event streams of the machines, as those releases made them.
+const polledTables = `create table runtime_processes(process text primary key, machine text, ref text, state text, exited_at integer, data text);
+  create table runtime_deliveries(process text, input text, state text);
+  create table runtime_events(seq integer primary key, machine text, process text, body text)`;
+const cutoverTables = `create table runtime_migration(batch text primary key, snapshot text, paused integer, complete integer);
+  create table runtime_imports(machine text primary key, old_cursor text, old_max integer, receipt text, plan text, sessions text,
+    confirmed integer default 0, error text)`;
+// The database of a state whose cutover is done: the polled records are gone, the position of each machine is one of its stream, and the
+// owner opened the business.
+const cutOver = `create table api_runs(id text, session text, conversation text, state text);
+  create table session_runtime_cursors(machine text primary key, cursor text not null);
+  insert into session_runtime_cursors values('m', 'stream-m:12');
+  ${cutoverTables};
+  insert into runtime_migration values('b1', 'snapshot', 0, 1);
+  insert into runtime_imports(machine, old_cursor, old_max, receipt, sessions, confirmed) values('m', '7', 7, '{}', '[]', 1)`;
 
 // The files of dir with what each holds, to tell that the check wrote nothing.
 const filesOf = (dir: string) =>
@@ -410,13 +427,13 @@ const currentState = {
   residentInboxes: [],
 };
 
-test('the start check refuses a state directory that a release before norn-ebdfd59e95ee wrote, with the release to update to first and what it found, and writes nothing there; a state of the releases since passes, and so does a directory without a state', () => {
+test('the start check refuses a state directory that a release before norn-d3558129952d wrote, with the release to update to first and what it found, and writes nothing there; a state of the releases since passes, and so does a directory without a state', () => {
   const machine = currentState.machines[0];
   const binding = currentState.bindings[0];
   const topic = currentState.topics[0];
   const schedule = currentState.schedules[0];
-  // Each shape, the state that has it, what the refusal names, and the columns of the table of the runs through the interface, if any.
-  const older: [string, object, string, string[]?][] = [
+  // Each shape, the state that has it, what the refusal names, and the statements that make the database of the task core, if any.
+  const older: [string, object, string, string?][] = [
     [
       'a machine reached over SSH',
       { machines: [{ ...machine, type: 'ssh', host: 'machine-a.example', port: 22 }] },
@@ -497,7 +514,32 @@ test('the start check refuses a state directory that a release before norn-ebdfd
       'runs through the interface that follow their agents themselves',
       {},
       'tasks.db 的 api_runs 表的 agent_name 列',
-      ['id', 'agent', 'agent_name', 'state'],
+      'create table api_runs(id text, agent text, agent_name text, state text)',
+    ],
+    ...['runtime_processes', 'runtime_deliveries', 'runtime_events'].map((table): [string, object, string, string] => [
+      `what the polled runtime of 6A kept in ${table}`,
+      {},
+      `tasks.db 的 ${table} 表里的运行记录`,
+      `${polledTables}; insert into ${table}(${table === 'runtime_events' ? 'seq' : 'process'}) values(1)`,
+    ]),
+    [
+      'the position of a machine in the events of the polled runtime of 6A',
+      {},
+      'tasks.db 里机器 m 的运行时游标 12',
+      `${polledTables}; create table session_runtime_cursors(machine text primary key, cursor text not null);
+        insert into session_runtime_cursors values('m', '12')`,
+    ],
+    [
+      'a cutover whose machines still import their processes',
+      {},
+      'tasks.db 里没有完成的切换批次 b1',
+      `${cutOver}; update runtime_migration set paused = 0, complete = 0; update runtime_imports set confirmed = 0`,
+    ],
+    [
+      'a cutover whose business the owner has not opened yet',
+      {},
+      'tasks.db 里没有完成的切换批次 b1',
+      `${cutOver}; update runtime_migration set paused = 1`,
     ],
     [
       'several shapes at once',
@@ -518,23 +560,72 @@ test('the start check refuses a state directory that a release before norn-ebdfd
   ];
   const dirs: string[] = [];
   try {
-    for (const [shape, change, found, apiRunColumns] of older) {
-      const dir = stateDirectory({ ...currentState, ...change }, apiRunColumns);
+    for (const [shape, change, found, database] of older) {
+      const dir = stateDirectory({ ...currentState, ...change }, database);
       dirs.push(dir);
       const before = filesOf(dir);
       assert.throws(() => refuseOlderState(dir), { message: `${olderRefusal}。找到：${found}` }, shape);
       assert.deepEqual(filesOf(dir), before, shape);
     }
-    const current = stateDirectory(currentState, ['id', 'session', 'conversation', 'state']);
+    // A state whose cutover is done, the empty tables that a fresh installation of 6A left, and a fresh installation since.
+    const current = stateDirectory(currentState, `${cutOver}; ${polledTables}`);
+    const fresh = stateDirectory(
+      currentState,
+      'create table api_runs(id text, session text, conversation text, state text)',
+    );
     const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-older-'));
-    dirs.push(current, empty);
+    dirs.push(current, fresh, empty);
     const before = filesOf(current);
     refuseOlderState(current);
+    refuseOlderState(fresh);
     refuseOlderState(empty);
     refuseOlderState(path.join(empty, 'not-there'));
     assert.deepEqual(filesOf(current), before);
     assert.deepEqual(fs.readdirSync(empty), []);
   } finally {
     for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// What the cutover to the event streams of the machines left and no release since reads (see dropCutoverRecords): the seal of its batch in
+// the state directory, and its batch and the imports of the machines in the database of the task core. The records of the sessions stay as
+// they are, and so does what the cutover left beside the state directory.
+test('the start takes away the batch, the imports and the seal of a cutover that is done, and keeps the positions of the machines', () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-cutover-'));
+  const dir = path.join(parent, 'state');
+  const empty = path.join(parent, 'empty');
+  try {
+    fs.mkdirSync(dir);
+    fs.mkdirSync(empty);
+    const db = new DatabaseSync(path.join(dir, 'tasks.db'));
+    db.exec(cutOver);
+    db.close();
+    fs.writeFileSync(path.join(dir, 'runtime-seal.json'), JSON.stringify({ batch: 'b1' }));
+    fs.writeFileSync(path.join(parent, '.norn-cancelled-b0'), JSON.stringify({ cancelled: 'b0' }));
+    const tables = () => {
+      const db = new DatabaseSync(path.join(dir, 'tasks.db'), { readOnly: true });
+      try {
+        const names = db.prepare("select name from sqlite_schema where type = 'table' order by name").all();
+        const cursors = db.prepare('select * from session_runtime_cursors').all();
+        return { names: names.map((row) => row.name), cursors: cursors.map((row) => ({ ...row })) };
+      } finally {
+        db.close();
+      }
+    };
+    for (let start = 0; start < 2; start++) {
+      dropCutoverRecords(dir);
+      assert.deepEqual(tables(), {
+        names: ['api_runs', 'session_runtime_cursors'],
+        cursors: [{ machine: 'm', cursor: 'stream-m:12' }],
+      });
+      assert.deepEqual(fs.readdirSync(dir), ['tasks.db']);
+    }
+    assert.ok(fs.existsSync(path.join(parent, '.norn-cancelled-b0')));
+    dropCutoverRecords(empty);
+    dropCutoverRecords(path.join(parent, 'not-there'));
+    assert.deepEqual(fs.readdirSync(empty), []);
+    assert.ok(!fs.existsSync(path.join(parent, 'not-there')));
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
   }
 });

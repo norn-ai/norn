@@ -16,28 +16,30 @@ import type { ApiRun } from '../topics/contracts.ts';
 import type { State } from './storage.ts';
 
 // The migration of the state directory in this release (see docs/releases.md, 「最早能更新上来的发布版」): the control plane refuses a state
-// that a release before norn-ebdfd59e95ee wrote (see refuseOlderState), takes away what the releases before left in the records and no
-// release reads any more (see migrateState), and fills the workspace record of the capability layer once (see workspacesOfState). The
-// projects that the releases before projects made of the directories of bindings are asked about once their machine is in (see
-// convertAdopted).
+// that a release before norn-d3558129952d wrote (see refuseOlderState), takes away what the cutover to the event streams of the machines
+// left (see dropCutoverRecords) and what the releases before left in the records and no release reads any more (see migrateState), and
+// fills the workspace record of the capability layer once (see workspacesOfState). The projects that the releases before projects made of
+// the directories of bindings are asked about once their machine is in (see convertAdopted).
 
-// The release that a state directory must have been on before it updates to this one.
-export const minimumRelease = 'norn-ebdfd59e95ee';
+// The release that a state directory must have been on before it updates to this one: the one that cut the owner's installation over from
+// the polled runtime of 6A to the event streams of the machines.
+export const minimumRelease = 'norn-d3558129952d';
 
 // How many of the shapes that it found the refusal of the start check names (see refuseOlderState).
 const namedFindings = 5;
 
 // Refuses the state directory dir when a release before minimumRelease wrote it: one of the shapes that only those releases wrote, or that
-// the migration of minimumRelease left for minimumRelease to finish, is in its state file or in the database of the task core. The
-// migrations of those shapes went with this release, so such a state goes through minimumRelease first, which migrates it. The refusal
-// names the shapes that it found and where, so that whoever updates can tell which records minimumRelease still has to finish (see
-// docs/releases.md): the first few of them, and how many there are when there are more, so that a state with many old records still gives
-// a line that one can read. The check reads the files as they are, and writes nothing: the release that the launcher goes back to then
-// starts on the state as it was. A directory without a state file or a database passes.
-export function refuseOlderState(dir: string, link23 = false) {
+// a migration or a cutover of one of them left for it to finish, is in its state file or in the database of the task core. The migrations
+// and the cutover tools of those shapes are gone from this release, so such a state goes through minimumRelease first, whose
+// docs/releases.md tells how (the state of the polled runtime of 6A takes the cutover that it describes, not an update). The refusal names
+// the shapes that it found and where, so that whoever updates can tell which records are still to be finished (see docs/releases.md): the
+// first few of them, and how many there are when there are more, so that a state with many old records still gives a line that one can
+// read. The check reads the files as they are, and writes nothing: the release that the launcher goes back to then starts on the state as
+// it was. A directory without a state file or a database passes.
+export function refuseOlderState(dir: string) {
   const file = path.join(dir, 'state.json');
   const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  const found = [...olderState(saved), ...checkDatabase(path.join(dir, 'tasks.db'), link23)];
+  const found = [...olderState(saved), ...olderDatabase(path.join(dir, 'tasks.db'))];
   if (!found.length) return;
   const named =
     found.slice(0, namedFindings).join('；') + (found.length > namedFindings ? ` 等 ${found.length} 处` : '');
@@ -53,15 +55,15 @@ const listOf = (saved: Record<string, unknown>, name: string): Record<string, an
 // What the refusal says of the fields of a record that only the releases before minimumRelease wrote: the record, then the fields.
 const fieldsFound = (record: string, fields: string[]) => (fields.length ? [`${record} 的 ${fields.join('、')}`] : []);
 
-// The shapes in saved, a state file as it was read, that only the releases before minimumRelease wrote, or that the migration of
-// minimumRelease left, as the migrations of minimumRelease recognised each, in words that name where each is:
+// The shapes in saved, a state file as it was read, that only the releases before norn-ebdfd59e95ee wrote, or that the migration of
+// norn-ebdfd59e95ee left, as the migrations of norn-ebdfd59e95ee recognised each, in words that name where each is:
 // - the configuration of the latest binding at the top of the file;
 // - a machine reached over SSH, with its type, host, port and path of herdr, or with the herdr session of its agents;
 // - a binding with the machine, directory and kind of its topics, with the herdr workspaces of its topics, or with an agent configuration
 //   of its own;
 // - a topic that named the herdr pane of its agent, one that followed its agent itself (agentName), and an adopted topic whose agent the
-//   migration of minimumRelease left to be taken over again (adoptRef), which minimumRelease does once the client of its machine is in;
-//   and the proposal of a schedule of mode new;
+//   migration of norn-ebdfd59e95ee left to be taken over again (adoptRef), which norn-ebdfd59e95ee does once the client of its machine is
+//   in; and the proposal of a schedule of mode new;
 // - a schedule of mode new, an active run that followed its agent itself, and a run that went to a topic before topics ran on sessions,
 //   whose session is to be let go of rather than closed (release), which no release since writes;
 // - a background ask that a topic asked by the topic's id;
@@ -99,7 +101,7 @@ function olderState(saved: Record<string, unknown>): string[] {
 
 // SQLite may need to roll back a hot journal before even a schema read.
 // Permit only that recovery, then reopen the database read-only for inspection.
-export function inspection(file: string) {
+function inspection(file: string) {
   if (fs.existsSync(file + '-journal')) {
     const recovery = new DatabaseSync(file);
     try {
@@ -111,39 +113,68 @@ export function inspection(file: string) {
   return new DatabaseSync(file, { readOnly: true });
 }
 
-// What the refusal says when the table of the runs through the interface in the database at file has the columns of the releases before
-// the session layer, which followed the agent of a run themselves. The database is opened only to read, and only when it is there.
-function checkDatabase(file: string, link23: boolean): string[] {
+// Whether cursor is a position in the event stream of a machine (see position), which the polled runtime of 6A had none of: its positions
+// were sequence numbers of its own events.
+function isStreamPosition(cursor: string) {
+  try {
+    position(cursor);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The shapes in the database of the task core at file that only the releases before minimumRelease wrote, in words that name where each
+// is:
+// - the table of the runs through the interface with the column of the releases before the session layer, which followed the agent of a
+//   run themselves (agent_name);
+// - the records of the polled runtime of 6A, which the cutover imported into the machines and dropped (runtime_processes,
+//   runtime_deliveries, runtime_events), and a position of a machine in its events rather than in the stream of the machine;
+// - a cutover that is not done: a machine still imports its processes, or the owner has not opened the business yet (runtime_migration).
+// The tables that a fresh installation of 6A made and left empty are no such shape. The database is opened only to read, and only when it
+// is there.
+function olderDatabase(file: string): string[] {
   if (!fs.existsSync(file)) return [];
   const db = inspection(file);
   try {
-    // The first 6B transaction must create this table before changing any runtime records.
-    if (link23) {
-      const importing =
-        db.prepare("select 1 from sqlite_schema where type='table' and name='runtime_imports'").get() &&
-        db.prepare('select 1 from runtime_migration where complete=0').get();
-      const cursors = importing ? 'runtime_import_cursors' : 'session_runtime_cursors';
-      if (importing || db.prepare("select 1 from sqlite_schema where type='table' and name=?").get(cursors)) {
-        for (const { cursor } of db.prepare('select cursor from ' + cursors).iterate()) {
-          try {
-            position(String(cursor));
-          } catch {
-            throw Error('session_runtime_cursors 的游标格式无效，请先完成 6B-4 运行时迁移');
-          }
-        }
-      }
-      if (!importing)
-        for (const table of ['runtime_processes', 'runtime_deliveries', 'runtime_events']) {
-          if (
-            db.prepare("select 1 from sqlite_schema where type='table' and name=?").get(table) &&
-            db.prepare('select 1 from ' + table + ' limit 1').get()
-          )
-            throw Error('tasks.db 的 ' + table + ' 仍有记录，请先完成 6B-4 运行时迁移');
-        }
-    } else if (db.prepare("select 1 from sqlite_schema where type='table' and name='runtime_migration'").get())
-      throw Error('tasks.db 已进入 6B 迁移，回退前请恢复迁移前的完整备份');
+    const table = (name: string) => !!db.prepare("select 1 from sqlite_schema where type='table' and name=?").get(name);
+    const found: string[] = [];
     const columns = db.prepare('pragma table_info(api_runs)').all() as { name: string }[];
-    return columns.some((column) => column.name === 'agent_name') ? ['tasks.db 的 api_runs 表的 agent_name 列'] : [];
+    if (columns.some((column) => column.name === 'agent_name')) found.push('tasks.db 的 api_runs 表的 agent_name 列');
+    for (const name of ['runtime_processes', 'runtime_deliveries', 'runtime_events']) {
+      if (table(name) && db.prepare(`select 1 from ${name} limit 1`).get()) {
+        found.push(`tasks.db 的 ${name} 表里的运行记录`);
+      }
+    }
+    if (table('session_runtime_cursors')) {
+      const cursors = db.prepare('select machine, cursor from session_runtime_cursors').all();
+      for (const { machine, cursor } of cursors) {
+        if (!isStreamPosition(String(cursor))) found.push(`tasks.db 里机器 ${machine} 的运行时游标 ${cursor}`);
+      }
+    }
+    if (table('runtime_migration')) {
+      const unfinished = db.prepare('select batch from runtime_migration where complete = 0 or paused = 1').all();
+      for (const { batch } of unfinished) found.push(`tasks.db 里没有完成的切换批次 ${batch}`);
+    }
+    return found;
+  } finally {
+    db.close();
+  }
+}
+
+// Takes away what the cutover from the polled runtime of 6A to the event streams of the machines left in the state directory dir, which
+// no release since reads: the seal of its batch (runtime-seal.json), and in the database of the task core its batch and the imports of
+// the machines (runtime_migration, runtime_imports). refuseOlderState has made sure that the cutover is done. The seal goes first: a release
+// from norn-d3558129952d on that finds the seal without the batch takes the directory for one that was sealed and not started yet, whereas
+// without either it starts on the directory as on a fresh installation, so that going back to it needs no backup. A directory without a
+// database has nothing of the cutover.
+export function dropCutoverRecords(dir: string) {
+  fs.rmSync(path.join(dir, 'runtime-seal.json'), { force: true });
+  const file = path.join(dir, 'tasks.db');
+  if (!fs.existsSync(file)) return;
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('begin immediate; drop table if exists runtime_imports; drop table if exists runtime_migration; commit');
   } finally {
     db.close();
   }

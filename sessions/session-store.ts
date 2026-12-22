@@ -47,7 +47,6 @@ export type SessionRecord = {
   operation?: string;
   outage?: {
     local?: true;
-    migrating?: boolean;
     since: number;
     reason: 'machine_offline' | 'runtime_unreachable';
     message: string;

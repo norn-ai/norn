@@ -46,11 +46,9 @@ test('an outage pauses a running turn immediately and tells it once after thirty
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { setImmediate as settle } from 'node:timers/promises';
 import { machineRuntime } from './machine-runtime.ts';
 import { runtimeMethods } from './runtime-client.ts';
-import { refuseOlderState } from '../server/migration.ts';
 import { locate } from './command-agent.ts';
 import { fakeRuntimeConfig } from '../testing/fake-runtime.ts';
 import type { Call } from './operations.ts';
@@ -205,19 +203,6 @@ test('locator includes only declared fields and explicit selectors carry no envi
   const env = { BRIDGE_CLIENT_CONFIG: fakeRuntimeConfig(), FAKE_AGENT: 'a', SECRET: 'private' };
   assert.deepEqual(await locate(env), { env: { FAKE_AGENT: 'a' }, optional: false });
   assert.deepEqual(await locate(env, 'b'), { env: {}, ref: 'b', optional: false });
-});
-test('each old runtime table blocks startup without changing the source', (t) => {
-  const file = temporary(t);
-  const db = new DatabaseSync(file);
-  for (const table of ['runtime_processes', 'runtime_events', 'runtime_deliveries']) {
-    db.exec('create table ' + table + '(id integer)');
-    refuseOlderState(path.dirname(file), true);
-    db.exec('insert into ' + table + ' values(1)');
-    assert.throws(() => refuseOlderState(path.dirname(file), true), /6B-4/);
-    assert.equal(db.prepare('select id from ' + table).get()!.id, 1);
-    db.exec('delete from ' + table);
-  }
-  db.close();
 });
 test('process operations keep their IDs, result codes and machine scope across link 23', async () => {
   const { source, runtime, calls } = endpoint();
