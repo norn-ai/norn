@@ -27,6 +27,7 @@ const stuckWords: Record<StuckReason, string> = {
   machine_offline: '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。',
   start_failed: '的 Agent 没能启动，交给它的输入在等它下一次启动。',
 };
+const draftWords = '的终端暂时不接收输入，可能留着没有发出的草稿，在等人到终端里发出或清空。';
 
 // How a hand-off is written. detail says why the agent could not start, when the caller knows it. brief leaves out everything that the
 // source session's content is: its title, the reply, what a request asks, the summary of a report and the detail of a failure.
@@ -68,6 +69,9 @@ function happened(event: SessionEventBody, { detail, brief = false }: HandoffOpt
       return `没能处理交给它的输入：${why}。` + (event.repliesUnattributed ? '部分回复可能只显示在话题里。' : '');
     }
     case 'stuck':
+      // herdr refuses to type into a terminal whose composer holds a draft, such as a prompt whose Enter never took effect. Only
+      // someone at the terminal can send or clear it, so the consumer reads that rather than a paused stream.
+      if (event.reason === 'journal_paused' && event.journalReason === 'agent_busy') return draftWords;
       return stuckWords[event.reason];
     case 'request.opened':
       return requestText(event.request, brief);

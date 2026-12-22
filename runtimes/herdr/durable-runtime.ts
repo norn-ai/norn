@@ -68,6 +68,11 @@ const sameTerminal = (p: Registration, a: Agent) => a.terminal_id === p.terminal
 const same = (p: Registration, a: Agent) =>
   sameTerminal(p, a) && (!p.session || !a.agent_session?.value || a.agent_session.value === p.session);
 const transient = (e: Error & { code?: string }) => e.code === 'runtime_unreachable' || e.code === 'timed_out';
+// Whether the terminal of agent a has no work left. herdr reports an idle
+// agent as done until someone views its pane after a finished turn. Bridge
+// starts its agents in hidden workspaces that nobody views, so an agent that
+// has finished a turn stays done rather than idle.
+const withoutWork = (a: Agent) => (a.agent_status === 'idle' || a.agent_status === 'done') && !a.request_ids?.length;
 
 // The journal worker encodes its recovery class in error.message. Only
 // interpret protocol tokens here. Never forward arbitrary peer text.
@@ -707,8 +712,22 @@ export class DurableRuntime implements AgentRuntime {
       this.#pause(saved, reason);
     }
   }
-  // A busy CLI may keep an input for the next turn. Start a quiet window
-  // only after the stream is caught up and the terminal has no work left.
+  // A typed prompt need not start a turn. A busy CLI may keep it for the next
+  // turn, and a key pressed in the pane can eat the Enter that submits it,
+  // which leaves the text in the composer (Esc on 2026-12-22). Start a quiet
+  // window only after the stream is caught up and the terminal has no work
+  // left. After 30 quiet seconds, the deliveries that no turn claimed settle
+  // once as unconfirmed, so that their consumers hear of it and the session
+  // can give the agent its next inputs. The reader samples after each long
+  // wait of 25 seconds, so this happens at most about 80 seconds after typing.
+  //
+  // The prompt is never submitted again. herdr shows the composer only as
+  // screen text, and Claude shows a paste of more than two lines as
+  // "[Pasted text #N +M lines]". Nothing proves that the composer still holds
+  // exactly this prompt: Esc can also bring back an older message, or a
+  // person can leave a draft there, and Enter would submit that instead. A
+  // draft that stays makes herdr refuse the next prompt (agent_busy), and the
+  // session then tells the owner once to send or clear it.
   async #reconcile(p: Registration) {
     if (!p.pending?.length || p.state !== 'live' || p.cleanup || p.ending || p.retired) return;
     const a =
@@ -717,7 +736,7 @@ export class DurableRuntime implements AgentRuntime {
       !p.requests.length &&
       !streamFault(p) &&
       (await this.#snapshot()).agents.find((a) => same(p, a));
-    if (!a || a.agent_status !== 'idle' || a.request_ids?.length) {
+    if (!a || !withoutWork(a)) {
       if (p.unmatchedSince !== undefined) {
         delete p.unmatchedSince;
         this.#save(p);

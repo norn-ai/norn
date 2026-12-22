@@ -27,6 +27,8 @@ import {
 } from './fake-herdr-events.ts';
 import { DurableRuntime } from './durable-runtime.ts';
 import { databasePath } from './runtime-store.ts';
+import { Sessions } from '../../sessions/sessions.ts';
+import type { SessionEvent } from '../../sessions/session-types.ts';
 
 async function setup(t: test.TestContext, automatic = false, changed?: (error?: string) => void, session = 'default') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'events-'));
@@ -4580,6 +4582,117 @@ for (const mode of ['isolated', 'unknown', 'unmatched'])
       ['unconfirmed'],
     );
   });
+
+// Bridge starts its agents in hidden workspaces that nobody looks at. Once such an agent has finished a turn, herdr reports it
+// as done (idle, not yet seen) rather than idle. On 2026-12-22 Esc pressed in such a pane ate the Enter of a typed prompt: the
+// prompt sat in the composer, no turn started, and its session held every later input for an hour.
+async function finishedHiddenPane(t: test.TestContext) {
+  const f = await setup(t);
+  const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  f.state.agents[0].agent_status = 'done';
+  const clock = { now: Date.now() };
+  t.mock.method(Date, 'now', () => clock.now);
+  return { f, process, clock };
+}
+function turnEnds(f: Awaited<ReturnType<typeof setup>>) {
+  return f.runtime.store.read().flatMap((e) => (e.type === 'turn.ended' ? [[e.reason, e.evidence, e.deliveries]] : []));
+}
+test('a prompt typed into a finished hidden pane that never starts a turn settles once after the quiet window', async (t) => {
+  const { f, process, clock } = await finishedHiddenPane(t);
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+  await f.runtime.collect();
+  await f.restart();
+  clock.now += 29999;
+  await f.runtime.collect();
+  const next = { id: 'next', text: 'another' };
+  assert.deepEqual(await f.runtime.deliver(process, next), { delivered: false, reason: 'busy' });
+  clock.now++;
+  await f.runtime.collect();
+  assert.deepEqual(turnEnds(f), [['unconfirmed', 'unmatched', ['one']]]);
+  assert.deepEqual(await f.runtime.deliver(process, next), { delivered: true });
+  assert.deepEqual(f.state.inputs, [input.text, next.text]);
+});
+test('a prompt whose turn starts inside the quiet window settles only with that turn', async (t) => {
+  const { f, process, clock } = await finishedHiddenPane(t);
+  await f.runtime.deliver(process, input);
+  await f.runtime.collect();
+  clock.now += 29999;
+  f.state.pages.set(log, [tagged(statusEnd('claude', 1, 'slow', 'completed', 'status_idle'), tokens(f)[0])]);
+  await f.runtime.collect();
+  clock.now += 60000;
+  await f.runtime.collect();
+  assert.deepEqual(turnEnds(f), [['completed', 'status_idle', ['one']]]);
+});
+test('a turn that starts after the quiet window settled its prompt is neither attributed nor typed again', async (t) => {
+  const { f, process, clock } = await finishedHiddenPane(t);
+  await f.runtime.deliver(process, input);
+  await f.runtime.collect();
+  clock.now += 30000;
+  await f.runtime.collect();
+  f.state.pages.set(log, [tagged(statusEnd('claude', 1, 'late', 'completed', 'status_idle'), tokens(f)[0])]);
+  await f.runtime.collect();
+  assert.deepEqual(turnEnds(f), [
+    ['unconfirmed', 'unmatched', ['one']],
+    ['completed', 'status_idle', []],
+  ]);
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+  assert.deepEqual(f.state.inputs, [input.text]);
+});
+// Lets the sessions take what the runtime committed and act on it.
+async function taken(sessions: Sessions) {
+  for (let i = 0; i < 10; i++) {
+    await delay(5);
+    await sessions.settled();
+  }
+}
+for (const draft of [false, true])
+  test(
+    'a session whose typed prompt never starts a turn tells the consumers once and goes on' +
+      (draft ? ' once the draft left in the terminal is gone' : ''),
+    async (t) => {
+      const f = await setup(t);
+      const clock = { now: Date.now() };
+      t.mock.method(Date, 'now', () => clock.now);
+      const sessions = new Sessions({ database: ':memory:', runtime: () => f.runtime, now: () => clock.now });
+      sessions.start();
+      t.after(() => sessions.stop());
+      const start = { ...f.spec, kind: 'claude' as const };
+      const { session } = await sessions.open({ title: 'coordinator', agent: { machine: 'm', start } });
+      const told: SessionEvent[] = [];
+      sessions.consume('asker', (e) => {
+        told.push(e);
+      });
+      f.state.agents[0].agent_status = 'done';
+      const asker = { replyTo: { external: 'asker' } };
+      await sessions.send(session, { id: 'a', text: 'first' }, asker);
+      await taken(sessions);
+      await sessions.send(session, { id: 'b', text: 'second' }, asker);
+      await taken(sessions);
+      assert.deepEqual(f.state.inputs, ['first']);
+      // The Enter of the first prompt never took effect. While its text stays in the composer, herdr refuses the next prompt.
+      if (draft) f.state.reservation = 'agent_busy';
+      await f.runtime.collect();
+      clock.now += 30000;
+      await f.runtime.collect();
+      await taken(sessions);
+      if (draft) {
+        assert.deepEqual(f.state.inputs, ['first']);
+        clock.now += 30000;
+        await sessions.tick();
+        await taken(sessions);
+        f.state.reservation = undefined;
+        await sessions.tick();
+        await taken(sessions);
+      }
+      assert.deepEqual(f.state.inputs, ['first', 'second']);
+      const state = await sessions.get(session);
+      assert.deepEqual([state.current, state.queued], [['b'], []]);
+      assert.deepEqual(
+        told.map((e) => [e.type, e.type === 'turn.ended' ? e.reason : e.type === 'stuck' && e.journalReason, e.for]),
+        [['turn.ended', 'unconfirmed', ['a']], ...(draft ? [['stuck', 'agent_busy', ['b']]] : [])],
+      );
+    },
+  );
 test('queued Claude input survives a busy minute and belongs to the next turn', async (t) => {
   const f = await setup(t);
   const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');

@@ -738,10 +738,11 @@ const checks = [
   ],
   [
     runtime,
-    "a.agent_status !== 'idle' || a.request_ids?.length",
-    'a.request_ids?.length',
+    "(a.agent_status === 'idle' || a.agent_status === 'done') && !a.request_ids?.length",
+    '!a.request_ids?.length',
     'queued Claude input survives',
   ],
+  [runtime, " || a.agent_status === 'done'", '', 'a prompt typed into a finished hidden pane'],
   [journal, "if (e.type === 'exited' && e.prompt_ids == null) continue;", '', 'legacy exit null'],
   [fake, 'if (state.reservation)', 'if(false)', 'journal peer rejects'],
   [runtime, 'if (busy && !p.promptBlocked)', 'if(false)', 'journal peer rejects'],
@@ -774,7 +775,7 @@ const checks = [
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-'));
 const cwd = path.join(root, 'runtimes/herdr');
 try {
-  for (const dir of ['runtimes', 'machines', 'store', 'server', 'bin', 'releases', 'package.json'])
+  for (const dir of ['runtimes', 'machines', 'sessions', 'store', 'server', 'bin', 'releases', 'package.json'])
     fs.cpSync(dir, path.join(root, dir), { recursive: true });
   fs.symlinkSync(path.resolve('node_modules'), path.join(root, 'node_modules'), 'dir');
   const baseline = spawnSync(process.execPath, ['--test', '--test-reporter=spec', 'durable-runtime-test.ts'], {

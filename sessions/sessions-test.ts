@@ -945,6 +945,28 @@ test('every outcome of an input reaches the session that it names as its consume
       },
       ['所在的机器暂时无法连接，恢复后会继续跟进，无需重发。', '这一轮没有最终回复。'],
     ],
+    [
+      'a terminal that refuses the input for half a minute, as herdr does while a draft is left in it',
+      async (f) => {
+        const deliver = f.runtime.deliver.bind(f.runtime);
+        const refusedUntil = f.clock.now + 30000;
+        f.runtime.deliver = async (process, input, options) => {
+          if (f.clock.now < refusedUntil) {
+            f.runtime.emit(process, { type: 'journal', status: 'paused', reason: 'agent_busy', recovery: 'retry' });
+            return { delivered: false, reason: 'busy' };
+          }
+          f.runtime.emit(process, { type: 'journal', status: 'resumed', reason: 'agent_busy' });
+          return deliver(process, input, options);
+        };
+        await toConsumer(f, '看一下');
+        await f.settle();
+        f.clock.now += 30000;
+        await f.sessions().tick();
+        await f.settle();
+        endTurn(f, 'p1');
+      },
+      ['的终端暂时不接收输入，可能留着没有发出的草稿，在等人到终端里发出或清空。', '这一轮没有最终回复。'],
+    ],
   ];
   for (const [what, happens, words] of cases) {
     const f = await consumerFixture();
