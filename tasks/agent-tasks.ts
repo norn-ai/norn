@@ -417,8 +417,8 @@ export class AgentTasks {
   // ask: a request of the calling agent, in the project and with the agent configuration that the request names, if it does (see choice).
   // With request.chat, it opens a topic as open's does in the chat of the binding that it names exactly, for a request that the chat reads:
   // the root message shows the text with the title, the request is the first message of the new topic, whose outcome goes to the caller
-  // (see consumerOf), and the caller gets every later reply of the new topic too (see Topic.subscribers), since people in the asked chat
-  // may answer the asked agent in the thread and its answer then follows their message. Without one, it goes to an agent in the background
+  // (see consumerOf), and the caller gets the final reply of every later turn of the new topic too (see Topic.subscribers), since people in
+  // the asked chat may answer the asked agent in the thread and its answer then follows their message. Without one, it goes to an agent in the background
   // (see askInBackground). The calling agent must have a topic or a background ask to get the replies in (see askingCaller). Every check
   // comes before the root is posted, so nothing is left behind when one fails or the bot cannot post.
   async ask(caller: CallerOf<'session'>, request: Record<string, unknown>): Promise<AskAnswer> {
@@ -439,7 +439,7 @@ export class AgentTasks {
       prompt: body,
       opener: asker.opener,
       asker: replyTo,
-      subscribers: [{ consumer: followerOf(asker), types: ['reply'] }],
+      subscribers: [{ consumer: followerOf(asker), types: ['turn.ended'] }],
       ...chosen,
     });
     this.store.log('开话题', `${b.name}：Agent 提了请求，开了话题「${title}」`);

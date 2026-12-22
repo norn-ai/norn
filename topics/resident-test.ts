@@ -737,3 +737,30 @@ test('a resident command explains that the reply remains in the topic', async (t
     notice('命令已交给 Agent。norn 无法跟踪这类命令的处理结果，回复会显示在话题里。'),
   ]);
 });
+
+// A command that starts no turn, such as /compact, waits for the quiet window of the machine; a message that the owner sends meanwhile
+// starts a turn that takes the command along (see AgentRuntime.deliver). The turn answers the message, so its replies quote the message,
+// not the command: here without a COT, which Feishu refused, and whose origin the quotes would follow otherwise.
+test('a turn that takes a command of the owner along with a message quotes its replies under the message', async (t) => {
+  const f = residentFixture(undefined, { cot: false });
+  t.after(() => f.close());
+  await f.send({ messageId: 'om_command', content: '/compact' });
+  await f.settle();
+  const log = f.rt.log('m'),
+    p = refOf(f, residentOf(f));
+  // The machine takes each input without starting a turn, as herdr does for a command that the agent handles by itself.
+  const delivered: string[] = [];
+  log.deliver = async (_, input) => {
+    delivered.push(input.id);
+    return { delivered: true };
+  };
+  // A command goes to the agent only between turns, so it follows the end of the opening turn.
+  await finishTurn(f, p);
+  await f.send({ messageId: 'om_2', content: '帮我看看今天的待办' });
+  await f.settle();
+  assert.equal(delivered.length, 2);
+  log.emit(p, { type: 'turn.started', input: delivered[0], deliveries: delivered });
+  f.says(p, '今天有两件事');
+  await f.commit();
+  assert.deepEqual(f.quotes.at(-1), ['a', 'oc_1', 'om_2', replyOf('今天有两件事')]);
+});

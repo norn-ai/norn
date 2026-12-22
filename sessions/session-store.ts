@@ -21,9 +21,8 @@ import type {
 
 // A session as the session layer keeps it:
 // - process: the process of its agent while it has one; starting while the agent starts or starts again.
-// - replies keeps source references and membership for the active turn. The text stays in session_events. held marks a progress segment
-//   whose hand-on to the consumers of its inputs waits until its phase is known: the next segment of the turn makes it progress, the end
-//   of the turn makes it the final reply when the turn names it (see Sessions.releaseHeld). It is kept here, so that a restart keeps it.
+// - replies: the segments of the turn under way, by their source, so that the end of the turn finds the one that it names its final reply,
+//   which it names by seq (see the turn.ended event). The text stays in session_events.
 // - requests: the requests that the agent waits on.
 // - stuck: what the inputs wait on (see StuckReason), said once until it changes or the wait ends.
 // - startRetryAt: when an agent that could not be started again is tried again (see SessionSpec.startRetryAfter); a new input tries at once.
@@ -59,15 +58,7 @@ export type SessionRecord = {
   retryJournal?: { at: number; delay: number };
   parent?: string;
   inherited?: string[];
-  replies?: {
-    source?: string;
-    seq: number;
-    deliveries: string[];
-    progress?: number;
-    pending?: { cursor: string; turnId: string };
-    held?: true;
-  }[];
-  repliesUnattributed?: true;
+  replies?: { source?: string; seq: number; progress?: number }[];
   inTurn: boolean;
 
   turnInterrupted?: true;
@@ -152,7 +143,6 @@ create table if not exists session_subscriptions(
   consumer text not null,
   types text not null,
   from_seq integer not null,
-  relay_replies integer not null default 0,
   primary key(session, consumer));
 create index if not exists session_subscriptions_consumer on session_subscriptions(consumer);
 create table if not exists session_subscriber_sessions(
@@ -180,7 +170,7 @@ create table if not exists session_consumer_cursors(
   seq integer not null);`;
 
 function sessionOf(row: Row): SessionRecord {
-  const data = JSON.parse(row.data);
+  const data = withoutHeldReplies(JSON.parse(row.data));
   return {
     id: row.id,
     ...(row.process !== null && { process: row.process }),
@@ -189,6 +179,16 @@ function sessionOf(row: Row): SessionRecord {
     ...(row.closed_at !== null && { closedAt: row.closed_at }),
     ...data,
   };
+}
+
+// The fields of a session that a release up to ad87d5b kept, to hold the replies of a turn back from the consumers of its inputs until it
+// knew their phase and their inputs: the record reads without them, and the next save drops them.
+function withoutHeldReplies(
+  data: Omit<SessionRecord, 'id' | 'closing' | 'createdAt'> & { repliesUnattributed?: true },
+) {
+  delete data.repliesUnattributed;
+  if (data.replies) data.replies = data.replies.map(({ source, seq, progress }) => ({ source, seq, progress }));
+  return data;
 }
 
 // The fields of a session that have no column of their own.
@@ -216,8 +216,6 @@ function inputOf(row: Row): InputRecord {
 function eventOf(row: Row): SessionEvent {
   const body = JSON.parse(row.body);
   const answers: string[] | undefined = row.answers === null ? undefined : JSON.parse(row.answers);
-  if (row.type === 'turn.ended' && answers?.length && body.withoutFinal)
-    body.replied = !answers.some((id) => body.withoutFinal.includes(id));
   return {
     session: row.session,
     at: row.at,
@@ -245,8 +243,35 @@ export class SessionStore {
     this.#addReplyColumns();
     if (!this.#all('pragma table_info(session_subscriber_sessions)').some((row) => row.name === 'from_seq'))
       this.#db.exec('alter table session_subscriber_sessions add column from_seq integer not null default 0');
-    if (!this.#all('pragma table_info(session_subscriptions)').some((row) => row.name === 'relay_replies'))
-      this.#db.exec('alter table session_subscriptions add column relay_replies integer not null default 0');
+    this.#followFinalReplies();
+  }
+
+  // Up to ad87d5b a consumer that followed the replies of another session got each segment: an external consumer marked relay_replies, which
+  // the session layer handed every reply that had inputs, and a consumer session that subscribed to reply, which got each as an input. Now
+  // a reply is the outcome of no input, and such a consumer follows the ends of the turns, which carry their final replies (see
+  // Sessions.subscribe). The column marks a database of such a release: it goes once the subscriptions moved, in one transaction.
+  #followFinalReplies() {
+    if (!this.#all('pragma table_info(session_subscriptions)').some((row) => row.name === 'relay_replies')) return;
+    this.tx(() => {
+      for (const row of this.#all('select session, consumer, types from session_subscriptions where relay_replies = 1'))
+        this.#run(
+          'update session_subscriptions set types = ? where session = ? and consumer = ?',
+          JSON.stringify(withTurnEnds(JSON.parse(row.types))),
+          row.session,
+          row.consumer,
+        );
+      for (const row of this.#all('select session, consumer, types from session_subscriber_sessions')) {
+        const types: SessionEventType[] = JSON.parse(row.types);
+        if (!types.includes('reply')) continue;
+        this.#run(
+          'update session_subscriber_sessions set types = ? where session = ? and consumer = ?',
+          JSON.stringify(withTurnEnds(types.filter((type) => type !== 'reply'))),
+          row.session,
+          row.consumer,
+        );
+      }
+      this.#db.exec('alter table session_subscriptions drop column relay_replies');
+    });
   }
 
   // Adds the columns of the consumers of the inputs, of the inputs that an input continues and of those that go ahead to a database that the
@@ -478,9 +503,8 @@ export class SessionStore {
     return rows.map((row) => ({ seq: Number(row.seq), event: { type: row.type, ...JSON.parse(row.body) } }));
   }
 
-  // Appends a retelling of the event with seq seq, told as event, at the same time under the next seq, and returns that seq. event is the
-  // event itself, or a reply segment that was held and is told as what it turned out to be (see Sessions.releaseHeld). Only the external
-  // consumers that it is handed to read it (see addReply): the subscriptions to the session do not, so that they get nothing twice.
+  // Appends a retelling of the event with seq seq, told as event, at the same time under the next seq, and returns that seq. Only the
+  // external consumers that it is handed to read it (see addReply): the subscriptions to the session do not, so that they get nothing twice.
   retell(seq: number, event: SessionEventBody): number {
     const { type, ...body } = event;
     const result = this.#run(
@@ -557,37 +581,24 @@ export class SessionStore {
   }
 
   // Subscribes consumer to the events of types of session after seq fromSeq; a consumer that subscribed to it before stays as it was.
-  subscribe(session: string, consumer: string, types: SessionEventType[], fromSeq: number, relay = false) {
-    // A forwarding subscription must wait for attribution. Deliver these through
-    // session_replies instead of reading the topic's immediate copy.
-    const subscribed = relay ? types.filter((t) => t !== 'reply') : types;
+  subscribe(session: string, consumer: string, types: SessionEventType[], fromSeq: number) {
     this.#consumersTouched.add(consumer);
     this.#run(
-      'insert or ignore into session_subscriptions(session, consumer, types, from_seq,relay_replies) values(?, ?, ?, ?,?)',
+      'insert or ignore into session_subscriptions(session, consumer, types, from_seq) values(?, ?, ?, ?)',
       session,
       consumer,
-      JSON.stringify(subscribed),
+      JSON.stringify(types),
       fromSeq,
-      relay ? 1 : 0,
     );
   }
 
-  replyRelays(session: string, seq: number): string[] {
-    return this.#all(
-      'select consumer from session_subscriptions where session=? and relay_replies=1 and from_seq<?',
-      session,
-      seq,
-    ).map((row) => row.consumer);
-  }
+  // The external consumers that subscribed to session, with the types of events that each reads, in the order in which they subscribed.
   subscriptions(session: string): { consumer: string; types: SessionEventType[] }[] {
     const rows = this.#all(
-      'select consumer, types,relay_replies from session_subscriptions where session = ? order by rowid',
+      'select consumer, types from session_subscriptions where session = ? order by rowid',
       session,
     );
-    return rows.map((row) => ({
-      consumer: row.consumer,
-      types: row.relay_replies ? ['reply', ...JSON.parse(row.types)] : JSON.parse(row.types),
-    }));
+    return rows.map((row) => ({ consumer: row.consumer, types: JSON.parse(row.types) }));
   }
 
   // Ends the subscription of external consumer consumer to session.
@@ -703,4 +714,9 @@ export class SessionStore {
   setRuntimeCursor(machine: string, cursor: string) {
     this.#run('insert or replace into session_runtime_cursors(machine, cursor) values(?, ?)', machine, cursor);
   }
+}
+
+// types, with turn.ended among them once.
+function withTurnEnds(types: SessionEventType[]): SessionEventType[] {
+  return types.includes('turn.ended') ? types : [...types, 'turn.ended'];
 }

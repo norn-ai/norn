@@ -4654,11 +4654,8 @@ test('a consumer of an input typed into a working agent gets the final reply of 
   await f.runtime.collect();
   await taken(sessions);
   assert.deepEqual(
-    handed.map((e) => [e.type, e.type === 'turn.ended' ? e.reason : e.type === 'reply' ? e.phase : '', e.for]),
-    [
-      ['reply', 'final', ['b']],
-      ['turn.ended', 'completed', ['b']],
-    ],
+    handed.map((e) => (e.type === 'turn.ended' ? [e.type, e.reason, e.for, sessions.finalReply(e)?.text] : [e.type])),
+    [['turn.ended', 'completed', ['b'], 'step 3']],
   );
   assert.deepEqual((await sessions.get(session)).current, []);
 });
@@ -4900,11 +4897,8 @@ test('a session whose question starts with / hears the answer of the turn it sta
   await f.runtime.collect();
   await taken(sessions);
   assert.deepEqual(
-    told.map((e) => [e.type, e.type === 'turn.ended' ? e.reason : e.type === 'reply' ? e.phase : undefined, e.for]),
-    [
-      ['reply', 'final', ['question']],
-      ['turn.ended', 'completed', ['question']],
-    ],
+    told.map((e) => (e.type === 'turn.ended' ? [e.type, e.reason, e.for, sessions.finalReply(e)?.text] : [e.type])),
+    [['turn.ended', 'completed', ['question'], 'step 2']],
   );
 });
 test('queued Claude input survives a busy minute and belongs to the next turn', async (t) => {

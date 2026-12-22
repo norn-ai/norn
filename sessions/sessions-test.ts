@@ -406,7 +406,7 @@ test('the consumers that open names get every event of the session from its firs
     const { session } = await f.sessions().open(resuming('conv-old'), {
       consumers: [
         { consumer: { external: 'opener' }, types: allTypes },
-        { consumer: { session: helper }, types: ['reply'] },
+        { consumer: { session: helper }, types: ['turn.ended'] },
       ],
     });
     assert.deepEqual(
@@ -437,7 +437,7 @@ test('the consumers that open names get every event of the session from its firs
     );
 
     const starts = f.runtime.starts.length;
-    const consumers = (consumer: string) => [{ consumer: { session: consumer }, types: ['reply' as const] }];
+    const consumers = (consumer: string) => [{ consumer: { session: consumer }, types: ['turn.ended' as const] }];
     await assert.rejects(f.sessions().open(spec, { consumers: consumers('nobody') }), { code: 'session_not_found' });
     await assert.rejects(f.sessions().open(spec, { id: 'self', consumers: consumers('self') }), {
       code: 'invalid_params',
@@ -984,7 +984,7 @@ test('every outcome of an input reaches the session that it names as its consume
   }
 });
 
-test('the inputs of a turn that name different consumers each get every reply of the turn once, and two inputs of one consumer get each reply once between them', async () => {
+test('the inputs of a turn that name different consumers each get its final reply once, and two inputs of one consumer get it once between them', async () => {
   const f = await consumerFixture();
   try {
     const { session: other } = await f.sessions().open({ ...consumerSpec, title: '测试' });
@@ -997,16 +997,13 @@ test('the inputs of a turn that name different consumers each get every reply of
     await f.sessions().send(f.source, { id: 'i2', text: '测试' }, { replyTo: { session: other } });
     await f.sessions().send(f.source, { id: 'i3', text: '也评审' }, { replyTo: { session: f.consumer } });
     await f.settle();
-    f.runtime.emit('p1', { type: 'reply', phase: 'final', text: '评审完了' });
+    f.runtime.emit('p1', { type: 'reply', phase: 'progress', text: '评审完了' });
     endTurn(f, 'p1', '测试也过了');
-    const replies = [fact(f.source, '最终回复：\n评审完了'), fact(f.source, '最终回复：\n测试也过了')];
-    assert.deepEqual(await f.handed(), replies);
-    // The other consumer's agent is busy with the first reply when the second comes, and gets it after.
-    f.runtime.endTurn('p3', f.runtime.lastInput('p3')!.id);
-    await f.settle();
+    const final = [fact(f.source, '最终回复：\n测试也过了')];
+    assert.deepEqual(await f.handed(), final);
     assert.deepEqual(
       f.runtime.typed.filter(([process]) => process === 'p3').map(([, input]) => input.text),
-      replies,
+      final,
     );
   } finally {
     f.close();
@@ -1083,12 +1080,10 @@ test('an external consumer named by inputs reads their outcomes with the inputs 
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-1',
-        withoutFinal: ['i0'],
         inputs: ['i0'],
         replied: false,
         interrupted: false,
       },
-      { type: 'reply', phase: 'final', text: '一', for: ['i1'] },
       {
         type: 'turn.ended',
         reason: 'completed',
@@ -1100,7 +1095,6 @@ test('an external consumer named by inputs reads their outcomes with the inputs 
         for: ['i1'],
       },
       { type: 'stuck', reason: 'terminal', for: ['i3'] },
-      { type: 'reply', phase: 'final', text: '二三四', for: ['i3'] },
       {
         type: 'turn.ended',
         reason: 'completed',
@@ -1113,7 +1107,6 @@ test('an external consumer named by inputs reads their outcomes with the inputs 
       },
     ]);
     assert.deepEqual((await f.events('other')).map(body), [
-      { type: 'reply', phase: 'final', text: '一', for: ['i2'] },
       {
         type: 'turn.ended',
         reason: 'completed',
@@ -1455,8 +1448,11 @@ const openTitled = async (f: Fixture, title: string) =>
       .open({ ...spec, title, agent: { machine: 'm', start: { kind: 'claude', cwd: `/w/${title}`, title } } })
   ).session;
 // The replies that external consumer consumer read, each with the inputs that it answers.
+// The final replies that external consumer consumer read, each with the inputs of the consumer that it answers.
 const repliesOf = async (f: Fixture, consumer: string) =>
-  (await f.events(consumer)).filter((e) => e.type === 'reply').map((e) => [e.text, e.for]);
+  (await f.events(consumer)).flatMap((e) =>
+    e.type === 'turn.ended' && e.replied ? [[f.sessions().finalReply(e)?.text, e.for]] : [],
+  );
 
 test('what a session does on what comes back from a session that its agent asked reaches whoever the work it was doing then was for: through chains, for each of several consumers, after its turn ended before the ask went out, and across a restart', async () => {
   const f = sessionFixture();
@@ -1520,9 +1516,7 @@ test('an outcome handed to an external consumer carries the inputs that the cons
     assert.deepEqual(
       (await f.events('T')).map((e) => [e.type, e.for, e.continues]),
       [
-        ['reply', ['i1', 'i2', 'i3'], ['x1', 'x2']],
         ['turn.ended', ['i1', 'i2', 'i3'], ['x1', 'x2']],
-        ['reply', ['i2'], ['x2', 'x1']],
         ['turn.ended', ['i2'], ['x2', 'x1']],
       ],
     );
@@ -1686,7 +1680,6 @@ test('turn.ended reports an interrupt across a restart and ignores Esc at a stuc
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-1',
-        withoutFinal: ['i1'],
         inputs: ['i1'],
         replied: false,
         interrupted: true,
@@ -1873,7 +1866,7 @@ test('a session that subscribes to another gets the events of the types it asked
   const f = await consumerFixture();
   try {
     const { session: other } = await f.sessions().open({ ...consumerSpec, title: '另一个' });
-    const types: SessionEventType[] = ['reply', 'ended', 'failed', 'stuck', 'closed'];
+    const types: SessionEventType[] = ['turn.ended', 'ended', 'failed', 'stuck', 'closed'];
     await f.sessions().subscribe(f.source, { session: f.consumer }, types);
     await f.sessions().subscribe(f.source, { session: other }, types);
     assert.deepEqual(
@@ -1988,10 +1981,38 @@ test('a database that the session layer wrote before outcomes said what they con
     assert.deepEqual(await f.handed(), [fact(f.source, '最终回复：\n好了')]);
     assert.deepEqual(
       (await f.events('T')).map((e) => [e.type, e.continues]),
-      [
-        ['reply', ['x1']],
-        ['turn.ended', ['x1']],
-      ],
+      [['turn.ended', ['x1']]],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+// Up to ad87d5b a consumer could follow every reply of another session: an external consumer marked to have them relayed, and a consumer
+// session that subscribed to reply. Each follows the ends of the turns now, which carry the final replies.
+test('a database from when a consumer followed every reply of another session has it follow the ends of its turns, which carry the final replies', async () => {
+  const f = await consumerFixture();
+  try {
+    await f.restart(() => {
+      const db = new DatabaseSync(f.database);
+      db.exec('alter table session_subscriptions add column relay_replies integer not null default 0');
+      db.prepare(
+        `insert into session_subscriptions(session, consumer, types, from_seq, relay_replies) values(?, 'follower', '["failed"]', 0, 1)`,
+      ).run(f.source);
+      db.prepare(
+        `insert into session_subscriber_sessions(session, consumer, types) values(?, ?, '["reply","failed"]')`,
+      ).run(f.source, f.consumer);
+      db.close();
+    });
+    await f.sessions().send(f.source, { id: 'i1', text: '看一下' });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'reply', phase: 'progress', text: '在看' });
+    endTurn(f, 'p1', '好了');
+    await f.settle();
+    assert.deepEqual(await f.handed(), [fact(f.source, '最终回复：\n好了')]);
+    assert.deepEqual(
+      (await f.events('follower')).map((e) => e.type),
+      ['turn.ended'],
     );
   } finally {
     f.close();
@@ -2159,6 +2180,37 @@ test('a renew with a handoff gives the handoff to the agent ahead of what waits,
       ['i3', 'ended with a reply'],
       ['h2', 'ended'],
     ]);
+  } finally {
+    f.close();
+  }
+});
+
+// A continuation of the agent can start a moment before the session reads it, so that the handoff goes in while it runs. The report of the
+// background work is no answer to the handoff, so a renew whose handoff the continuation settles carries nothing.
+test('a renew whose handoff a continuation settles carries nothing into the new agent, and finishes all the same', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    endTurn(f, 'p1', '一');
+    await f.settle();
+    const parent = f.runtime.log.findLast((e) => e.type === 'turn.ended')!.turnId!;
+    f.runtime.emit('p1', { type: 'turn.started', continuesTurnId: parent });
+    await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } });
+    await f.settle();
+    assert.equal(f.runtime.lastInput('p1')?.text, '写交接');
+    endTurn(f, 'p1', '后台任务跑完了');
+    await f.settle();
+    assert.deepEqual(f.runtime.closes, ['p1']);
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    assert.equal(f.runtime.lastInput('p2')?.text, '第二条');
+    const events = await f.events('run');
+    assert.deepEqual(
+      events.flatMap((e) => (e.type === 'renewed' ? [e.carried] : [])),
+      [false],
+    );
   } finally {
     f.close();
   }
@@ -2828,7 +2880,7 @@ test('removing a machine does not replay a completed turn to an open session on 
   }
 });
 
-test('the machine fixture binds reply and exit to exactly the prompts typed so far', async () => {
+test('the machine fixture starts a turn with the prompt typed into a free agent, and binds reply and exit to exactly the prompts typed so far', async () => {
   const rt = new FakeAgentRuntime();
   await rt.deliver('p', { id: 'first', text: 'A' });
   rt.emit('p', { type: 'reply', text: 'progress', phase: 'progress' });
@@ -2837,18 +2889,21 @@ test('the machine fixture binds reply and exit to exactly the prompts typed so f
   assert.deepEqual(
     rt.log.map((e) => [e.type, e.deliveries]),
     [
-      ['turn.started', undefined],
+      ['turn.started', ['first']],
       ['reply', ['first']],
       ['exited', ['first', 'second']],
     ],
   );
-  assert.ok(rt.log[0].turnId);
-  assert.ok(rt.log[0].type === 'turn.started');
-  assert.equal('input' in rt.log[0], false);
-  assert.equal(rt.log[0].turnId, rt.log[2].turnId);
+  const started = rt.log[0];
+  if (started.type !== 'turn.started') throw Error('missing turn.started');
+  assert.ok(started.turnId);
+  assert.equal(started.input, 'first');
+  assert.equal(started.turnId, rt.log[2].turnId);
 });
 
-test('a final pointer belongs only to deliveries present at the named reply, across restart', async (t) => {
+// The runtime counts an input typed while the agent works with the turn that answers after it, so the final reply that the turn names is
+// the answer to each of its inputs, also to one that went in after the agent said it.
+test('the final reply that a turn names reaches each input of the turn with its end, also one that went in after the reply, across a restart', async (t) => {
   const f = sessionFixture();
   t.after(f.close);
   const id = await opened(f);
@@ -2871,39 +2926,26 @@ test('a final pointer belongs only to deliveries present at the named reply, acr
   });
   r.exit('p1');
   await f.settle();
-  const first = await f.events('first'),
-    second = await f.events('second');
-  // Each segment reaches the asker once. answer went on as progress when checking came, before the turn named it; the confirmation that
-  // it was the final reply stays with the readers of the session's own events, and turn.ended names it.
-  assert.deepEqual(
-    first.map((e) => e.type),
-    ['reply', 'reply', 'turn.ended'],
-  );
-  assert.deepEqual(
-    second.map((e) => e.type),
-    ['reply', 'turn.ended'],
-  );
-  assert.deepEqual(
-    first.filter((e) => e.type === 'reply').map((e) => e.text),
-    ['answer', 'checking'],
-  );
-  assert.deepEqual(
-    second.filter((e) => e.type === 'reply').map((e) => e.text),
-    ['checking'],
-  );
-  const ended = second.find((e) => e.type === 'turn.ended')!;
-  assert.deepEqual(ended.withoutFinal, ['late']);
-  assert.equal(ended.replied, false);
-  assert.equal(first.find((e) => e.type === 'turn.ended')!.replied, true);
-  assert.equal(f.sessions().finalReply(ended), undefined);
-  assert.equal(f.sessions().finalReply(first.find((e) => e.type === 'turn.ended')!), 'answer');
+  for (const [consumer, input] of [
+    ['first', 'early'],
+    ['second', 'late'],
+  ] as const) {
+    const events = await f.events(consumer);
+    assert.deepEqual(
+      events.map((e) => [e.type, e.for]),
+      [['turn.ended', [input]]],
+    );
+    const [ended] = events;
+    if (ended.type !== 'turn.ended') throw Error('missing turn.ended');
+    assert.equal(f.sessions().finalReply(ended)?.text, 'answer');
+  }
   assert.deepEqual(
     (await f.events('run')).filter((e) => e.type === 'turn.ended' || e.type === 'failed').map((e) => e.inputs),
     [['early', 'late']],
   );
 });
 
-test('a continuation follows the original consumer through restart and settles only its own joined input', async (t) => {
+test('a continuation hands its final reply to the consumers of the turn that it continues and of the inputs that went into it, through a restart', async (t) => {
   const f = sessionFixture();
   t.after(f.close);
   const id = await opened(f);
@@ -2931,20 +2973,15 @@ test('a continuation follows the original consumer through restart and settles o
   endTurn(f, 'p1', 'terminal');
   await f.settle();
   for (const [name, expected] of [
-    ['one', ['original', 'background', 'shared', 'again']],
+    ['one', ['original', 'shared', 'again']],
     ['two', ['another']],
     ['three', ['shared', 'again']],
   ] as const) {
-    const seen = await f.events(name);
     assert.deepEqual(
-      seen.filter((e) => e.type === 'reply').map((e) => e.text),
-      expected,
+      await repliesOf(f, name),
+      expected.map((text) => [text, [name]]),
     );
-    assert.deepEqual(
-      seen.filter((e) => e.type === 'turn.ended').map((e) => e.inputs),
-      [[name]],
-    );
-    assert.ok(seen.every((e) => e.for?.join() === name));
+    assert.ok((await f.events(name)).every((e) => e.type === 'turn.ended'));
   }
   assert.deepEqual(
     (await f.events('run'))
@@ -2965,7 +3002,28 @@ test('a continuation follows the original consumer through restart and settles o
   );
 });
 
-test('an asker hears a progress segment that the turn names its final reply as the final reply, and the distinct terminal reasons, never a confirmation alone or a repeated body', async (t) => {
+// A session that only subscribed to the ends of the turns of another acts on what that one concluded: a turn without a final reply, one
+// that was cancelled or whose end is unknown gives it nothing to act on, and only the consumer of an input of that turn hears of it.
+test('a session that subscribed to the ends of the turns of another gets the final reply of each turn that has one, and nothing of the others', async (t) => {
+  const f = await consumerFixture();
+  t.after(f.close);
+  await f.sessions().subscribe(f.source, { session: f.consumer }, ['turn.ended']);
+  for (const [n, reason, text] of [
+    [1, 'completed', 'done'],
+    [2, 'completed', undefined],
+    [3, 'cancelled', undefined],
+    [4, 'unconfirmed', undefined],
+  ] as const) {
+    await f.sessions().send(f.source, { id: 'i' + n, text: 'question' });
+    await f.settle();
+    if (text) f.runtime.emit('p1', { type: 'reply', phase: 'final', text });
+    f.runtime.emit('p1', { type: 'turn.ended', input: f.runtime.turnInput('p1'), reason });
+    await f.settle();
+  }
+  assert.deepEqual(await f.handed(), [fact(f.source, '最终回复：\ndone')]);
+});
+
+test('an asker gets one hand-over for each turn: the final reply that the turn names, with a note when the runtime cut it, or why it has none, and never what the agent said on the way', async (t) => {
   const f = await consumerFixture();
   t.after(f.close);
   const turns = [] as string[];
@@ -2984,16 +3042,12 @@ test('an asker hears a progress segment that the turn names its final reply as t
     });
     await f.settle();
   }
-  const cut = '\n（回复已截断）';
   assert.equal(
     (await f.handed()).join('\n\n'),
     [
-      `最终回复：\n${turns[0]}${cut}`,
-      `进展 1：\n${turns[1]}${cut}`,
+      `最终回复：\n${turns[0]}\n（回复已截断）`,
       '这一轮已取消。',
-      `进展 1：\n${turns[2]}${cut}`,
       '结束了这一轮，无法确认是否完成。',
-      `进展 1：\n${turns[3]}${cut}`,
       '这一轮没有最终回复。',
     ]
       .map((words) => fact(f.source, words))
@@ -3023,219 +3077,51 @@ test('a continued input with only progress has no final for the original asker',
   );
 });
 
-test('delayed attribution survives restart, reader advancement, a late join and duplicate evidence', async (t) => {
-  const f = sessionFixture();
-  t.after(f.close);
-  const id = await opened(f);
-  const r = f.runtime;
-  const send = async (name: string) => {
-    await f.sessions().send(id, { id: name, text: name }, { replyTo: { external: name } });
-    await f.settle();
-    return r.lastInput('p1')!.id;
-  };
-  const a = await send('a');
-  const turnId = r.log.at(-1)!.turnId!;
-  const pending = (text: string) => {
-    r.emit('p1', { type: 'reply', text, phase: 'progress', attributionPending: true });
-    const event = r.log.at(-1)!;
-    if (event.type !== 'reply') throw Error('missing reply');
-    assert.equal(event.deliveries, undefined);
-    return event;
-  };
-  const first = pending('one');
-  await f.settle();
-  const texts = async (who: string) => (await f.events(who)).filter((e) => e.type === 'reply').map((e) => e.text);
-  assert.deepEqual(await texts('run'), ['one']);
-  assert.deepEqual(await texts('a'), []);
-  const b = await send('b');
-  const second = pending('two');
-  r.emit('p1', { type: 'stuck' });
-  await f.settle();
-  assert.deepEqual(
-    (await f.events('a')).map((e) => e.type),
-    ['stuck'],
-  );
-  assert.deepEqual(await texts('b'), []);
-  await f.restart();
-  const resolve = (replyCursor: string, deliveries: string[], turn = turnId) =>
-    r.emit('p1', { type: 'reply.attributed', replyCursor, deliveries, turnId: turn });
-  resolve(first.cursor, [b], 'different');
-  resolve(first.cursor, [a]);
-  resolve(first.cursor, [a, b]);
-  await f.settle();
-  assert.deepEqual(await texts('a'), ['one']);
-  assert.deepEqual(await texts('b'), []);
-  await f.restart();
-  resolve(first.cursor, [a, b]);
-  resolve(second.cursor, [a, b]);
-  r.emit('p1', { type: 'reply', text: 'three', phase: 'progress' });
-  r.emit('p1', { type: 'turn.ended', input: a, joined: [b], reason: 'completed', final: second.sourceId });
-  await f.settle();
-  for (const [who, want] of [
-    ['run', ['one', 'two', 'three']],
-    ['a', ['one', 'two', 'three']],
-    ['b', ['two', 'three']],
-  ] as const) {
-    assert.deepEqual(await texts(who), want);
-    const events = await f.events(who);
-    const ends = events.filter((e) => e.type === 'turn.ended');
-    assert.equal(ends.length, 1);
-    assert.equal(ends[0].replied, true);
-    assert.equal(f.sessions().finalReply(ends[0]), 'two');
-    // The askers got each segment once; the confirmation that two was the final reply is only for subscribers that asked for it.
-    assert.ok(!events.some((e) => e.type === 'reply.confirmed'));
-  }
-});
-
-for (const evidence of ['unknown', 'empty', 'assigned'])
-  test('delayed attribution before exit ' + evidence, async (t) => {
-    const f = await consumerFixture();
-    t.after(f.close);
-    await toConsumer(f, 'ask');
-    await f.settle();
-    const r = f.runtime;
-    r.emit('p1', { type: 'reply', text: 'secret', phase: 'progress', attributionPending: true });
-    await f.settle();
-    assert.deepEqual(await f.handed(), []);
-    const { cursor, turnId } = r.log.at(-1)!;
-    await f.restart();
-    if (evidence !== 'unknown')
-      r.emit('p1', {
-        type: 'reply.attributed',
-        replyCursor: cursor,
-        turnId,
-        deliveries: evidence === 'assigned' ? [r.turnInput('p1')!] : [],
-      });
-    r.exit('p1');
-    await f.settle();
-    const text = (await f.handed()).join('\n');
-    assert.equal(text.match(/secret/g)?.length ?? 0, evidence === 'assigned' ? 1 : 0);
-    assert.equal(text.includes('部分回复可能只显示在话题里'), evidence === 'unknown', text);
-    assert.equal(text.match(/Agent 在这一轮中途退出了/g)?.length, 1);
-    assert.deepEqual(outcomes(await f.events('run')), [['i1', 'failed: exited']]);
-  });
-
-test('delayed attribution never repeats an inherited reply or a subscribed reply', async (t) => {
-  const f = sessionFixture();
-  t.after(f.close);
-  const id = await opened(f);
-  const r = f.runtime;
-  await f.sessions().send(id, { id: 'one', text: 'q' }, { replyTo: { external: 'parent' } });
-  await f.settle();
-  const parent = r.log.at(-1)!.turnId!;
-  endTurn(f, 'p1', 'answer');
-  r.emit('p1', { type: 'turn.started', turnId: 'child', continuesTurnId: parent, deliveries: [] });
-  await f.settle();
-  for (const name of ['parent', 'run', 'later']) {
-    await f.sessions().send(id, { id: 'more-' + name, text: name }, { replyTo: { external: name } });
-    await f.settle();
-  }
-  r.emit('p1', { type: 'reply', text: 'background', phase: 'progress', attributionPending: true });
-  const replyCursor = r.log.at(-1)!.cursor;
-  await f.settle();
-  const count = async (who: string) =>
-    (await f.events(who)).filter((e) => e.type === 'reply' && e.text === 'background').length;
-  // The subscriber reads the segment at once; the askers get it once the turn tells what it was.
-  assert.equal(await count('parent'), 0);
-  assert.equal(await count('run'), 1);
-  assert.equal(await count('later'), 0);
-  await f.restart();
-  r.emit('p1', {
-    type: 'reply.attributed',
-    turnId: 'child',
-    replyCursor,
-    deliveries: r.typed.slice(1).map(([, i]) => i.id),
-  });
-  endTurn(f, 'p1');
-  await f.settle();
-  for (const name of ['parent', 'run', 'later']) assert.equal(await count(name), 1);
-});
-
-test('delayed attribution excludes subscriptions opened after publication', async (t) => {
-  const f = await consumerFixture();
-  t.after(f.close);
-  const r = f.runtime;
-  await f.sessions().send(f.source, { id: 'q', text: 'q' });
-  await f.settle();
-  r.emit('p1', { type: 'reply', phase: 'progress', text: 'before', attributionPending: true });
-  await f.settle();
-  const { cursor, turnId } = r.log.at(-1)!;
-  await f.sessions().subscribe(f.source, { session: f.consumer }, ['reply']);
-  await f.sessions().subscribe(f.source, { external: 'late', relayReplies: true }, ['reply']);
-  r.emit('p1', { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [r.turnInput('p1')!] });
-  endTurn(f, 'p1', 'after');
-  await f.settle();
-  assert.deepEqual(await f.handed(), [fact(f.source, '最终回复：\nafter')]);
-  assert.deepEqual(
-    (await f.events('late')).filter((e) => e.type === 'reply').map((e) => e.text),
-    ['after'],
-  );
-});
-
-test('delayed attribution rolls back the cursor and delivery together and replays after reconnect', async (t) => {
+// A machine of the release before this one held a reply back while it could not tell which turn the reply belonged to, and said so later
+// with reply.attributed. The session layer no longer acts on either: such a reply reaches the readers of the session's own events as it
+// comes, and the asker gets the final reply of the turn with its end, also when it is the held one.
+test('a reply that a machine of the release before held back reaches only the readers of the session, its attribution changes nothing, and the asker gets the final reply with the end of the turn', async (t) => {
   const f = sessionFixture();
   t.after(f.close);
   const id = await opened(f);
   const r = f.runtime;
   await f.sessions().send(id, { id: 'q', text: 'q' }, { replyTo: { external: 'asker' } });
   await f.settle();
-  r.emit('p1', { type: 'reply', text: 'answer', phase: 'final', attributionPending: true });
+  const delivery = r.turnInput('p1')!;
+  r.emit('p1', { type: 'reply', phase: 'progress', text: 'before', attributionPending: true });
+  const held = r.log.at(-1)!;
+  if (held.type !== 'reply') throw Error('missing reply');
   await f.settle();
-  const { cursor, turnId } = r.log.at(-1)!;
-  const db = new DatabaseSync(f.database);
-  t.after(() => db.close());
-  db.exec(
-    "create trigger reject_delivery after insert on session_replies begin select raise(abort,'delivery aborted'); end",
-  );
-  r.emit('p1', { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [r.turnInput('p1')!] });
-  await f.settle();
-  assert.equal(f.sessions().cursor('m'), cursor);
   assert.deepEqual(await f.events('asker'), []);
-  db.exec('drop trigger reject_delivery');
-  endTurn(f, 'p1');
-  f.sessions().reconnect('m', r.head(), () => {});
-  await f.settle();
-  assert.equal(f.sessions().cursor('m'), r.head());
-  const got = await f.events('asker');
-  assert.deepEqual(
-    got.map((e) => e.type),
-    ['reply', 'turn.ended'],
-  );
-  assert.deepEqual(outcomes(got), [['q', 'ended with a reply']]);
-  assert.equal((await f.events('run')).filter((e) => e.type === 'reply').length, 1);
-});
-
-test('delayed attribution remembers a reader that unsubscribed after seeing the original', async (t) => {
-  const f = sessionFixture();
-  t.after(f.close);
-  const id = await opened(f);
-  const r = f.runtime;
-  await f.sessions().send(id, { id: 'q', text: 'q' }, { replyTo: { external: 'run' } });
-  await f.settle();
-  r.emit('p1', { type: 'reply', phase: 'final', text: 'once', attributionPending: true });
-  await f.settle();
-  const { cursor, turnId } = r.log.at(-1)!;
-  const replies = async () => (await f.events('run')).filter((e) => e.type === 'reply').map((e) => e.text);
-  assert.deepEqual(await replies(), ['once']);
-  await f.sessions().unsubscribe(id, { external: 'run' });
   await f.restart();
-  r.emit('p1', { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [r.turnInput('p1')!] });
-  endTurn(f, 'p1');
+  r.emit('p1', { type: 'reply.attributed', turnId: held.turnId!, replyCursor: held.cursor, deliveries: [delivery] });
   await f.settle();
-  assert.deepEqual(await replies(), ['once']);
+  assert.deepEqual(await f.events('asker'), []);
+  r.emit('p1', { type: 'turn.ended', input: delivery, final: held.sourceId });
+  await f.settle();
+  const asker = await f.events('asker');
+  assert.deepEqual(
+    asker.map((e) => [e.type, e.for]),
+    [['turn.ended', ['q']]],
+  );
+  const [ended] = asker;
+  if (ended.type !== 'turn.ended') throw Error('missing turn.ended');
+  assert.equal(f.sessions().finalReply(ended)?.text, 'before');
+  assert.deepEqual(
+    (await f.events('run')).map((e) => (e.type === 'reply' ? [e.type, e.text] : [e.type])),
+    [['turn.started'], ['reply', 'before'], ['turn.ended']],
+  );
 });
 
+// The request to close or release the agent comes back on its own, and the events of the machine come on their own: only the exit says that
+// the session read what the agent said to the end. The session stays open until then, and takes no new input.
 for (const how of ['release', 'close'] as const) {
-  test('drain pending attribution before ' + how + ' even when the exit follows the RPC', async (t) => {
+  test('a ' + how + ' waits for the exit that follows its request, and takes no input meanwhile', async (t) => {
     const f = await consumerFixture();
     t.after(f.close);
     const r = f.runtime;
     await toConsumer(f, 'ask');
     await f.settle();
-    const delivery = r.turnInput('p1')!;
-    r.emit('p1', { type: 'reply', text: 'before', phase: 'progress', attributionPending: true });
-    await f.settle();
-    const { cursor, turnId } = r.log.at(-1)!;
     let invoked = false;
     r[how === 'release' ? 'detach' : 'close'] = async (p) => {
       assert.equal(p, 'p1');
@@ -3246,31 +3132,25 @@ for (const how of ['release', 'close'] as const) {
     await new Promise((resolve) => setImmediate(resolve));
     assert.notEqual((await f.sessions().get(f.source)).status, 'closed');
     await assert.rejects(f.sessions().send(f.source, { id: 'late', text: 'late' }), { code: 'closed' });
-    r.emit('p1', { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [delivery] });
-    r.emit('p1', { type: 'reply', phase: 'progress', text: 'tail', deliveries: [delivery] });
+    r.emit('p1', { type: 'reply', phase: 'progress', text: 'tail' });
     r.exit('p1', how === 'release' ? 'detached' : 'closed');
     await closing;
     await f.settle();
-    const messages = (await f.handed()).join('\n');
-    assert.match(messages, /before[\s\S]*tail[\s\S]*会话/);
-    assert.equal(messages.match(/before/g)?.length, 1);
-    assert.ok(!messages.includes('部分回复'));
+    assert.deepEqual(await f.handed(), [fact(f.source, '没能处理交给它的输入：会话已经结束。')]);
     const events = await f.events('run');
     assert.deepEqual(
-      events.slice(-4).map((e) => e.type),
-      ['reply', 'reply', 'failed', 'closed'],
+      events.slice(-3).map((e) => e.type),
+      ['reply', 'failed', 'closed'],
     );
     assert.deepEqual(outcomes(events), [['i1', 'failed: closed']]);
     assert.equal((await f.sessions().get(f.source)).status, 'closed');
   });
 }
 
-test('release bounds a hanging detach and warns the asker without attributing the pending text', async (t) => {
+test('a release bounds a detach that hangs, and the asker hears that the session ended', async (t) => {
   const f = await consumerFixture();
   t.after(f.close);
   await toConsumer(f, 'ask');
-  await f.settle();
-  f.runtime.emit('p1', { type: 'reply', phase: 'progress', text: 'secret', attributionPending: true });
   await f.settle();
   f.runtime.detach = () => new Promise(() => {});
   const closing = f.sessions().close(f.source, 'release');
@@ -3278,87 +3158,46 @@ test('release bounds a hanging detach and warns the asker without attributing th
   f.fireTimers();
   await closing;
   await f.settle();
-  const text = (await f.handed()).join('\n');
-  assert.match(text, /部分回复可能只显示在话题里/);
-  assert.ok(!text.includes('secret'));
+  assert.deepEqual(await f.handed(), [fact(f.source, '没能处理交给它的输入：会话已经结束。')]);
   assert.equal((await f.sessions().get(f.source)).status, 'closed');
   assert.deepEqual(outcomes(await f.events('run')), [['i1', 'failed: closed']]);
 });
 
-test('release intent and pending replies survive restart while waiting for detach', async (t) => {
+test('the intent of a release survives a restart while it waits for the detach', async (t) => {
   const f = sessionFixture();
   t.after(f.close);
   const id = await opened(f);
   const r = f.runtime;
   await f.sessions().send(id, { id: 'q', text: 'q' }, { replyTo: { external: 'asker' } });
   await f.settle();
-  r.emit('p1', { type: 'reply', phase: 'progress', text: 'before', attributionPending: true });
-  await f.settle();
-  const { cursor, turnId } = r.log.at(-1)!;
   let called = false;
   r.detach = async () => {
     called = true;
   };
   const closing = f.sessions().close(id, 'release');
   await until(() => called);
-  await f.restart(() => {
-    r.emit('p1', { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [r.turnInput('p1')!] });
-    r.exit('p1', 'detached');
-  });
+  await f.restart(() => r.exit('p1', 'detached'));
   await closing;
   await f.settle();
   const events = await f.events('asker');
   assert.deepEqual(
     events.map((e) => e.type),
-    ['reply', 'failed'],
+    ['failed'],
   );
   assert.deepEqual(outcomes(events), [['q', 'failed: closed']]);
   assert.equal((await f.sessions().get(id)).status, 'closed');
 });
 
-test('an ordinary start without a prompt marker opens progress but cannot settle or attribute a terminal reply', async (t) => {
-  const f = sessionFixture();
-  t.after(f.close);
-  const id = await opened(f);
-  await f.sessions().send(id, { id: 'first', text: 'first' }, { replyTo: { external: 'owner' } });
-  await f.settle();
-  const r = f.runtime;
-  const delivery = r.turnInput('p1')!;
-  r.emit('p1', { type: 'reply', text: 'local', deliveries: [] });
-  r.emit('p1', { type: 'turn.ended', deliveries: [] });
-  await f.settle();
-  const events = await f.events('run');
-  assert.deepEqual(
-    events.flatMap((e) => (e.type === 'turn.started' ? e.inputs : [])),
-    ['first'],
-  );
-  assert.deepEqual(outcomes(events), []);
-  assert.deepEqual(await f.events('owner'), []);
-  r.emit('p1', { type: 'turn.started', input: delivery });
-  r.endTurn('p1', delivery, 'managed');
-  await f.settle();
-  const got = await f.events('owner');
-  assert.deepEqual(
-    got.flatMap((e) => (e.type === 'reply' ? [e.text] : [])),
-    ['managed'],
-  );
-  assert.deepEqual(outcomes(got), [['first', 'ended with a reply']]);
-});
-
-test('release intent and pending replies resume detach after restart when the first request did not arrive', async (t) => {
+test('a release whose first detach request did not arrive asks again after a restart, within the same deadline', async (t) => {
   const f = sessionFixture();
   t.after(f.close);
   const id = await opened(f);
   const r = f.runtime;
   await f.sessions().send(id, { id: 'q', text: 'q' }, { replyTo: { external: 'asker' } });
   await f.settle();
-  r.emit('p1', { type: 'reply', phase: 'progress', text: 'during', attributionPending: true });
-  await f.settle();
-  const { cursor, turnId } = r.log.at(-1)!;
   let calls = 0;
   r.detach = async (p) => {
     if (++calls === 1) return new Promise(() => {});
-    r.emit(p, { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [r.turnInput(p)!] });
     r.exit(p, 'detached');
   };
   const closing = f.sessions().close(id, 'release');
@@ -3371,16 +3210,15 @@ test('release intent and pending replies resume detach after restart when the fi
   assert.deepEqual(f.waits, [30000, 20000]);
   assert.deepEqual(
     (await f.events('asker')).map((e) => e.type),
-    ['reply', 'failed'],
+    ['failed'],
   );
   assert.equal((await f.sessions().get(id)).status, 'closed');
 });
 
 // Reproduces the 2026-12-22 cascade: an implementer that a coordinator asked reports, the coordinator's agent answers whatever it is handed,
 // and what the coordinator says continues the request of a topic, so it reaches the topic, whose agent answers it in turn. Claude and
-// Antigravity report what they say as progress and name it the final reply only when the turn ends, so each turn is a reply and a
-// confirmation. A turn of the implementer that says one thing must wake the coordinator once, labelled as the final reply, and the
-// coordinator's one answer must reach the topic once: a confirmation carries nothing to act on.
+// Antigravity report what they say as progress and name it the final reply only when the turn ends. A turn of the implementer that says
+// one thing must wake the coordinator once, labelled as the final reply, and the coordinator's one answer must reach the topic once.
 test('one turn of a helper that says one thing wakes the asking agent once, and its answer reaches the topic that asked it once', async (t) => {
   const f = sessionFixture();
   t.after(f.close);
@@ -3411,7 +3249,9 @@ test('one turn of a helper that says one thing wakes the asking agent once, and 
   await f.settle();
   const typedToCoordinator = () => r.typed.filter(([process]) => process === 'p1').map(([, input]) => input.text);
   const repliesToTopic = async () =>
-    (await f.events('topic')).filter((e) => e.type === 'reply' || e.type === 'reply.confirmed');
+    (await f.events('topic')).flatMap((e) =>
+      e.type === 'turn.ended' ? [[f.sessions().finalReply(e)?.text, e.for]] : [],
+    );
   const typedBefore = typedToCoordinator().length;
   const topicBefore = (await repliesToTopic()).length;
 
@@ -3428,23 +3268,19 @@ test('one turn of a helper that says one thing wakes the asking agent once, and 
     `[Bridge] 会话「评审」（ID ${implementer}）最终回复：\n后台测试还在跑`,
   ]);
   assert.deepEqual(
-    (await repliesToTopic()).slice(topicBefore).map((e) => (e.type === 'reply' ? [e.phase, e.text, e.for] : [e.type])),
-    [['final', '实现者还在做，没有需要处理的事', ['ask']]],
+    (await repliesToTopic()).slice(topicBefore),
+    [['实现者还在做，没有需要处理的事', ['ask']]],
     'what the topic is handed for one turn of the implementer',
   );
 });
 
-// A turn that says three things as progress and names the last its final reply when it ends. Each consumer that acts on the turn gets
-// each segment once, as progress until the one that the turn names, which comes as the final reply: the session that an input names, and
-// an external consumer that another input names, which read past a held segment meanwhile. A reader of the session's own events gets each
-// segment as it comes, and the confirmation that the last one was the final reply.
-test('each segment of a turn becomes one input of each consumer that acts on it, the one that the turn names as the final reply, and a confirmation alone becomes none', async (t) => {
+// A turn that says three things as progress and names the last its final reply when it ends. The session that one input names and the
+// external consumer that another names each get the final reply once, with the end of the turn, and nothing of what the agent said on the
+// way. A reader of the session's own replies gets each segment as it comes, and the confirmation that the last one was the final reply.
+test('each consumer of the inputs of a turn gets its final reply once with its end, and a reader of the replies of the session gets each segment and the confirmation', async (t) => {
   const f = await consumerFixture();
   t.after(f.close);
   const r = f.runtime;
-  // other: a session whose turns topic reads as well, so that topic reads past a segment that the source holds.
-  const { session: other } = await f.sessions().open({ ...spec, title: '别的' });
-  await f.sessions().subscribe(other, { external: 'topic' }, ['turn.started']);
   await f.sessions().subscribe(f.source, { external: 'thread' }, ['reply', 'reply.confirmed']);
   await toConsumer(f, '看一下');
   await f.settle();
@@ -3452,13 +3288,6 @@ test('each segment of a turn becomes one input of each consumer that acts on it,
   await f.settle();
   const joined = r.lastInput('p1')!.id;
   r.emit('p1', { type: 'reply', phase: 'progress', text: 'one' });
-  await f.settle();
-  await f.sessions().send(other, { id: 'o1', text: '别的事' });
-  await f.settle();
-  assert.deepEqual(
-    (await f.events('topic')).map((e) => e.type),
-    ['turn.started'],
-  );
   r.emit('p1', { type: 'reply', phase: 'progress', text: 'two' });
   r.emit('p1', { type: 'reply', phase: 'progress', text: 'three' });
   const three = r.log.at(-1)!;
@@ -3466,21 +3295,15 @@ test('each segment of a turn becomes one input of each consumer that acts on it,
   r.emit('p1', { type: 'turn.ended', input: r.turnInput('p1'), joined: [joined], final: three.sourceId });
   await f.settle();
 
-  assert.equal(
-    (await f.handed()).join('\n\n'),
-    ['进展 1：\none', '进展 2：\ntwo', '最终回复：\nthree'].map((words) => fact(f.source, words)).join('\n\n'),
-  );
-  const fromSource = (await f.events('topic')).filter((e) => e.session === f.source);
+  assert.deepEqual(await f.handed(), [fact(f.source, '最终回复：\nthree')]);
+  const topic = await f.events('topic');
   assert.deepEqual(
-    fromSource.map((e) => (e.type === 'reply' ? [e.phase, e.progress, e.text, e.for] : [e.type, e.for])),
-    [
-      ['progress', 1, 'one', ['i2']],
-      ['progress', 2, 'two', ['i2']],
-      ['final', undefined, 'three', ['i2']],
-      ['turn.ended', ['i2']],
-    ],
+    topic.map((e) => [e.type, e.for]),
+    [['turn.ended', ['i2']]],
   );
-  assert.equal(f.sessions().finalReply(fromSource.find((e) => e.type === 'turn.ended')!), 'three');
+  const [ended] = topic;
+  if (ended.type !== 'turn.ended') throw Error('missing turn.ended');
+  assert.equal(f.sessions().finalReply(ended)?.text, 'three');
   assert.deepEqual(
     (await f.events('thread')).map((e) =>
       e.type === 'reply'
@@ -3498,32 +3321,10 @@ test('each segment of a turn becomes one input of each consumer that acts on it,
   );
 });
 
-// A session that followed the replies of another before this release asked for the confirmations too; it gets each segment once, the
-// last as the final reply, and no confirmation.
-test('a session that follows the replies and the confirmations of another gets each segment once and no confirmation', async (t) => {
-  const f = await consumerFixture();
-  t.after(f.close);
-  const r = f.runtime;
-  await f.sessions().subscribe(f.source, { session: f.consumer }, ['reply', 'reply.confirmed']);
-  await f.sessions().send(f.source, { id: 'i1', text: '看一下' });
-  await f.settle();
-  r.emit('p1', { type: 'reply', phase: 'progress', text: 'a' });
-  r.emit('p1', { type: 'reply', phase: 'progress', text: 'b' });
-  const b = r.log.at(-1)!;
-  if (b.type !== 'reply') throw Error('missing reply');
-  r.emit('p1', { type: 'turn.ended', input: r.turnInput('p1'), final: b.sourceId });
-  await f.settle();
-  assert.equal(
-    (await f.handed()).join('\n\n'),
-    ['进展 1：\na', '最终回复：\nb'].map((words) => fact(f.source, words)).join('\n\n'),
-  );
-});
-
-// The segment that the agent said last is held until its phase is known. Whatever ends its turn, its asker gets it exactly once: as
-// progress when the turn is cancelled, the agent exits, the session closes or the machine goes offline, and as the final reply when the
-// turn names it, also when the control plane restarted in between.
-test('a held segment reaches its asker exactly once whatever ends its turn, across a restart of the control plane', async () => {
-  const progress = '进展 1：\nchecking';
+// Whatever ends a turn, its asker gets one hand-over of it: why it has no final reply when the turn is cancelled, the agent exits or the
+// session closes, the final reply when the turn names it, also after the machine was offline or the control plane restarted in between,
+// and nothing of what the agent said on the way.
+test('an asker gets the end of a turn once and nothing of what the agent said on the way, whatever ends the turn, across a restart of the control plane', async () => {
   const say = (f: ConsumerFixture) => {
     f.runtime.emit('p1', { type: 'reply', phase: 'progress', text: 'checking' });
     const reply = f.runtime.log.at(-1)!;
@@ -3540,7 +3341,7 @@ test('a held segment reaches its asker exactly once whatever ends its turn, acro
         await f.settle();
         f.runtime.emit('p1', { type: 'turn.ended', input: f.runtime.turnInput('p1'), reason: 'cancelled' });
       },
-      [progress, '这一轮已取消。'],
+      ['这一轮已取消。'],
     ],
     [
       'an agent that exits in the turn',
@@ -3549,7 +3350,7 @@ test('a held segment reaches its asker exactly once whatever ends its turn, acro
         await f.settle();
         f.runtime.exit('p1');
       },
-      [progress, '没能处理交给它的输入：Agent 在这一轮中途退出了。'],
+      ['没能处理交给它的输入：Agent 在这一轮中途退出了。'],
     ],
     [
       'a close of the session',
@@ -3558,7 +3359,7 @@ test('a held segment reaches its asker exactly once whatever ends its turn, acro
         await f.settle();
         await f.sessions().close(f.source);
       },
-      [progress, '没能处理交给它的输入：会话已经结束。'],
+      ['没能处理交给它的输入：会话已经结束。'],
     ],
     [
       'a machine that goes offline in the turn, which then names the segment its final reply',
@@ -3571,7 +3372,7 @@ test('a held segment reaches its asker exactly once whatever ends its turn, acro
         await back(f);
         endTurnNaming(f, final);
       },
-      [progress, '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。'],
+      ['所在的机器暂时无法连接，恢复后会继续跟进，无需重发。', '最终回复：\nchecking'],
     ],
     [
       'a restart, then the turn names the segment its final reply',
@@ -3593,7 +3394,7 @@ test('a held segment reaches its asker exactly once whatever ends its turn, acro
         const done = f.runtime.log.at(-1)!;
         endTurnNaming(f, done.type === 'reply' ? done.sourceId : null);
       },
-      [progress, '最终回复：\ndone'],
+      ['最终回复：\ndone'],
     ],
     [
       'a restart, then the agent exits',
@@ -3603,7 +3404,7 @@ test('a held segment reaches its asker exactly once whatever ends its turn, acro
         await f.restart();
         f.runtime.exit('p1');
       },
-      [progress, '没能处理交给它的输入：Agent 在这一轮中途退出了。'],
+      ['没能处理交给它的输入：Agent 在这一轮中途退出了。'],
     ],
   ];
   for (const [what, happens, words] of cases) {

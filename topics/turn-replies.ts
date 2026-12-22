@@ -15,12 +15,11 @@ type ReplyBody = { text: string; truncated?: true };
 // want the answer, not every step on the way to it; how the turn goes shows in its COT.
 //
 // Claude and Antigravity report each segment that they write as progress, and only the end of the turn names the one that is the final
-// reply. So the newest segment is held until the topic knows what it is, as the session layer holds it from the consumers of the inputs
-// (see docs/sessions.md, 「一段回复只交一次」): once the agent goes on, with a tool call or the next segment, it goes into the COT; when the
-// end of the turn names it the final reply, into the thread. A turn that waits or stops without naming its final reply (a request, the
-// terminal, the machine, a cancel, an exit, the end of the session) posts the held segment into the thread, since it may be the agent's
-// last words or its question, which the owner must see. A reply that the agent marks final as it comes, as Codex does, goes into the thread
-// at once.
+// reply. So the newest segment is held until the topic knows what it is: once the agent goes on, with a tool call or the next segment, it
+// goes into the COT; when the end of the turn names it the final reply, into the thread. A turn that waits or stops without naming its
+// final reply (a request, the terminal, the machine, a cancel, an exit, the end of the session) posts the held segment into the thread,
+// since it may be the agent's last words or its question, which the owner must see. A reply that the agent marks final as it comes, as
+// Codex does, goes into the thread at once.
 //
 // The segments of the turn under way are on the topic record (see Topic.segments), so that a restart in the middle of a turn still shows
 // each segment once, where it belongs.

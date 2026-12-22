@@ -11,11 +11,9 @@ const sessions = 'sessions/sessions.ts',
   runs = 'sessions/run-result.ts',
   herdr = 'runtimes/herdr/durable-runtime.ts';
 const check = (n, from, to, title, file = sessions) => [n, file, from, to, title, 'sessions/sessions-test.ts'];
-const fixture = (from, to) => check(6, from, to, 'the machine fixture binds', 'testing/fake-agent-runtime.ts');
+const fixture = (from, to) => check(6, from, to, 'the machine fixture starts a turn', 'testing/fake-agent-runtime.ts');
 const local = (n, from, to, title) => [n, herdr, from, to, title, 'runtimes/herdr/durable-runtime-test.ts'];
-const continuation = 'a continuation follows the original consumer';
-const delayed = 'delayed attribution survives restart';
-const inherited = 'delayed attribution never repeats';
+const continuation = 'a continuation hands its final reply';
 const rows = [
   [
     6,
@@ -57,24 +55,22 @@ const rows = [
     '/release while disconnected keeps',
     'topics/adopt-test.ts',
   ],
-  check(3, 'inputs.push(i.id);', 'continue;', 'an ordinary start without a prompt marker'),
   fixture(
-    "this.emit(process, { type: 'turn.started' });",
-    "this.emit(process, { type: 'turn.started', input: input.id });",
+    "this.emit(process, { type: 'turn.started', input: input.id, deliveries: [input.id] });",
+    "this.emit(process, { type: 'turn.started', deliveries: [input.id] });",
   ),
   check(
     3,
-    'if (await this.#closeProcess(id)) return exit;',
-    'if (await this.#closeProcess(id)) return;',
-    'drain pending attribution before release',
+    '(await this.#closeProcess(id))) return exit;',
+    '(await this.#closeProcess(id))) return;',
+    'a release waits for the exit that follows',
   ),
   check(
     3,
     'this.#track(this.close(s.id, s.closeReason))',
     'this.#schedule(s.id)',
-    'release intent and pending replies',
+    'a release whose first detach request did not arrive',
   ),
-  check(3, "(reason === 'exited' || reason === 'closed')", "reason === 'exited'", 'release bounds a hanging detach'),
   [
     4,
     'topics/topic-events.ts',
@@ -91,9 +87,20 @@ const rows = [
     "if (result.reason !== 'gone' || !s.process) return false;",
     'exit replay reconciles all unsettled deliveries',
   ],
-  [2, sessions, '!deliveries || (i.delivery && deliveries.includes(i.delivery))', 'true', 'only attributed deliveries'],
-  check(2, 'if (final?.progress)', 'if (false)', 'an asker hears phases'),
-  check(2, '!final?.deliveries.includes(input.delivery!)', '!final', 'a final pointer belongs'),
+  check(2, 'if (final?.progress)', 'if (false)', 'each consumer of the inputs of a turn gets its final reply once'),
+  check(2, 'replied: Boolean(final),', 'replied: true,', 'an asker gets one hand-over for each turn'),
+  check(
+    2,
+    "const told = event.type !== 'turn.ended' || event.replied;",
+    'const told = true;',
+    'a session that subscribed to the ends of the turns of another',
+  ),
+  check(
+    2,
+    'final && !event.continuesTurnId ? this.#store.replyText(s.id, final.seq)',
+    'final ? this.#store.replyText(s.id, final.seq)',
+    'a renew whose handoff a continuation settles',
+  ),
   [
     3,
     runs,
@@ -147,46 +154,30 @@ const rows = [
     'if (!records.length && !this.#options.changed) return;',
     'idle display makes',
   ),
-  check(2, 'r.pending.turnId === event.turnId', 'true', delayed),
-  check(2, 'delete ref.pending;', '', delayed),
-  check(1, 'ref.deliveries = event.deliveries;', '', delayed),
-  check(2, 'retelling ??= this.#store.retell(seq);', 'retelling ??= seq;', delayed),
-  check(2, 'this.#handOn(s, reply, ref.seq, event.deliveries, true);', '', 'delayed attribution rolls back'),
-  check(2, 'if (this.#store.heard(consumer.external, s.id, seq)) continue;', '', inherited),
-  check(4, 'if (!pending || s.inherited?.length)', 'if(!pending)', inherited),
-  check(
-    1,
-    'if (s.replies?.some((r) => r.pending)) s.repliesUnattributed = true;\n    if (s.process) s.exitedProcess',
-    'if (s.process) s.exitedProcess',
-    'delayed attribution before exit unknown',
-  ),
-  check(
-    1,
-    'if (s.replies?.some((r) => r.pending)) s.repliesUnattributed = true;\n    if (s.process) s.exitedProcess',
-    'if (s.replies?.length) s.repliesUnattributed = true;\n    if (s.process) s.exitedProcess',
-    'delayed attribution before exit empty',
-  ),
-  check(
-    2,
-    'this.#store.subscriberSessions(s.id, seq)',
-    'this.#store.subscriberSessions(s.id)',
-    'delayed attribution excludes subscriptions',
-  ),
-  check(
-    2,
-    'this.#store.addReply(consumer.external, seq, id, []);',
-    'void 0;',
-    'delayed attribution remembers a reader',
-  ),
   [
     2,
-    'topics/lifecycle.ts',
-    'relayReplies: true',
-    'relayReplies: undefined',
-    'a chat asker receives pending text only after managed attribution false',
+    'tasks/agent-tasks.ts',
+    "subscribers: [{ consumer: followerOf(asker), types: ['turn.ended'] }],",
+    "subscribers: [{ consumer: followerOf(asker), types: ['reply'] }],",
+    'the final replies of the asked topic reach the asking topic whoever started the turn',
     'tasks/ask-test.ts',
   ],
-  check(6, 'if (event.attributionPending) delete event.deliveries;', '', delayed, 'testing/fake-agent-runtime.ts'),
+  [
+    2,
+    'topics/topic-events.ts',
+    "if (event.type === 'turn.ended' && opened && !event.replied) return;",
+    '',
+    'the asker of ask --chat gets the final reply of each turn',
+    'tasks/ask-test.ts',
+  ],
+  [
+    2,
+    'topics/resident-sessions.ts',
+    'const messages = inputs.filter((id) => !t.residentCommands?.includes(id));',
+    'const messages = inputs;',
+    'a turn that takes a command of the owner along',
+    'topics/resident-test.ts',
+  ],
 ];
 const root = path.resolve(import.meta.dirname, '..');
 const requested = process.argv.slice(2).map(Number);

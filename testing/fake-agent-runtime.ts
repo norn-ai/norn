@@ -129,12 +129,9 @@ export class FakeAgentRuntime implements AgentRuntime {
     if (turn && input.text.startsWith('/')) return { delivered: false, reason: 'busy' };
     this.#delivered.add(key);
     this.typed.push([process, input]);
+    // An input typed into a free agent starts a turn, which takes it as it starts; one typed into a working agent joins its turn.
     if (turn) turn.joined.push(input.id);
-    else {
-      // Ordinary starts can precede the journal page with the native input marker.
-      this.emit(process, { type: 'turn.started' });
-      this.#turns.get(process)!.input = input.id;
-    }
+    else this.emit(process, { type: 'turn.started', input: input.id, deliveries: [input.id] });
     if (answer === 'hang') return new Promise(() => {});
     return { delivered: true };
   }
@@ -280,7 +277,7 @@ export class FakeAgentRuntime implements AgentRuntime {
           id: event.turnId!,
           parent: event.continuesTurnId,
           input: event.input,
-          joined: event.deliveries?.slice() ?? [],
+          joined: (event.deliveries ?? []).filter((delivery) => delivery !== event.input),
         });
         break;
       case 'turn.ended':

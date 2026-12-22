@@ -675,7 +675,6 @@ export const pendingOf = (msg: Message, replyTo?: Consumer): Pending => ({ ...ms
 // handoffText). A topic follower writes its brief texts itself (see TopicEvents).
 function followerConsumer(follower: Subscriber): Consumer {
   const { consumer } = follower;
-  if ('external' in consumer && follower.types.includes('reply')) return { ...consumer, relayReplies: true };
   if ('session' in consumer && follower.brief) return { ...consumer, brief: true };
   return consumer;
 }

@@ -140,7 +140,7 @@ test('a final reply of the asked topic goes to its own thread and to the asking 
     f.close();
   }
 });
-test('replies of the asked topic reach the asking topic whoever started the turn, and those that come while the agent works go to it at once, each by itself and in order, without a word in the asking thread', async () => {
+test('the final replies of the asked topic reach the asking topic whoever started the turn, and those that come while the agent works go to it at once, each by itself and in order, without a word in the asking thread', async () => {
   const f = await askFixture();
   try {
     await makeBusy(f);
@@ -149,10 +149,10 @@ test('replies of the asked topic reach the asking topic whoever started the turn
     const ref = refOf(f, b);
     const replies = [fact(b.id, '最终回复：\n第一条'), fact(b.id, '最终回复：\n第二条')];
     f.replies.length = 0;
-    f.says(ref, '第一条');
-    await f.commit();
-    f.says(ref, '第二条');
-    await f.commit();
+    await finishTurn(f, ref, '第一条');
+    await memberSays(f, b.rootId, 'om_member', '第 3 条是误报');
+    await f.settle();
+    await finishTurn(f, ref, '第二条');
     assert.deepEqual(f.prompts('a1'), replies);
     await free(f);
     assert.deepEqual(f.prompts('a1'), replies, 'not handed over again');
@@ -161,7 +161,7 @@ test('replies of the asked topic reach the asking topic whoever started the turn
     f.close();
   }
 });
-test('replies that waited while the asking agent waited on a request, and together would be too long for one prompt, are handed over in more than one, in order', async () => {
+test('final replies that waited while the asking agent waited on a request, and together would be too long for one prompt, are handed over in more than one, in order', async () => {
   const f = await askFixture();
   try {
     await makeBusy(f);
@@ -173,8 +173,9 @@ test('replies that waited while the asking agent waited on a request, and togeth
     f.rt.stream(asker).open(bash.id);
     await f.commit();
     for (const n of [1, 2, 3]) {
-      f.says(ref, String(n).repeat(8000));
-      await f.commit();
+      if (n > 1) await memberSays(f, b.rootId, 'om_member_' + n, '再看看');
+      await f.settle();
+      await finishTurn(f, ref, String(n).repeat(8000));
     }
     assert.deepEqual(f.prompts('a1'), [], 'nothing is typed into an agent that waits on a request');
     f.rt.requests.a1 = [];
@@ -199,10 +200,10 @@ test('a reply over 16000 characters is cut there and ends with the note that the
     await f.ask();
     const b = await f.asked();
     const ref = refOf(f, b);
-    f.says(ref, '长'.repeat(16001));
-    await f.commit();
-    f.says(ref, '短'.repeat(16000));
-    await f.commit();
+    await finishTurn(f, ref, '长'.repeat(16001));
+    await memberSays(f, b.rootId, 'om_member', '再看看');
+    await f.settle();
+    await finishTurn(f, ref, '短'.repeat(16000));
     await free(f);
     assert.deepEqual(handedOver(f), [
       fact(b.id, `最终回复：\n${'长'.repeat(16000)}\n（回复超过 16000 个字，后面的部分没有交给你）`),
@@ -652,6 +653,26 @@ test('the asker of ask --chat gets every reply of the asked topic once, as a han
     f.close();
   }
 });
+test('the asker of ask --chat gets the final reply of each turn of the asked topic once, nothing of what its agent said on the way, and nothing of a turn without a final reply', async () => {
+  const f = await askFixture();
+  try {
+    await makeBusy(f);
+    await f.ask();
+    const b = await f.asked();
+    const ref = refOf(f, b);
+    f.rt.stream(ref).emit({ type: 'reply', text: '先看一下改动', phase: 'progress' });
+    f.says(ref, '初步看没问题');
+    await finishTurn(f, ref, '结论：通过');
+    // A member asks in the thread of the asked topic, and its agent ends that turn without a final reply.
+    await memberSays(f, b.rootId, 'om_member', '第 3 条是误报');
+    await f.settle();
+    await finishTurn(f, ref);
+    await free(f);
+    assert.deepEqual(handedOver(f), [fact(b.id, '最终回复：\n结论：通过')]);
+  } finally {
+    f.close();
+  }
+});
 test('norn task ask --topic to a topic that the caller did not ask gets back what came of that input only, its reply once, and not the later replies of the topic', async () => {
   const f = await askFixture();
   try {
@@ -714,7 +735,8 @@ test('norn task ask --topic with the id that a hand-off names reaches the asked 
   }
 });
 
-test('a chat ask does not forward a terminal-only turn to its follower', async (t) => {
+// The asker follows every turn of the asked topic that has a final reply, also one that somebody typed into its terminal.
+test('a chat asker gets the final reply of each turn of the asked topic once, also of a turn typed into its terminal', async (t) => {
   const f = await askFixture();
   t.after(f.close);
   await makeBusy(f);
@@ -725,7 +747,7 @@ test('a chat ask does not forward a terminal-only turn to its follower', async (
   f.rt.stream(ref).emit({ type: 'turn.started' });
   await finishTurn(f, ref, 'terminal');
   await free(f);
-  assert.deepEqual(handedOver(f), [fact(b.id, '最终回复：\nmanaged')]);
+  assert.deepEqual(handedOver(f), [fact(b.id, '最终回复：\nmanaged'), fact(b.id, '最终回复：\nterminal')]);
 });
 for (const state of ['open', 'closed', 'achieved', 'dropped'] as const)
   test('continuation respects the asking task state ' + state, async (t) => {
@@ -753,50 +775,53 @@ for (const state of ['open', 'closed', 'achieved', 'dropped'] as const)
       assert.equal(handedOver(f).at(-1), fact(b.id, '后台工作完成后的汇报 · 最终回复：\nafterwards'));
   });
 
-// The asked topic holds a segment whose attribution is pending like any progress, and shows it in its thread once the turn names it the
-// final reply (see TurnReplies). The asker gets it once the machine attributes it to the asker's message and the turn says what it was:
-// here the final reply, which comes once and with no confirmation after it. A segment that the machine attributes to no message stays in
-// the asked topic, and the asker hears that its message got no final reply.
+// A machine of the release before this one held a reply back while it could not tell which turn the reply belonged to, and said so later
+// with reply.attributed. The asked topic shows it in its thread once the turn names it the final reply (see TurnReplies), and the asker
+// gets it then, as the final reply, whatever the machine attributed it to: the session layer no longer reads the attribution.
 for (const assigned of [true, false])
-  test('a chat asker receives pending text only after managed attribution ' + assigned, async (t) => {
-    const f = await askFixture();
-    t.after(f.close);
-    await f.ask();
-    const b = await f.asked(),
-      ref = refOf(f, b),
-      log = f.rt.log(f.m.id);
-    const stream = f.rt.stream(ref);
-    stream.emit({ type: 'reply', text: 'delayed', phase: 'progress', attributionPending: true });
-    await f.commit();
-    assert.equal(inReviewChat(f).length, 0);
-    assert.equal(inAskingChat(f).length, 0);
-    const event = log.log.find((e) => e.type === 'reply' && e.text === 'delayed');
-    if (event?.type !== 'reply') throw Error('missing reply');
-    const delivery = log.turnInput(ref)!;
-    stream.emit({
-      type: 'reply.attributed',
-      replyCursor: event.cursor,
-      turnId: event.turnId,
-      deliveries: assigned ? [delivery] : [],
-    });
-    await f.commit();
-    assert.equal(inAskingChat(f).length, 0);
-    stream.emit({ type: 'turn.ended', input: delivery, final: event.sourceId });
-    await f.commit();
-    assert.deepEqual(
-      inReviewChat(f).map((r) => r[3]),
-      [replyOf('delayed')],
-    );
-    assert.deepEqual(
-      handedOver(f).filter((p) => p.includes(b.id)),
-      [fact(b.id, assigned ? '最终回复：\ndelayed' : '这一轮没有最终回复。')],
-    );
-  });
+  test(
+    'a chat asker gets a reply that a machine of the release before held back as the final reply when the turn names it, attributed to its message ' +
+      assigned,
+    async (t) => {
+      const f = await askFixture();
+      t.after(f.close);
+      await f.ask();
+      const b = await f.asked(),
+        ref = refOf(f, b),
+        log = f.rt.log(f.m.id);
+      const stream = f.rt.stream(ref);
+      stream.emit({ type: 'reply', text: 'delayed', phase: 'progress', attributionPending: true });
+      await f.commit();
+      assert.equal(inReviewChat(f).length, 0);
+      assert.equal(inAskingChat(f).length, 0);
+      const event = log.log.find((e) => e.type === 'reply' && e.text === 'delayed');
+      if (event?.type !== 'reply') throw Error('missing reply');
+      const delivery = log.turnInput(ref)!;
+      stream.emit({
+        type: 'reply.attributed',
+        replyCursor: event.cursor,
+        turnId: event.turnId,
+        deliveries: assigned ? [delivery] : [],
+      });
+      await f.commit();
+      assert.equal(inAskingChat(f).length, 0);
+      stream.emit({ type: 'turn.ended', input: delivery, final: event.sourceId });
+      await f.commit();
+      assert.deepEqual(
+        inReviewChat(f).map((r) => r[3]),
+        [replyOf('delayed')],
+      );
+      assert.deepEqual(
+        handedOver(f).filter((p) => p.includes(b.id)),
+        [fact(b.id, '最终回复：\ndelayed')],
+      );
+    },
+  );
 
-// A topic that asked another in a chat before this release follows its replies and also the confirmations that a progress segment was
-// the final reply. Its agent gets the segment once, as the final reply, and nothing for the confirmation; the asked topic's own thread
-// shows the reply once, as its text, and nothing for the confirmation either.
-test('an asking topic that also follows the confirmations of the asked topic hands its agent each reply once, the final one as the final reply, and no confirmation', async (t) => {
+// A topic that asked another in a chat before this release followed its replies and also the confirmations that a progress segment was
+// the final reply; the store of the session layer has it follow the ends of the turns as well. Its agent gets the final reply once, with
+// the end of the turn, and nothing for the reply or the confirmation; the asked topic's own thread shows the reply once, as its text.
+test('an asking topic that followed the replies and the confirmations of the asked topic before this release hands its agent the final reply once, and nothing for the reply or the confirmation', async (t) => {
   const f = await askFixture();
   t.after(f.close);
   await f.ask();
@@ -804,7 +829,7 @@ test('an asking topic that also follows the confirmations of the asked topic han
   const ref = refOf(f, b);
   const follower = b.subscribers![0].consumer;
   await f.sessions.unsubscribe(b.session!, follower);
-  await f.sessions.subscribe(b.session!, { ...follower, relayReplies: true }, ['reply', 'reply.confirmed']);
+  await f.sessions.subscribe(b.session!, follower, ['reply', 'reply.confirmed', 'turn.ended']);
   f.replies.length = 0;
   const log = f.rt.log(f.m.id);
   const stream = f.rt.stream(ref);

@@ -1827,9 +1827,9 @@ export async function askFixture() {
 // control plane, like the 04:00 at which a context is renewed.
 export const localTime = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
 export const residentSetting = { projectId: 'p', agentConfigId: 'c' };
-export function residentFixture(binding: Partial<Binding> = { resident: residentSetting }) {
+export function residentFixture(binding: Partial<Binding> = { resident: residentSetting }, { cot = true } = {}) {
   const clock = { now: localTime(7, 10) };
-  const f = topicFixture({ binding: { ...direct, ...binding }, now: () => clock.now });
+  const f = topicFixture({ binding: { ...direct, ...binding }, now: () => clock.now, cot });
   return Object.assign(f, { clock });
 }
 // The prompts that agent got in fixture f, in order.

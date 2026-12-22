@@ -536,9 +536,11 @@ export class ResidentSessions {
     return Boolean(this.#store.residents.get(t.id)?.handingOff);
   }
 
-  // A turn of the resident of topic t started with inputs: its replies quote the first message of the owner among them, under which its COT
-  // opens. A turn that Bridge started without one, such as with the opening or a notice, answers the message of the owner that waits to be
-  // typed into it (see sent), and else answers in plain messages without a COT. The handoff turn is marked, and answers nobody. An agent
+  // A turn of the resident of topic t started with inputs: its replies quote the first message of the owner among them that is no command,
+  // under which its COT opens. A command that starts no turn waits for the quiet window of the machine, and a turn that starts before it
+  // ends takes it along with the message after it (see AgentRuntime.deliver); the turn answers the message. A turn that Bridge started
+  // without one, such as with the opening or a notice, answers the message of the owner that waits to be typed into it (see sent), and else
+  // answers in plain messages without a COT. The handoff turn is marked, and answers nobody. An agent
   // that works started, so a run of failures that the chat heard of is over, and the next one is told again (see tellDown).
   async turnStarted(t: Topic, inputs: string[]) {
     const resident: Resident = { ...this.#record(t) };
@@ -548,7 +550,8 @@ export class ResidentSessions {
       this.#update(t, { resident: { ...resident, replyTo: undefined, handingOff: true } });
       return;
     }
-    const origin = inputs.map(messageOfInput).find((id) => id !== undefined) ?? this.#waitingMessage.get(t.id);
+    const messages = inputs.filter((id) => !t.residentCommands?.includes(id));
+    const origin = messages.map(messageOfInput).find((id) => id !== undefined) ?? this.#waitingMessage.get(t.id);
     this.#waitingMessage.delete(t.id);
     this.#update(t, { resident: { ...resident, replyTo: origin } });
     if (origin) await this.#topics.cot.open(t, origin);

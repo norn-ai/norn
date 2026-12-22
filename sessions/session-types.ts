@@ -31,9 +31,7 @@ export type SessionConsumer = { session: SessionId; continues?: string[]; brief?
 // An external consumer that hands what it reads on to a session of its own may name, as a consumer session does, inputs of that session that
 // the outcomes continue: the session layer keeps them with the input that names the consumer, and gives them back with each outcome that it
 // hands the consumer (see SessionEvent.continues), for the consumer to pass on (see Sessions.send).
-// A reply relay follows the managed replies of another topic. It waits for
-// attribution, while the original topic displays the text immediately.
-export type ExternalConsumer = { external: string; relayReplies?: true; continues?: string[] };
+export type ExternalConsumer = { external: string; continues?: string[] };
 export type Consumer = SessionConsumer | ExternalConsumer;
 
 // Who runs a command (see Sessions.caller): the session that holds the agent, with the labels by which the plugin of the session knows it,
@@ -63,16 +61,19 @@ export type StuckReason =
 export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_failed' | 'not_delivered' | 'withdrawn';
 
 // What happens in a session:
-// - turn.started: inputs give the progress origin, provisionally the outstanding batch until the marker is known.
-// - reply: what the agent said.
+// - turn.started: a turn of the agent started; inputs are those that it took as it started, the first among them first.
+// - reply: what the agent said. Only the readers of the session's own events get it: it is the outcome of no input, and a consumer session
+//   that subscribed to it gets nothing for it (see handoffText). The consumers of the inputs get the final reply with the end of the turn.
 // - reply.confirmed: the end of the turn named a segment that was told as progress the final reply. Only the readers of the session's own
-//   events get it; the consumers of the inputs get the segment itself as the final reply (see Sessions.releaseHeld).
+//   events get it, as they read the segment as progress when it came.
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call.
 // - request.opened / request.closed: a request that the agent waits on, and its end. A request closes as withdrawn when the process of the
 //   agent goes, before anything else that its going brings.
 // - stuck: the inputs wait (see StuckReason).
-// - turn.ended: the turn of inputs ended; replied and interrupted tell whether the inputs got a conclusion and whether the turn was interrupted.
-//   Only deliveries confirmed by the machine at this boundary count, including those added during the turn.
+// - turn.ended: the turn of inputs ended; replied and interrupted tell whether the turn had a final reply, final its seq, and whether the turn
+//   was interrupted. Its inputs are those that the machine counted with the turn (see AgentRuntime.deliver); a turn that has a final reply
+//   wrote it after each of them was typed. The consumers of the inputs get the end with the text of the final reply (see handoffText); a
+//   consumer that only subscribed gets the ends of the turns that have one.
 // - failed: inputs that will not be answered (see FailureReason).
 // - ended: the session reported whether what it is for was done (see Sessions.end); it goes on all the same.
 // - suspended: the session closed its agent after it sat idle for idleExitAfter; the next input starts it again. An exit that the session
@@ -89,11 +90,10 @@ export type SessionEventBody =
       text: string;
       truncated?: true;
       phase: 'progress' | 'final';
-      terminal?: true;
       progress?: number;
       continuesTurnId?: string;
     }
-  | { type: 'reply.confirmed'; terminal?: true; progress: number; continuesTurnId?: string }
+  | { type: 'reply.confirmed'; progress: number; continuesTurnId?: string }
   | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
@@ -110,9 +110,8 @@ export type SessionEventBody =
       continuesTurnId?: string;
       backgroundPending?: boolean;
       final?: string;
-      withoutFinal?: string[];
     }
-  | { type: 'failed'; inputs: string[]; reason: FailureReason; repliesUnattributed?: true }
+  | { type: 'failed'; inputs: string[]; reason: FailureReason }
   | ({ type: 'ended' } & SessionReport)
   | { type: 'suspended' }
   | { type: 'resume.failed'; conversation: string }
@@ -121,6 +120,9 @@ export type SessionEventBody =
 export type SessionEventType = SessionEventBody['type'];
 // for: in the stream of an external consumer that inputs named as their consumer (see Sessions.send), the ids of those inputs that the event
 // answers; continues: the inputs that those inputs named for the consumer to continue, together (see ExternalConsumer).
+// The final reply of a turn, as a consumer reads it: its text, and whether the runtime cut it.
+export type FinalReply = { text: string; truncated?: true };
+
 export type SessionEvent = {
   session: SessionId;
   at: number;

@@ -104,7 +104,6 @@ test('a missing reply sequence does not hold a resumed turn open and a later rep
           type: 'turn.ended',
           reason: 'completed',
           turnId: 'turn-7',
-          withoutFinal: ['msg:om_2'],
           inputs: ['msg:om_2'],
           replied: false,
           interrupted: false,

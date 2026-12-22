@@ -28,7 +28,7 @@ export function runResult(
     if (event.unconfirmed) return { unconfirmed: true, note: '无法确认是否完成' };
     if (event.reason === 'cancelled') return { note: '这一轮已取消' };
   }
-  const text = event.withoutFinal?.includes(input) ? undefined : sessions.finalReply(event)?.trim();
+  const text = sessions.finalReply(event)?.text.trim();
   const reply = text ? clip(text) : undefined;
   if (pending && !reply) {
     if (event.turnId && !pending.turns.includes(event.turnId)) pending.turns.push(event.turnId);

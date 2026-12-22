@@ -2,7 +2,7 @@ import { failureWords, handoffText } from '../sessions/handoff.ts';
 import { TurnReplies } from './turn-replies.ts';
 import { agentNameOf } from './agent-name.ts';
 import { adoptedGone } from './lifecycle.ts';
-import { messageInput, messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
+import { messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
 import { brief } from './notices.ts';
 import type { Store } from './storage.ts';
 import type { Topic } from './contracts.ts';
@@ -92,13 +92,7 @@ export class TopicEvents {
         else if (message && event.unconfirmed) await topics.notify(t, 'Agent 已结束本轮处理，无法确认是否完成。');
         else if (message && event.reason === 'cancelled') {
           if (!event.interrupted) await topics.notify(t, '这一轮已取消。');
-        } else if (
-          message &&
-          event.withoutFinal?.includes(messageInput(message)) &&
-          !reported &&
-          !event.interrupted &&
-          !topics.draftsWaiting(t, message)
-        ) {
+        } else if (message && !event.replied && !reported && !event.interrupted && !topics.draftsWaiting(t, message)) {
           // A handoff or another input may already be continuing the work when the thread reads this event.
           const state = await this.#sessionOf(event.session);
           if (state?.status === 'idle' && !state.queued.length)
@@ -150,20 +144,22 @@ export class TopicEvents {
   // outcome of an input that named the topic (for), or an event of a topic that it follows. Its agent gets it as the session layer writes
   // what it hands on (see handoffText), under an id of the topics plugin, continuing the inputs that the outcome continues. The thread says
   // nothing of the hand-over, which tells the owner nothing to do: what the agent replies to it shows there. An outcome is written in full,
-  // since only what the topic's agent asked comes back as one; so is a reply of a topic that the agent asked in a chat, which it follows for
-  // its replies. Any other event is of a topic that the agent opened, and is written briefly when the record of that topic says so for this
-  // topic, or when the record is gone. An event of a session that is gone is dropped. Events without a hand-off text are not handed on:
-  // among them the confirmation that a progress segment was the final reply, which a topic that followed another before this release still
-  // reads, since the session layer hands the segment itself on as the final reply (see handoffText).
+  // since only what the topic's agent asked comes back as one. An event of a topic that the agent follows is written briefly when the
+  // record of that topic says so for this topic, or when the record is gone; the end of a turn that the topic only follows comes only with
+  // a final reply, as the agent that asked the topic in a chat follows it, since a turn that said nothing gives the agent nothing to act on.
+  // The end of a continuation, the report of background work, goes only to a topic that is open with a session and an open task: it opens
+  // no topic again. An event of a session that is gone is dropped. Events without a hand-off text are not handed on, among them a reply
+  // or the confirmation that a progress segment was the final reply, which a topic that followed another before this release still reads.
   async #handOff(t: Topic, event: SessionEvent, source: SessionState | undefined) {
     if (!source) {
       this.#store.log('话题转交', `${agentNameOf(t)}：${event.type} 来自已经不在的会话，没有转交`);
       return;
     }
     const from = this.#topicOf(source);
-    const replied = event.type === 'reply';
+    const opened = event.for === undefined;
+    if (event.type === 'turn.ended' && opened && !event.replied) return;
     if (
-      replied &&
+      event.type === 'turn.ended' &&
       event.continuesTurnId &&
       (t.state !== 'open' ||
         !t.session ||
@@ -171,9 +167,9 @@ export class TopicEvents {
         (await this.#sessionOf(t.session))?.status === 'closed')
     )
       return;
-    const opened = event.for === undefined && !replied;
     const isBrief = opened && this.#briefFor(t, source, from);
-    const text = handoffText({ title: source.spec.title, id: event.session }, event, { brief: isBrief });
+    const final = event.type === 'turn.ended' ? this.#topics.sessions.finalReply(event) : undefined;
+    const text = handoffText({ title: source.spec.title, id: event.session }, event, { brief: isBrief, final });
     if (text === undefined) return;
     const input = { id: `relay:${event.cursor}`, text };
     await this.#topics.relay(t, { input, continues: event.continues });

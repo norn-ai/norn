@@ -131,6 +131,7 @@ export type TopicSessions = Pick<
   | 'renew'
   | 'withdraw'
   | 'settled'
+  | 'finalReply'
 >;
 
 // What a delivery of a message carries besides the message: the reaction that marks it, added outside the queue (see Reactions.add), and the
@@ -1028,9 +1029,9 @@ export class Topics {
     );
   }
 
-  // Whether consumer follows the replies of topic t, as the agent that asked it in a chat does (see AgentTasks.ask).
+  // Whether consumer follows the final replies of topic t, as the agent that asked it in a chat does (see AgentTasks.ask).
   followsReplies(t: Topic, consumer: Consumer) {
-    return Boolean(t.subscribers?.some((s) => sameConsumer(s.consumer, consumer) && s.types.includes('reply')));
+    return Boolean(t.subscribers?.some((s) => sameConsumer(s.consumer, consumer) && s.types.includes('turn.ended')));
   }
 
   // Topic t as norn task agents describes the topic of an agent: its title, the name of its chat, its id, and how its task stands in words,

@@ -12,7 +12,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { isRecord } from '../store/core.ts';
 import type { WorkspaceEntry } from '../capabilities/workspaces.ts';
 import type { Store } from './storage.ts';
-import type { ApiRun } from '../topics/contracts.ts';
+import type { ApiRun, Topic } from '../topics/contracts.ts';
 import type { State } from './storage.ts';
 
 // The migration of the state directory in this release (see docs/releases.md, 「最早能更新上来的发布版」): the control plane refuses a state
@@ -201,10 +201,26 @@ export function migrateState(store: Store) {
   for (const s of data.schedules) drop(s.active, 'cursor');
   for (const ask of data.asks) drop(ask, 'cursor');
   for (const t of data.topics) drop(t, 'conversationLost');
+  if (followFinalReplies(data.topics)) changed = true;
   if (changed) {
     store.save(data);
     Object.assign(store.data, data);
   }
+}
+
+// Up to ad87d5b the agent that asked a topic in a chat followed every reply of the topic (a subscriber of reply). Now a reply is the outcome of
+// no input, and the agent follows the ends of the turns of the topic, which carry their final replies (see AgentTasks.ask). Returns whether
+// a follower changed.
+function followFinalReplies(topics: Topic[]) {
+  let changed = false;
+  for (const t of topics)
+    for (const follower of t.subscribers ?? []) {
+      if (!follower.types.includes('reply')) continue;
+      const types = follower.types.filter((type) => type !== 'reply');
+      follower.types = types.includes('turn.ended') ? types : [...types, 'turn.ended'];
+      changed = true;
+    }
+  return changed;
 }
 
 // The workspaces that the plugins held before the capability layer recorded them (see Workspaces), which the record starts from once, in

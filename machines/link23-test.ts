@@ -814,15 +814,14 @@ test('an unreachable journal keeps the delivery ID, and an input that the agent 
   assert.equal(source.typed.length, 1);
 });
 
-test('a joined continuation settles and replies only to the joining input before late acknowledgement', async (t) => {
+test('a joined continuation settles and gives its final reply only to the joining input before late acknowledgement', async (t) => {
   const r = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => r });
   t.after(() => s.stop());
   const { session } = await s.open(spec);
   const seen: unknown[] = [];
   s.consume('caller', (e) => {
-    if (e.type === 'reply') seen.push(e.text);
-    if (e.type === 'turn.ended') seen.push(e.inputs);
+    seen.push(e.type === 'turn.ended' ? [e.inputs, s.finalReply(e)?.text] : e.type);
   });
   r.deliver = async (p, i) => {
     const turn = { turnId: 'child', continuesTurnId: 'parent', deliveries: [i.id] };
@@ -834,13 +833,13 @@ test('a joined continuation settles and replies only to the joining input before
   };
   await s.send(session, { id: 'joined', text: 'test' }, { replyTo: { external: 'caller' } });
   await s.settled();
-  assert.deepEqual(seen, ['final', ['joined']]);
+  assert.deepEqual(seen, [[['joined'], 'final']]);
   assert.equal((await s.get(session)).status, 'idle');
   assert.deepEqual((await s.get(session)).current, []);
   r.emit('p1', { type: 'reply', text: 'unrelated' });
   r.exit('p1');
   await s.settled();
-  assert.deepEqual(seen, ['final', ['joined']]);
+  assert.deepEqual(seen, [[['joined'], 'final']]);
 });
 test('terminal cancellation does not imply an interrupt by the session', async (t) => {
   const r = new FakeAgentRuntime(),
@@ -1366,7 +1365,8 @@ for (const renew of [false, true])
   });
 for (const continuation of [false, true])
   test(
-    'only attributed deliveries receive replies when another input is current continuation=' + continuation,
+    'a reply whose metadata was cut moves no input into the turn, and the input that went into it gets the final reply with its end continuation=' +
+      continuation,
     async (t) => {
       const r = new FakeAgentRuntime(),
         s = new Sessions({ database: ':memory:', runtime: () => r });
@@ -1382,7 +1382,7 @@ for (const continuation of [false, true])
         ['b', b],
       ] as const)
         s.consume(name, (e) => {
-          if (e.type === 'reply') seen.push(e.text);
+          seen.push(e.type === 'reply' ? e.text : e.type === 'turn.ended' ? 'end: ' + s.finalReply(e)?.text : e.type);
         });
       const ids: string[] = [];
       r.deliver = async (_, input) => {
@@ -1403,7 +1403,7 @@ for (const continuation of [false, true])
       await s.settled();
       assert.deepEqual(topic, ['truncated', 'external', 'joined']);
       assert.deepEqual(a, []);
-      assert.deepEqual(b, ['joined']);
+      assert.deepEqual(b, ['end: joined']);
       assert.deepEqual((await s.get(session)).current, ['a']);
     },
   );

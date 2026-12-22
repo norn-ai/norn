@@ -1,4 +1,4 @@
-import type { AgentRequest, FailureReason, SessionEventBody, StuckReason } from './session-types.ts';
+import type { AgentRequest, FailureReason, FinalReply, SessionEventBody, StuckReason } from './session-types.ts';
 
 // The text that a session reads when something of another session is handed to it: an outcome of an input that it named as its consumer
 // (see Sessions.send), or an event of a session that it subscribed to (see Sessions.subscribe). It says which session it comes from and what
@@ -29,9 +29,10 @@ const stuckWords: Record<StuckReason, string> = {
 };
 const draftWords = '的终端暂时不接收输入，可能留着没有发出的草稿，在等人到终端里发出或清空。';
 
-// How a hand-off is written. detail says why the agent could not start, when the caller knows it. brief leaves out everything that the
-// source session's content is: its title, the reply, what a request asks, the summary of a report and the detail of a failure.
-export type HandoffOptions = { detail?: string; brief?: boolean };
+// How a hand-off is written. detail says why the agent could not start, when the caller knows it. final is the final reply of a turn.ended
+// that has one (see Sessions.finalReply), which the event names by its seq only. brief leaves out everything that the source
+// session's content is: its title, the reply, what a request asks, the summary of a report and the detail of a failure.
+export type HandoffOptions = { detail?: string; final?: FinalReply; brief?: boolean };
 
 // A reply as a hand-off carries it: cut at maxReplyChars, with a note that says so. The layers above cut a reply that they hand on themselves
 // the same way.
@@ -49,26 +50,22 @@ function requestText(request: AgentRequest, brief: boolean) {
   return `在等一个权限请求的回答：${request.toolName}。`;
 }
 
-// What happened, for each event that is handed on; nothing for the others, nothing for the end of a turn that had a reply, whose replies
-// went on already, and nothing for the confirmation that a progress segment was the final reply: the consumers got that segment as the
-// final reply (see Sessions.releaseHeld), and a confirmation alone carries nothing to act on.
-function happened(event: SessionEventBody, { detail, brief = false }: HandoffOptions): string | undefined {
+// What happened, for each event that is handed on; nothing for the others. A reply is not handed on: what the agent says on the way of a
+// turn is for the readers of the session's own events, and its consumers get the final reply with the end of the turn.
+function happened(event: SessionEventBody, { detail, final, brief = false }: HandoffOptions): string | undefined {
   switch (event.type) {
-    case 'reply': {
-      if (event.terminal) return;
-      const label = replyLabel(event);
-      return brief
-        ? label + '。'
-        : label + '：\n' + replyText(event.text) + (event.truncated ? '\n（回复已截断）' : '');
-    }
-    case 'turn.ended':
+    case 'turn.ended': {
       if (event.unconfirmed) return '结束了这一轮，无法确认是否完成。';
       if (event.reason === 'cancelled') return '这一轮已取消。';
-      return event.replied ? undefined : '这一轮没有最终回复。';
+      if (!event.replied) return '这一轮没有最终回复。';
+      const label = (event.continuesTurnId ? '后台工作完成后的汇报 · ' : '') + '最终回复';
+      if (brief || final === undefined) return label + '。';
+      return label + '：\n' + replyText(final.text) + (final.truncated ? '\n（回复已截断）' : '');
+    }
     case 'failed': {
       const told = event.reason === 'start_failed' && detail && !brief;
       const why = told ? `${failureWords.start_failed}（${detail}）` : failureWords[event.reason];
-      return `没能处理交给它的输入：${why}。` + (event.repliesUnattributed ? '部分回复可能只显示在话题里。' : '');
+      return `没能处理交给它的输入：${why}。`;
     }
     case 'stuck':
       // herdr refuses to type into a terminal whose composer holds a draft, such as a prompt whose Enter never took effect. Only
@@ -105,10 +102,4 @@ export function handoffText(
   if (words === undefined) return undefined;
   const named = options.brief ? `会话（ID ${source.id}）` : `会话「${source.title}」（ID ${source.id}）`;
   return `[Bridge] ${named}${words}`;
-}
-
-export function replyLabel(event: Extract<SessionEventBody, { type: 'reply' | 'reply.confirmed' }>) {
-  const prefix = event.continuesTurnId ? '后台工作完成后的汇报 · ' : '';
-  if (event.type === 'reply.confirmed') return prefix + '进展 ' + event.progress + ' 是最终回复。';
-  return prefix + (event.phase === 'final' ? '最终回复' : '进展 ' + event.progress);
 }
