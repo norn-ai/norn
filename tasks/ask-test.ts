@@ -747,6 +747,9 @@ for (const state of ['open', 'closed', 'achieved', 'dropped'] as const)
       assert.equal(handedOver(f).at(-1), fact(b.id, '后台工作完成后的汇报 · 最终回复：\nafterwards'));
   });
 
+// The asked topic shows a segment whose attribution is pending at once. The asker gets it once the machine attributes it to the asker's
+// message and the turn says what it was: here the final reply, which comes once and with no confirmation after it. A segment that the
+// machine attributes to no message stays in the asked topic, and the asker hears that its message got no final reply.
 for (const assigned of [true, false])
   test('a chat asker receives pending text only after managed attribution ' + assigned, async (t) => {
     const f = await askFixture();
@@ -760,7 +763,8 @@ for (const assigned of [true, false])
     await f.commit();
     assert.equal(inReviewChat(f).length, 1);
     assert.equal(inAskingChat(f).length, 0);
-    const event = log.log.find((e) => e.type === 'reply' && e.text === 'delayed')!;
+    const event = log.log.find((e) => e.type === 'reply' && e.text === 'delayed');
+    if (event?.type !== 'reply') throw Error('missing reply');
     const delivery = log.turnInput(ref)!;
     stream.emit({
       type: 'reply.attributed',
@@ -769,7 +773,44 @@ for (const assigned of [true, false])
       deliveries: assigned ? [delivery] : [],
     });
     await f.commit();
-    assert.equal(inReviewChat(f).length, 1);
-    assert.equal(inAskingChat(f).length, assigned ? 1 : 0);
-    assert.equal(handedOver(f).filter((p) => p.includes('delayed')).length, assigned ? 1 : 0);
+    assert.equal(inAskingChat(f).length, 0);
+    stream.emit({ type: 'turn.ended', input: delivery, final: event.sourceId });
+    await f.commit();
+    assert.deepEqual(
+      handedOver(f).filter((p) => p.includes(b.id)),
+      [fact(b.id, assigned ? '最终回复：\ndelayed' : '这一轮没有最终回复。')],
+    );
   });
+
+// A topic that asked another in a chat before this release follows its replies and also the confirmations that a progress segment was
+// the final reply. Its agent gets the segment once, as the final reply, and nothing for the confirmation; the asked topic's own thread
+// still shows the reply as progress and then the confirmation.
+test('an asking topic that also follows the confirmations of the asked topic hands its agent each reply once, the final one as the final reply, and no confirmation', async (t) => {
+  const f = await askFixture();
+  t.after(f.close);
+  await f.ask();
+  const b = await f.asked();
+  const ref = refOf(f, b);
+  const follower = b.subscribers![0].consumer;
+  await f.sessions.unsubscribe(b.session!, follower);
+  await f.sessions.subscribe(b.session!, { ...follower, relayReplies: true }, ['reply', 'reply.confirmed']);
+  f.replies.length = 0;
+  const log = f.rt.log(f.m.id);
+  const stream = f.rt.stream(ref);
+  stream.emit({ type: 'reply', text: '结论：通过', phase: 'progress' });
+  await f.commit();
+  const reply = log.log.findLast((e) => e.type === 'reply');
+  if (reply?.type !== 'reply') throw Error('missing reply');
+  stream.emit({ type: 'turn.ended', input: log.turnInput(ref), final: reply.sourceId });
+  await f.commit();
+  await f.commit();
+  assert.deepEqual(
+    handedOver(f).filter((p) => p.includes(b.id)),
+    [fact(b.id, '最终回复：\n结论：通过')],
+  );
+  assert.deepEqual(
+    inAskingChat(f).map((r) => r[3]),
+    [askNotice('评审群', '评审 MR')],
+  );
+  assert.ok(JSON.stringify(inReviewChat(f)).includes('进展 1 是最终回复。'));
+});

@@ -151,14 +151,16 @@ export class TopicEvents {
   // shows a line for it once a turn takes it, which is decided now, so that it never depends on the source being there then (see Topic.given).
   // An outcome is written in full, since only what the topic's agent asked comes back as one; so is a reply of a topic that the agent asked
   // in a chat, which it follows for its replies. Any other event is of a topic that the agent opened, and is written briefly when the
-  // record of that topic says so for this topic, or when the record is gone. An event of a session that is gone is dropped.
+  // record of that topic says so for this topic, or when the record is gone. An event of a session that is gone is dropped. Events without
+  // a hand-off text are not handed on: among them the confirmation that a progress segment was the final reply, which a topic that followed
+  // another before this release still reads, since the session layer hands the segment itself on as the final reply (see handoffText).
   async #handOff(t: Topic, event: SessionEvent, source: SessionState | undefined) {
     if (!source) {
       this.#store.log('话题转交', `${agentNameOf(t)}：${event.type} 来自已经不在的会话，没有转交`);
       return;
     }
     const from = this.#topicOf(source);
-    const replied = event.type === 'reply' || event.type === 'reply.confirmed';
+    const replied = event.type === 'reply';
     if (
       replied &&
       event.continuesTurnId &&

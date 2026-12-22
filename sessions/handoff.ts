@@ -46,8 +46,9 @@ function requestText(request: AgentRequest, brief: boolean) {
   return `在等一个权限请求的回答：${request.toolName}。`;
 }
 
-// What happened, for each event that is handed on; nothing for the others, and nothing for the end of a turn that had a reply, whose replies
-// went on already.
+// What happened, for each event that is handed on; nothing for the others, nothing for the end of a turn that had a reply, whose replies
+// went on already, and nothing for the confirmation that a progress segment was the final reply: the consumers got that segment as the
+// final reply (see Sessions.releaseHeld), and a confirmation alone carries nothing to act on.
 function happened(event: SessionEventBody, { detail, brief = false }: HandoffOptions): string | undefined {
   switch (event.type) {
     case 'reply': {
@@ -57,9 +58,6 @@ function happened(event: SessionEventBody, { detail, brief = false }: HandoffOpt
         ? label + '。'
         : label + '：\n' + replyText(event.text) + (event.truncated ? '\n（回复已截断）' : '');
     }
-    case 'reply.confirmed':
-      if (event.terminal) return;
-      return replyLabel(event);
     case 'turn.ended':
       if (event.unconfirmed) return '结束了这一轮，无法确认是否完成。';
       if (event.reason === 'cancelled') return '这一轮已取消。';

@@ -21,7 +21,9 @@ import type {
 
 // A session as the session layer keeps it:
 // - process: the process of its agent while it has one; starting while the agent starts or starts again.
-// - replies keeps source references and membership for the active turn. The text stays in session_events.
+// - replies keeps source references and membership for the active turn. The text stays in session_events. held marks a progress segment
+//   whose hand-on to the consumers of its inputs waits until its phase is known: the next segment of the turn makes it progress, the end
+//   of the turn makes it the final reply when the turn names it (see Sessions.releaseHeld). It is kept here, so that a restart keeps it.
 // - requests: the requests that the agent waits on.
 // - stuck: what the inputs wait on (see StuckReason), said once until it changes or the wait ends.
 // - startRetryAt: when an agent that could not be started again is tried again (see SessionSpec.startRetryAfter); a new input tries at once.
@@ -64,6 +66,7 @@ export type SessionRecord = {
     deliveries: string[];
     progress?: number;
     pending?: { cursor: string; turnId: string };
+    held?: true;
   }[];
   repliesUnattributed?: true;
   inTurn: boolean;
@@ -466,12 +469,16 @@ export class SessionStore {
     return rows.map((row) => ({ seq: Number(row.seq), event: { type: row.type, ...JSON.parse(row.body) } }));
   }
 
-  // Appends a retelling of the event with seq seq, the same event at the same time under the next seq, and returns that seq. Only the
-  // external consumers that it is handed to read it (see addReply): the subscriptions to the session do not, so that they get nothing twice.
-  retell(seq: number): number {
+  // Appends a retelling of the event with seq seq, told as event, at the same time under the next seq, and returns that seq. event is the
+  // event itself, or a reply segment that was held and is told as what it turned out to be (see Sessions.releaseHeld). Only the external
+  // consumers that it is handed to read it (see addReply): the subscriptions to the session do not, so that they get nothing twice.
+  retell(seq: number, event: SessionEventBody): number {
+    const { type, ...body } = event;
     const result = this.#run(
       `insert into session_events(session, at, type, body, retells)
-       select session, at, type, body, seq from session_events where seq = ?`,
+       select session, at, ?, ?, seq from session_events where seq = ?`,
+      type,
+      JSON.stringify(body),
       seq,
     );
     return Number(result.lastInsertRowid);

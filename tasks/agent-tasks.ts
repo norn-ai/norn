@@ -414,7 +414,7 @@ export class AgentTasks {
       prompt: body,
       opener: asker.opener,
       asker: replyTo,
-      subscribers: [{ consumer: followerOf(asker), types: ['reply', 'reply.confirmed'] }],
+      subscribers: [{ consumer: followerOf(asker), types: ['reply'] }],
       ...chosen,
     });
     this.store.log('开话题', `${b.name}：Agent 提了请求，开了话题「${title}」`);

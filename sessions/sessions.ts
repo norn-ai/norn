@@ -131,6 +131,15 @@ const sameConsumer = (a: Consumer, b: Consumer) =>
 // that it gets as a subscriber.
 type Recipient = { consumer: Consumer; inputs: string[] };
 
+// A reply segment of the turn under way, as the session keeps it (see SessionRecord.replies).
+type TurnReply = NonNullable<SessionRecord['replies']>[number];
+
+// Reply, a segment that the agent said as progress, told as the final reply of its turn, which the end of the turn named it.
+function asFinal(reply: Extract<SessionEventBody, { type: 'reply' }>): SessionEventBody {
+  const { progress, ...told } = reply;
+  return { ...told, phase: 'final' };
+}
+
 // A process that a session started for its agent: resuming names the conversation that the start asked to go on with, until the started
 // event of the process says whether it did; lost names the conversation that the start fell back from (see Sessions.startResuming).
 type StartedProcess = { process: string; repliesIncomplete?: true; resuming?: string; lost?: string };
@@ -591,11 +600,11 @@ export class Sessions {
     this.#store.tx(() => {
       const s = this.#session(id);
       if ('external' in consumer) {
-        // Preserve receipt of pending originals before removing the subscription
+        // Preserve receipt of pending and held originals before removing the subscription
         // used by heard(). An unread reply may still come through replyTo.
         const through = this.#store.consumerCursor(consumer.external);
-        for (const { seq, pending } of s.replies ?? [])
-          if (pending && seq <= through && this.#store.heard(consumer.external, id, seq))
+        for (const { seq, pending, held } of s.replies ?? [])
+          if ((pending || held) && seq <= through && this.#store.heard(consumer.external, id, seq))
             this.#store.addReply(consumer.external, seq, id, []);
         this.#store.unsubscribe(id, consumer.external);
       } else this.#store.unsubscribeSession(id, consumer.session);
@@ -1117,10 +1126,31 @@ export class Sessions {
   }
 
   // Records event of session s, and hands it to the consumers of the inputs that it is an outcome of and to the sessions that subscribed to it.
-  #emit(s: SessionRecord, event: SessionEventBody, deliveries?: string[]) {
+  // A wait of the inputs (stuck, or a request that the agent opened) may last, so the consumers first hear what the agent said before it,
+  // rather than only after the wait (see releaseHeld).
+  #emit(s: SessionRecord, event: SessionEventBody) {
+    if (event.type === 'stuck' || event.type === 'request.opened') this.#releaseHeld(s);
     const seq = this.#store.append(s.id, this.#now(), event);
-    this.#handOn(s, event, seq, deliveries);
+    this.#handOn(s, event, seq);
     return seq;
+  }
+
+  // Hands on the reply segments of the turn of session s that were held until their phase was known (see SessionRecord.replies), within a
+  // change: final, the segment that the turn named its final reply, as the final reply, and every other one as the progress that it was.
+  // Each reaches each consumer that acts on it once: a consumer session gets it under the input id of the segment, and an external consumer,
+  // which may have read past the segment, a telling of it after what it read, unless it read the segment itself as a subscriber (see
+  // retellTo). A segment that waits for the machine to attribute it goes where it would have gone when it came: to the consumers of the
+  // inputs that the turn continues, and nowhere when it continues none; its attribution hands it to the others later, as progress (see the
+  // reply.attributed event).
+  #releaseHeld(s: SessionRecord, final?: TurnReply) {
+    for (const ref of s.replies ?? []) {
+      if (!ref.held) continue;
+      delete ref.held;
+      if (ref.pending && !s.inherited?.length) continue;
+      const reply = this.#store.reply(s.id, ref.seq);
+      if (!reply) throw Error('missing held session reply');
+      this.#handOn(s, ref === final ? asFinal(reply) : reply, ref.seq, ref.deliveries, true);
+    }
   }
 
   // Hands event, the one with seq seq of session s, to each consumer that the inputs it is an outcome of name, once however many of its
@@ -1172,11 +1202,12 @@ export class Sessions {
   }
 
   // The inputs of session s that event is an outcome of: those of the turn under way for a reply, those that it lists for the end of a turn
-  // or a failure, and every input without an outcome for what keeps them all waiting; none for the other events.
+  // or a failure, and every input without an outcome for what keeps them all waiting; none for the other events. The confirmation that a
+  // progress segment was the final reply is none's: the consumers of the inputs got the segment as the final reply (see releaseHeld), and it
+  // stays for the readers of the session's own events.
   #concerned(s: SessionRecord, event: SessionEventBody, deliveries?: string[]): InputRecord[] {
     switch (event.type) {
-      case 'reply':
-      case 'reply.confirmed': {
+      case 'reply': {
         const active = this.#store
           .inputs(s.id, ['current'])
           .filter((i) => !deliveries || (i.delivery && deliveries.includes(i.delivery)));
@@ -1269,7 +1300,7 @@ export class Sessions {
         continue;
       }
       if (this.#store.heard(consumer.external, s.id, seq)) continue;
-      retelling ??= this.#store.retell(seq);
+      retelling ??= this.#store.retell(seq, event);
       this.#store.addReply(consumer.external, retelling, s.id, inputs, consumer.continues);
     }
   }
@@ -1451,6 +1482,9 @@ export class Sessions {
         break;
       }
       case 'turn.started': {
+        // A turn that starts before the one before it ended leaves no segment of that one held, which goes on as the progress that it was.
+        // This comes first, while the inputs that it goes to are still those of that turn.
+        this.#releaseHeld(s);
         s.parent = event.continuesTurnId;
         s.inherited = s.parent ? this.#store.inherited(s, s.parent) : [];
         const inputs = (event.deliveries ?? (event.input === undefined ? [] : [event.input])).flatMap((d) =>
@@ -1485,7 +1519,11 @@ export class Sessions {
         delete ref.pending;
         ref.deliveries = event.deliveries;
         for (const d of event.deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
-        if (event.deliveries.length) {
+        if (ref.held) {
+          // A segment that is still held goes to the deliveries attributed now once its phase is known (see releaseHeld). One attributed
+          // to no input stays with the readers of the session's own events, unless the turn continues inputs whose consumers get it.
+          if (!event.deliveries.length && !s.inherited?.length) delete ref.held;
+        } else if (event.deliveries.length) {
           const reply = this.#store.reply(s.id, ref.seq);
           if (!reply) throw Error('missing pending session reply');
           this.#handOn(s, reply, ref.seq, event.deliveries, true);
@@ -1493,6 +1531,8 @@ export class Sessions {
         break;
       }
       case 'reply': {
+        // A new segment of the turn tells that the one held before it was progress.
+        this.#releaseHeld(s);
         const pending =
           event.attributionPending && !event.metadataTruncated && event.turnId
             ? { cursor: event.cursor, turnId: event.turnId }
@@ -1501,25 +1541,32 @@ export class Sessions {
         for (const d of deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
         const phase = event.phase ?? 'progress';
         const progress = phase === 'progress' ? (s.replies?.length ?? 0) + 1 : undefined;
+        const terminal = !pending && !deliveries.length && !s.inherited?.length;
         const reply: SessionEventBody = {
           type: 'reply',
           text: event.text,
           phase,
-          ...(!pending && !deliveries.length && !s.inherited?.length && { terminal: true as const }),
+          ...(terminal && { terminal: true as const }),
           ...(progress && { progress }),
           ...(s.parent && { continuesTurnId: s.parent }),
           ...((event.truncated || event.displayTruncated || event.sourceTruncated) && { truncated: true as const }),
         };
         // Direct subscribers see text now. Continuations already have recipients.
         const seq = this.#store.append(s.id, this.#now(), reply);
-        if (!pending || s.inherited?.length) this.#handOn(s, reply, seq, deliveries);
-        if (!event.metadataTruncated && s.inTurn && (pending || event.sourceId))
+        const tracked = !event.metadataTruncated && s.inTurn && Boolean(pending || event.sourceId);
+        // A progress segment that the end of the turn can name the final reply is held from the consumers that act on it until its phase
+        // is known (see releaseHeld), so that each segment becomes one input of theirs, labelled as what it turned out to be, and no
+        // confirmation without content follows it.
+        const held = tracked && phase === 'progress' && !terminal;
+        if (!held && (!pending || s.inherited?.length)) this.#handOn(s, reply, seq, deliveries);
+        if (tracked)
           (s.replies ??= []).push({
             source: event.text.trim() ? JSON.stringify(event.sourceId) : undefined,
             seq,
             deliveries,
             progress,
             pending,
+            ...(held && { held: true as const }),
           });
         break;
       }
@@ -1550,17 +1597,17 @@ export class Sessions {
           reason === 'completed' && event.final
             ? s.replies?.find((r) => r.source === JSON.stringify(event.final))
             : undefined;
+        // The segment held last goes on as the final reply when the turn names it, before the inputs have their outcome. The confirmation
+        // that it was the final reply is only for the readers of the session's own events, who read the segment as progress when it came
+        // (see concerned).
+        this.#releaseHeld(s, final);
         if (final?.progress)
-          this.#emit(
-            s,
-            {
-              type: 'reply.confirmed',
-              ...(!final.deliveries.length && !s.inherited?.length && { terminal: true as const }),
-              progress: final.progress,
-              ...(s.parent && { continuesTurnId: s.parent }),
-            },
-            final.deliveries,
-          );
+          this.#emit(s, {
+            type: 'reply.confirmed',
+            ...(!final.deliveries.length && !s.inherited?.length && { terminal: true as const }),
+            progress: final.progress,
+            ...(s.parent && { continuesTurnId: s.parent }),
+          });
         const inputs = deliveries.flatMap((delivery) =>
           this.#moveDelivery(s.id, delivery, ['delivering', 'current'], 'done'),
         );
@@ -1631,6 +1678,8 @@ export class Sessions {
   #lose(s: SessionRecord, reason: 'exited', deliveries?: string[]) {
     if (s.outage?.local) delete s.outage;
     this.#withdrawRequests(s);
+    // The turn ends without a final reply: what the agent said in it goes on as progress before its inputs fail.
+    this.#releaseHeld(s);
     // An exit can precede the delivery acknowledgement. Settle listed deliveries immediately.
     // Other in-flight deliveries await their response or reconciliation with this same process.
     if (s.replies?.some((r) => r.pending)) s.repliesUnattributed = true;
@@ -2141,6 +2190,8 @@ export class Sessions {
     if (s.replies?.some((r) => r.pending)) s.repliesUnattributed = true;
     delete s.drainUntil;
     this.#withdrawRequests(s);
+    // What the agent said in a turn that the close cut short goes on as progress before its inputs fail.
+    this.#releaseHeld(s);
     this.#fail(s, this.#store.inputs(s.id, ['queued', 'delivering', 'current']), 'closed');
     this.#emit(s, { type: 'closed', reason });
     // The subscriptions between sessions end with either of them; external consumers read on up to closed, the last event.

@@ -65,6 +65,8 @@ export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_fa
 // What happens in a session:
 // - turn.started: inputs give the progress origin, provisionally the outstanding batch until the marker is known.
 // - reply: what the agent said.
+// - reply.confirmed: the end of the turn named a segment that was told as progress the final reply. Only the readers of the session's own
+//   events get it; the consumers of the inputs get the segment itself as the final reply (see Sessions.releaseHeld).
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call.
 // - request.opened / request.closed: a request that the agent waits on, and its end. A request closes as withdrawn when the process of the
 //   agent goes, before anything else that its going brings.

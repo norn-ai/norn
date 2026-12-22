@@ -2749,9 +2749,11 @@ test('a final pointer belongs only to deliveries present at the named reply, acr
   await f.settle();
   const first = await f.events('first'),
     second = await f.events('second');
+  // Each segment reaches the asker once. answer went on as progress when checking came, before the turn named it; the confirmation that
+  // it was the final reply stays with the readers of the session's own events, and turn.ended names it.
   assert.deepEqual(
     first.map((e) => e.type),
-    ['reply', 'reply', 'reply.confirmed', 'turn.ended'],
+    ['reply', 'reply', 'turn.ended'],
   );
   assert.deepEqual(
     second.map((e) => e.type),
@@ -2839,11 +2841,13 @@ test('a continuation follows the original consumer through restart and settles o
   );
 });
 
-test('an asker hears phases, confirmation and the distinct terminal reasons without a repeated body', async (t) => {
+test('an asker hears a progress segment that the turn names its final reply as the final reply, and the distinct terminal reasons, never a confirmation alone or a repeated body', async (t) => {
   const f = await consumerFixture();
   t.after(f.close);
+  const turns = [] as string[];
   for (const reason of ['completed', 'cancelled', 'unconfirmed', 'completed'] as const) {
     const n = f.runtime.log.length;
+    turns.push('check' + n);
     await f.sessions().send(f.source, { id: String(n), text: 'question' }, { replyTo: { session: f.consumer } });
     await f.settle();
     const id = ['file', 'claude', 's', 'reply', null, String(n), 0];
@@ -2851,22 +2855,26 @@ test('an asker hears phases, confirmation and the distinct terminal reasons with
     f.runtime.emit('p1', {
       type: 'turn.ended',
       reason,
-      final: reason === 'completed' && n < 4 ? id : null,
+      final: reason === 'completed' && turns.length === 1 ? id : null,
       input: f.runtime.turnInput('p1'),
     });
     await f.settle();
   }
-  const text = (await f.handed()).join('\n');
-  for (const part of [
-    '进展',
-    '已截断',
-    '进展 1 是最终回复。',
-    '这一轮已取消',
-    '无法确认是否完成',
-    '这一轮没有最终回复',
-  ])
-    assert.ok(text.includes(part), text);
-  assert.equal(text.match(/check/g)?.length, 4);
+  const cut = '\n（回复已截断）';
+  assert.equal(
+    (await f.handed()).join('\n\n'),
+    [
+      `最终回复：\n${turns[0]}${cut}`,
+      `进展 1：\n${turns[1]}${cut}`,
+      '这一轮已取消。',
+      `进展 1：\n${turns[2]}${cut}`,
+      '结束了这一轮，无法确认是否完成。',
+      `进展 1：\n${turns[3]}${cut}`,
+      '这一轮没有最终回复。',
+    ]
+      .map((words) => fact(f.source, words))
+      .join('\n\n'),
+  );
 });
 
 test('a continued input with only progress has no final for the original asker', async (t) => {
@@ -2950,11 +2958,8 @@ test('delayed attribution survives restart, reader advancement, a late join and 
     assert.equal(ends.length, 1);
     assert.equal(ends[0].replied, true);
     assert.equal(f.sessions().finalReply(ends[0]), 'two');
-    if (who !== 'run')
-      assert.deepEqual(
-        events.filter((e) => e.type === 'reply.confirmed').map((e) => e.progress),
-        [2],
-      );
+    // The askers got each segment once; the confirmation that two was the final reply is only for subscribers that asked for it.
+    assert.ok(!events.some((e) => e.type === 'reply.confirmed'));
   }
 });
 
@@ -3008,7 +3013,8 @@ test('delayed attribution never repeats an inherited reply or a subscribed reply
   await f.settle();
   const count = async (who: string) =>
     (await f.events(who)).filter((e) => e.type === 'reply' && e.text === 'background').length;
-  assert.equal(await count('parent'), 1);
+  // The subscriber reads the segment at once; the askers get it once the turn tells what it was.
+  assert.equal(await count('parent'), 0);
   assert.equal(await count('run'), 1);
   assert.equal(await count('later'), 0);
   await f.restart();
@@ -3247,4 +3253,250 @@ test('release intent and pending replies resume detach after restart when the fi
     ['reply', 'failed'],
   );
   assert.equal((await f.sessions().get(id)).status, 'closed');
+});
+
+// Reproduces the 2026-12-22 cascade: an implementer that a coordinator asked reports, the coordinator's agent answers whatever it is handed,
+// and what the coordinator says continues the request of a topic, so it reaches the topic, whose agent answers it in turn. Claude and
+// Antigravity report what they say as progress and name it the final reply only when the turn ends, so each turn is a reply and a
+// confirmation. A turn of the implementer that says one thing must wake the coordinator once, labelled as the final reply, and the
+// coordinator's one answer must reach the topic once: a confirmation carries nothing to act on.
+test('one turn of a helper that says one thing wakes the asking agent once, and its answer reaches the topic that asked it once', async (t) => {
+  const f = sessionFixture();
+  t.after(f.close);
+  const r = f.runtime;
+  const say = (process: string, text: string) => {
+    r.emit(process, { type: 'reply', phase: 'progress', text });
+    const reply = r.log.at(-1)!;
+    r.emit(process, {
+      type: 'turn.ended',
+      input: r.turnInput(process),
+      final: reply.type === 'reply' ? reply.sourceId : null,
+    });
+  };
+
+  // The coordinator: a background session that the agent of a topic asked, so what comes of its request goes to the topic.
+  const { session: coordinator } = await f.sessions().open(spec);
+  await f
+    .sessions()
+    .send(coordinator, { id: 'ask', text: '协调实现者修好问题 21' }, { replyTo: { external: 'topic' } });
+  await f.settle();
+  say('p1', '已经请实现者去做');
+  await f.settle();
+  // The implementer, asked by the coordinator while it worked on that request (see Sessions.asConsumer).
+  const { session: implementer } = await f.sessions().open(consumerSpec);
+  await f
+    .sessions()
+    .send(implementer, { id: 'work', text: '修问题 21' }, { replyTo: { session: coordinator, continues: ['ask'] } });
+  await f.settle();
+  const typedToCoordinator = () => r.typed.filter(([process]) => process === 'p1').map(([, input]) => input.text);
+  const repliesToTopic = async () =>
+    (await f.events('topic')).filter((e) => e.type === 'reply' || e.type === 'reply.confirmed');
+  const typedBefore = typedToCoordinator().length;
+  const topicBefore = (await repliesToTopic()).length;
+
+  // The implementer reports once; the coordinator's agent answers each thing that it is handed with one reply.
+  say('p2', '后台测试还在跑');
+  for (let round = 0; round < 10; round++) {
+    await f.settle();
+    if (!r.inTurn('p1')) break;
+    say('p1', '实现者还在做，没有需要处理的事');
+  }
+  await f.settle();
+
+  assert.deepEqual(typedToCoordinator().slice(typedBefore), [
+    `[Bridge] 会话「评审」（ID ${implementer}）最终回复：\n后台测试还在跑`,
+  ]);
+  assert.deepEqual(
+    (await repliesToTopic()).slice(topicBefore).map((e) => (e.type === 'reply' ? [e.phase, e.text, e.for] : [e.type])),
+    [['final', '实现者还在做，没有需要处理的事', ['ask']]],
+    'what the topic is handed for one turn of the implementer',
+  );
+});
+
+// A turn that says three things as progress and names the last its final reply when it ends. Each consumer that acts on the turn gets
+// each segment once, as progress until the one that the turn names, which comes as the final reply: the session that an input names, and
+// an external consumer that another input names, which read past a held segment meanwhile. A reader of the session's own events gets each
+// segment as it comes, and the confirmation that the last one was the final reply.
+test('each segment of a turn becomes one input of each consumer that acts on it, the one that the turn names as the final reply, and a confirmation alone becomes none', async (t) => {
+  const f = await consumerFixture();
+  t.after(f.close);
+  const r = f.runtime;
+  // other: a session whose turns topic reads as well, so that topic reads past a segment that the source holds.
+  const { session: other } = await f.sessions().open({ ...spec, title: '别的' });
+  await f.sessions().subscribe(other, { external: 'topic' }, ['turn.started']);
+  await f.sessions().subscribe(f.source, { external: 'thread' }, ['reply', 'reply.confirmed']);
+  await toConsumer(f, '看一下');
+  await f.settle();
+  await f
+    .sessions()
+    .send(f.source, { id: 'i2', text: '也看一下' }, { replyTo: { external: 'topic' }, intoRunningTurn: true });
+  await f.settle();
+  const joined = r.lastInput('p1')!.id;
+  r.emit('p1', { type: 'reply', phase: 'progress', text: 'one' });
+  await f.settle();
+  await f.sessions().send(other, { id: 'o1', text: '别的事' });
+  await f.settle();
+  assert.deepEqual(
+    (await f.events('topic')).map((e) => e.type),
+    ['turn.started'],
+  );
+  r.emit('p1', { type: 'reply', phase: 'progress', text: 'two' });
+  r.emit('p1', { type: 'reply', phase: 'progress', text: 'three' });
+  const three = r.log.at(-1)!;
+  if (three.type !== 'reply') throw Error('missing reply');
+  r.emit('p1', { type: 'turn.ended', input: r.turnInput('p1'), joined: [joined], final: three.sourceId });
+  await f.settle();
+
+  assert.equal(
+    (await f.handed()).join('\n\n'),
+    ['进展 1：\none', '进展 2：\ntwo', '最终回复：\nthree'].map((words) => fact(f.source, words)).join('\n\n'),
+  );
+  const fromSource = (await f.events('topic')).filter((e) => e.session === f.source);
+  assert.deepEqual(
+    fromSource.map((e) => (e.type === 'reply' ? [e.phase, e.progress, e.text, e.for] : [e.type, e.for])),
+    [
+      ['progress', 1, 'one', ['i2']],
+      ['progress', 2, 'two', ['i2']],
+      ['final', undefined, 'three', ['i2']],
+      ['turn.ended', ['i2']],
+    ],
+  );
+  assert.equal(f.sessions().finalReply(fromSource.find((e) => e.type === 'turn.ended')!), 'three');
+  assert.deepEqual(
+    (await f.events('thread')).map((e) =>
+      e.type === 'reply'
+        ? [e.phase, e.progress, e.text]
+        : e.type === 'reply.confirmed'
+          ? [e.type, e.progress]
+          : [e.type],
+    ),
+    [
+      ['progress', 1, 'one'],
+      ['progress', 2, 'two'],
+      ['progress', 3, 'three'],
+      ['reply.confirmed', 3],
+    ],
+  );
+});
+
+// A session that followed the replies of another before this release asked for the confirmations too; it gets each segment once, the
+// last as the final reply, and no confirmation.
+test('a session that follows the replies and the confirmations of another gets each segment once and no confirmation', async (t) => {
+  const f = await consumerFixture();
+  t.after(f.close);
+  const r = f.runtime;
+  await f.sessions().subscribe(f.source, { session: f.consumer }, ['reply', 'reply.confirmed']);
+  await f.sessions().send(f.source, { id: 'i1', text: '看一下' });
+  await f.settle();
+  r.emit('p1', { type: 'reply', phase: 'progress', text: 'a' });
+  r.emit('p1', { type: 'reply', phase: 'progress', text: 'b' });
+  const b = r.log.at(-1)!;
+  if (b.type !== 'reply') throw Error('missing reply');
+  r.emit('p1', { type: 'turn.ended', input: r.turnInput('p1'), final: b.sourceId });
+  await f.settle();
+  assert.equal(
+    (await f.handed()).join('\n\n'),
+    ['进展 1：\na', '最终回复：\nb'].map((words) => fact(f.source, words)).join('\n\n'),
+  );
+});
+
+// The segment that the agent said last is held until its phase is known. Whatever ends its turn, its asker gets it exactly once: as
+// progress when the turn is cancelled, the agent exits, the session closes or the machine goes offline, and as the final reply when the
+// turn names it, also when the control plane restarted in between.
+test('a held segment reaches its asker exactly once whatever ends its turn, across a restart of the control plane', async () => {
+  const progress = '进展 1：\nchecking';
+  const say = (f: ConsumerFixture) => {
+    f.runtime.emit('p1', { type: 'reply', phase: 'progress', text: 'checking' });
+    const reply = f.runtime.log.at(-1)!;
+    if (reply.type !== 'reply') throw Error('missing reply');
+    return reply.sourceId;
+  };
+  const endTurnNaming = (f: ConsumerFixture, final: unknown) =>
+    f.runtime.emit('p1', { type: 'turn.ended', input: f.runtime.turnInput('p1'), final: final as never });
+  const cases: [string, (f: ConsumerFixture) => Promise<void>, string[]][] = [
+    [
+      'a turn that is cancelled',
+      async (f) => {
+        say(f);
+        await f.settle();
+        f.runtime.emit('p1', { type: 'turn.ended', input: f.runtime.turnInput('p1'), reason: 'cancelled' });
+      },
+      [progress, '这一轮已取消。'],
+    ],
+    [
+      'an agent that exits in the turn',
+      async (f) => {
+        say(f);
+        await f.settle();
+        f.runtime.exit('p1');
+      },
+      [progress, '没能处理交给它的输入：Agent 在这一轮中途退出了。'],
+    ],
+    [
+      'a close of the session',
+      async (f) => {
+        say(f);
+        await f.settle();
+        await f.sessions().close(f.source);
+      },
+      [progress, '没能处理交给它的输入：会话已经结束。'],
+    ],
+    [
+      'a machine that goes offline in the turn, which then names the segment its final reply',
+      async (f) => {
+        const final = say(f);
+        await f.settle();
+        f.sessions().unavailable('m', 'machine_offline', '机器 m 的客户端不在线');
+        f.clock.now += 30000;
+        await f.sessions().tick();
+        await back(f);
+        endTurnNaming(f, final);
+      },
+      [progress, '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。'],
+    ],
+    [
+      'a restart, then the turn names the segment its final reply',
+      async (f) => {
+        const final = say(f);
+        await f.settle();
+        await f.restart();
+        endTurnNaming(f, final);
+      },
+      ['最终回复：\nchecking'],
+    ],
+    [
+      'a restart, then the next segment, which the turn names its final reply',
+      async (f) => {
+        say(f);
+        await f.settle();
+        await f.restart();
+        f.runtime.emit('p1', { type: 'reply', phase: 'progress', text: 'done' });
+        const done = f.runtime.log.at(-1)!;
+        endTurnNaming(f, done.type === 'reply' ? done.sourceId : null);
+      },
+      [progress, '最终回复：\ndone'],
+    ],
+    [
+      'a restart, then the agent exits',
+      async (f) => {
+        say(f);
+        await f.settle();
+        await f.restart();
+        f.runtime.exit('p1');
+      },
+      [progress, '没能处理交给它的输入：Agent 在这一轮中途退出了。'],
+    ],
+  ];
+  for (const [what, happens, words] of cases) {
+    const f = await consumerFixture();
+    try {
+      await toConsumer(f, '看一下');
+      await f.settle();
+      await happens(f);
+      assert.equal((await f.handed()).join('\n\n'), words.map((w) => fact(f.source, w)).join('\n\n'), what);
+    } finally {
+      await f.sessions().stop();
+      f.close();
+    }
+  }
 });
