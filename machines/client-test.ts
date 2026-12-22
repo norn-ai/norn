@@ -641,7 +641,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'runtimes/herdr/launch.ts',
       'runtimes/herdr/durable-runtime.ts',
       'runtimes/herdr/runtime-store.ts',
-      'runtimes/herdr/preflight.ts',
+      'runtimes/herdr/admission.ts',
       'runtimes/herdr/journal.ts',
       'store/core.ts',
       'machines/agent-runtime.ts',

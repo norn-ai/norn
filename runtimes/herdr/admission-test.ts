@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assess } from './preflight.ts';
+import { assess } from './admission.ts';
 
 // Generation two is a fixture for the proposed capabilities, not a claim about installed services.
 function info() {
@@ -72,12 +72,12 @@ function info() {
 }
 
 test('a malformed replay range cannot certify a service', () => {
-  assert.notEqual(assess('m', 'work', { ...info(), replay_range: [] }).status, 'ready');
+  assert.deepEqual(assess({ ...info(), replay_range: [] }).missing, ['replay_range']);
 });
 
 test('exit history, empty logs and unregistered terminals do not gate a CLI', () => {
   const data = info();
-  const result = assess('m', 'work', {
+  const result = assess({
     ...data,
     replay_range: null,
     exited: [{ cli: 'agy', paused: 'old' }],
@@ -85,16 +85,15 @@ test('exit history, empty logs and unregistered terminals do not gate a CLI', ()
   });
   assert.deepEqual(result.missing, []);
   assert.deepEqual(result.kinds, { claude: [], codex: [], agy: [] });
-  assert.equal(result.status, 'ready');
-  assert.equal(assess('m', 'work', { ...data, active: [], registered: [] }).status, 'ready');
-  assert.deepEqual(assess('m', 'work', { ...data, retiring: data.active }).missing, ['retiring']);
+  const unregistered = assess({ ...data, active: [], registered: [] });
+  assert.deepEqual([unregistered.missing, unregistered.kinds], [[], { claude: [], codex: [], agy: [] }]);
+  assert.deepEqual(assess({ ...data, retiring: data.active }).missing, ['retiring']);
 });
 
-test('missing integrations, evidence and registered failures are reported per kind', () => {
+test('missing integrations and evidence are reported per kind, and a failure that names its terminal or log does not gate the kind', () => {
   const data = info();
-  const check = (codex: unknown) => assess('m', 'work', { ...data, integrations: { ...data.integrations, codex } });
+  const check = (codex: unknown) => assess({ ...data, integrations: { ...data.integrations, codex } });
   assert.deepEqual(check(undefined).kinds.codex, ['integration']);
-  assert.equal(check(undefined).status, 'partial');
   for (const key of [
     'format',
     'owner_evidence',
@@ -111,18 +110,18 @@ test('missing integrations, evidence and registered failures are reported per ki
   ]) {
     assert.deepEqual(check({ ...data.integrations.codex, [key]: undefined }).kinds.codex, [key], key);
   }
-  assert.deepEqual(
-    check({
-      ...data.integrations.codex,
-      failures: [{ terminal_id: 't', reason: 'owner_changed', recovery: 'new_binding' }],
-    }).kinds.codex,
-    ['owner_changed'],
-  );
-  assert.deepEqual(assess('m', 'work', { ...data, generation: 1, ready: false }).kinds.claude, []);
-  assert.deepEqual(assess('m', 'work', data).progressOnly, ['claude', 'agy']);
+  for (const failure of [
+    { terminal_id: 't', reason: 'owner_changed', recovery: 'new_binding' },
+    { log_id: 'log', reason: 'missing_block' },
+  ])
+    assert.deepEqual(check({ ...data.integrations.codex, failures: [failure] }).kinds.codex, [], failure.reason);
+  for (const failure of [{ terminal_id: 't' }, { reason: 'owner_changed' }, 'owner_changed'])
+    assert.deepEqual(check({ ...data.integrations.codex, failures: [failure] }).kinds.codex, ['failures']);
+  assert.deepEqual(assess({ ...data, generation: 1, ready: false }).kinds.claude, []);
+  assert.deepEqual(assess(data).progressOnly, ['claude', 'agy']);
 });
 
-test('common capabilities and stream generations must be proved independently', () => {
+test('common capabilities must be proved independently', () => {
   const data = info();
   for (const key of [
     'generation',
@@ -138,14 +137,7 @@ test('common capabilities and stream generations must be proved independently', 
     'active',
     'retiring',
   ]) {
-    assert.deepEqual(assess('m', 'work', { ...data, [key]: undefined }).missing, [key], key);
-  }
-  for (const key of ['generation', 'instance', 'session_id']) {
-    assert.deepEqual(
-      assess('m', 'work', { ...data, active: [{ ...data.active[0], [key]: null }] }).kinds.codex,
-      ['active'],
-      key,
-    );
+    assert.deepEqual(assess({ ...data, [key]: undefined }).missing, [key], key);
   }
   for (const range of [
     [2, 1],
@@ -153,7 +145,7 @@ test('common capabilities and stream generations must be proved independently', 
     [1.2, 4],
     [1, 2, 3],
   ]) {
-    assert.deepEqual(assess('m', 'work', { ...data, replay_range: range }).missing, ['replay_range']);
+    assert.deepEqual(assess({ ...data, replay_range: range }).missing, ['replay_range']);
   }
 });
 
@@ -164,11 +156,10 @@ test('progress mode requires interactive Claude or agy with the documented settl
     ['agy', { complete_paused: 'other' }],
     ['codex', {}],
   ] as const) {
-    const result = assess('m', 'work', {
+    const result = assess({
       ...data,
       integrations: { ...data.integrations, [kind]: { ...data.integrations.claude, ...fields } },
     });
-    assert.equal(result.status, 'partial', kind);
     assert.equal(result.progressOnly.includes(kind), false);
     assert.ok(result.kinds[kind].includes('complete'));
   }

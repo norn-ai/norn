@@ -30,7 +30,7 @@ import {
   journalWaitMs,
   openFeatures,
   socketFeatures,
-} from './preflight.ts';
+} from './admission.ts';
 
 type Options = Scope & {
   env: NodeJS.ProcessEnv;
@@ -462,7 +462,7 @@ export class DurableRuntime implements AgentRuntime {
     const response = await this.#call('agent.events.info');
     if (response.type !== 'agent_events_info') throw unreachable('invalid agent.events.info');
     const { info } = response;
-    const report = assess(this.#options.machine ?? this.store.stream, this.#options.session, info, true);
+    const report = assess(info);
     const streams = new Map<string, Record<string, unknown>>();
     if (isRecord(info) && isRecord(info.journal) && Array.isArray(info.journal.streams)) {
       for (const stream of info.journal.streams.filter(isRecord))

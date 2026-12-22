@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assess } from './preflight.ts';
+import { assess } from './admission.ts';
 import { capabilities, progress } from './fake-herdr-events.ts';
 import { runtimeErrorCodes } from '../../machines/agent-runtime.ts';
 test('interactive status settlement and progress-only declarations coexist', () => {
   const data = capabilities();
   Object.assign(data.integrations.agy, progress);
-  const report = assess('m', 'default', data);
-  assert.deepEqual(report.kinds.claude, []);
+  const report = assess(data);
+  assert.deepEqual(report.kinds, { claude: [], codex: [], agy: [] });
   assert.deepEqual(report.progressOnly, ['agy']);
-  assert.equal(report.status, 'ready');
+  assert.deepEqual(report.missing, []);
 });
 test('the machine distinguishes an unreachable service from an offline client', () => {
   assert.ok(runtimeErrorCodes.some((code) => String(code) === 'runtime_unreachable'));
@@ -17,8 +17,8 @@ test('the machine distinguishes an unreachable service from an offline client', 
 
 test('generation two distinguishes status settlement from Codex completion records', () => {
   const data = capabilities();
-  const report = assess('m', 'default', data);
-  assert.equal(report.status, 'ready');
+  const report = assess(data);
+  assert.deepEqual([report.missing, report.kinds], [[], { claude: [], codex: [], agy: [] }]);
   assert.deepEqual(report.progressOnly, []);
   for (const kind of ['claude', 'agy'] as const) {
     const other = kind === 'claude' ? 'agy' : 'claude';
@@ -31,31 +31,23 @@ test('generation two distinguishes status settlement from Codex completion recor
     ] as const) {
       const changed = capabilities();
       Object.assign(changed.integrations[kind], { [field]: value });
-      assert.equal(assess('m', 'default', changed).status, 'partial', kind + ' ' + field);
+      assert.notDeepEqual(assess(changed).kinds[kind], [], kind + ' ' + field);
     }
   }
   data.integrations.codex.complete = 'status';
-  assert.deepEqual(assess('m', 'default', data).kinds.codex, ['complete']);
-});
-test('preflight names an unready integration separately from the global gate', () => {
-  const data = capabilities();
-  data.ready = data.integrations.agy.ready = false;
-  const report = assess('m', 'default', data);
-  assert.deepEqual(report.kinds.agy, ['ready']);
-  assert.deepEqual(report.kinds.codex, []);
-  assert.deepEqual(report.missing, ['ready']);
+  assert.deepEqual(assess(data).kinds.codex, ['complete']);
 });
 test('a legacy progress declaration without a readiness field still identifies progress mode', () => {
   const data = capabilities();
   Object.assign(data.integrations.agy, progress);
   Reflect.deleteProperty(data.integrations.agy, 'ready');
-  const report = assess('m', 'default', data);
+  const report = assess(data);
   assert.deepEqual(report.progressOnly, ['agy']);
-  assert.deepEqual(report.kinds.agy, ['ready']);
+  assert.deepEqual(report.kinds.agy, []);
 });
-test('preflight exposes continuation declarations without gating admission', () => {
+test('the declarations of continuation reach the runtime without gating admission', () => {
   const data = capabilities();
-  const report = assess('m', 'default', data);
+  const report = assess(data);
   const info = report.info as typeof data;
   for (const kind of ['claude', 'agy'] as const) {
     const item = info.integrations[kind];
@@ -65,6 +57,6 @@ test('preflight exposes continuation declarations without gating admission', () 
     for (const key of ['continuation', 'background', 'end_reasons']) Reflect.deleteProperty(item, key);
   }
   assert.ok(!('continuation' in info.integrations.codex));
-  assert.equal(assess('m', 'default', data).status, 'ready');
-  assert.deepEqual(assess('m', 'default', data, true).kinds, report.kinds);
+  const without = assess(data);
+  assert.deepEqual([without.missing, without.kinds], [[], { claude: [], codex: [], agy: [] }]);
 });

@@ -11,7 +11,7 @@ import { machineRuntime } from '../../machines/machine-runtime.ts';
 import { runtimeMethods } from '../../machines/runtime-client.ts';
 import herdr from './herdr.ts';
 import { askHerdr } from './relay.ts';
-import { assess } from './preflight.ts';
+import { assess } from './admission.ts';
 import { protocol } from '../../machines/link.ts';
 import {
   readerlessExit,
@@ -3123,7 +3123,7 @@ for (const key of [
   test('admission ' + key, async (t) => {
     const f = await setup(t);
     Object.assign(f.state.info, { [key]: key === 'max_wait_ms' ? 24999 : undefined });
-    assert.ok(assess('m', 'default', f.state.info).missing.includes(key));
+    assert.ok(assess(f.state.info).missing.includes(key));
     const expected = { code: 'kind_unsupported', message: new RegExp('Herdr.*版本.*' + key) };
     await assert.rejects(f.runtime.start(f.spec, 'op'), expected);
     const a = agent(1);
@@ -3218,7 +3218,7 @@ test('handoff background reader backs off', async (t) => {
     ['agent.events.info', 'agent.events'],
   );
 });
-test('per log failures in preflight and raw isolation reasons', async (t) => {
+test('per log failures and raw isolation reasons', async (t) => {
   const f = await setup(t);
   await f.runtime.start(f.spec, 'op');
   for (const reason of [
@@ -3237,8 +3237,7 @@ test('per log failures in preflight and raw isolation reasons', async (t) => {
     const failed = !reason.startsWith('awaiting');
     assert.deepEqual(info.integrations.codex.failures, failed ? [{ log_id: log, reason }] : []);
     assert.deepEqual(info.integrations.agy.failures, []);
-    assert.equal(assess('m', 'default', info).kinds.codex.includes(reason), failed);
-    assert.deepEqual(assess('m', 'default', info, true).kinds.codex, []);
+    assert.deepEqual(assess(info).kinds.codex, []);
   }
 });
 test('unique waiter per log', async (t) => {
