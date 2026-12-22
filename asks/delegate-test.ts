@@ -9,6 +9,8 @@ import { Commands } from '../capabilities/commands.ts';
 
 type Fixture = Awaited<ReturnType<typeof askFixture>>;
 
+const minutes = (n: number) => n * 60000;
+
 // What the delegator reads of what happened in the background session id (see sessions/handoff.ts).
 const fact = (id: string, words: string, title = '修登录') => `[Bridge] 会话「${title}」（ID ${id}）${words}`;
 // What the delegator reads when the agent of the background session id reported, with the final reply of that turn.
@@ -20,6 +22,10 @@ const note = (title: string, id: string) =>
   '你的回复不会自动交给它。做完了，或者决定不做了，用 norn task end --achieved 或 --dropped --reason <结果或原因> 汇报，' +
   '汇报和那一轮的最终回复会交给它一次；还有后台任务（例如部署、测试）在跑时，等它结束再汇报。' +
   `需要它决定的事，用 norn task ask --topic ${id} --text <问题> 问它，它的回答会交给你。`;
+// The reminder that a delegated agent gets when it sat idle without a report, for a delegator that it can ask back.
+const reminder = (id: string) =>
+  '[Bridge] 你空闲了一段时间，还没有汇报交办给你的事。做完了，或者决定不做了，用 norn task end 汇报；' +
+  `还在等后台任务，就继续等它结束；需要发起方决定的事，用 norn task ask --topic ${id} --text <问题> 问它。`;
 
 // The agent of the delegating topic is at work on a turn, so that what comes back waits for it.
 async function makeBusy(f: Fixture) {
@@ -46,6 +52,12 @@ async function delegateAway(f: Fixture, request: object = {}) {
 const askOf = (f: Fixture, id: string) => f.store.data.asks.find((a) => a.id === id)!;
 // What the delegated agent ref runs as a command of norn task.
 const as = (f: Fixture, ref: string, op: string, fields: object = {}) => f.api.run(f.m, op, { agent: ref, ...fields });
+// The agent ref ends its turn with background work still running, as a Claude does that left a job in the background.
+async function endWithBackgroundWork(f: Fixture, ref: string) {
+  const log = f.rt.log(f.m.id);
+  log.emit(ref, { type: 'turn.ended', input: log.turnInput(ref), backgroundPending: true });
+  await f.commit();
+}
 // Someone types into the terminal of agent ref, which starts and ends a turn of no input.
 async function typedTurn(f: Fixture, ref: string, text?: string) {
   f.rt.stream(ref).terminalTurn();
@@ -325,6 +337,64 @@ test('the delegated agent may ask its delegating topic with ask --topic, which p
       as(f, 'a2', 'continue', { topic: other, text: '你在做什么' }),
       /后台会话里的 Agent 不能用 ask --topic 向没问过的话题发消息/,
     );
+  } finally {
+    f.close();
+  }
+});
+
+test('the delegated agent that sat idle for 10 minutes without a report is reminded once, never while background work runs, at most every 30 minutes, not again after a restart and not after it reported; nothing of it reaches the delegator', async () => {
+  const f = await askFixture();
+  try {
+    const id = await delegateAway(f);
+    await endWithBackgroundWork(f, 'a2');
+    f.later(minutes(11));
+    await f.tick();
+    assert.deepEqual(f.prompts('a2').length, 1, 'background work runs');
+
+    // The background work ends with a turn of its own; 10 minutes later the agent is reminded, once.
+    await typedTurn(f, 'a2', '后台任务结束了');
+    f.later(minutes(9));
+    await f.tick();
+    assert.equal(f.prompts('a2').length, 1, 'idle for 9 minutes');
+    f.later(minutes(1));
+    await f.tick();
+    assert.deepEqual(f.prompts('a2').slice(1), [reminder(f.t.id)]);
+    f.endTurn('a2', '还在等部署');
+    await f.commit();
+
+    // New work ends 5 minutes after the reminder: the next reminder waits until 30 minutes since the last one have passed.
+    f.later(minutes(5));
+    await typedTurn(f, 'a2');
+    f.later(minutes(10));
+    await f.tick();
+    f.later(minutes(10));
+    await f.tick();
+    assert.equal(f.prompts('a2').length, 2, 'within 30 minutes of the last reminder');
+    f.later(minutes(5));
+    await f.tick();
+    assert.deepEqual(f.prompts('a2').slice(2), [reminder(f.t.id)]);
+    f.endTurn('a2');
+    await f.commit();
+    await f.commit();
+
+    // The turn of a reminder starts no new idle time, and a restart does not remind again.
+    f.later(minutes(40));
+    await f.tick();
+    await f.restartAsks();
+    await f.tick();
+    assert.equal(f.prompts('a2').length, 3, 'the same idle time');
+
+    // Once it reported, it is not reminded.
+    f.rt.stream('a2').terminalTurn();
+    await f.commit();
+    await as(f, 'a2', 'end', { outcome: 'achieved', reason: '好了' });
+    f.endTurn('a2', '好了');
+    await f.commit();
+    f.later(minutes(60));
+    await f.tick();
+    assert.equal(f.prompts('a2').length, 3);
+    await free(f);
+    assert.deepEqual(handedOver(f), [report(id, '已完成。好了', '好了')]);
   } finally {
     f.close();
   }

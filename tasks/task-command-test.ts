@@ -1171,6 +1171,7 @@ test('norn task --help describes delegate: both forms, that it is for work that 
     // What the delegated agent is told and may do.
     '在后台会话里被交办了一件事',
     '[你交办的会话「<标题>」（ID <会话 ID>）的 Agent]',
+    '空闲了 10 分钟',
     // Options and refusals.
     '--text <文字>    ask、delegate：必填',
     '--topic <ID>     ask、delegate',

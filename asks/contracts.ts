@@ -43,10 +43,14 @@ export type Ask = {
 // worked on then: it gets each report and each failure that the agent cannot report itself, once. asksBack says whether the agent can ask
 // the delegator with norn task ask --topic, which the topic of the resident agent and an adopted topic do not take. owed: a report is owed,
 // since no report went to the delegator after the latest goal that it gave. report is the latest report of the turn under way, which goes to
-// the delegator with the final reply once the turn ends.
+// the delegator with the final reply once the turn ends. idleSince is when the agent last went idle after a turn that did more than answer a
+// reminder, background that the turn left work running in the background, and remindedAt when the agent was last reminded of its report.
 export type Delegation = {
   delegator: Consumer;
   asksBack: boolean;
   owed: boolean;
   report?: SessionReport;
+  idleSince?: number;
+  background?: true;
+  remindedAt?: number;
 };

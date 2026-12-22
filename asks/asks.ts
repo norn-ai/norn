@@ -21,6 +21,7 @@ import type {
   SessionEventType,
   SessionReport,
   SessionState,
+  SessionStatus,
 } from '../sessions/session-types.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 import type { Workspaces } from '../capabilities/workspaces.ts';
@@ -49,7 +50,8 @@ import type { BlockedWait, UnansweredAsk } from '../tasks/waiting.ts';
 // on them, would otherwise wake its delegator with every turn, since the session layer hands each turn that continues an input to the
 // consumer of that input. Only the agent knows when the work is done, so it reports with norn task end, and this plugin hands that report,
 // with the final reply of its turn, to the delegator once (see delegationTold). What the agent cannot report itself, as an exit or a wait in
-// its terminal, this plugin tells the delegator once, from the session's own events.
+// its terminal, this plugin tells the delegator once, from the session's own events; and an agent that sits idle without a report is
+// reminded, itself and not the delegator (see remindIfIdle).
 
 // The label that marks the sessions of asks.
 const pluginLabel = 'ask';
@@ -65,6 +67,16 @@ const delegationTypes: SessionEventType[] = [...consumedTypes, 'ended', 'stuck',
 // The failures of inputs of a delegation that the delegator hears of: the agent left a turn, could not start, or may not have got what it was
 // given. A session that closed says so with its closed event, and inputs are withdrawn only by the layers above, which tell no delegator.
 const toldFailures: readonly FailureReason[] = ['exited', 'start_failed', 'kind_unsupported', 'not_delivered'];
+// How long a delegated agent sits idle without a report before it is reminded, and the least time between two reminders, so that an agent
+// that waits on something it cannot name is not reminded over and over. The tick runs every 10 seconds, so a reminder comes within 10
+// seconds of its time, and a restart in between changes nothing (see remindIfIdle).
+const remindAfterMs = 10 * 60000;
+const remindGapMs = 30 * 60000;
+// The start of the input id of a reminder: one id for each idle time of a delegation, so that the session takes a reminder once.
+const reminderPrefix = 'delegation-reminder:';
+const isReminder = (input: string) => input.startsWith(reminderPrefix);
+// The statuses of a session whose agent has nothing to do: it runs idle, or it exited and the next input starts it again.
+const idleStatuses: readonly SessionStatus[] = ['idle', 'suspended'];
 // The external consumer under which the session layer reads the events of the session of ask id for it (see read).
 export const consumerOf = (id: string) => `ask-${id}`;
 // Why an ask that a restart of the control plane found starting fails.
@@ -110,6 +122,14 @@ function delegationNote(delegator: Named | undefined, asksBack: boolean) {
     '你的回复不会自动交给它。做完了，或者决定不做了，用 norn task end --achieved 或 --dropped --reason <结果或原因> 汇报，' +
     '汇报和那一轮的最终回复会交给它一次；还有后台任务（例如部署、测试）在跑时，等它结束再汇报。' +
     `需要它决定的事，${askBackWords(delegator, asksBack)}${decided}`
+  );
+}
+
+// What a delegated agent that sat idle without a report reads (see remindIfIdle): it decides itself, Bridge only reminds.
+function reminderText(delegator: Named | undefined, asksBack: boolean) {
+  return (
+    '[Bridge] 你空闲了一段时间，还没有汇报交办给你的事。做完了，或者决定不做了，用 norn task end 汇报；' +
+    `还在等后台任务，就继续等它结束；需要发起方决定的事，${askBackWords(delegator, asksBack)}。`
   );
 }
 
@@ -485,12 +505,14 @@ export class Asks {
     return this.find(asker.session)?.title;
   }
 
-  // Every 10 seconds: closes the asks whose session saw nothing for askLifetimeMs, and releases what the asks that ended still hold. Never
-  // rejects.
+  // Every 10 seconds: closes the asks whose session saw nothing for askLifetimeMs, reminds the agents of delegations that sit idle without a
+  // report (see remindIfIdle), and releases what the asks that ended still hold. Never rejects.
   async tick() {
     for (const ask of this.#store.data.asks) {
       if (ask.state !== 'open') continue;
       this.#track(this.#queue(ask.id, () => this.#closeIfOld(ask)));
+      const d = ask.delegation;
+      if (d) this.#track(this.#queue(ask.id, () => this.#remindIfIdle(ask, d)));
     }
     this.#releaseDue();
     await this.#track(Promise.resolve());
@@ -504,6 +526,31 @@ export class Asks {
     if (!session || this.#now() - session.lastActiveAt < askLifetimeMs) return;
     this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）7 天没有动静，已关闭`);
     await this.#deps.sessions.close(ask.id);
+  }
+
+  // In the queue of ask, delegation d: reminds its agent of its report, as an input that names no consumer, when a report is owed, the agent
+  // has sat idle for remindAfterMs since a turn that left no work in the background, nothing waits for it, and it was not reminded in this
+  // idle time nor within remindGapMs. The turn of a reminder starts no new idle time (see delegationTold), so an agent that does not report
+  // on a reminder is reminded again only after it did something else. The time of the reminder is saved before the reminder goes in, and
+  // its input id is made from the idle time, so a restart reminds no agent twice. Bridge decides nothing for the agent, and the delegator
+  // hears nothing of it.
+  async #remindIfIdle(ask: Ask, d: Delegation) {
+    if (ask.state !== 'open' || !d.owed || d.report || d.background || d.idleSince === undefined) return;
+    const now = this.#now();
+    if (now - d.idleSince < remindAfterMs) return;
+    if (d.remindedAt !== undefined && (d.remindedAt >= d.idleSince || now - d.remindedAt < remindGapMs)) return;
+    const session = await this.#sessionState(ask.id);
+    if (!session || !idleStatuses.includes(session.status) || session.current.length || session.queued.length) return;
+    d.remindedAt = now;
+    this.#store.save();
+    const text = reminderText(this.#named(d.delegator), d.asksBack);
+    try {
+      await this.#deps.sessions.send(ask.id, { id: `${reminderPrefix}${ask.id}:${d.idleSince}`, text });
+    } catch (e) {
+      this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）没能提醒 Agent 汇报，${brief(e)}`, 'error');
+      return;
+    }
+    this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）空闲了一段时间还没有汇报，已提醒它的 Agent`);
   }
 
   // In the queue of ask, as it begins: routes it on its binding, prepares the workspace and the start of its agent, opens its session under
@@ -728,8 +775,10 @@ export class Asks {
   //   turn; a turn that ends as the agent exits, or as the session closes, takes the report along without a reply. A report always goes,
   //   since only the agent knows that the work is done.
   // - What the agent cannot report itself goes while a report is owed: an input that failed for a reason the agent could not help (see
-  //   toldFailures), a wait in the terminal, on the machine or on the runtime, a request, the end of the session. Nothing else goes: the
-  //   replies of the agent and the ends of its turns are its own.
+  //   toldFailures), a wait in the terminal, on the machine or on the runtime, a request, the end of the session. A reminder that may not
+  //   have reached the agent is no news for the delegator. Nothing else goes: the replies of the agent and the ends of its turns are its own.
+  // - The end of a turn starts the idle time that a reminder waits on, unless the turn only answered a reminder, and says whether work runs
+  //   in the background; an exit ends the idle time, since the delegator heard of it (see remindIfIdle).
   #delegationTold(ask: Ask, d: Delegation, event: SessionEvent): Input | undefined {
     const source = { title: ask.title, id: ask.id };
     const told = (text: string) => ({ id: `delegated:${ask.id}:${event.cursor}`, text });
@@ -738,10 +787,15 @@ export class Asks {
         d.report = { achieved: event.achieved, summary: event.summary };
         return undefined;
       case 'turn.ended':
+        if (!event.inputs.length || !event.inputs.every(isReminder)) d.idleSince = event.at;
+        if (event.backgroundPending) d.background = true;
+        else delete d.background;
         return d.report && told(takeReport(d, source, this.#deps.sessions.finalReply(event)));
       case 'failed':
+        if (event.reason === 'exited') delete d.idleSince;
         if (d.report && (event.reason === 'exited' || event.reason === 'closed')) return told(takeReport(d, source));
         if (!d.owed || !toldFailures.includes(event.reason)) return undefined;
+        if (event.reason === 'not_delivered' && event.inputs.every(isReminder)) return undefined;
         return told(handoffText(source, event)!);
       case 'stuck':
       case 'request.opened':
