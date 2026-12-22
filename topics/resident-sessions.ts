@@ -67,8 +67,8 @@ function tryAgain(resident: Resident): Resident {
 
 // The resident agent of a direct chat whose binding sets one (see Binding.resident): one topic per chat without a thread, whose replies,
 // cards, COT and reactions go into the main flow of the chat, and one long session, which is renewed every day at 04:00 with the handoff
-// that its agent writes (see Sessions.renew). The owner's messages are typed into the turn under way; what Bridge tells the resident waits
-// until it is free. A change of its agent configuration or its project renews the same session onto an agent of the new ones (see
+// that its agent writes (see Sessions.renew). The owner's messages and what Bridge tells the resident are typed into the turn under way.
+// A change of its agent configuration or its project renews the same session onto an agent of the new ones (see
 // reconfigure); the topic ends only when the chat no longer has a resident, and the next content after that opens a new one.
 export class ResidentSessions {
   #store: Store;
@@ -162,16 +162,16 @@ export class ResidentSessions {
       .catch((e) => this.#store.log(residentKind, `${b.name}：${brief(e)}`, 'error'));
   }
 
-  // A notice of an automation of the owner for the resident of binding b (see ApiResident), under key, which dedupes it: it waits until the
-  // resident is free, as what Bridge tells it does. Resolves to whether it was taken now: a key taken before, and a binding without a
+  // A notice of an automation of the owner for the resident of binding b (see ApiResident), under key, which dedupes it: it reaches the
+  // resident at once, as what Bridge tells it does. Resolves to whether it was taken now: a key taken before, and a binding without a
   // resident, take nothing.
   async notice(b: Binding, { key, text }: { key: string; text: string }) {
     const taken = await this.tell(b, { id: `notice:${key}`, text: automationNotice(text) });
-    if (taken) this.#store.log(residentKind, `${b.name}：收到自动化程序转来的通知，等常驻 Agent 空闲时交给它`);
+    if (taken) this.#store.log(residentKind, `${b.name}：收到自动化程序转来的通知，交给常驻 Agent`);
     return taken;
   }
 
-  // Gives input to the resident of binding b, waiting until it is free; while its session is not open, the input waits for it, and the
+  // Gives input to the resident of binding b at once; while its session is not open, the input waits for it, and the
   // resident starts. Resolves to whether the input is new (see Sessions.send). A binding that is disabled or sets no resident takes nothing,
   // and starts nothing: a resident that it would start would only be ended again (see tick).
   async tell(b: Binding, input: { id: string; text: string }) {

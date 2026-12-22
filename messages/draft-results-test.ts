@@ -260,7 +260,7 @@ test('a topic whose session closed is not started again for a draft result', asy
     work.close();
   }
 });
-test('draft results and other things that wait for a busy agent are all given to it once it is free, in arrival order, none of them dropped', async () => {
+test('draft results and other things for a busy agent each reach it at once, in arrival order, none of them dropped or given twice', async () => {
   const work = residentFixture({});
   try {
     const [topic, ref] = await freeTopic(work, '跟进需求');
@@ -275,9 +275,6 @@ test('draft results and other things that wait for a busy agent are all given to
     await messages.tell(topic.id, deliveryOf('d2'), 'dropped');
     for (let i = 1; i <= 12; i++) await messages.tell(topic.id, deliveryOf(`ov-${i}`), 'edited');
     await work.commit();
-    assert.equal(promptsTo(work, ref).length, before, 'nothing is given to a busy agent');
-    await endTurnWithoutReply(work, ref);
-    const given = promptsTo(work, ref).slice(before).join('\n\n');
     const expected = [
       told('所有者确认后发出了'),
       '张三：收到，我们按这个改',
@@ -285,7 +282,9 @@ test('draft results and other things that wait for a busy agent are all given to
       told('所有者没有发'),
       ...Array.from({ length: 12 }, () => told('所有者改过后发出了')),
     ];
-    assert.equal(given, expected.join('\n\n'));
+    assert.deepEqual(promptsTo(work, ref).slice(before), expected);
+    await endTurnWithoutReply(work, ref);
+    assert.deepEqual(promptsTo(work, ref).slice(before), expected);
   } finally {
     work.close();
   }

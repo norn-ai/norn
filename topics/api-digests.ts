@@ -11,8 +11,8 @@ import type { Judgments } from '../messages/draft-judgments.ts';
 
 // How a trusted caller hands a live topic's agent the owner's Feishu messages that concern its work. The caller reads the live topics
 // (GET /api/topics/context, one of them with ?topicId=), decides which messages matter to which topic, and hands a topic a
-// short digest (POST /api/topics/digest). Bridge decides nothing here: the digest is an input of the topic's session that waits until the
-// agent is free rather than interrupting it (see Topics.tell), framed as other people's words (see digestLead). A topic whose task has
+// short digest (POST /api/topics/digest). Bridge decides nothing here: the digest is an input of the topic's session, which the agent gets
+// at once, also into a turn under way, without interrupting it (see Topics.tell), framed as other people's words (see digestLead). A topic whose task has
 // ended is not live: its work is done (see taskEnded), and it takes no more digests.
 //
 // The owner's standing rule (2026-12-09): none of this reaches a topic whose binding lets every member of its chat @ the bot (see
@@ -119,9 +119,9 @@ export class ApiDigests {
     return answered(() => this.give(request));
   }
 
-  // Hands digest text to the agent of a topic under key, framed by digestLead: it waits until the agent is free (see Topics.tell), and for the
-  // resident until its session is open (see ResidentSessions.tell). The key is the id of the input, so a key that the topic took before
-  // changes nothing. pending is how many inputs wait for the agent now.
+  // Hands digest text to the agent of a topic under key, framed by digestLead: the agent gets it at once (see Topics.tell), and the resident
+  // once its session is open (see ResidentSessions.tell). The key is the id of the input, so a key that the topic took before changes
+  // nothing. pending is how many inputs wait for the agent now: while it waits on a request, or its terminal or machine cannot take them.
   async give(request: Record<string, unknown>): Promise<Held> {
     const { topicId, key, text } = request;
     checkTopicId(topicId);

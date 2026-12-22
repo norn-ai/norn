@@ -560,9 +560,8 @@ export class Topics {
   }
 
   // In the queue of open topic t: puts message msg into its session's inbox, with its attachments stored and the messages of the thread that
-  // its agent has not seen in front (see promptOf). A person's message is typed into the turn under way when the agent works, as typing into
-  // its terminal does; another agent's message waits until the agent is free, like what Bridge tells it (see tell). The message is an input
-  // of the topic's task first (see record). A session that closed before the topic read its close does not take it: the message waits in
+  // its agent has not seen in front (see promptOf). It goes to the agent at once, into the turn under way when the agent works, as typing
+  // into its terminal does (see Sessions.send). The message is an input of the topic's task first (see record). A session that closed before the topic read its close does not take it: the message waits in
   // pending, with its reaction, for the next session, which the topic opens once it reads the close (see TopicEvents), and the promise
   // resolves to false, since that session takes nothing more (see keepWaiting). One that the session does not take for any other reason gets
   // a notice that asks to send it again; what the session layer said goes to the log alone.
@@ -571,11 +570,7 @@ export class Topics {
     const { text, seenUntil } = await this.promptOf(a, b, t, msg);
     const id = messageInput(msg.messageId);
     try {
-      await this.deps.sessions.send(
-        t.session!,
-        { id, text },
-        { intoRunningTurn: !msg.fromAsker, ...(replyTo && { replyTo }) },
-      );
+      await this.deps.sessions.send(t.session!, { id, text }, replyTo && { replyTo });
     } catch (e) {
       this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
       if (e.code === 'closed') {
@@ -627,8 +622,8 @@ export class Topics {
     return { text, seenUntil: thread?.seenUntil };
   }
 
-  // Gives input to the open session of topic t without typing it into a running turn: it waits until the agent is free, as what Bridge tells
-  // the agent does (a draft's result, a digest). given marks a digest (see Topic.given), which is on disk before the session has the input:
+  // Gives input to the open session of topic t, which gives it to the agent at once, also into a turn under way, as everything does (a
+  // draft's result, a digest). given marks a digest (see Topic.given), which is on disk before the session has the input:
   // it is what lets the digest be taken back (see ApiDigests.accessChanged). An input whose id the session had before changes nothing. A topic without an open session rejects with topic_not_open: what Bridge tells it is not
   // worth starting its agent again for. A digest for a topic that may not get one any more, whose binding opened to its members since the
   // caller looked, rejects with topic_open_to_members (see digestWithheld). Resolves to whether the input is new (see Sessions.send).
@@ -651,7 +646,7 @@ export class Topics {
   }
 
   // Gives msg, the task of a run of a schedule into topic t whose card msg is (see Schedules.into), to its agent as what another session
-  // hands it (see relay): it waits until the agent is free, and a topic that ended or whose start failed opens again for it, as for a
+  // hands it (see relay): it reaches the agent at once, and a topic that ended or whose start failed opens again for it, as for a
   // message. Like a message of the thread, it is an input of the topic's task, which opens a task that ended again (see record), so that what
   // the agent replies to it reaches the thread. A topic that takes no input (see takesInput) rejects with topic_not_open.
   promptRun(t: Topic, msg: Message) {
@@ -721,8 +716,8 @@ export class Topics {
     });
   }
 
-  // In the queue of topic t: gives item, which another session or Bridge hands to its agent, to its open session through its carry, where it
-  // waits until the agent is free (see giveCarried). While the topic has no open session, item waits in its carry for the next one (see
+  // In the queue of topic t: gives item, which another session or Bridge hands to its agent, to its open session through its carry, which
+  // gives it to the agent at once (see giveCarried). While the topic has no open session, item waits in its carry for the next one (see
   // Lifecycle.handOn), and a topic that ended and that Bridge can start again opens again for it (see Lifecycle.reopen): what is handed to a
   // topic outlives its sessions. A topic whose start failed keeps item without trying again, so that a topic that cannot start does not try,
   // and say so, for each thing that other sessions hand it; a message of its thread starts it again (see Lifecycle.restart), and so does
@@ -779,7 +774,7 @@ export class Topics {
     }
   }
 
-  // Gives input, which waits in the carry of open topic t, to its session, where it waits until the agent is free. The topic keeps it as
+  // Gives input, which waits in the carry of open topic t, to its session, which gives it to the agent at once. The topic keeps it as
   // handed (see Topic.handed) until a turn takes it, from before the send, so that a restart between the two loses nothing; one that the
   // session had before, which the topic does not keep, was taken or failed then, and is not given again. Resolves to false for a session that
   // closed meanwhile, which takes nothing more.

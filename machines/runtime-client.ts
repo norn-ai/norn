@@ -150,11 +150,11 @@ export function runtimeMethods(runtime: Runtime, local: () => LocalRuntime, sign
       requireId(operationId);
       return local().attach(ref, operationId);
     },
-    deliver: ({ process, input, intoRunningTurn }) => {
+    deliver: ({ process, input }) => {
       requireId(input?.id);
       requireId(process);
       requireId(input.text);
-      return local().deliver(process, input, { intoRunningTurn });
+      return local().deliver(process, input);
     },
     answer: ({ process, request, answer }) => {
       requireId(request);

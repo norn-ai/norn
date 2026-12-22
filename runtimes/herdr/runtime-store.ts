@@ -75,7 +75,10 @@ export type Registration = {
   // still be attributed by the durable native boundary after a restart.
   // unmarked: herdr typed the prompt without its marker (marked=false), so no
   // boundary will carry its digest. Only a root turn.started can claim it.
-  pending?: { input: string; request: string; digest: string; unmarked?: true }[];
+  // typedIntoWork: when the prompt was typed into an agent that was working,
+  // in milliseconds. Such a prompt that no record claims joins the turn whose
+  // next reply was written after it (see joinTyped in journal.ts).
+  pending?: { input: string; request: string; digest: string; unmarked?: true; typedIntoWork?: number }[];
   // Only a clean, live last page can release the takeover input guard.
   awaitingIdle?: boolean;
   failure?: string;
@@ -98,10 +101,12 @@ export type Registration = {
   paused?: string;
   // A system turn can reach the reader after a new prompt has already been
   // accepted locally. Keep the prompt's delivery separate until its own turn.
-  continuation?: { id: string; parent: string; joined: string[]; bindings?: [string, string][] };
+  // typed: the deliveries that joined the turn because it answered after they were typed, though no
+  // record named them (see joinTyped in journal.ts).
+  continuation?: { id: string; parent: string; joined: string[]; bindings?: [string, string][]; typed?: string[] };
   // A root turn.started records the native inputs of its turn before any boundary does. Keep what
   // they were matched to with the turn, because later pages cannot match a recorded native input again.
-  turn?: { id?: string; input?: string; joined: string[]; bindings?: TurnBinding[] };
+  turn?: { id?: string; input?: string; joined: string[]; bindings?: TurnBinding[]; typed?: string[] };
   requests: string[];
 };
 

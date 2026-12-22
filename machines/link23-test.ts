@@ -282,10 +282,10 @@ test('a lost delivery response is reconciled under its original id before a mach
   const source = new FakeAgentRuntime();
   const deliver = source.deliver.bind(source);
   const ids: string[] = [];
-  source.deliver = async (process, input, options) => {
+  source.deliver = async (process, input) => {
     ids.push(input.id);
     if (ids.length === 1) throw Object.assign(Error('disconnected'), { code: 'machine_offline' });
-    return deliver(process, input, options);
+    return deliver(process, input);
   };
   const s = new Sessions({ database: ':memory:', runtime: () => source });
   const { session } = await s.open(spec);
@@ -300,9 +300,10 @@ test('a lost delivery response is reconciled under its original id before a mach
   });
   await s.settled();
   assert.equal(reconciled, true);
+  // The input sent meanwhile does not wait for the answer about the first one.
   assert.deepEqual(
     source.typed.map((x) => x[1].text),
-    ['one'],
+    ['one', 'two'],
   );
   await s.stop();
 });
@@ -472,7 +473,7 @@ test('continuation replies stay with the topic and unconfirmed endings say so', 
   await s.settled();
   source.emit('p1', { type: 'turn.started', continuesTurnId: 'old' });
   await s.settled();
-  await s.send(session, { id: 'next', text: 'next' }, { intoRunningTurn: true });
+  await s.send(session, { id: 'next', text: 'next' });
   await s.settled();
   source.emit('p1', { type: 'reply', text: 'continued' });
   source.emit('p1', { type: 'turn.ended', continuesTurnId: 'old' });
@@ -615,7 +616,7 @@ test('exit settles confirmed inputs exactly once despite a late acknowledgement'
     await pending.promise;
     throw Object.assign(Error('late'), { code: 'disconnected' });
   };
-  await s.send(session, { id: 'joined', text: 'second' }, { intoRunningTurn: true });
+  await s.send(session, { id: 'joined', text: 'second' });
   await settle();
   await settle();
   const before = structuredClone(failures);
@@ -667,7 +668,7 @@ test('truncated metadata cannot match an input, conversation, request or pending
     before = [...failures];
     throw Object.assign(Error('unknown'), { code: 'timed_out' });
   };
-  await s.send(session, { id: 'pending', text: 'second' }, { intoRunningTurn: true });
+  await s.send(session, { id: 'pending', text: 'second' });
   await s.settled();
   assert.deepEqual(before, ['exited']);
   assert.deepEqual(failures, ['exited', 'exited']);
@@ -688,10 +689,10 @@ for (const adopted of [false, true])
           await s.subscribe(session, { external: 'out' }, ['failed', 'closed']);
           const attempts: string[][] = [];
           const send = source.deliver.bind(source);
-          source.deliver = async (p, input, options) => {
+          source.deliver = async (p, input) => {
             attempts.push([p, input.id]);
             if (attempts.length === 1) throw Object.assign(Error('lost'), { code: 'machine_offline' });
-            if (p !== 'p1') return send(p, input, options);
+            if (p !== 'p1') return send(p, input);
             if (outcome === 'timed_out') throw Object.assign(Error('uncertain'), { code: 'timed_out' });
             if (outcome === 'gone') return { delivered: false, reason: 'gone' };
             return { delivered: true };
@@ -758,7 +759,7 @@ for (const restart of [false, true])
         await s.settled();
         const attempts: string[][] = [];
         const send = source.deliver.bind(source);
-        source.deliver = async (p, i, o) => {
+        source.deliver = async (p, i) => {
           attempts.push([p, i.id]);
           if (attempts.length === 1) throw Object.assign(Error('lost'), { code: 'machine_offline' });
           if (p === 'p1') {
@@ -768,9 +769,9 @@ for (const restart of [false, true])
             if (outcome === 'unknown') throw Object.assign(Error('unknown'), { code: 'timed_out' });
             return { delivered: true };
           }
-          return send(p, i, o);
+          return send(p, i);
         };
-        await s.send(session, { id: 'b', text: 'B' }, { intoRunningTurn: true });
+        await s.send(session, { id: 'b', text: 'B' });
         await s.settled();
         if (restart) {
           await s.stop();
@@ -801,19 +802,19 @@ for (const restart of [false, true])
         );
       },
     );
-test('busy and temporary journal failures retain a single delivery ID until success', async (t) => {
+test('an unreachable journal keeps the delivery ID, and an input that the agent refused goes again under a new one until it is typed once', async (t) => {
   const source = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => source });
   t.after(() => s.stop());
   const { session } = await s.open({ title: 'take', agent: { machine: 'm', adopt: 'manual' } });
   const ids: string[] = [];
   const send = source.deliver.bind(source);
-  source.deliver = async (p, i, o) => {
+  source.deliver = async (p, i) => {
     ids.push(i.id);
     if (ids.length === 1) throw Object.assign(Error('journal_busy'), { code: 'runtime_unreachable' });
     if (ids.length === 2) return { delivered: false, reason: 'busy' };
     if (ids.length === 3) return { delivered: false, reason: 'waiting' };
-    return send(p, i, o);
+    return send(p, i);
   };
   await s.send(session, { id: 'b', text: 'B' });
   await s.settled();
@@ -821,7 +822,10 @@ test('busy and temporary journal failures retain a single delivery ID until succ
     await s.tick();
     await s.settled();
   }
-  assert.deepEqual(ids, Array(4).fill(ids[0]));
+  // The machine may have typed the input when its journal was unreachable, so the retry asks about that delivery. A refusal says nothing
+  // was typed: the input waits again, and goes with what comes after it in a new delivery.
+  assert.equal(ids[1], ids[0]);
+  assert.equal(new Set(ids).size, 3);
   assert.equal(source.typed.length, 1);
 });
 
@@ -843,7 +847,7 @@ test('a joined continuation settles and replies only to the joining input before
     await settle();
     return { delivered: true };
   };
-  await s.send(session, { id: 'joined', text: 'test' }, { replyTo: { external: 'caller' }, intoRunningTurn: true });
+  await s.send(session, { id: 'joined', text: 'test' }, { replyTo: { external: 'caller' } });
   await s.settled();
   assert.deepEqual(seen, ['final', ['joined']]);
   assert.equal((await s.get(session)).status, 'idle');
@@ -1401,7 +1405,7 @@ for (const continuation of [false, true])
         return { delivered: true };
       };
       for (const id of ['a', 'b']) {
-        await s.send(session, { id, text: id }, { replyTo: { external: id }, intoRunningTurn: true });
+        await s.send(session, { id, text: id }, { replyTo: { external: id } });
         await s.settled();
       }
       assert.equal(ids.length, 2);
@@ -1532,7 +1536,7 @@ test('replaced journal reports one gap without blocking the next prompt', async 
   assert.equal(r.typed.length, 1);
 });
 
-test('retryable prompt refusal keeps its delivery id and gives the owner one grace period', async (t) => {
+test('a retryable prompt refusal puts the input back to wait, which goes once the terminal takes it, and gives the owner one grace period', async (t) => {
   let now = 0;
   const r = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
@@ -1560,6 +1564,8 @@ test('retryable prompt refusal keeps its delivery id and gives the owner one gra
     await s.settled();
     assert.deepEqual(notices, now < 30000 ? [] : ['agent_busy']);
   }
-  assert.equal(r.typed.length, 1);
-  assert.equal(new Set(ids).size, 1);
+  assert.deepEqual(
+    r.typed.map(([, input]) => input.text),
+    ['text'],
+  );
 });

@@ -351,15 +351,15 @@ test('the thread is given to the agent once, with the message that carries it, a
     await f.send({ messageId: 'om_at', rootId: 'om_root', content: '看下这个' });
     await f.settle();
     assert.equal(f.store.data.topics[0].contextAt, 3000);
+    assert.deepEqual(f.rt.log(f.m.id).typed, [], 'the blocked agent got nothing yet');
     await f.send({ messageId: 'om_at2', rootId: 'om_root', content: '再看下' });
     await f.settle();
-    // A refused delivery keeps its ID and text. The second message therefore joins separately.
+    // Both messages waited, so they go as one delivery, the first with the thread and the second with what was posted after it.
     const delivered = f.rt.log(f.m.id).typed.map(([, input]) => input.text);
-    assert.equal(delivered.length, 2);
-    assert.match(delivered[0], /登录页白屏了/);
-    assert.equal(delivered.join('').split('登录页白屏了').length - 1, 1);
-    const last = delivered[1];
-    assert.match(last, /\[李四（群成员）\] 我也遇到了/);
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0].split('登录页白屏了').length - 1, 1);
+    assert.equal(delivered[0].split('我也遇到了').length - 1, 1);
+    assert.match(delivered[0], /登录页白屏了[^]*看下这个[^]*\[李四（群成员）\] 我也遇到了[^]*再看下/);
     assert.equal(f.store.data.topics[0].contextAt, 4000);
   } finally {
     f.close();

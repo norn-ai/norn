@@ -311,7 +311,7 @@ test('delivery and joins are durable, collection runs without readers', async (t
   const f = await setup(t, true);
   const { process: p } = await f.runtime.start(f.spec, 'op');
   await Promise.all([f.runtime.deliver(p, input), f.runtime.deliver(p, input)]);
-  await f.runtime.deliver(p, { ...input, id: 'two' }, { intoRunningTurn: true });
+  await f.runtime.deliver(p, { ...input, id: 'two' });
   f.state.pages.set(log, [allPrompts(f, reply(1)), allPrompts(f, end(2))]);
   for (let i = 0; i < 100 && !f.state.acks.size; i++) await delay(20);
   assert.equal(f.state.acks.get(log), 2);
@@ -638,7 +638,7 @@ test('the same input remains retryable after a definite refusal, while cancellat
   assert.deepEqual(await f.runtime.deliver(p, input), { delivered: false, reason: 'waiting' });
   f.state.before = () => undefined;
   assert.deepEqual(await f.runtime.deliver(p, input), { delivered: true });
-  assert.deepEqual(await f.runtime.deliver(p, { ...input, id: 'later' }), { delivered: false, reason: 'busy' });
+  assert.deepEqual(await f.runtime.deliver(p, { id: 'later', text: '/later' }), { delivered: false, reason: 'busy' });
   await f.runtime.interrupt(p);
   assert.ok(!f.runtime.store.read().some((e) => e.type === 'turn.started'));
   f.state.pages.set(log, [
@@ -1298,7 +1298,7 @@ test('isolation allows fresh input and a new native turn', async (t) => {
   await f.runtime.deliver(p.process, { id: 'isolated', text: 'previous' });
   f.state.pages.set(log, [reply(1)]);
   await f.runtime.collect();
-  await f.runtime.deliver(p.process, { id: 'joined', text: 'more' }, { intoRunningTurn: true });
+  await f.runtime.deliver(p.process, { id: 'joined', text: 'more' });
   const isolated = fact(2, {
     type: 'turn.ended',
     reason: 'unconfirmed',
@@ -1811,8 +1811,7 @@ test('isolating a continuation does not discard a newly queued input', async (t)
   Object.assign(finish.event, { reason: 'unconfirmed', evidence: 'isolated', final: null });
   f.state.pages.set(log, [first, start, reply]);
   await f.runtime.collect();
-  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: false, reason: 'busy' });
-  await f.runtime.deliver(p.process, input, { intoRunningTurn: true });
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
   f.state.pause(log, 'waiting_for_clean_turn');
   f.state.pages.set(log, [first, start, reply, finish]);
   await f.runtime.collect();
@@ -1975,7 +1974,7 @@ for (const kind of ['claude', 'agy'] as const) {
       inputs: ['native'],
     });
     f.state.pages.set(log, [first]);
-    await f.runtime.deliver(p.process, { id: 'two', text: 'more' }, { intoRunningTurn: true });
+    await f.runtime.deliver(p.process, { id: 'two', text: 'more' });
     f.state.pages.set(log, [first, statusExit(kind, 2, { turn_id: 'native', inputs: ['native', 'joined'] })]);
     f.state.before = (m) => (m === 'agent.ack' ? null : undefined);
     await assert.rejects(f.runtime.collect());
@@ -2045,7 +2044,7 @@ test('continuation exit ends the queued delivery but not the parent', async (t) 
   const [start, reply] = continuation('claude', 2, 'old', 'system');
   const page = [tagged(statusEnd('claude', 1, 'old', 'completed', 'status_idle', true), tokens(f)[0]), start, reply];
   f.state.pages.set(log, page);
-  await f.runtime.deliver(p.process, { id: 'two', text: 'queued' }, { intoRunningTurn: true });
+  await f.runtime.deliver(p.process, { id: 'two', text: 'queued' });
   f.state.pages.set(log, [...page, statusExit('claude', 4, { turn_id: 'system', inputs: [] })]);
   await f.runtime.collect();
   const last = f.runtime.store.read().at(-1);
@@ -2387,10 +2386,10 @@ for (const kind of ['claude', 'agy'] as const)
     const [start, reply, end] = continuation(kind, 2, 'old', 'continuation:a', ['native']);
     Object.assign(end.event, { reason: 'unconfirmed', evidence: 'next_input', final: null });
     f.state.pages.set(log, [old, start]);
-    await f.runtime.deliver(p.process, input, { intoRunningTurn: true });
+    await f.runtime.deliver(p.process, input);
     f.state.pages.set(log, [old, start, reply]);
     await f.restart();
-    await f.runtime.deliver(p.process, { id: 'two', text: '2' }, { intoRunningTurn: true });
+    await f.runtime.deliver(p.process, { id: 'two', text: '2' });
     f.state.pages.set(log, [
       old,
       start,
@@ -2478,7 +2477,7 @@ test('close reads the codex tail and terminates all pending deliveries', async (
   const f = await setup(t);
   const p = await f.runtime.start(f.spec, 'op');
   await f.runtime.deliver(p.process, input);
-  await f.runtime.deliver(p.process, { id: 'two', text: 'more' }, { intoRunningTurn: true });
+  await f.runtime.deliver(p.process, { id: 'two', text: 'more' });
   f.state.after = (m) => {
     if (m === 'pane.close')
       f.state.pages.set(log, [reply(1), fact(2, { type: 'exited', drain_complete: true, tail_excluded: true })]);
@@ -2609,7 +2608,7 @@ for (const key of ['transfer']) {
 test('delivery count and byte budgets reject before typing and reset each turn', async (t) => {
   const f = await setup(t);
   const p = await f.runtime.start(f.spec, 'op');
-  const send = (id: string) => f.runtime.deliver(p.process, { id, text: 'x' }, { intoRunningTurn: true });
+  const send = (id: string) => f.runtime.deliver(p.process, { id, text: 'x' });
   for (let i = 0; i < 64; i++) assert.deepEqual(await send(String(i)), { delivered: true });
   assert.deepEqual(await send('64'), { delivered: false, reason: 'busy' });
   assert.equal(f.state.inputs.length, 64);
@@ -2644,9 +2643,9 @@ test('exiting after a continuation join lists both joined and queued deliveries'
   const p = await f.runtime.start({ ...f.spec, kind: 'agy' }, 'op');
   const [start, reply] = continuation('agy', 1, 'old', 'system', ['native']);
   f.state.pages.set(log, [start]);
-  await f.runtime.deliver(p.process, input, { intoRunningTurn: true });
+  await f.runtime.deliver(p.process, input);
   f.state.pages.set(log, [start, reply]);
-  await f.runtime.deliver(p.process, { id: 'two', text: 'two' }, { intoRunningTurn: true });
+  await f.runtime.deliver(p.process, { id: 'two', text: 'two' });
   f.state.pages.set(log, [start, reply, statusExit('agy', 3)]);
   await f.runtime.collect();
   assert.deepEqual(f.runtime.store.read().at(-1)?.deliveries, ['one', 'two']);
@@ -2668,12 +2667,14 @@ test('metadata truncation cannot shorten managed delivery IDs', async (t) => {
   assert.ok(Buffer.byteLength(JSON.stringify(row)) <= eventLimit);
 });
 
-test('a queued pair splits at the continuation boundary without a phantom start', async (t) => {
+// Both prompts are typed while a continuation is under way. The continuation answers after both, so both end with it, also the one that
+// a record names only in the next turn: Bridge does not wait to learn which turn answered which input.
+test('a queued pair typed into a continuation ends with it without a phantom start', async (t) => {
   const f = await setup(t);
   const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
   const [start, reply, end] = continuation('claude', 1, 'old', 'system', ['native']);
   f.state.pages.set(log, [start]);
-  for (const id of ['one', 'two']) await f.runtime.deliver(p.process, { id, text: id }, { intoRunningTurn: true });
+  for (const id of ['one', 'two']) await f.runtime.deliver(p.process, { id, text: id });
   f.state.pages.set(log, [start, reply, tagged(end, tokens(f)[0])]);
   await f.runtime.collect();
   f.state.pages.set(log, [
@@ -2688,14 +2689,14 @@ test('a queued pair splits at the continuation boundary without a phantom start'
     rows.filter((e) => e.type === 'turn.started').map((e) => [e.turnId, e.input]),
     [
       ['system', undefined],
-      ['next', 'two'],
+      ['next', undefined],
     ],
   );
   assert.deepEqual(
     rows.filter((e) => e.type === 'turn.ended').map((e) => [e.turnId, e.joined, e.deliveries]),
     [
-      ['system', ['one'], ['one']],
-      ['next', undefined, ['two']],
+      ['system', ['one', 'two'], ['one', 'two']],
+      ['next', undefined, []],
     ],
   );
 });
@@ -2732,7 +2733,7 @@ test('working takeover waits on the stream across restart without a phantom turn
   assert.equal(lastWait().wait_while_paused, 'waiting_for_idle');
   a.agent_status = 'idle';
   await f.restart();
-  assert.deepEqual(await f.runtime.deliver(p.process, input, { intoRunningTurn: true }), {
+  assert.deepEqual(await f.runtime.deliver(p.process, input), {
     delivered: false,
     reason: 'busy',
   });
@@ -2870,18 +2871,15 @@ test('missing sampled status cannot release a takeover', async (t) => {
   assert.equal(f.runtime.store.get('operation', 'op')?.paused, 'invalid_event');
   assert.ok(!f.api.requests.some((r) => r.params.operation === 'agent.prompt'));
 });
-test('an ordinary working turn still requires explicit permission to join after null', async (t) => {
+test('a working turn takes the next input at once after a paused page clears', async (t) => {
   const f = await setup(t);
   const p = await f.runtime.start(f.spec, 'op');
   await f.runtime.deliver(p.process, input);
   f.state.pause(log, 'awaiting_metadata');
   await assert.rejects(f.runtime.collect());
   f.state.pause(log, null);
-  assert.deepEqual(await f.runtime.deliver(p.process, { id: 'next', text: 'next' }), {
-    delivered: false,
-    reason: 'busy',
-  });
-  assert.deepEqual(f.state.inputs, ['example']);
+  assert.deepEqual(await f.runtime.deliver(p.process, { id: 'next', text: 'next' }), { delivered: true });
+  assert.deepEqual(f.state.inputs, ['example', 'next']);
 });
 test('a sampled pause cannot clear a prompt before its isolation boundary', async (t) => {
   const f = await setup(t);
@@ -3119,7 +3117,7 @@ test('observed external continuation input is not counted twice', async (t) => {
   f.state.pages.set(log, [start, response]);
   await f.runtime.collect();
   await f.restart();
-  await f.runtime.deliver(p.process, input, { intoRunningTurn: true });
+  await f.runtime.deliver(p.process, input);
   f.state.pages.set(log, [start, response, finish]);
   await f.runtime.collect();
   f.state.pages.set(log, [
@@ -3143,13 +3141,13 @@ test('continuation counts toward the delivery limit', async (t) => {
   const p = await f.runtime.start({ ...f.spec, kind: 'agy' }, 'op');
   const [start, response] = continuation('agy', 1, 'old', 'system', ['native']);
   f.state.pages.set(log, [start]);
-  await f.runtime.deliver(p.process, input, { intoRunningTurn: true });
+  await f.runtime.deliver(p.process, input);
   f.state.pages.set(log, [start, response]);
   for (let i = 1; i < 64; i++)
-    assert.deepEqual(await f.runtime.deliver(p.process, { ...input, id: String(i) }, { intoRunningTurn: true }), {
+    assert.deepEqual(await f.runtime.deliver(p.process, { ...input, id: String(i) }), {
       delivered: true,
     });
-  assert.deepEqual(await f.runtime.deliver(p.process, { ...input, id: 'over' }, { intoRunningTurn: true }), {
+  assert.deepEqual(await f.runtime.deliver(p.process, { ...input, id: 'over' }), {
     delivered: false,
     reason: 'busy',
   });
@@ -3436,7 +3434,6 @@ test('unknown recovery waits once and recovers at the same pause', async (t) => 
 test('native prompt attribution splits queued and terminal inputs across restart', async (t) => {
   const f = await setup(t);
   const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
-  const more = { intoRunningTurn: true };
   const requests: string[] = [];
   f.state.before = (m, params) => {
     if (m === 'agent.control' && params.operation === 'agent.prompt') {
@@ -3446,8 +3443,8 @@ test('native prompt attribution splits queued and terminal inputs across restart
     }
   };
   await f.runtime.deliver(p.process, input);
-  await f.runtime.deliver(p.process, { ...input, id: 'two' }, more);
-  await f.runtime.deliver(p.process, { ...input, id: 'three' }, more);
+  await f.runtime.deliver(p.process, { ...input, id: 'two' });
+  await f.runtime.deliver(p.process, { ...input, id: 'three' });
   const hashes = tokens(f);
   assert.equal(new Set(hashes).size, 3);
   const first = tagged(statusEnd('claude', 1, 'first', 'unconfirmed', 'next_input'), hashes[0]);
@@ -3505,7 +3502,7 @@ test('continuity guard blocks one log during interrupted handoff', async (t) => 
   verified = true;
   await f.runtime.collect();
   assert.equal(f.state.acks.get(log), 1);
-  assert.deepEqual(await f.runtime.deliver(p.process, input, { intoRunningTurn: true }), { delivered: true });
+  assert.deepEqual(await f.runtime.deliver(p.process, input), { delivered: true });
   assert.equal(f.runtime.store.read().filter((e) => e.type === 'reply').length, 2);
 });
 test('binding change exit drains previous replies through a paused gap exactly once', async (t) => {
@@ -3821,10 +3818,7 @@ test('foreground epoch advances only for the same identity and cannot regress', 
   assert.equal(Reflect.get(f.runtime.store.get('process', process)!.binding!, 'epoch'), 2);
   assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
   f.state.after = () => undefined;
-  await assert.rejects(
-    f.runtime.deliver(process, { ...input, id: 'next' }, { intoRunningTurn: true }),
-    /binding_changed/,
-  );
+  await assert.rejects(f.runtime.deliver(process, { ...input, id: 'next' }), /binding_changed/);
   assert.equal(f.state.inputs.length, 1);
 });
 
@@ -3839,7 +3833,7 @@ test('foreground return restores remote answers only after verified epoch advanc
   assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
   assert.equal(a.remote_answers, true);
   a.remote_answers = false;
-  assert.deepEqual(await f.runtime.deliver(process, { ...input, id: 'later' }, { intoRunningTurn: true }), {
+  assert.deepEqual(await f.runtime.deliver(process, { ...input, id: 'later' }), {
     delivered: false,
     reason: 'gone',
   });
@@ -3890,8 +3884,11 @@ test('detach commits the tail and outstanding inputs before closing exactly one 
   const f = await setup(t);
   const { process } = await f.runtime.start(f.spec, 'op');
   await f.runtime.deliver(process, input);
-  await f.runtime.deliver(process, { ...input, id: 'two' }, { intoRunningTurn: true });
-  f.state.pages.set(log, [reply(1), tagged(end(2), tokens(f)[0])]);
+  await f.runtime.deliver(process, { ...input, id: 'two' });
+  // The turn answered before two was typed, so two is still outstanding when the agent goes.
+  const answered = reply(1);
+  Object.assign(answered.event, { source_at_ms: 1 });
+  f.state.pages.set(log, [answered, tagged(end(2), tokens(f)[0])]);
   let atClose: unknown;
   f.state.after = (m) => {
     if (m === 'pane.set_remote_answers') f.state.pages.set(log, [...f.state.pages.get(log)!, reply(3, 'tail')]);
@@ -4211,9 +4208,17 @@ for (const exiting of [false, true])
     const f = await setup(t);
     const p = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
     await f.runtime.deliver(p.process, input);
-    await f.runtime.deliver(p.process, { ...input, id: 'two' }, { intoRunningTurn: true });
+    await f.runtime.deliver(p.process, { ...input, id: 'two' });
+    // The segments were written before two was typed, so only the records attribute them.
     const part = (seq: number, inputs: string[]) =>
-      statusFact('claude', seq, 'manual', { type: 'reply', id: String(seq), phase: 'progress', text: 'text', inputs });
+      statusFact('claude', seq, 'manual', {
+        type: 'reply',
+        id: String(seq),
+        phase: 'progress',
+        text: 'text',
+        inputs,
+        source_at_ms: 1,
+      });
     const inputs = ['manual', 'joined', 'later'];
     const pages = [part(1, ['manual']), part(2, ['manual', 'joined'])];
     f.state.pages.set(log, pages);
@@ -4282,7 +4287,7 @@ test('continuation binding survives separate pages before a later join', async (
   f.state.pages.set(log, [start, early]);
   await f.runtime.collect();
   assert.deepEqual(f.runtime.store.read().at(-1)?.deliveries, ['one']);
-  await f.runtime.deliver(p.process, { ...input, id: 'two' }, { intoRunningTurn: true });
+  await f.runtime.deliver(p.process, { ...input, id: 'two' });
   const later = statusFact('claude', 3, 'system', {
     type: 'reply',
     phase: 'progress',
@@ -4566,11 +4571,17 @@ for (const mode of ['isolated', 'unknown', 'unmatched'])
     await f.restart();
     now += 29999;
     await f.runtime.collect();
+    // An input typed meanwhile goes at once, and only the turn that answers after it settles it.
     const next = { ...input, id: 'next' };
-    assert.deepEqual(await f.runtime.deliver(process, next), { delivered: false, reason: 'busy' });
-    now++;
-    await f.runtime.collect();
     assert.deepEqual(await f.runtime.deliver(process, next), { delivered: true });
+    // The new delivery starts the quiet window again.
+    await f.runtime.collect();
+    now += 30000;
+    await f.runtime.collect();
+    assert.deepEqual(
+      f.runtime.store.get('process', process)?.pending?.map((item) => item.input),
+      ['next'],
+    );
     await f.restart();
     await f.runtime.deliver(process, input).catch(() => {});
     assert.deepEqual(f.state.inputs, [input.text, input.text]);
@@ -4614,12 +4625,13 @@ test('a prompt typed into a finished hidden pane that never starts a turn settle
   await f.restart();
   clock.now += 29999;
   await f.runtime.collect();
+  // An input typed meanwhile goes at once and starts the quiet window again; it waits for a turn that answers after it.
   const next = { id: 'next', text: 'another' };
-  assert.deepEqual(await f.runtime.deliver(process, next), { delivered: false, reason: 'busy' });
-  clock.now++;
+  assert.deepEqual(await f.runtime.deliver(process, next), { delivered: true });
+  await f.runtime.collect();
+  clock.now += 30000;
   await f.runtime.collect();
   assert.deepEqual(turnEnds(f), [['unconfirmed', 'unmatched', ['one']]]);
-  assert.deepEqual(await f.runtime.deliver(process, next), { delivered: true });
   assert.deepEqual(f.state.inputs, [input.text, next.text]);
 });
 test('a prompt whose turn starts inside the quiet window settles only with that turn', async (t) => {
@@ -4677,11 +4689,12 @@ for (const draft of [false, true])
       const asker = { replyTo: { external: 'asker' } };
       await sessions.send(session, { id: 'a', text: 'first' }, asker);
       await taken(sessions);
+      // The Enter of the first prompt never took effect. While its text stays in the composer, herdr refuses the next prompt;
+      // otherwise the next prompt goes at once.
+      if (draft) f.state.reservation = 'agent_busy';
       await sessions.send(session, { id: 'b', text: 'second' }, asker);
       await taken(sessions);
-      assert.deepEqual(f.state.inputs, ['first']);
-      // The Enter of the first prompt never took effect. While its text stays in the composer, herdr refuses the next prompt.
-      if (draft) f.state.reservation = 'agent_busy';
+      assert.deepEqual(f.state.inputs, draft ? ['first'] : ['first', 'second']);
       await f.runtime.collect();
       clock.now += 30000;
       await f.runtime.collect();
@@ -4720,7 +4733,7 @@ test('without native turn starts a done agent keeps its unclaimed prompt past th
   clock.now += 60000;
   await f.runtime.collect();
   assert.deepEqual(turnEnds(f), []);
-  assert.deepEqual(await f.runtime.deliver(process, { id: 'next', text: 'another' }), {
+  assert.deepEqual(await f.runtime.deliver(process, { id: 'next', text: '/another' }), {
     delivered: false,
     reason: 'busy',
   });
@@ -4773,7 +4786,7 @@ for (const kind of ['claude', 'agy'] as const)
       assert.ok(reply.type === 'reply');
       assert.deepEqual([reply.deliveries, reply.attributionPending], [['one'], undefined]);
       const more = { id: 'two', text: 'also this' };
-      assert.deepEqual(await f.runtime.deliver(process, more, { intoRunningTurn: true }), { delivered: true });
+      assert.deepEqual(await f.runtime.deliver(process, more), { delivered: true });
       const ended = statusFact(kind, 3, 'turn-x', {
         type: 'turn.ended',
         reason: 'completed',
@@ -4793,6 +4806,136 @@ for (const kind of ['claude', 'agy'] as const)
       assert.deepEqual([end.input, end.joined, end.deliveries], ['one', ['two'], ['one', 'two']]);
     },
   );
+// Claude takes a prompt typed while it works into the running turn as an attachment, which the journal does not read: no record
+// names it. It ends with the turn that answers after it was typed, never as unconfirmed, and gets that turn's final reply.
+for (const kind of ['claude', 'agy'] as const)
+  test(
+    kind +
+      ' an input typed while the agent works joins the turn that answers after it and ends with it, though no record names it',
+    async (t) => {
+      const f = await setup(t);
+      advertise(f, kind, ['turn_started']);
+      const { process } = await f.runtime.start({ ...f.spec, kind }, 'op');
+      await f.runtime.deliver(process, input);
+      const started = rootStart(kind, 1, 'turn-x', 'native-x', tokens(f)[0]);
+      const before = statusReply(kind, 2, 'turn-x', 'native-x');
+      Object.assign(before.event, { source_at_ms: 1 });
+      f.state.pages.set(log, [started]);
+      await f.runtime.collect();
+      assert.deepEqual(await f.runtime.deliver(process, { id: 'two', text: 'also this' }), { delivered: true });
+      const answer = statusReply(kind, 3, 'turn-x', 'native-x');
+      const ended = statusFact(kind, 4, 'turn-x', {
+        type: 'turn.ended',
+        reason: 'completed',
+        evidence: 'status_idle',
+        inputs: ['native-x'],
+        background_pending: false,
+        final: answer.source_id,
+      });
+      f.state.pages.set(log, [started, before, answer, tagged(ended, tokens(f)[0])]);
+      await f.runtime.collect();
+      const ofTurn = f.runtime.store.read().filter((e) => e.turnId === 'turn-x');
+      assert.deepEqual(
+        ofTurn.flatMap((e) => (e.type === 'reply' ? [e.deliveries] : [])),
+        [['one'], ['one', 'two']],
+      );
+      const end = ofTurn.at(-1)!;
+      assert.ok(end.type === 'turn.ended');
+      assert.deepEqual([end.input, end.joined, end.deliveries], ['one', ['two'], ['one', 'two']]);
+    },
+  );
+// Through the session layer: whoever asks a working Claude agent something gets the final reply of the turn that its input went into, and
+// no 「无法确认」, though the record of the agent never names the input.
+test('a consumer of an input typed into a working agent gets the final reply of the turn that answers after it', async (t) => {
+  const f = await setup(t);
+  advertise(f, 'claude', ['turn_started']);
+  const sessions = new Sessions({ database: ':memory:', runtime: () => f.runtime });
+  sessions.start();
+  t.after(() => sessions.stop());
+  const { session } = await sessions.open({
+    title: 'worker',
+    agent: { machine: 'm', start: { ...f.spec, kind: 'claude' } },
+  });
+  const handed: SessionEvent[] = [];
+  sessions.consume('asker', (e) => {
+    handed.push(e);
+  });
+  await sessions.send(session, { id: 'a', text: 'check the build' });
+  await taken(sessions);
+  const started = rootStart('claude', 1, 'turn-a', 'native-a', tokens(f)[0]);
+  const before = statusReply('claude', 2, 'turn-a', 'native-a');
+  Object.assign(before.event, { source_at_ms: 1 });
+  f.state.pages.set(log, [started, before]);
+  await f.runtime.collect();
+  await taken(sessions);
+  await sessions.send(session, { id: 'b', text: 'is it green?' }, { replyTo: { external: 'asker' } });
+  await taken(sessions);
+  const answer = statusReply('claude', 3, 'turn-a', 'native-a');
+  const ended = statusFact('claude', 4, 'turn-a', {
+    type: 'turn.ended',
+    reason: 'completed',
+    evidence: 'status_idle',
+    inputs: ['native-a'],
+    background_pending: false,
+    final: answer.source_id,
+  });
+  f.state.pages.set(log, [started, before, answer, tagged(ended, tokens(f)[0])]);
+  await f.runtime.collect();
+  await taken(sessions);
+  assert.deepEqual(
+    handed.map((e) => [e.type, e.type === 'turn.ended' ? e.reason : e.type === 'reply' ? e.phase : '', e.for]),
+    [
+      ['reply', 'final', ['b']],
+      ['turn.ended', 'completed', ['b']],
+    ],
+  );
+  assert.deepEqual((await sessions.get(session)).current, []);
+});
+test('an input typed after the final reply of a turn waits for the turn that answers after it', async (t) => {
+  const f = await setup(t);
+  advertise(f, 'claude', ['turn_started']);
+  const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  await f.runtime.deliver(process, input);
+  const started = rootStart('claude', 1, 'turn-x', 'native-x', tokens(f)[0]);
+  const answer = statusReply('claude', 2, 'turn-x', 'native-x');
+  Object.assign(answer.event, { source_at_ms: 1 });
+  f.state.pages.set(log, [started]);
+  await f.runtime.collect();
+  await f.runtime.deliver(process, { id: 'two', text: 'also this' });
+  const ended = statusFact('claude', 3, 'turn-x', {
+    type: 'turn.ended',
+    reason: 'completed',
+    evidence: 'status_idle',
+    inputs: ['native-x'],
+    background_pending: false,
+    final: answer.source_id,
+  });
+  // Someone types into the terminal; the agent answers that and the queued input together.
+  const next = rootStart('claude', 4, 'turn-y', 'native-y', null);
+  const later = statusReply('claude', 5, 'turn-y', 'native-y');
+  f.state.pages.set(log, [started, answer, tagged(ended, tokens(f)[0]), next, later]);
+  await f.runtime.collect();
+  assert.deepEqual(turnEnds(f), [['completed', 'status_idle', ['one']]]);
+  const end = statusFact('claude', 6, 'turn-y', {
+    type: 'turn.ended',
+    reason: 'completed',
+    evidence: 'status_idle',
+    inputs: ['native-y'],
+    background_pending: false,
+    final: later.source_id,
+  });
+  f.state.pages.set(log, [started, answer, tagged(ended, tokens(f)[0]), next, later, tagged(end, null)]);
+  await f.runtime.collect();
+  assert.deepEqual(turnEnds(f), [
+    ['completed', 'status_idle', ['one']],
+    ['completed', 'status_idle', ['two']],
+  ]);
+  const attributed = f.runtime.store.read().filter((e) => e.type === 'reply.attributed');
+  assert.deepEqual(
+    attributed.map((e) => [e.turnId, e.deliveries]),
+    [['turn-y', ['two']]],
+  );
+});
 test('a journal opened where herdr advertises no features for the kind asks for none and still rejects a root turn.started', async (t) => {
   const f = await setup(t);
   advertise(f, 'agy', ['turn_started', 'tool_calls']);
@@ -5000,7 +5143,10 @@ test("an unmarked command that starts no turn settles once after the quiet windo
   clock.now += 29999;
   await f.runtime.collect();
   assert.deepEqual(turnEnds(f), []);
-  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: false, reason: 'busy' });
+  assert.deepEqual(await f.runtime.deliver(process, { id: 'other', text: '/other' }), {
+    delivered: false,
+    reason: 'busy',
+  });
   clock.now++;
   await f.runtime.collect();
   assert.deepEqual(turnEnds(f), [['unconfirmed', 'unmatched', ['command']]]);
@@ -5028,7 +5174,7 @@ test('a session whose question starts with / hears the answer of the turn it sta
   sessions.consume('thread', (e) => {
     told.push(e);
   });
-  await sessions.send(session, pathQuestion, { replyTo: { external: 'thread' }, intoRunningTurn: true });
+  await sessions.send(session, pathQuestion, { replyTo: { external: 'thread' } });
   await taken(sessions);
   assert.deepEqual(f.state.inputs, [pathQuestion.text]);
   await f.runtime.collect();
@@ -5051,7 +5197,7 @@ test('queued Claude input survives a busy minute and belongs to the next turn', 
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   await f.runtime.deliver(process, input);
-  await f.runtime.deliver(process, { ...input, id: 'two' }, { intoRunningTurn: true });
+  await f.runtime.deliver(process, { ...input, id: 'two' });
   const old = tagged(statusEnd('claude', 1, 'old', 'completed', 'status_idle'), tokens(f)[0]);
   f.state.pages.set(log, [old]);
   await f.runtime.collect();
@@ -5149,18 +5295,30 @@ test('journal peer rejects a reservation and retains native inputs at close', as
   );
 });
 
+test('an input reaches an agent that works on a turn at once, and only a slash command waits for the agent to be free', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start(f.spec, 'op');
+  await f.runtime.deliver(process, input);
+  assert.deepEqual(await f.runtime.deliver(process, { id: 'two', text: 'more' }), { delivered: true });
+  assert.deepEqual(await f.runtime.deliver(process, { id: 'command', text: '/help' }), {
+    delivered: false,
+    reason: 'busy',
+  });
+  assert.deepEqual(f.state.inputs, ['example', 'more']);
+});
+
 test('a slash command cannot terminate another delivery in a running turn', async (t) => {
   const f = await setup(t);
   const { process } = await f.runtime.start(f.spec, 'op');
   await f.runtime.deliver(process, input);
   const command = { id: 'command', text: '/help' };
-  assert.deepEqual(await f.runtime.deliver(process, command, { intoRunningTurn: true }), {
+  assert.deepEqual(await f.runtime.deliver(process, command), {
     delivered: false,
     reason: 'busy',
   });
   f.state.pages.set(log, [reply(1), tagged(end(2), tokens(f)[0])]);
   await f.runtime.collect();
-  assert.deepEqual(await f.runtime.deliver(process, command, { intoRunningTurn: true }), { delivered: true });
+  assert.deepEqual(await f.runtime.deliver(process, command), { delivered: true });
   assert.deepEqual(
     f.runtime.store
       .read()

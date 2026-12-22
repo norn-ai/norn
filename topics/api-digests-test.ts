@@ -4,6 +4,7 @@ import path from 'node:path';
 import { ApiDigests, digestLead } from './api-digests.ts';
 import {
   assert,
+  bash,
   channel,
   coded,
   cotLog,
@@ -25,6 +26,8 @@ async function endTurnWithoutReply(f: { endTurn: (ref: string) => void; commit: 
 // The digests that a trusted caller hands to the agent of a topic through POST /api/topics/digest (see ApiDigests) over an open topic (see
 // readyTopic) whose first turn has ended, so that its agent a1 is free: f.give(request) answers like the endpoint, f.work() has the owner
 // write a message, whose turn is under way until f.free() ends it, and f.prompts() are the prompts that a1 got since the fixture was made.
+// What the agent gets while it works reaches it at once; f.ask() has it wait on a permission request, so that what comes waits, until
+// f.answered() takes the request away.
 async function digestFixture(options?: TopicOptions) {
   const f = await readyTopic(options);
   const digests = new ApiDigests(f.store.topics, { topics: f.topics, tasks: f.tasks, judgments: noJudgments, channel });
@@ -43,6 +46,16 @@ async function digestFixture(options?: TopicOptions) {
       await f.settle();
     },
     free: () => endTurnWithoutReply(f, 'a1'),
+    async ask() {
+      f.rt.requests['a1'] = [bash];
+      f.rt.stream('a1').open(bash.id as number);
+      await f.commit();
+    },
+    async answered() {
+      f.rt.requests['a1'] = [];
+      f.rt.stream('a1').withdraw(bash.id as number);
+      await f.commit();
+    },
   });
 }
 // What a digest reads like to the agent: the fixed lead line, then what the caller wrote. Digests of one turn follow each other.
@@ -69,33 +82,29 @@ test('a digest for an open topic whose agent is free goes to the agent after the
   }
 });
 
-test('a digest waits while a turn of the topic is under way, while the agent waits for a confirmation in the terminal or on a request card, and goes once the agent is free', async () => {
+test('a digest reaches a working agent at once; while the agent waits for a confirmation in the terminal or on a request card it waits, and goes once the agent no longer does', async () => {
   const f = await digestFixture();
   try {
     await f.work();
-    await f.give({ topicId: f.t.id, key: 'k', text: '李四：评审意见见 thread（消息 7300000000000000002）' });
-    f.rt.requests['a1'] = [
-      {
-        id: 3,
-        kind: 'permission',
-        toolName: 'Bash',
-        description: '列出文件',
-        inputPreview: 'ls',
-        decisions: ['allow'],
-      },
-    ];
-    for (const waiting of [{ status: 'blocked' }, { status: 'idle', requestIds: [3] }]) {
-      if (waiting.requestIds) f.rt.stream('a1').open(3);
-      else f.rt.stream('a1').emit({ type: 'stuck' });
-      await f.commit();
-      await f.commit();
-      assert.deepEqual(f.prompts(), ['先看下日志'], JSON.stringify(waiting));
-    }
-    // The request is answered, and the turn ends.
-    f.rt.requests['a1'] = [];
-    f.rt.stream('a1').withdraw(3);
+    const atOnce = '王五：接口文档更新了（消息 7300000000000000003）';
+    f.replies.length = 0;
+    await f.give({ topicId: f.t.id, key: 'now', text: atOnce });
+    await f.commit();
+    assert.deepEqual(f.prompts(), ['先看下日志', framed(atOnce)]);
+    assert.deepEqual(f.replies, [], 'the thread says nothing of it');
+
+    const waited = '李四：评审意见见 thread（消息 7300000000000000002）';
+    f.rt.stream('a1').emit({ type: 'stuck' });
+    await f.commit();
+    await f.give({ topicId: f.t.id, key: 'k', text: waited });
+    await f.commit();
+    assert.deepEqual(f.prompts(), ['先看下日志', framed(atOnce)], 'it waits for the confirmation in the terminal');
+    await f.ask();
+    assert.deepEqual(f.prompts(), ['先看下日志', framed(atOnce)], 'it waits for the request card');
+    await f.answered();
+    assert.deepEqual(f.prompts(), ['先看下日志', framed(atOnce), framed(waited)]);
     await f.free();
-    assert.deepEqual(f.prompts(), ['先看下日志', framed('李四：评审意见见 thread（消息 7300000000000000002）')]);
+    assert.deepEqual(f.prompts(), ['先看下日志', framed(atOnce), framed(waited)], 'each is given once');
   } finally {
     f.close();
   }
@@ -117,25 +126,22 @@ test('the fixed lead of the digests names no tool of the caller: the caller says
   }
 });
 
-test('digests that come while the agent is busy are given together, in the order they came, and none is dropped however many come; the thread says nothing of them', async () => {
+test('digests reach a working agent at once, one by one in the order they came; those that come while it waits on a request are given together once it no longer does, and none is dropped however many come; the thread says nothing of them', async () => {
   const f = await digestFixture();
   try {
     await f.work();
     f.rt.calls.length = 0;
+    f.replies.length = 0;
     for (const n of [1, 2, 3]) await f.give({ topicId: f.t.id, key: 'r' + n, text: '第 ' + n + ' 份' });
-    f.replies.length = 0;
-    await f.free();
-    assert.deepEqual(f.prompts(), [framed('第 1 份', '第 2 份', '第 3 份')]);
+    await f.commit();
+    assert.deepEqual(f.prompts(), [framed('第 1 份'), framed('第 2 份'), framed('第 3 份')]);
     assert.deepEqual(f.replies, []);
-    await f.free();
-    f.rt.calls.length = 0;
-    f.replies.length = 0;
-    await f.work();
+    await f.ask();
     const many = Array.from({ length: 12 }, (_, i) => '第 ' + (i + 1) + ' 份');
     for (const [i, text] of many.entries()) await f.give({ topicId: f.t.id, key: 's' + i, text });
     f.rt.calls.length = 0;
     f.replies.length = 0;
-    await f.free();
+    await f.answered();
     assert.deepEqual(f.prompts(), [framed(...many)], 'all 12 are given, not the latest 10');
     assert.deepEqual(f.replies, []);
   } finally {
@@ -147,12 +153,12 @@ test('digests that are longer together than one turn takes are given over as man
   const f = await digestFixture();
   try {
     await f.work();
+    await f.ask();
     const long = (n: number) => String(n % 10).repeat(2000);
     const texts = Array.from({ length: 14 }, (_, i) => long(i + 1));
     for (const [i, text] of texts.entries()) await f.give({ topicId: f.t.id, key: 'l' + i, text });
     f.rt.calls.length = 0;
-    await f.free();
-    await f.free();
+    await f.answered();
     await f.free();
     const given = f.prompts().join('\n\n');
     assert.ok(f.prompts().length >= 2, 'one turn does not take them all');
@@ -171,6 +177,7 @@ test('a repeated key changes nothing, while the digest waits, once it was given 
   const f = await digestFixture();
   try {
     await f.work();
+    await f.ask();
     await f.give({ topicId: f.t.id, key: 'route:7', text: '第一次' });
     const again = await f.give({ topicId: f.t.id, key: 'route:7', text: '第二次' });
     assert.deepEqual(again, {
@@ -183,7 +190,7 @@ test('a repeated key changes nothing, while the digest waits, once it was given 
       status: 200,
       body: { topicId: f.t.id, key: 'route:7', created: false, pending: 1 },
     });
-    await f.free();
+    await f.answered();
     assert.deepEqual(f.prompts(), ['先看下日志', framed('第一次')]);
     assert.deepEqual(await restarted.answer({ topicId: f.t.id, key: 'route:7', text: '第四次' }), {
       status: 200,
@@ -255,13 +262,14 @@ test('digests that wait for the agent of a topic whose binding then opens to its
   const f = await digestFixture();
   try {
     await f.work();
+    await f.ask();
     for (const key of ['k1', 'k2']) {
       assert.equal((await f.give({ topicId: f.t.id, key, text: '张三在私聊里说：' + key })).status, 200);
     }
     f.b.access = 'members';
     await f.digests.accessChanged(f.b);
+    await f.answered();
     await f.free();
-    await f.commit();
     assert.deepEqual(f.prompts(), ['先看下日志']);
     assert.ok(!JSON.stringify(f.replies).includes('摘要'), 'the thread says nothing of digests');
     assert.equal(
@@ -289,18 +297,19 @@ function holdQueue(f: DigestFixture) {
 }
 type DigestFixture = Awaited<ReturnType<typeof digestFixture>>;
 
-test('digests that wait for the agent are taken back as the binding opens to its members even while the topic is busy with something else, so that the agent, which ends its turn meanwhile, never gets them', async () => {
+test('digests that wait for the agent are taken back as the binding opens to its members even while the topic is busy with something else, so that the agent, which stops waiting on its request meanwhile, never gets them', async () => {
   const f = await digestFixture();
   try {
     await f.work();
+    await f.ask();
     assert.equal((await f.give({ topicId: f.t.id, key: 'k1', text: '张三在私聊里说：k1' })).status, 200);
     const release = holdQueue(f);
     f.b.access = 'members';
     const takingBack = f.digests.accessChanged(f.b);
-    // The agent ends its turn without a reply, which the machine event source takes for the end once a second commit sees the same state; the
-    // session layer then gives the agent what waits, whatever the topic is busy with.
-    f.endTurn('a1');
-    for (let commit = 0; commit < 2; commit++) await f.runtimes.commit(f.store.data.machines[0]);
+    // The request goes away; the session layer then gives the agent what waits, whatever the topic is busy with.
+    f.rt.requests['a1'] = [];
+    f.rt.stream('a1').withdraw(bash.id as number);
+    await f.runtimes.commit(f.store.data.machines[0]);
     await drain();
     await release();
     await takingBack;
@@ -331,6 +340,7 @@ test('a digest that Bridge gave a session just before it stopped is taken back o
   const f = await digestFixture();
   try {
     await f.work();
+    await f.ask();
     // The state file as it is on disk when the session takes the digest, which is what a stop right then leaves.
     const state = path.join(f.dir, 'state.json');
     const atStop = path.join(f.dir, 'state.json.at-stop');
@@ -351,8 +361,8 @@ test('a digest that Bridge gave a session just before it stopped is taken back o
       channel,
     });
     await digests.accessChanged(binding);
+    await f.answered();
     await f.free();
-    await f.commit();
     assert.deepEqual(f.prompts(), ['先看下日志']);
   } finally {
     f.close();
@@ -363,10 +373,10 @@ test('a binding saved without opening to its members leaves the digests that wai
   const f = await digestFixture();
   try {
     await f.work();
+    await f.ask();
     assert.equal((await f.give({ topicId: f.t.id, key: 'k1', text: '张三：收到' })).status, 200);
     await f.digests.accessChanged(f.b);
-    await f.free();
-    await f.commit();
+    await f.answered();
     assert.deepEqual(f.prompts(), ['先看下日志', framed('张三：收到')]);
   } finally {
     f.close();
@@ -432,7 +442,7 @@ test('a topic whose agent reported the end of its task takes no digest, since it
   }
 });
 
-test('the outcome of a draft that waits for a turn in which the agent reported the end of its task still goes to the agent', async () => {
+test('the outcome of a draft that comes during a turn in which the agent reported the end of its task still goes to the agent', async () => {
   const f = await digestFixture();
   try {
     const outcome = '[Bridge] 你起草发到「产品讨论」的消息：所有者确认后发出了';
@@ -514,6 +524,7 @@ test('digests that wait for a topic that ends never reach its agent', async () =
   const f = await digestFixture();
   try {
     await f.work();
+    await f.ask();
     await f.give({ topicId: f.t.id, key: 'b', text: '二' });
     await f.give({ topicId: f.t.id, key: 'c', text: '三' });
     await f.sessions.close(f.t.session!);

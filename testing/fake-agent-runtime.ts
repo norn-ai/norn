@@ -21,10 +21,10 @@ import type {
 //   unresumable, when it starts a new one. A start takes the next of startFailures instead while there are any, rejecting with it. attach takes over an agent under the reference that it is given, as the next process,
 //   and reports it started; the next of attachFailures, while there are any, is the error it rejects with.
 // - deliver delivers an input to a running process, which starts its turn (turn.started); one already delivered answers as the first time
-//   did. A process whose turn is under way (from its turn.started to its turn.ended) is busy, unless the input goes into the running turn:
-//   then it is typed and joins the turn, which endTurn reports in joined. The next of deliverAnswers, while there are any, is what it does
-//   instead: an answer, an error to reject with, or 'hang', a call that never settles after the input reached the agent, as when the control
-//   plane stops in the middle of it.
+//   did. While a turn of the process is under way (from its turn.started to its turn.ended) the input is typed too and joins the turn, which
+//   endTurn reports in joined; only a command (text that starts with /) is refused as busy then. The next of deliverAnswers, while there
+//   are any, is what it does instead: an answer, an error to reject with, or 'hang', a call that never settles after the input reached the
+//   agent, as when the control plane stops in the middle of it. An input answered uncertain answers so again, as the machine does.
 // - answer answers a request that the process reported open and closes it as answered; any other rejects with request_not_found. interrupt
 //   records the process, which must be running.
 // - close ends the process (exited with reason closed); the next of closeFailures, while there are any, is the error it rejects with, or
@@ -49,6 +49,7 @@ export class FakeAgentRuntime implements AgentRuntime {
   unresumable: string[] = [];
   #prefix: string;
   #delivered = new Set<string>();
+  #uncertain = new Set<string>();
   #exited = new Set<ProcessId>();
   #refs = new Map<ProcessId, AgentRef>();
   // The turn under way of each process: its input, and the inputs that joined it.
@@ -112,16 +113,20 @@ export class FakeAgentRuntime implements AgentRuntime {
     const result = this.#operations.get(operation);
     if (result) await (result.attached ? this.detach(result.process) : this.close(result.process));
   }
-  async deliver(process: ProcessId, input: Input, options?: { intoRunningTurn?: boolean }): Promise<DeliverResult> {
+  async deliver(process: ProcessId, input: Input): Promise<DeliverResult> {
     await null;
     const key = `${process} ${input.id}`;
     if (this.#delivered.has(key)) return { delivered: true };
+    if (this.#uncertain.has(key)) return { delivered: false, reason: 'uncertain' };
     const answer = this.deliverAnswers.shift();
     if (answer instanceof Error) throw answer;
-    if (answer && answer !== 'hang') return answer;
+    if (answer && answer !== 'hang') {
+      if (!answer.delivered && answer.reason === 'uncertain') this.#uncertain.add(key);
+      return answer;
+    }
     if (this.#exited.has(process)) return { delivered: false, reason: 'gone' };
     const turn = this.#turns.get(process);
-    if (turn && !options?.intoRunningTurn) return { delivered: false, reason: 'busy' };
+    if (turn && input.text.startsWith('/')) return { delivered: false, reason: 'busy' };
     this.#delivered.add(key);
     this.typed.push([process, input]);
     if (turn) turn.joined.push(input.id);

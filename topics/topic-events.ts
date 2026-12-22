@@ -203,7 +203,7 @@ export class TopicEvents {
   // the turn opens under the message of the thread that the turn answers, the first among its inputs. A turn without one has no COT: one
   // that someone typed in the terminal, and one that only what Bridge handed the agent started, such as a digest or what came of another
   // session, which the thread does not mention, so that it has no message to answer. The agent runs, so what waits in the topic's carry
-  // because it could not start before goes to the session now, and waits there until the agent is free (see Topics.giveCarried). The
+  // because it could not start before goes to the session now, which gives it to the agent at once (see Topics.giveCarried). The
   // resident decides for itself (see ResidentSessions).
   async #turnStarted(t: Topic, inputs: string[]) {
     if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.turnStarted(t, inputs);

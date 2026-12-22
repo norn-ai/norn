@@ -29,7 +29,7 @@ export function machineRuntime(call: Call) {
     return {
       start: (spec, operationId) => run(m, 'start', { spec, operationId }, { timeoutMs: 150000 }),
       attach: (ref, operationId) => run(m, 'attach', { ref, operationId }),
-      deliver: (process, input, options) => run(m, 'deliver', { process, input, ...options }),
+      deliver: (process, input) => run(m, 'deliver', { process, input }),
       answer: async (process, request, answer) => {
         await run(m, 'answer', { process, request, answer });
       },

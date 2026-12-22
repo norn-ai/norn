@@ -238,18 +238,22 @@ test('an input reaches the agent once and has one outcome, however often it is s
   }
 });
 
-test('inputs sent during a turn wait for it to end and go together in one turn, each with its outcome', async () => {
+test('inputs that wait for the machine of the agent go to it together in one turn, each with its outcome', async () => {
   const f = sessionFixture();
   try {
     const session = await opened(f);
     await f.sessions().send(session, { id: 'i1', text: '第一条' });
     await f.settle();
+    endTurn(f, 'p1', '一');
+    await f.settle();
+    // The machine is offline: the inputs wait for it, and go to the agent together when it connects again.
+    f.runtime.deliverAnswers.push(offline());
     await f.sessions().send(session, { id: 'i2', text: '第二条' });
     await f.sessions().send(session, { id: 'i3', text: '第三条' });
     await f.settle();
     assert.equal(f.runtime.typed.length, 1);
     assert.deepEqual((await f.sessions().get(session)).queued, ['i2', 'i3']);
-    endTurn(f, 'p1', '一');
+    f.sessions().reconnect('m', f.runtime.head(), () => {});
     await f.settle();
     assert.equal(f.runtime.lastInput('p1')!.text, '第二条\n\n第三条');
     endTurn(f, 'p1', '二和三');
@@ -950,13 +954,13 @@ test('every outcome of an input reaches the session that it names as its consume
       async (f) => {
         const deliver = f.runtime.deliver.bind(f.runtime);
         const refusedUntil = f.clock.now + 30000;
-        f.runtime.deliver = async (process, input, options) => {
+        f.runtime.deliver = async (process, input) => {
           if (f.clock.now < refusedUntil) {
             f.runtime.emit(process, { type: 'journal', status: 'paused', reason: 'agent_busy', recovery: 'retry' });
             return { delivered: false, reason: 'busy' };
           }
           f.runtime.emit(process, { type: 'journal', status: 'resumed', reason: 'agent_busy' });
-          return deliver(process, input, options);
+          return deliver(process, input);
         };
         await toConsumer(f, '看一下');
         await f.settle();
@@ -986,10 +990,12 @@ test('the inputs of a turn that name different consumers each get every reply of
     const { session: other } = await f.sessions().open({ ...consumerSpec, title: '测试' });
     await f.sessions().send(f.source, { id: 'i0', text: '先做这个' });
     await f.settle();
+    endTurn(f, 'p1');
+    await f.settle();
+    // The first input starts a turn, and the other two go into it.
     await f.sessions().send(f.source, { id: 'i1', text: '评审' }, { replyTo: { session: f.consumer } });
     await f.sessions().send(f.source, { id: 'i2', text: '测试' }, { replyTo: { session: other } });
     await f.sessions().send(f.source, { id: 'i3', text: '也评审' }, { replyTo: { session: f.consumer } });
-    endTurn(f, 'p1');
     await f.settle();
     f.runtime.emit('p1', { type: 'reply', phase: 'final', text: '评审完了' });
     endTurn(f, 'p1', '测试也过了');
@@ -1057,13 +1063,16 @@ test('an external consumer named by inputs reads their outcomes with the inputs 
     await f.sessions().subscribe(session, { external: 'asker' }, ['turn.ended']);
     await f.sessions().send(session, { id: 'i0', text: '先做这个' });
     await f.settle();
+    endTurn(f, 'p1');
+    await f.settle();
+    // Each first input starts a turn, and the one after it goes into that turn.
     await f.sessions().send(session, { id: 'i1', text: '第一条' }, { replyTo: { external: 'asker' } });
     await f.sessions().send(session, { id: 'i2', text: '第二条' }, { replyTo: { external: 'other' } });
-    endTurn(f, 'p1');
+    await f.settle();
+    endTurn(f, 'p1', '一');
     await f.settle();
     await f.sessions().send(session, { id: 'i3', text: '第三条' }, { replyTo: { external: 'asker' } });
     await f.sessions().send(session, { id: 'i4', text: '第四条' });
-    endTurn(f, 'p1', '一');
     await f.settle();
     f.runtime.emit('p1', { type: 'stuck' });
     endTurn(f, 'p1', '二三四');
@@ -1121,26 +1130,30 @@ test('an external consumer named by inputs reads their outcomes with the inputs 
   }
 });
 
-test('inputs that wait together beyond 24000 characters go in more than one turn, in order, each with one outcome; one longer than that still goes', async () => {
+test('inputs that wait together beyond 24000 characters go to the agent in more than one delivery, in order, each with one outcome; one longer than that still goes', async () => {
   const f = sessionFixture();
   try {
     const session = await opened(f);
     await f.sessions().send(session, { id: 'i0', text: '先做这个' });
     await f.settle();
+    endTurn(f, 'p1');
+    await f.settle();
+    // The inputs wait for the machine, and go when it connects again.
+    f.runtime.deliverAnswers.push(offline());
     await f.sessions().send(session, { id: 'i1', text: '一'.repeat(15000) });
     await f.sessions().send(session, { id: 'i2', text: '二'.repeat(15000) });
     await f.sessions().send(session, { id: 'i3', text: '三' });
     await f.sessions().send(session, { id: 'i4', text: '四'.repeat(30000) });
-    for (let turn = 0; turn < 4; turn++) {
-      endTurn(f, 'p1');
-      await f.settle();
-    }
-    const events = await f.events('run');
+    await f.settle();
+    f.sessions().reconnect('m', f.runtime.head(), () => {});
+    await f.settle();
     assert.deepEqual(
-      events.filter((e) => e.type === 'turn.started').map((e) => e.type === 'turn.started' && e.inputs),
-      [['i0'], ['i1'], ['i2', 'i3'], ['i4']],
+      f.runtime.typed.map(([, input]) => input.text),
+      ['先做这个', '一'.repeat(15000), `${'二'.repeat(15000)}\n\n三`, '四'.repeat(30000)],
     );
-    assert.deepEqual(outcomes(events), [
+    endTurn(f, 'p1');
+    await f.settle();
+    assert.deepEqual(outcomes(await f.events('run')), [
       ['i0', 'ended'],
       ['i1', 'ended'],
       ['i2', 'ended'],
@@ -1453,12 +1466,9 @@ test('what a session does on what comes back from a session that its agent asked
     const deepest = await openTitled(f, '最里层');
     // A session whose agent works on no input names itself alone: what comes back of its asks goes nowhere further.
     assert.deepEqual(await f.sessions().asConsumer(deepest), { session: deepest });
-    // The outer agent works on the inputs of two consumers in one turn: they wait together behind a first turn.
-    await f.sessions().send(outer, { id: 'q0', text: '先准备一下' });
-    await f.settle();
+    // The outer agent works on the inputs of two consumers in one turn: the first starts it, and the second goes into it.
     await f.sessions().send(outer, { id: 'q1', text: '评审 MR' }, { replyTo: { external: 'T' } });
     await f.sessions().send(outer, { id: 'q2', text: '也告诉我' }, { replyTo: { external: 'U' } });
-    endTurn(f, 'p1');
     await f.settle();
     // Its agent asks the inner session, and the turn ends before the ask goes out.
     const fromOuter = await f.sessions().asConsumer(outer);
@@ -1495,12 +1505,10 @@ test('an outcome handed to an external consumer carries the inputs that the cons
   const f = sessionFixture();
   try {
     const session = await opened(f);
-    await f.sessions().send(session, { id: 'i0', text: '先做这个' });
-    await f.settle();
+    // The first input starts a turn, and the other two go into it.
     await f.sessions().send(session, { id: 'i1', text: '一' }, { replyTo: { external: 'T', continues: ['x1'] } });
     await f.sessions().send(session, { id: 'i2', text: '二' }, { replyTo: { external: 'T', continues: ['x2', 'x1'] } });
     await f.sessions().send(session, { id: 'i3', text: '三' }, { replyTo: { external: 'T' } });
-    endTurn(f, 'p1');
     await f.settle();
     endTurn(f, 'p1', '一二三');
     await f.settle();
@@ -1531,54 +1539,102 @@ test('an outcome handed to an external consumer carries the inputs that the cons
 
 const openRequest = { id: 'q1', kind: 'permission' as const, toolName: 'Bash', inputPreview: 'npm test' };
 
-test('an input that goes into the running turn reaches the agent while it works and ends with that turn; the other inputs wait for the turn to end', async () => {
+// 2026-12-22: a Claude agent that kept working through the notices of its background tasks never stopped between turns. Two replies relayed
+// to it waited for a turn end that never came, and the owner's message behind them waited too, for over half an hour.
+test('an agent that keeps working gets every input at once, into its running turn, and the turn ends them all', async () => {
   const f = sessionFixture();
   try {
     const session = await opened(f);
-    await f.sessions().send(session, { id: 'i1', text: '看一下原因' });
+    f.runtime.emit('p1', { type: 'turn.started' });
     await f.settle();
-    await f.sessions().send(session, { id: 'i2', text: '日报已经生成' });
-    await f.sessions().send(session, { id: 'i3', text: '顺便看看日志' }, { intoRunningTurn: true });
+    await f.sessions().send(session, { id: 'relay-1', text: '协调者的回复' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'msg-1', text: '收到了吗' });
     await f.settle();
     assert.deepEqual(
       f.runtime.typed.map(([, input]) => input.text),
-      ['看一下原因', '顺便看看日志'],
+      ['协调者的回复', '收到了吗'],
     );
     const during = await f.sessions().get(session);
-    assert.deepEqual([during.current, during.queued], [['i1', 'i3'], ['i2']]);
-    endTurn(f, 'p1', '原因是 token 为空，日志里也是');
+    assert.deepEqual([during.current, during.queued], [['relay-1', 'msg-1'], []]);
+    endTurn(f, 'p1', '都收到了');
     await f.settle();
-    endTurn(f, 'p1');
-    await f.settle();
-    const turns = (await f.events('run')).filter((e) => e.type === 'turn.started' || e.type === 'turn.ended');
-    assert.deepEqual(turns.map(body), [
-      { type: 'turn.started', turnId: 'turn-1', inputs: ['i1'] },
-      {
-        type: 'turn.ended',
-        reason: 'completed',
-        turnId: 'turn-1',
-        final: '2',
-        inputs: ['i1', 'i3'],
-        replied: true,
-        interrupted: false,
-      },
-      { type: 'turn.started', turnId: 'turn-4', inputs: ['i2'] },
-      {
-        type: 'turn.ended',
-        reason: 'completed',
-        turnId: 'turn-4',
-        withoutFinal: ['i2'],
-        inputs: ['i2'],
-        replied: false,
-        interrupted: false,
-      },
+    assert.deepEqual(outcomes(await f.events('run')), [
+      ['relay-1', 'ended with a reply'],
+      ['msg-1', 'ended with a reply'],
     ]);
   } finally {
     f.close();
   }
 });
 
-test('an input that goes into the running turn waits while the agent waits on a request, fails with the turn when the agent exits in it, and starts a suspended agent again', async () => {
+test('inputs that the runtime did not type go back to the queue and go with the next input, in their order', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.emit('p1', { type: 'turn.started' });
+    await f.settle();
+    f.runtime.deliverAnswers.push({ delivered: false, reason: 'busy' });
+    await f.sessions().send(session, { id: 'relay-1', text: '协调者的回复' });
+    await f.settle();
+    assert.deepEqual(f.runtime.typed, []);
+    await f.sessions().send(session, { id: 'msg-1', text: '收到了吗' });
+    await f.settle();
+    assert.deepEqual(
+      f.runtime.typed.map(([, input]) => input.text),
+      ['协调者的回复\n\n收到了吗'],
+    );
+    assert.deepEqual((await f.sessions().get(session)).current, ['relay-1', 'msg-1']);
+  } finally {
+    f.close();
+  }
+});
+
+test('a batch whose delivery the machine cannot confirm waits for its events and does not hold back the inputs after it', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.deliverAnswers.push({ delivered: false, reason: 'uncertain' });
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    assert.deepEqual(
+      f.runtime.typed.map(([, input]) => input.text),
+      ['第二条'],
+    );
+    const state = await f.sessions().get(session);
+    assert.deepEqual([state.current, state.queued], [['i2'], ['i1']]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a slash command goes on its own once the agent is free, and the inputs after it do not wait for it', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.emit('p1', { type: 'turn.started' });
+    await f.settle();
+    await f.sessions().send(session, { id: 'c1', text: '/compact' });
+    await f.sessions().send(session, { id: 'i1', text: '接着做' });
+    await f.settle();
+    assert.deepEqual(
+      f.runtime.typed.map(([, input]) => input.text),
+      ['接着做'],
+    );
+    endTurn(f, 'p1');
+    await f.settle();
+    assert.deepEqual(
+      f.runtime.typed.map(([, input]) => input.text),
+      ['接着做', '/compact'],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('an input waits while the agent waits on a request, then goes into the running turn, fails with that turn when the agent exits in it, and an input after that starts a suspended agent again', async () => {
   const f = sessionFixture();
   try {
     const session = await opened(f);
@@ -1586,7 +1642,7 @@ test('an input that goes into the running turn waits while the agent waits on a 
     await f.settle();
     f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
     await f.settle();
-    await f.sessions().send(session, { id: 'i2', text: '跑完告诉我' }, { intoRunningTurn: true });
+    await f.sessions().send(session, { id: 'i2', text: '跑完告诉我' });
     await f.settle();
     assert.equal(f.runtime.typed.length, 1);
     assert.deepEqual((await f.sessions().get(session)).queued, ['i2']);
@@ -1595,7 +1651,7 @@ test('an input that goes into the running turn waits while the agent waits on a 
     assert.equal(f.runtime.lastInput('p1')!.text, '跑完告诉我');
     f.runtime.exit('p1');
     await f.settle();
-    await f.sessions().send(session, { id: 'i3', text: '再跑一次' }, { intoRunningTurn: true });
+    await f.sessions().send(session, { id: 'i3', text: '再跑一次' });
     await f.settle();
     endTurn(f, 'p2', '都过了');
     await f.settle();
@@ -1737,6 +1793,9 @@ test('an adopted session takes over a running agent and closes when the agent ex
     assert.deepEqual(f.sessions().caller('m', 'p1'), { session, labels: { plugin: 'topic' } });
     await f.sessions().send(session, { id: 'i1', text: '接着做' });
     await f.settle();
+    // The agent waits on a request, and the next input waits for it.
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
     await f.sessions().send(session, { id: 'i2', text: '还有这个' });
     await f.settle();
     f.runtime.exit('p1');
@@ -1766,10 +1825,14 @@ test('the tool calls of the agent reach the consumers with their call ids, and t
     const session = await opened(f);
     await f.sessions().send(session, { id: 'i1', text: '跑一下测试' }, { replyTo: { external: 'asker' } });
     await f.settle();
-    await f.sessions().send(session, { id: 'i2', text: '再看看' }, { replyTo: { external: 'other' } });
-    await f.sessions().send(session, { id: 'i3', text: '通知' });
     f.runtime.emit('p1', { type: 'tool', call: 'c1', phase: 'start', name: 'Bash', title: 'npm test' });
     f.runtime.emit('p1', { type: 'tool', call: 'c1', phase: 'end', name: 'Bash', failed: true });
+    await f.settle();
+    // The agent waits on a request: the inputs after it wait too, and have no outcome yet.
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i2', text: '再看看' }, { replyTo: { external: 'other' } });
+    await f.sessions().send(session, { id: 'i3', text: '通知' });
     await f.settle();
     assert.deepEqual((await f.sessions().get(session)).replyTo, {
       i1: { external: 'asker' },
@@ -1795,6 +1858,7 @@ test('the tool calls of the agent reach the consumers with their call ids, and t
         failed: true,
       },
     ]);
+    // The turn ends before the agent takes the inputs that wait.
     endTurn(f, 'p1', '测试没过');
     await f.settle();
     assert.deepEqual((await f.sessions().get(session)).replyTo, { i2: { external: 'other' } });
@@ -1913,11 +1977,12 @@ test('a database that the session layer wrote before outcomes said what they con
     });
     await f.sessions().send(f.source, { id: 'i0', text: '先做这个' });
     await f.settle();
+    endTurn(f, 'p1');
+    await f.settle();
     await toConsumer(f, '看一下');
     await f
       .sessions()
       .send(f.source, { id: 'i2', text: '也看一下' }, { replyTo: { external: 'T', continues: ['x1'] } });
-    endTurn(f, 'p1');
     await f.settle();
     endTurn(f, 'p1', '好了');
     assert.deepEqual(await f.handed(), [fact(f.source, '最终回复：\n好了')]);
@@ -1927,6 +1992,37 @@ test('a database that the session layer wrote before outcomes said what they con
         ['reply', ['x1']],
         ['turn.ended', ['x1']],
       ],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('a database from when only some inputs went into the running turn loses that column, and its waiting inputs reach the working agent', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.emit('p1', { type: 'turn.started' });
+    await f.settle();
+    await f.restart(() => {
+      const db = new DatabaseSync(f.database);
+      const columns = db.prepare('pragma table_info(session_inputs)').all();
+      if (!columns.some((row) => row.name === 'into_running_turn'))
+        db.exec('alter table session_inputs add column into_running_turn integer not null default 0');
+      db.prepare(
+        "insert into session_inputs(session, id, text, state, into_running_turn, at) values(?, 'old', '排着的', 'queued', 0, 1)",
+      ).run(session);
+      db.close();
+    });
+    await f.sessions().tick();
+    await f.settle();
+    const db = new DatabaseSync(f.database);
+    const columns = db.prepare('pragma table_info(session_inputs)').all();
+    db.close();
+    assert.ok(!columns.some((row) => row.name === 'into_running_turn'));
+    assert.deepEqual(
+      f.runtime.typed.map(([, input]) => input.text),
+      ['排着的'],
     );
   } finally {
     f.close();
@@ -1960,7 +2056,7 @@ test('a renew without a handoff replaces the agent at the next turn boundary wit
     await f.settle();
     await f.sessions().renew(session);
     await f.sessions().send(session, { id: 'i3', text: '第三条' });
-    await f.sessions().send(session, { id: 'i4', text: '第四条' }, { intoRunningTurn: true });
+    await f.sessions().send(session, { id: 'i4', text: '第四条' });
     await f.settle();
     await f.restart();
     await f.settle();
@@ -2017,11 +2113,14 @@ test('a renew with a handoff gives the handoff to the agent ahead of what waits,
     await f.sessions().send(session, { id: 'i1', text: '第一条' });
     await f.settle();
 
-    // Asked while the agent works: the handoff waits for the turn, and then goes before i2, which came before it, and alone.
+    // Asked while the agent works: the input sent before goes into the running turn, the handoff waits for that turn to end and then
+    // goes alone, and the input sent after it waits for the new agent.
     await f.sessions().send(session, { id: 'i2', text: '第二条' });
-    await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } });
-    await f.sessions().send(session, { id: 'i3', text: '第三条' }, { intoRunningTurn: true });
     await f.settle();
+    await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } });
+    await f.sessions().send(session, { id: 'i3', text: '第三条' });
+    await f.settle();
+    assert.equal(f.runtime.lastInput('p1')?.text, '第二条');
     endTurn(f, 'p1', '一');
     await f.settle();
     assert.equal(f.runtime.lastInput('p1')?.text, '写交接');
@@ -2030,7 +2129,7 @@ test('a renew with a handoff gives the handoff to the agent ahead of what waits,
     await f.settle();
     assert.deepEqual(f.runtime.closes, ['p1']);
     const carried = `[Bridge] 会话「修复登录」（ID ${session}）换了一个新的上下文。上一个上下文交接时说：\n答应了所有者明天发布`;
-    assert.equal(f.runtime.lastInput('p2')?.text, [carried, '第二条', '第三条'].join('\n\n'));
+    assert.equal(f.runtime.lastInput('p2')?.text, [carried, '第三条'].join('\n\n'));
     f.runtime.emit('p2', { type: 'resume', resume: 'conv-2' });
     endTurn(f, 'p2', '好的');
     await f.settle();
@@ -2054,9 +2153,9 @@ test('a renew with a handoff gives the handoff to the agent ahead of what waits,
     );
     assert.deepEqual(outcomes(await f.events('run')), [
       ['i1', 'ended with a reply'],
+      ['i2', 'ended with a reply'],
       ['h1', 'ended with a reply'],
       ['renewed:h1', 'ended with a reply'],
-      ['i2', 'ended with a reply'],
       ['i3', 'ended with a reply'],
       ['h2', 'ended'],
     ]);
@@ -2198,7 +2297,7 @@ test('a session with startRetryAfter keeps what waits when its agent cannot be s
     await f.sessions().send(session, { id: 'i1', text: '第一条' });
     await f.settle();
     await f.sessions().renew(session, { handoff: { id: 'h1', text: '写交接' } });
-    await f.sessions().send(session, { id: 'i2', text: '第二条' }, { intoRunningTurn: true });
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
     endTurn(f, 'p1', '一');
     await f.settle();
 
@@ -2670,12 +2769,15 @@ test('withdraw takes back the inputs that still wait, which fail as withdrawn an
     const session = await opened(f);
     await f.sessions().send(session, { id: 'i0', text: '先做这个' });
     await f.settle();
+    // The agent waits on a request, and the inputs after it wait too.
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
     await f.sessions().send(session, { id: 'd1', text: '摘要一' }, { replyTo: { external: 'asker' } });
     await f.sessions().send(session, { id: 'd2', text: '摘要二' });
     await f.sessions().send(session, { id: 'i3', text: '第三条' });
     assert.deepEqual(await f.sessions().withdraw(session, ['d1', 'd2', 'i0', 'nope']), ['d1', 'd2']);
     assert.deepEqual(await f.sessions().withdraw(session, ['d1']), []);
-    endTurn(f, 'p1');
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'withdrawn' });
     await f.settle();
     endTurn(f, 'p1', '三');
     await f.settle();
@@ -2686,10 +2788,10 @@ test('withdraw takes back the inputs that still wait, which fail as withdrawn an
     assert.deepEqual(outcomes(await f.events('run')), [
       ['d1', 'failed: withdrawn'],
       ['d2', 'failed: withdrawn'],
-      ['i0', 'ended'],
+      ['i0', 'ended with a reply'],
       ['i3', 'ended with a reply'],
     ]);
-    assert.deepEqual((await f.events('asker')).map(body), [
+    assert.deepEqual((await f.events('asker')).filter((e) => e.type === 'failed').map(body), [
       { type: 'failed', inputs: ['d1', 'd2'], reason: 'withdrawn', for: ['d1'] },
     ]);
     await assert.rejects(f.sessions().withdraw(session, [1] as never), { code: 'invalid_params' });
@@ -2730,7 +2832,7 @@ test('the machine fixture binds reply and exit to exactly the prompts typed so f
   const rt = new FakeAgentRuntime();
   await rt.deliver('p', { id: 'first', text: 'A' });
   rt.emit('p', { type: 'reply', text: 'progress', phase: 'progress' });
-  await rt.deliver('p', { id: 'second', text: 'B' }, { intoRunningTurn: true });
+  await rt.deliver('p', { id: 'second', text: 'B' });
   rt.exit('p');
   assert.deepEqual(
     rt.log.map((e) => [e.type, e.deliveries]),
@@ -2757,7 +2859,7 @@ test('a final pointer belongs only to deliveries present at the named reply, acr
   r.emit('p1', { type: 'reply', text: 'answer', sourceId, phase: 'progress' });
   await f.settle();
   await f.restart();
-  await f.sessions().send(id, { id: 'late', text: 'b' }, { replyTo: { external: 'second' }, intoRunningTurn: true });
+  await f.sessions().send(id, { id: 'late', text: 'b' }, { replyTo: { external: 'second' } });
   await f.settle();
   r.emit('p1', { type: 'reply', phase: 'progress', text: 'checking' });
   r.emit('p1', {
@@ -2806,7 +2908,7 @@ test('a continuation follows the original consumer through restart and settles o
   t.after(f.close);
   const id = await opened(f);
   const send = async (name: string) => {
-    await f.sessions().send(id, { id: name, text: name }, { replyTo: { external: name }, intoRunningTurn: true });
+    await f.sessions().send(id, { id: name, text: name }, { replyTo: { external: name } });
     await f.settle();
   };
   const r = f.runtime;
@@ -2927,7 +3029,7 @@ test('delayed attribution survives restart, reader advancement, a late join and 
   const id = await opened(f);
   const r = f.runtime;
   const send = async (name: string) => {
-    await f.sessions().send(id, { id: name, text: name }, { replyTo: { external: name }, intoRunningTurn: true });
+    await f.sessions().send(id, { id: name, text: name }, { replyTo: { external: name } });
     await f.settle();
     return r.lastInput('p1')!.id;
   };
@@ -3025,9 +3127,7 @@ test('delayed attribution never repeats an inherited reply or a subscribed reply
   r.emit('p1', { type: 'turn.started', turnId: 'child', continuesTurnId: parent, deliveries: [] });
   await f.settle();
   for (const name of ['parent', 'run', 'later']) {
-    await f
-      .sessions()
-      .send(id, { id: 'more-' + name, text: name }, { replyTo: { external: name }, intoRunningTurn: true });
+    await f.sessions().send(id, { id: 'more-' + name, text: name }, { replyTo: { external: name } });
     await f.settle();
   }
   r.emit('p1', { type: 'reply', text: 'background', phase: 'progress', attributionPending: true });
@@ -3222,7 +3322,6 @@ test('an ordinary start without a prompt marker opens progress but cannot settle
   const id = await opened(f);
   await f.sessions().send(id, { id: 'first', text: 'first' }, { replyTo: { external: 'owner' } });
   await f.settle();
-  await f.sessions().send(id, { id: 'later', text: 'later' });
   const r = f.runtime;
   const delivery = r.turnInput('p1')!;
   r.emit('p1', { type: 'reply', text: 'local', deliveries: [] });
@@ -3349,9 +3448,7 @@ test('each segment of a turn becomes one input of each consumer that acts on it,
   await f.sessions().subscribe(f.source, { external: 'thread' }, ['reply', 'reply.confirmed']);
   await toConsumer(f, '看一下');
   await f.settle();
-  await f
-    .sessions()
-    .send(f.source, { id: 'i2', text: '也看一下' }, { replyTo: { external: 'topic' }, intoRunningTurn: true });
+  await f.sessions().send(f.source, { id: 'i2', text: '也看一下' }, { replyTo: { external: 'topic' } });
   await f.settle();
   const joined = r.lastInput('p1')!.id;
   r.emit('p1', { type: 'reply', phase: 'progress', text: 'one' });

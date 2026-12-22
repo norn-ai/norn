@@ -1,6 +1,17 @@
 import test from 'node:test';
 import type { NormalizedMessage } from '@larksuite/channel';
-import { allowed, askFixture, assert, coded, notice, refOf, replyOf, route, routeConfig } from '../testing/fixtures.ts';
+import {
+  allowed,
+  askFixture,
+  assert,
+  bash,
+  coded,
+  notice,
+  refOf,
+  replyOf,
+  route,
+  routeConfig,
+} from '../testing/fixtures.ts';
 
 type Fixture = Awaited<ReturnType<typeof askFixture>>;
 
@@ -9,14 +20,14 @@ type Fixture = Awaited<ReturnType<typeof askFixture>>;
 const fact = (session: string, words: string, title = '评审 MR') =>
   `[Bridge] 会话「${title}」（ID ${session}）${words}`;
 
-// The agent of the asking topic is at work on a turn, so that what comes back waits for it.
+// The agent of the asking topic is at work on a turn, which what comes back goes into at once.
 async function makeBusy(f: Fixture) {
   const agent = f.agentOf('a1');
   f.rt.stream(agent.ref).terminalTurn();
   await f.commit();
 }
-// The agent of the asking topic ends its turn, which has no reply of its own, so that what waited for it is given to it. The second list
-// shows that no reply is still to come.
+// The agent of the asking topic ends its turn, which has no reply of its own. The second commit shows that no reply is still to come, so
+// that whatever would still be given to the agent has been given.
 async function free(f: Fixture) {
   f.endTurn('a1');
   await f.commit();
@@ -104,7 +115,7 @@ test('the topic that is asked inherits the opener of the asking topic, so that r
     f.close();
   }
 });
-test('a final reply of the asked topic goes to its own thread and is kept for the asking topic, which gets it once its agent is free, without a word in its thread; it is handed over once', async () => {
+test('a final reply of the asked topic goes to its own thread and to the asking topic, whose agent gets it at once, also while it works on a turn, without a word in its thread; it is handed over once', async () => {
   const f = await askFixture();
   try {
     await makeBusy(f);
@@ -119,9 +130,7 @@ test('a final reply of the asked topic goes to its own thread and is kept for th
       [['oc_review', 'om_root_1', replyOf('结论：不通过\n1. 缺测试', '结论：不通过 1. 缺测试')]],
       'the reply reaches the thread of the asked topic as ever',
     );
-    assert.deepEqual(f.prompts('a1'), [], 'the asking agent is busy');
-    await free(f);
-    assert.deepEqual(f.prompts('a1'), [text]);
+    assert.deepEqual(f.prompts('a1'), [text], 'at once, while the asking agent is busy');
     assert.deepEqual(inAskingChat(f), [], 'the hand-over tells the owner nothing to do');
     await f.commit();
     await free(f);
@@ -131,40 +140,47 @@ test('a final reply of the asked topic goes to its own thread and is kept for th
     f.close();
   }
 });
-test('replies of the asked topic reach the asking topic whoever started the turn, and those that came while the agent was busy are handed over together, in order, without a word in the asking thread', async () => {
+test('replies of the asked topic reach the asking topic whoever started the turn, and those that come while the agent works go to it at once, each by itself and in order, without a word in the asking thread', async () => {
   const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
     const b = await f.asked();
     const ref = refOf(f, b);
+    const replies = [fact(b.id, '最终回复：\n第一条'), fact(b.id, '最终回复：\n第二条')];
+    f.replies.length = 0;
     f.says(ref, '第一条');
     await f.commit();
     f.says(ref, '第二条');
     await f.commit();
-    f.replies.length = 0;
+    assert.deepEqual(f.prompts('a1'), replies);
     await free(f);
-    assert.deepEqual(f.prompts('a1'), [
-      [fact(b.id, '最终回复：\n第一条'), fact(b.id, '最终回复：\n第二条')].join('\n\n'),
-    ]);
+    assert.deepEqual(f.prompts('a1'), replies, 'not handed over again');
     assert.deepEqual(inAskingChat(f), []);
   } finally {
     f.close();
   }
 });
-test('replies that together would be too long for one turn are handed over in more than one, the rest after the next turn of the asking agent', async () => {
+test('replies that waited while the asking agent waited on a request, and together would be too long for one prompt, are handed over in more than one, in order', async () => {
   const f = await askFixture();
   try {
     await makeBusy(f);
     await f.ask();
     const b = await f.asked();
     const ref = refOf(f, b);
+    const asker = f.agentOf('a1').ref;
+    f.rt.requests.a1 = [bash];
+    f.rt.stream(asker).open(bash.id);
+    await f.commit();
     for (const n of [1, 2, 3]) {
       f.says(ref, String(n).repeat(8000));
       await f.commit();
     }
-    await free(f);
-    assert.equal(f.prompts('a1').length, 1);
+    assert.deepEqual(f.prompts('a1'), [], 'nothing is typed into an agent that waits on a request');
+    f.rt.requests.a1 = [];
+    f.rt.stream(asker).withdraw(bash.id);
+    await f.commit();
+    assert.equal(f.prompts('a1').length, 2);
     await free(f);
     assert.equal(f.prompts('a1').length, 2);
     assert.deepEqual(
@@ -187,8 +203,6 @@ test('a reply over 16000 characters is cut there and ends with the note that the
     await f.commit();
     f.says(ref, '短'.repeat(16000));
     await f.commit();
-    // The two together would be too long for one turn, so the second waits for the next turn of the asking agent.
-    await free(f);
     await free(f);
     assert.deepEqual(handedOver(f), [
       fact(b.id, `最终回复：\n${'长'.repeat(16000)}\n（回复超过 16000 个字，后面的部分没有交给你）`),
@@ -531,19 +545,18 @@ test('norn task ask --topic posts the message in the thread of the asked topic a
     f.close();
   }
 });
-test('norn task ask --topic goes to a busy agent when its turn ends, starts an ended topic that Bridge started again, and refuses a topic that cannot take messages', async () => {
+test('norn task ask --topic reaches a busy agent at once, in its running turn, whose final reply the asker gets once; it starts an ended topic that Bridge started again, and refuses a topic that cannot take messages', async () => {
   const f = await askFixture();
   try {
     await f.ask();
     const b = await f.asked();
     const ref = refOf(f, b);
-    // The agent of the asked topic is at work on the request: a message of another agent waits for its turn to end.
+    // The agent of the asked topic is at work on the request: a message of another agent goes into that turn, which answers both.
     await f.again({ topic: b.id, text: '先看这个' });
     await f.settle();
-    assert.deepEqual(f.prompts(ref), ['[发起话题的 Agent] 请评审 MR !12']);
-    await finishTurn(f, ref, '看完了');
     assert.deepEqual(f.prompts(ref), ['[发起话题的 Agent] 请评审 MR !12', '[发起话题的 Agent] 先看这个']);
-    await finishTurn(f, ref, '这个也看完了');
+    await finishTurn(f, ref, '看完了');
+    assert.deepEqual(f.prompts('a1'), [fact(b.id, '最终回复：\n看完了')]);
     await f.sessions.close(b.session!);
     await f.settle();
     assert.equal(b.state, 'closed');

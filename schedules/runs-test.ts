@@ -43,7 +43,7 @@ async function freeTopic() {
   f.replies.length = 0;
   return Object.assign(f, { t, ref });
 }
-test('at its time a schedule in mode into posts the card of the run into the thread of its topic and gives the task to the agent there after what the agent is doing, with the COT under the card and no reaction', async () => {
+test('at its time a schedule in mode into posts the card of the run into the thread of its topic and gives the task to the agent there, with the COT under the card and no reaction', async () => {
   const f = await freeTopic();
   try {
     f.at('2026-11-06T10:00:00+08:00');
@@ -55,30 +55,27 @@ test('at its time a schedule in mode into posts the card of the run into the thr
       task: '回复当前时间',
       name: '报时',
     });
-    f.at('2026-11-06T10:05:00+08:00');
-    // A message of a person that came first is typed in at once; the run's task waits until the agent is free.
+    // The agent has just finished a turn, so that it is still running and free when the run is due.
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '先做这个' });
+    f.endTurn(f.ref, '好的');
+    await f.commit();
+    for (const sent of [f.rt.calls, f.api, f.reacted, f.replies]) sent.length = 0;
+    f.at('2026-11-06T10:05:00+08:00');
     await f.tick();
-    assert.equal(f.prompts(f.ref).length, 1);
-    assert.match(f.prompts(f.ref)[0], /先做这个/);
+    await f.settle();
+    assert.deepEqual(f.prompts(f.ref), ['回复当前时间']);
     assert.deepEqual(
       f.replies.map(([app, chat, root, content]) => [app, chat, root, readScheduleCard(content.card)]),
       [['a', 'oc_1', 'om_1', runShown(s, '报时', 1, '每 5 分钟', '2026-11-06 10:05')]],
     );
-    f.endTurn(f.ref, '好的');
     await f.commit();
-    assert.deepEqual(f.prompts(f.ref).slice(1), ['回复当前时间']);
-    assert.deepEqual(
-      f.reacted.map((r) => r[1]),
-      ['om_2'],
-    );
+    assert.deepEqual(f.reacted, []);
     // The COT of the run's turn opens under the card of the run, which the bot posted.
     const origins = cotLog(f)
       .filter((c) => c[0] === 'create')
       .map((c) => c[1]);
-    assert.equal(origins.length, 2);
-    assert.equal(origins[0], 'om_2');
-    assert.match(String(origins[1]), /^om_bot_/);
+    assert.equal(origins.length, 1);
+    assert.match(String(origins[0]), /^om_bot_/);
     assert.deepEqual(f.schedules.runs(s.id), [
       {
         due: at('2026-11-06T10:05:00+08:00'),
@@ -100,7 +97,7 @@ test('at its time a schedule in mode into posts the card of the run into the thr
     f.close();
   }
 });
-test('a schedule in mode into gives its task to an agent that is working as a message of a person to a working agent would be given: it waits until the turn is over, and the card is posted at its time', async () => {
+test('a schedule in mode into gives its task to an agent that is working as a message of a person to a working agent would be given: it is typed into the running turn at once, whose final reply the run gets, and the card is posted at its time', async () => {
   const f = await freeTopic();
   try {
     f.at('2026-11-06T10:00:00+08:00');
@@ -110,15 +107,20 @@ test('a schedule in mode into gives its task to an agent that is working as a me
     f.at('2026-11-06T10:05:00+08:00');
     await f.tick();
     assert.equal(f.replies.length, 1);
-    assert.equal(f.prompts(f.ref).length, 1);
+    assert.deepEqual(f.prompts(f.ref).slice(1), ['回复当前时间']);
     f.at('2026-11-06T10:10:00+08:00');
     await f.tick();
     assert.equal(f.replies.length, 2);
-    assert.equal(f.prompts(f.ref).length, 1);
-    f.endTurn(f.ref, '好的');
+    assert.deepEqual(f.prompts(f.ref).slice(1), ['回复当前时间', '回复当前时间']);
+    // Both runs joined the turn of the person's message, so its final reply answers them too and reaches the thread once.
+    f.endTurn(f.ref, '现在是 10:10');
     await f.commit();
-    // Both runs came while the agent worked, so they go to it together in its next turn.
-    assert.deepEqual(f.prompts(f.ref).slice(1), ['回复当前时间\n\n回复当前时间']);
+    await f.commit();
+    assert.equal(f.prompts(f.ref).length, 3, 'nothing is given again');
+    assert.deepEqual(
+      f.replies.filter((r) => JSON.stringify(r[3]).includes('现在是 10:10')).map((r) => r[2]),
+      ['om_1'],
+    );
     assert.deepEqual(
       f.schedules.runs(s.id).map((r) => [r.outcome, r.n, r.reason]),
       [

@@ -1298,7 +1298,7 @@ export class Schedules {
   }
 
   // Mode into: the card of the run goes into the thread of the topic (see Topics.post), and the task goes to the topic as a message of a
-  // person would (see Topics.promptRun): it waits until the agent is free; an agent that sat idle long enough to exit starts again on its
+  // person would (see Topics.promptRun): it reaches the agent at once, also into a turn under way; an agent that sat idle long enough to exit starts again on its
   // conversation, and a topic that ended but starts again for a message, as one that aged out, opens again with it. A topic that takes no
   // message any more pauses the schedule (see ended), and an agent that waits for the owner skips the run. A schedule into the resident
   // agent, which Bridge took before it refused them (see checkInto), is paused too.

@@ -312,12 +312,17 @@ test('what another session hands a topic whose agent exited idle and then cannot
     delete f.fake.fail.launch;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     await f.settle();
-    f.endTurn('a2');
-    await f.commit();
-    await f.commit();
     assert.equal(t.state, 'open');
     assert.deepEqual(f.prompts('a2'), ['接着做', '[Bridge] 会话「评审」回复了：\n通过']);
     assert.deepEqual(f.replies, []);
+    // What was kept joined the turn of the next message: the thread gets that turn's reply, once, and nothing about the hand-over.
+    f.endTurn('a2', '做完了');
+    await f.commit();
+    await f.commit();
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [replyOf('做完了')],
+    );
   } finally {
     f.close();
   }

@@ -753,8 +753,13 @@ export class DurableRuntime implements AgentRuntime {
   // person can leave a draft there, and Enter would submit that instead. A
   // draft that stays makes herdr refuse the next prompt (agent_busy), and the
   // session then tells the owner once to send or clear it.
+  //
+  // A prompt typed into a working agent is not settled here: it waits for the
+  // turn that answers after it (see joinTyped in journal.ts), never as
+  // unconfirmed because no record named it.
   async #reconcile(p: Registration) {
-    if (!p.pending?.length || p.state !== 'live' || p.cleanup || p.ending || p.retired) return;
+    const unclaimed = (p.pending ?? []).filter((item) => item.typedIntoWork === undefined);
+    if (!unclaimed.length || p.state !== 'live' || p.cleanup || p.ending || p.retired) return;
     const a =
       !p.turn &&
       !p.continuation &&
@@ -789,7 +794,11 @@ export class DurableRuntime implements AgentRuntime {
     )
       return;
     this.store.tx(() => {
-      this.#unconfirmed(p, outstanding(p), 'unmatched');
+      this.#unconfirmed(
+        p,
+        unclaimed.map((item) => item.input),
+        'unmatched',
+      );
       this.store.save(p);
     });
   }
@@ -1460,7 +1469,10 @@ export class DurableRuntime implements AgentRuntime {
     if (p.retired || p.replacement) throw unreachable('binding_changed');
     return this.#verify(p);
   }
-  deliver(process: string, input: Input, options?: { intoRunningTurn?: boolean }): Promise<DeliverResult> {
+  // Types the input into the agent's terminal at once, also while it works: the agent's own queue orders
+  // it. A prompt typed into a working agent ends with the turn that answers after it (see joinTyped in
+  // journal.ts); one typed into a free agent ends with the turn that it starts.
+  deliver(process: string, input: Input): Promise<DeliverResult> {
     return this.#run<DeliverResult>(async () => {
       const p = this.#record(process);
       const db = this.store.db;
@@ -1473,13 +1485,11 @@ export class DurableRuntime implements AgentRuntime {
       if (p.requests.length || a.request_ids?.length || a.agent_status === 'blocked')
         return { delivered: false, reason: 'waiting' };
       if (p.awaitingIdle || streamFault(p)) return { delivered: false, reason: 'busy' };
-      // Herdr does not mark slash commands. Their independent settlement
-      // must never end an in-progress turn that can still receive replies.
-      if (
-        (p.pending?.length || p.turn || p.continuation || a.agent_status === 'working') &&
-        (!options?.intoRunningTurn || input.text.startsWith('/'))
-      )
-        return { delivered: false, reason: 'busy' };
+      const working = Boolean(p.pending?.length || p.turn || p.continuation || a.agent_status === 'working');
+      // Herdr does not mark slash commands, and an agent takes one as a command
+      // only between turns. Their independent settlement must never end an
+      // in-progress turn that can still receive replies.
+      if (working && input.text.startsWith('/')) return { delivered: false, reason: 'busy' };
       // Each ID can occur twice on a turn end. Keep both copies well
       // below the event limit even for unusually long, escaped IDs.
       const pending = outstanding(p);
@@ -1493,7 +1503,7 @@ export class DurableRuntime implements AgentRuntime {
       const digest = createHash('sha256').update(request).digest('hex');
       this.store.tx(() => {
         delete p.unmatchedSince;
-        (p.pending ??= []).push({ input: input.id, request, digest });
+        (p.pending ??= []).push({ input: input.id, request, digest, ...(working && { typedIntoWork: Date.now() }) });
         this.store.save(p);
         db.prepare("insert into deliveries values(?,?,'sending')").run(process, input.id);
       });

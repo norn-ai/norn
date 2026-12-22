@@ -106,7 +106,6 @@ export type InputRecord = {
   delivery?: string;
   replyTo?: Consumer;
   continues?: string[];
-  into?: true;
   ahead?: true;
   at: number;
 };
@@ -135,7 +134,6 @@ create table if not exists session_inputs(
   delivery text,
   reply_to text,
   continues text,
-  into_running_turn integer not null default 0,
   ahead integer not null default 0,
   at integer not null,
   primary key(session, id));
@@ -209,7 +207,6 @@ function inputOf(row: Row): InputRecord {
     ...(row.delivery !== null && { delivery: row.delivery }),
     ...(row.reply_to !== null && { replyTo: JSON.parse(row.reply_to) }),
     ...(row.continues !== null && { continues: JSON.parse(row.continues) }),
-    ...(row.into_running_turn === 1 && { into: true as const }),
     ...(row.ahead === 1 && { ahead: true as const }),
     at: row.at,
   };
@@ -253,14 +250,15 @@ export class SessionStore {
       this.#db.exec('alter table session_subscriptions add column relay_replies integer not null default 0');
   }
 
-  // Adds the columns of the consumers of the inputs, of the inputs that an input continues, of the inputs that go into the running turn and
-  // of those that go ahead to a database that the session layer wrote before inputs had them.
+  // Adds the columns of the consumers of the inputs, of the inputs that an input continues and of those that go ahead to a database that the
+  // session layer wrote before inputs had them. It drops the column that marked the inputs that went into the running turn, from before
+  // every input went to the agent at once; a release from before adds it again.
   #addInputColumns() {
     const columns = this.#all('pragma table_info(session_inputs)').map((row) => row.name);
     if (!columns.includes('reply_to')) this.#db.exec('alter table session_inputs add column reply_to text');
     if (!columns.includes('continues')) this.#db.exec('alter table session_inputs add column continues text');
-    if (!columns.includes('into_running_turn'))
-      this.#db.exec('alter table session_inputs add column into_running_turn integer not null default 0');
+    if (columns.includes('into_running_turn'))
+      this.#db.exec('alter table session_inputs drop column into_running_turn');
     if (!columns.includes('ahead'))
       this.#db.exec('alter table session_inputs add column ahead integer not null default 0');
   }
@@ -371,8 +369,8 @@ export class SessionStore {
 
   addInput(input: InputRecord) {
     this.#run(
-      `insert into session_inputs(session, id, text, state, delivery, reply_to, continues, into_running_turn, ahead, at)
-       values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into session_inputs(session, id, text, state, delivery, reply_to, continues, ahead, at)
+       values(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       input.session,
       input.id,
       input.text ?? null,
@@ -380,7 +378,6 @@ export class SessionStore {
       input.delivery ?? null,
       input.replyTo ? JSON.stringify(input.replyTo) : null,
       input.continues ? JSON.stringify(input.continues) : null,
-      input.into ? 1 : 0,
       input.ahead ? 1 : 0,
       input.at,
     );

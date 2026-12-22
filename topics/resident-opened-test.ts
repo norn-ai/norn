@@ -1,5 +1,5 @@
 // The topics that the resident agent of the owner's direct chat opened with norn task open: the session of the resident follows how they
-// go (ended, stuck, failed, closed), and what it hears waits until its agent is free, like anything Bridge tells the resident.
+// go (ended, stuck, failed, closed), and what it hears reaches its agent at once, like anything Bridge tells the resident.
 import test from 'node:test';
 import {
   assert,
@@ -47,7 +47,7 @@ async function endTask(f: Opener, ref: string, outcome: 'achieved' | 'dropped', 
   await f.commit();
 }
 
-test('what happens to a topic that the resident agent opened waits for the resident while its agent works, and goes to it in one turn once it is free', async () => {
+test('what happens to a topic that the resident agent opened reaches the resident at once, also while its agent works, each thing once and in order', async () => {
   const f = residentOpener();
   try {
     await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
@@ -59,11 +59,11 @@ test('what happens to a topic that the resident agent opened waits for the resid
     f.rt.stream(f.agentOf('a2').ref).emit({ type: 'stuck' });
     await f.commit();
     await endTask(f, 'a2', 'achieved', '登录页已修好');
-    assert.deepEqual(promptsTo(f, 'a1'), [], 'the resident is not interrupted while it works');
+    const heard = [stuckLogin(t.id), endedLogin(t.id, '已完成', '登录页已修好')];
+    assert.deepEqual(promptsTo(f, 'a1'), heard);
+    // Both end with the turn under way, so nothing is given again afterwards.
     await endTurnWithoutReply(f, 'a1');
-    const [prompt] = promptsTo(f, 'a1');
-    assert.ok(prompt.includes(stuckLogin(t.id)));
-    assert.ok(prompt.includes(endedLogin(t.id, '已完成', '登录页已修好')));
+    assert.deepEqual(promptsTo(f, 'a1'), heard);
   } finally {
     f.close();
   }

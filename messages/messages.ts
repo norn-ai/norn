@@ -678,8 +678,8 @@ export class Messages {
     const output = this.deps.tasks.get(d.task).outputs.find((o) => o.id === d.output);
     return (d.body as Body).text !== (output?.body as Body | undefined)?.text;
   }
-  // Tells the agent of topic t how draft d ended, with the judgment on: an input of its session under draft-<how>:<delivery id>, which waits
-  // until the agent is free, without a word in the thread: that Bridge told the agent tells the owner nothing to do, and what the agent
+  // Tells the agent of topic t how draft d ended, with the judgment on: an input of its session under draft-<how>:<delivery id>, which the
+  // agent gets at once, without a word in the thread: that Bridge told the agent tells the owner nothing to do, and what the agent
   // replies to it shows there (see Topics.tell). The resident gets it whether its session is open or not (see ResidentSessions.tell). A
   // topic without an open session has nobody to tell, and is not started again for it. Never rejects.
   async tell(topicId: string, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {

@@ -26,14 +26,14 @@ const days = (n: number) => n * 24 * 3600000;
 // What the asker reads of what happened in ask id (see sessions/handoff.ts).
 const fact = (id: string, words: string, title = '评审 MR') => `[Bridge] 会话「${title}」（ID ${id}）${words}`;
 
-// The agent of the asking topic is at work on a turn, so that what comes back waits for it.
+// The agent of the asking topic is at work on a turn, which what comes back goes into at once.
 async function makeBusy(f: Fixture) {
   const agent = f.agentOf('a1');
   f.rt.stream(agent.ref).terminalTurn();
   await f.commit();
 }
-// The agent of the asking topic ends its turn, which has no reply of its own, so that what waited for it is given to it. The second list
-// shows that no reply is still to come.
+// The agent of the asking topic ends its turn, which has no reply of its own. The second commit shows that no reply is still to come, so
+// that whatever would still be given to the agent has been given.
 async function free(f: Fixture) {
   f.endTurn('a1');
   await f.commit();
@@ -97,7 +97,7 @@ test('norn task ask without a chat answers before the agent is ready, with the i
   }
 });
 
-test('every outcome of what the asking topic asked in the background reaches it once, with the line of its thread: a reply, a turn without one (as when a Codex fails on the request at once), an exit, a wait in the terminal, a request, a machine that is offline', async () => {
+test('every outcome of what the asking topic asked in the background reaches it once, with the line of its thread: a reply, a turn without one (as when a Codex fails on the request at once), an exit, a wait in the terminal, a request, a machine that is offline; it reaches the asking agent at once, also while that agent works on a turn', async () => {
   const cases: [string, (f: Fixture, id: string) => Promise<void>, string][] = [
     [
       'a reply',
@@ -149,9 +149,9 @@ test('every outcome of what the asking topic asked in the background reaches it 
     try {
       const id = await askAway(f);
       await happens(f, id);
-      assert.deepEqual(handedOver(f), [], `${what}: the asking agent is busy`);
+      assert.deepEqual(handedOver(f), [fact(id, words)], `${what}: at once, while the asking agent is busy`);
       await free(f);
-      assert.deepEqual(handedOver(f), [fact(id, words)], what);
+      assert.deepEqual(handedOver(f), [fact(id, words)], `${what}: once`);
     } finally {
       f.close();
     }
@@ -185,9 +185,9 @@ test('the reply of a background ask reaches the asking agent, and the thread of 
   const f = await askFixture();
   try {
     const id = await askAway(f);
+    const posts = threadPosts(f);
     f.endTurn('a2', '结论：通过\n1. 缺测试');
     await f.commit();
-    const posts = threadPosts(f);
     await free(f);
     assert.deepEqual(handedOver(f), [fact(id, '最终回复：\n结论：通过\n1. 缺测试')]);
     assert.deepEqual(posts, []);
@@ -218,8 +218,8 @@ test('progress of a background ask reaches the asking agent when a turn ended wi
     const f = await askFixture();
     try {
       await askAway(f);
-      await happens(f);
       const posts = threadPosts(f);
+      await happens(f);
       await free(f);
       assert.equal(handedOver(f).length, 1, what);
       assert.deepEqual(posts, [], what);
@@ -266,16 +266,25 @@ test('a background ask that cannot start tells the asking agent, and the thread 
   }
 });
 
-test('the reply of a background ask whose session closed before the asking agent was free still reaches the asking agent, without a line or a COT in the thread of the asking topic', async () => {
+test('the reply of a background ask whose session closed while the asking agent waited on a request still reaches the asking agent once that is answered, without a line or a COT in the thread of the asking topic', async () => {
   const f = await askFixture();
   try {
     const id = await askAway(f);
+    // Nothing is typed into an agent that waits on a request, so the reply waits while the session of the ask closes.
+    const asker = f.agentOf('a1').ref;
+    f.rt.requests.a1 = [bash];
+    f.rt.stream(asker).open(bash.id);
+    await f.commit();
     f.endTurn('a2', '结论：通过');
     await f.commit();
     await f.sessions.close(id);
     await f.settle();
+    assert.deepEqual(handedOver(f), []);
     const posts = threadPosts(f);
     const origins = cotOrigins(f).length;
+    f.rt.requests.a1 = [];
+    f.rt.stream(asker).withdraw(bash.id);
+    await f.commit();
     await free(f);
     assert.deepEqual(handedOver(f), [fact(id, '最终回复：\n结论：通过')]);
     assert.deepEqual(posts, []);
@@ -352,15 +361,14 @@ test('what keeps a background ask from starting tells the asker once and leaves 
     try {
       await makeBusy(f);
       const id = await happens(f);
-      assert.deepEqual(handedOver(f), [], `${what}: the asking agent is busy`);
-      await free(f);
       const told = handedOver(f);
-      assert.equal(told.length, 1, what);
+      assert.equal(told.length, 1, `${what}: at once, while the asking agent is busy`);
       assert.match(told[0], startFailed(id, detail), what);
       assert.deepEqual(await f.sessions.list({ labels: { plugin: 'ask' } }), [], what);
       assert.equal(askOf(f, id).state, 'failed', what);
       await f.tick();
       assert.deepEqual(removed(f), askedForWorkspace ? [id] : [], what);
+      await free(f);
       await f.tick();
       assert.equal(handedOver(f).length, 1, what);
     } finally {

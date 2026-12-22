@@ -227,13 +227,15 @@ export type AgentRuntime = {
   // without launching or claiming a second agent.
   // Starts an agent and resolves once it is ready for inputs. A start that fails leaves no process and no agent behind.
   start(spec: StartSpec, operationId: string): Promise<{ process: ProcessId }>;
-  // Gives the agent an input when it is free for it; a busy or waiting agent does not get it, and the caller decides whether to try again.
-  // An input id that was delivered before answers as it did then, and nothing is typed again. With intoRunningTurn, an agent that works on
-  // a turn gets the input too, as when someone types into its terminal: the agent takes it into the turn or goes on with it after, and the
-  // turn.ended of that turn lists it in joined. An agent that waits on a request or on its terminal still does not get it (waiting).
-  // A durable Herdr turn admits at most 64 outstanding deliveries whose IDs fit in 256 KiB of JSON.
-  // The runtime returns busy before typing when another ID would exceed either bound.
-  deliver(process: ProcessId, input: Input, options?: { intoRunningTurn?: boolean }): Promise<DeliverResult>;
+  // Types an input into the agent's terminal at once, whether the agent is free or works on a turn, as when someone types there: the agent's
+  // own queue takes it into the turn or keeps it for later. The turn.ended of the turn that it went with lists it in joined; when the
+  // agent's records do not say which turn took an input typed while it worked, the runtime counts it with the turn that answers after it
+  // was typed, so that it never waits for an attribution that does not come. An input id that was delivered before answers as it did then,
+  // and nothing is typed again. An agent that waits on a request or on its terminal does not get it (waiting). Text that starts with / is a
+  // command, which an agent takes only between turns: a busy agent does not get it (busy). busy and waiting mean that nothing was typed,
+  // and the caller decides whether to try again. A durable Herdr turn admits at most 64 outstanding deliveries whose IDs fit in 256 KiB of
+  // JSON. The runtime returns busy before typing when another ID would exceed either bound.
+  deliver(process: ProcessId, input: Input): Promise<DeliverResult>;
   // The events of every process of this machine after cursor after, or from the earliest kept without it, oldest first. When there are no
   // more it waits for the next one, and ends only when signal aborts. A caller that handled an event saves its cursor afterwards and passes
   // it back after a restart: the event is given again when the caller stopped before it saved, so handling must bear a repeat.
@@ -251,7 +253,7 @@ export type AgentRuntime = {
   // changed, the cursor moved backwards, the tail is missing or the retention limit was reached. Earlier
   // tool calls are not replayed. Pending requests remain answerable. The durable Herdr
   // runtime does not synthesize a turn for earlier work. Delivery stays busy until the journal confirms a clean
-  // takeover boundary, even with intoRunningTurn. A definite agent_busy refusal permits retry with the same
+  // takeover boundary. A definite agent_busy refusal permits retry with the same
   // input ID after another read. An agent that cannot be taken over rejects with start_failed and is left as it was.
   attach(ref: AgentRef, operationId: string): Promise<{ process: ProcessId; repliesIncomplete?: true }>;
   // Recheck a paused process or a gap reported by its reader.

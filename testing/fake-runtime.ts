@@ -313,17 +313,17 @@ export function fakeRuntimes() {
       start: register,
       attach: register,
       events: log.events.bind(log),
-      async deliver(agent, input, options) {
+      async deliver(agent, input) {
         if (delivered.has(input.id)) return { delivered: true };
         const p = tracked.get(agent);
         if (!p) return { delivered: false, reason: 'gone' };
         if (p.blocked || p.requests.size) return { delivered: false, reason: 'waiting' };
-        if (log.inTurn(agent) && !options?.intoRunningTurn) return { delivered: false, reason: 'busy' };
+        if (log.inTurn(agent) && input.text.startsWith('/')) return { delivered: false, reason: 'busy' };
         try {
           if (pending.has(input.id)) throw coded('not_delivered', 'interrupted');
           pending.add(input.id);
           await current().prompt({ agent, text: input.text });
-          const result = await log.deliver(agent, input, options);
+          const result = await log.deliver(agent, input);
           if (result.delivered) delivered.add(input.id);
           return result;
         } catch (e) {

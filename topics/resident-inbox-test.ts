@@ -9,6 +9,7 @@ import { ApiResident } from './api-resident.ts';
 import { automationNoticeLead, handoffPrompt } from './resident.ts';
 import {
   assert,
+  bash,
   channel,
   coded,
   localTime,
@@ -58,7 +59,7 @@ async function talk(f: Fixture, messageId: string, text: string, reply: string) 
 const downNoticesOf = (f: Fixture) =>
   f.posted.map((p) => p[2]).filter((content) => JSON.stringify(content).includes('管家暂时起不来'));
 
-test('a digest for the resident waits until its agent is free and reaches it with the frame of digests; the same key again changes nothing', async () => {
+test('a digest for the resident reaches its agent at once, with the frame of digests, or once the agent no longer waits on a request; the same key again changes nothing', async () => {
   const f = residentFixture();
   try {
     const digests = new ApiDigests(f.store.topics, {
@@ -71,14 +72,28 @@ test('a digest for the resident waits until its agent is free and reaches it wit
     await f.settle();
     const t = residentOf(f);
     const ref = refOf(f, t);
+    const given = (text: string) => promptsTo(f, ref).filter((prompt) => prompt.includes(text));
+    // The turn of the owner message is under way.
     const digest = { topicId: t.id, key: 'k1', text: '群里有人问周报' };
-    assert.deepEqual(await digests.give(digest), { topicId: t.id, key: 'k1', created: true, pending: 1 });
-    assert.deepEqual(await digests.give(digest), { topicId: t.id, key: 'k1', created: false, pending: 1 });
+    assert.equal((await digests.give(digest)).created, true);
     await f.settle();
-    assert.ok(!promptsTo(f, ref).join('\n').includes('群里有人问周报'), 'the turn of the owner message is under way');
-    await finishTurn(f, ref, '早上好');
-    assert.equal(promptsTo(f, ref).at(-1), `${digestLead}\n\n群里有人问周报`);
+    assert.deepEqual(given('群里有人问周报'), [`${digestLead}\n\n群里有人问周报`]);
     assert.deepEqual(await digests.give(digest), { topicId: t.id, key: 'k1', created: false, pending: 0 });
+    // While the agent waits on a request, a digest waits, and its key still counts once.
+    f.rt.requests[ref] = [bash];
+    f.rt.stream(ref).open(bash.id);
+    await f.commit();
+    const later = { topicId: t.id, key: 'k2', text: '群里有人催周报' };
+    assert.equal((await digests.give(later)).created, true);
+    await f.settle();
+    assert.deepEqual(await digests.give(later), { topicId: t.id, key: 'k2', created: false, pending: 1 });
+    assert.deepEqual(given('群里有人催周报'), []);
+    f.rt.requests[ref] = [];
+    f.rt.stream(ref).withdraw(bash.id);
+    await f.commit();
+    await finishTurn(f, ref, '早上好');
+    assert.deepEqual(given('群里有人催周报'), [`${digestLead}\n\n群里有人催周报`]);
+    assert.equal(given('群里有人问周报').length, 1);
   } finally {
     f.close();
   }

@@ -78,6 +78,10 @@ test('/stop and /adopt as a quote reply that no topic holds are top-level comman
     await f.settle();
     await f.send({ messageId: 'om_2', rootId: 'om_1', replyToMessageId: 'om_1', content: '/compact' });
     await f.settle();
+    // The agent works on the first message of the topic: a message that starts with / may be one of its commands, which it gets once the
+    // turn is over.
+    f.endTurn('a1');
+    await f.commit();
     assert.equal(f.store.data.topics.length, 1);
     assert.equal(promptsOf(f).at(-1), '/compact');
   } finally {

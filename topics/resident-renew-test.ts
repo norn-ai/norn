@@ -3,7 +3,7 @@ import { changeBinding } from '../feishu/platform.ts';
 import { Store } from '../server/storage.ts';
 import { ApiResident } from './api-resident.ts';
 import { automationNoticeLead, handoffPrompt } from './resident.ts';
-import { assert, localTime, promptsTo, refOf, residentFixture } from '../testing/fixtures.ts';
+import { assert, bash, localTime, promptsTo, refOf, residentFixture } from '../testing/fixtures.ts';
 
 type Fixture = ReturnType<typeof residentFixture>;
 
@@ -362,10 +362,12 @@ test('a change of the configuration of the resident while things wait for it ren
     const api = new ApiResident(f.store.topics, { residentSessions: f.topics.residentSessions });
     await talk(f, 'om_1', '早', '早上好');
     const old = refOf(f, residentOf(f));
-    // The agent works on a message of the owner, and a notice waits for it to be free.
+    // The agent works on a message of the owner and asks for a permission, so a notice waits for the answer.
     await f.send({ messageId: 'om_2', content: '整理一下这周的事' });
     await f.settle();
     f.says(old, '好，先看日程');
+    f.rt.requests[old] = [bash];
+    f.rt.stream(old).open(bash.id);
     await f.commit();
     await api.answer({ key: 'proposal:1', text: '新需求群「计费改造」建议接手' });
     // The owner gives the resident another configuration, and writes again.
@@ -373,10 +375,15 @@ test('a change of the configuration of the resident while things wait for it ren
     await f.topics.residentSessions.bindingChanged(f.b);
     await f.send({ messageId: 'om_3', content: '顺便看看邮件' });
     await f.settle();
-    // The agent ends its turn and is asked for the handoff, which it writes.
+    // The request is withdrawn, and the agent ends its turn and is asked for the handoff, which it writes. Neither the notice nor the message
+    // that waited goes to it.
+    f.rt.requests[old] = [];
+    f.rt.stream(old).withdraw(bash.id);
     await finishTurn(f, old, '日程看完了');
     assert.equal(promptsTo(f, old).at(-1), handoffPrompt);
     await finishTurn(f, old, handoffText);
+    for (const text of [automationNoticeLead, '顺便看看邮件'])
+      assert.ok(!promptsTo(f, old).join('\n').includes(text), `the agent before never gets ${text}`);
     const next = refOf(f, residentOf(f));
     assert.notEqual(next, old);
     assert.equal(launchedModel(f), 'opus', 'the agent after the handoff runs as the new configuration');

@@ -1586,7 +1586,8 @@ test('runs through the interface are for the access key and the console alone: a
 test('saving a binding that opens it to its members withdraws the digests that wait in the session of its topics: the agent, free again later, never gets them, and the topic takes no more', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state');
-  // Two adopted agents at work, one in a binding that is saved open to its members and one in a binding that is not.
+  // Two adopted agents at work, one in a binding that is saved open to its members and one in a binding that is not. A digest only waits while
+  // its agent cannot take it: both agents wait on a permission request (see testing/scripted-runtime.ts).
   const { events, calls, commands } = script(dir);
   const digestFor = (n: number) => `张三在私聊里说：第 ${n} 个话题的项目密码已改`;
   fs.mkdirSync(state);
@@ -1690,7 +1691,7 @@ test('saving a binding that opens it to its members withdraws the digests that w
       configFile(
         dir,
         'client.json',
-        JSON.stringify({ ...JSON.parse(config), runtime: scripted({ events, calls, working: true }) }),
+        JSON.stringify({ ...JSON.parse(config), runtime: scripted({ events, calls, waiting: true }) }),
       ),
       { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
     );
@@ -1704,12 +1705,12 @@ test('saving a binding that opens it to its members withdraws the digests that w
     for (const n of [1, 2]) {
       const waiting = await api('topics/digest', { topicId: `t${n}`, key: 'k', text: digestFor(n) });
       assert.equal(waiting.status, 200);
-      assert.equal(waiting.body.pending, 1, 'the agent is working, so the digest waits');
+      assert.equal(waiting.body.pending, 1, 'the agent waits on a request, so the digest waits');
     }
     // The first binding opens to its members while its digest waits; the second one stays as it is.
     assert.deepEqual(await api('bindings/save', { id: 'b1', access: 'members' }), { status: 200, body: { ok: true } });
-    // Both agents are free now. The digest of the second topic is given once the session layer has read that, and by then it would have
-    // given the first one too, had it been kept.
+    // Neither agent waits on its request any more. The digest of the second topic is given once the session layer has read that, and by
+    // then it would have given the first one too, had it been kept.
     fs.appendFileSync(events, 'end');
     const prompted = (n: number) =>
       commands().filter((c) => c.startsWith('deliver w1:p' + n + ' ') && c.includes(digestFor(n)));

@@ -65,6 +65,9 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // 23: Process operations including retry for a paused journal, acknowledged machine streams, status and machine-resolved callers replace agent RPCs and launch preparation.
 // The first hello during cutover requests a frozen batch or supplies the missing machine’s sealed plan; runtimeStatus returns its committed receipt.
 // Protocol 22 clients are refused with 4002 and follow the running release through the unchanged HTTP endpoints.
+// Still 23: deliver no longer takes intoRunningTurn, since a client types every input at once, also into a working agent. A client of
+// 23 from before reads the missing option as false and answers busy while the agent works, so that input waits for the agent to be free,
+// as all inputs but the owner's messages did; the control plane and the machines update together, so this lasts only for the switch.
 export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
@@ -159,7 +162,7 @@ export type ClientApi = OwnerApi & {
     result: { process: string; repliesIncomplete?: true };
   };
   deliver: {
-    params: Timed<{ process: string; input: Input; intoRunningTurn?: boolean }>;
+    params: Timed<{ process: string; input: Input }>;
     result: import('./agent-runtime.ts').DeliverResult;
   };
   answer: { params: Timed<{ process: string; request: string; answer: Answer }>; result: {} };

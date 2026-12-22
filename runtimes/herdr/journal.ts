@@ -100,6 +100,7 @@ function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
   // A process has at most one open turn. Resolve its earlier segments before any
   // new text on the boundary page. Each segment saw only a prefix of the inputs.
   if (active && boundaries.has(active)) {
+    const typed = (p.continuation ?? p.turn)?.typed ?? [];
     const rows = store.db.prepare('select seq,inputs from pending_replies where process=? order by seq');
     for (const row of rows.iterate(p.process)) {
       const { input, joined } = identify(active, JSON.parse(String(row.inputs)));
@@ -107,7 +108,7 @@ function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
         type: 'reply.attributed',
         turnId: active,
         replyCursor: store.stream + ':' + row.seq,
-        deliveries: input === undefined ? joined : [input, ...joined],
+        deliveries: withTyped(input === undefined ? joined : [input, ...joined], typed),
       });
     }
     clearReplies(store, p);
@@ -117,6 +118,38 @@ function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
 
 function clearReplies(store: RuntimeStore, p: Registration) {
   store.db.prepare('delete from pending_replies where process=?').run(p.process);
+}
+
+type OpenTurn = NonNullable<Registration['turn'] | Registration['continuation']>;
+
+// herdr types each prompt at once, also while the agent works, and the agent's own queue takes it. Claude
+// takes a prompt typed while it works into the running turn as an attachment, which the journal does not
+// read, so no record may ever name it. A prompt typed into a working agent that no record has claimed joins
+// the open turn at the first reply written after it was typed: that turn answers after it, so it ends with
+// that turn and has its final reply, never waiting for a record or the quiet window (see #reconcile in
+// durable-runtime.ts). A reply written before it was typed cannot answer it; it waits for the next one. A
+// record that names it first still claims it, and once it ended with a turn no later record can. A prompt
+// typed into a free agent is left to the turn that it starts, and so is an unmarked one (see #unmarked).
+function joinTyped(p: Registration, open: OpenTurn, writtenAt: unknown, matches: Matches) {
+  const claimed = new Set([...matches.values()].map((match) => match.input));
+  for (const item of p.pending ?? []) {
+    if (item.unmarked || item.typedIntoWork === undefined || claimed.has(item.input)) continue;
+    if (('input' in open && open.input === item.input) || open.joined.includes(item.input)) continue;
+    if (open.typed?.includes(item.input)) continue;
+    if (seq(writtenAt) && writtenAt < item.typedIntoWork) continue;
+    (open.typed ??= []).push(item.input);
+  }
+}
+
+// deliveries, followed by those of typed that it does not have yet.
+function withTyped(deliveries: string[], typed: string[]) {
+  return [...deliveries, ...typed.filter((input) => !deliveries.includes(input))];
+}
+
+// Records what the native inputs of a turn were matched to on this page. The joined inputs only grow.
+function bindTurn(turn: NonNullable<Registration['turn']>, attributed: Attributed) {
+  if (attributed.input !== undefined) turn.input = attributed.input;
+  for (const input of attributed.joined) if (!turn.joined.includes(input)) turn.joined.push(input);
 }
 
 export function finishRetired(store: RuntimeStore, p: Registration) {
@@ -207,7 +240,7 @@ function startRoot(
   // open the turn. Bind its prompt without starting it again.
   if (p.turn) {
     p.turn.bindings = [...(p.turn.bindings ?? []), ...bound];
-    if (attributed.input !== undefined || attributed.joined.length) Object.assign(p.turn, attributed);
+    bindTurn(p.turn, attributed);
     return;
   }
   // A start that comes after the end of its turn would open a turn that never
@@ -318,14 +351,14 @@ function apply(
       store.append(p, { type: 'turn.started', turnId, input: p.turn.input, ...times });
     }
     requireFact(p.turn.id === turnId, 'turn_mismatch');
-    if (attributed.input !== undefined || attributed.joined.length) Object.assign(p.turn, attributed);
+    bindTurn(p.turn, attributed);
   }
   const turn = late || continuation ? undefined : p.turn;
-  const deliveries = [
-    ...(turn?.input === undefined ? [] : [turn.input]),
-    ...(continuation?.joined ?? turn?.joined ?? []),
-  ];
-  const joined = (continuation ?? turn)?.joined;
+  const open = continuation ?? turn;
+  if (e.type === 'reply' && open) joinTyped(p, open, e.source_at_ms, matches);
+  const typed = open?.typed ?? [];
+  const joined = open && withTyped(open.joined, typed).filter((input) => input !== turn?.input);
+  const deliveries = [...(turn?.input === undefined ? [] : [turn.input]), ...(joined ?? [])];
   const emit = (body: RuntimeEventBody) => store.append(p, { ...body, turnId, deliveries, ...times });
   if (e.type === 'reply') {
     requireFact(
@@ -346,7 +379,10 @@ function apply(
       ...(pending
         ? { attributionPending: true }
         : {
-            deliveries: attributed.input === undefined ? attributed.joined : [attributed.input, ...attributed.joined],
+            deliveries: withTyped(
+              attributed.input === undefined ? attributed.joined : [attributed.input, ...attributed.joined],
+              typed,
+            ),
           }),
       text: e.text,
       sourceId: id,

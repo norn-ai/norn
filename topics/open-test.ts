@@ -5,6 +5,8 @@ import type { Topic } from './contracts.ts';
 import {
   allowed,
   assert,
+  bash,
+  replyOf,
   notice,
   openerFixture,
   otherApp,
@@ -247,7 +249,7 @@ async function keepWorking(f: TopicFixture) {
   f.rt.stream(agent.ref).terminalTurn();
   await f.commit();
 }
-// The agent of the opening topic ends its turn, so that what waited for it is handed to it.
+// The agent of the opening topic ends its turn, which has no reply of its own.
 async function freeOpener(f: TopicFixture) {
   await keepWorking(f);
   f.endTurn('a1');
@@ -264,7 +266,7 @@ async function weekLater(f: OpenerFixture) {
   await f.topics.lifecycle.sweep();
   await freeOpener(f);
 }
-test('when the task of an opened topic in the same chat ends, the opening topic gets how and why as a hand-off once its agent is free, without cutting a turn short; each end is told once', async () => {
+test('when the task of an opened topic in the same chat ends, the opening topic gets how and why as a hand-off at once, into the turn its agent works on and without cutting it short; each end is told once', async () => {
   const f = await openerFixture();
   try {
     const t = await f.open({ chat: '个人助手' });
@@ -272,10 +274,14 @@ test('when the task of an opened topic in the same chat ends, the opening topic 
     f.rt.calls.length = 0;
     await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '登录页已修好' });
     await f.commit();
-    assert.equal(handedOver(f), '', 'the agent of the opening topic is busy');
-    await freeOpener(f);
     const done = named(t, '报告了结果：已完成。登录页已修好');
-    assert.equal(handedOver(f), done);
+    assert.equal(handedOver(f), done, 'at once, while the agent of the opening topic is busy');
+    assert.deepEqual(
+      f.rt.calls.filter((c) => c[0] === 'interrupt' || c[0] === 'close'),
+      [],
+      'the turn goes on',
+    );
+    await freeOpener(f);
     await f.commit();
     await f.tick();
     assert.equal(timesHanded(f, done), 1, 'told once');
@@ -370,21 +376,33 @@ test('an opening topic whose session aged out opens again for how the topic it o
     f.close();
   }
 });
-test('how a topic that it opened in a chat it may not read goes reaches the agent of the opening topic, also when the session of that topic closed before the turn took it, and the thread of the opening topic says nothing of the hand-over', async () => {
+test('how a topic that it opened in a chat it may not read goes reaches the agent of the opening topic, also when the session of that topic closed while that agent waited on a request, and the thread of the opening topic says nothing of the hand-over', async () => {
   const f = await openerFixture();
   try {
     const t = await f.open({ title: '私下的事' });
     await keepOpenerWorking(f);
+    // Nothing is typed into an agent that waits on a request, so what comes of the opened topic waits while its session closes.
+    const opener = f.agentOf('a1').ref;
+    f.rt.requests.a1 = [bash];
+    f.rt.stream(opener).open(bash.id);
+    await f.commit();
+    f.rt.calls.length = 0;
     await f.api.run(f.m, 'end', { agent: refOf(f, t), outcome: 'achieved', reason: '已经替所有者请好假' });
     await f.commit();
     await f.sessions.close(t.session!);
     await f.settle();
+    assert.equal(handedOver(f), '');
     f.replies.length = 0;
-    await freeOpener(f);
+    f.rt.requests.a1 = [];
+    f.rt.stream(opener).withdraw(bash.id);
+    await f.commit();
     assert.ok(handedOver(f).includes(unnamed(t, '已经结束。')), handedOver(f));
+    // The thread gets the reply of the turn and nothing about what was handed over.
+    f.endTurn('a1', '看过了');
+    await f.commit();
     assert.deepEqual(
-      f.replies.filter((r) => r[1] === 'oc_1'),
-      [],
+      f.replies.filter((r) => r[1] === 'oc_1').map((r) => r[3]),
+      [replyOf('看过了')],
     );
   } finally {
     f.close();

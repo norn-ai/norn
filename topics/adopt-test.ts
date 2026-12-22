@@ -187,6 +187,11 @@ test('/adopt is a command only on a root message: in a thread it is a message to
   const f = await adopting({ requireMention: true });
   try {
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/adopt', mentionedBot: true });
+    // The agent works on the first message of the topic: a message that starts with / may be one of its commands, which it gets once the
+    // turn is over.
+    assert.deepEqual(f.prompts('a1'), []);
+    f.endTurn('a1');
+    await f.commit();
     assert.deepEqual(f.prompts('a1'), ['/adopt']);
     assert.deepEqual(f.replies, []);
     f.rt.calls.length = 0;
@@ -634,6 +639,8 @@ test('/release anywhere but an adopted topic is an ordinary message: a bridge to
   const f = await adopting();
   try {
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/release' });
+    f.endTurn('a1');
+    await f.commit();
     assert.deepEqual(f.prompts('a1'), ['/release']);
     assert.equal(f.topic('om_1')!.state, 'open');
   } finally {

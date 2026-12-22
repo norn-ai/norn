@@ -2,18 +2,19 @@ import fs from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { FakeAgentRuntime } from './fake-agent-runtime.ts';
 
-// The test appends to a file to commit new events in a separate client process.
+// The test appends to a file to commit new events in a separate client process. With waiting, both agents work on a turn and wait on a
+// permission request, so that what is given to them waits; the commit withdraws the requests and ends the turns.
 export default function scripted({
   events,
   calls,
   request,
-  working,
+  waiting,
   delay,
 }: {
   events: string;
   calls: string;
   request: boolean;
-  working: boolean;
+  waiting: boolean;
   delay: number;
 }) {
   return {
@@ -23,19 +24,30 @@ export default function scripted({
       if (delay) await wait(delay);
       const log = new FakeAgentRuntime();
       const primary = 'w1:p1';
-      const refs = working ? [primary, 'w1:p2'] : [primary];
-      const managed = machine === 'm' && (request || working);
-      if (managed && working) for (const ref of refs) log.emit(ref, { type: 'turn.started' });
-      if (managed && request)
-        log.emit(primary, {
-          type: 'request.opened',
-          request: { id: '1', kind: 'permission', toolName: 'Bash', inputPreview: 'ls -la', decisions: ['allow'] },
-        });
+      const refs = waiting ? [primary, 'w1:p2'] : [primary];
+      const managed = machine === 'm' && (request || waiting);
+      const permission = {
+        id: '1',
+        kind: 'permission' as const,
+        toolName: 'Bash',
+        inputPreview: 'ls -la',
+        decisions: ['allow' as const],
+      };
+      if (managed && waiting)
+        for (const ref of refs) {
+          log.emit(ref, { type: 'turn.started' });
+          log.emit(ref, { type: 'request.opened', request: permission });
+        }
+      if (managed && request) log.emit(primary, { type: 'request.opened', request: permission });
       let consumed = false;
       const commit = () => {
         if (consumed || !fs.readFileSync(events, 'utf8')) return;
         consumed = true;
-        if (working) for (const ref of refs) log.endTurn(ref, undefined);
+        if (waiting)
+          for (const ref of refs) {
+            log.emit(ref, { type: 'request.closed', request: '1', how: 'withdrawn' });
+            log.endTurn(ref, undefined);
+          }
         else log.emit(primary, { type: 'reply', text: '第二条' });
       };
       const watcher = managed ? fs.watch(events, commit) : undefined;
@@ -46,9 +58,9 @@ export default function scripted({
         return attach(ref, id);
       };
       const deliver = log.deliver.bind(log);
-      log.deliver = async (process, input, options) => {
+      log.deliver = async (process, input) => {
         fs.appendFileSync(calls, 'deliver ' + process + ' ' + input.id + ' ' + JSON.stringify(input.text) + '\n');
-        return deliver(process, input, options);
+        return deliver(process, input);
       };
       log.detach = async (process) => {
         fs.appendFileSync(calls, 'detach ' + process + '\n');
@@ -60,7 +72,7 @@ export default function scripted({
             displayRef,
             kind: 'claude',
             labels: ['评审'],
-            status: working ? 'working' : 'idle',
+            status: waiting ? 'blocked' : 'idle',
             hidden: false,
             resume: 's-1',
             ...(managed ? { attached: true, process: displayRef } : { attached: false, ref: displayRef }),

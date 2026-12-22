@@ -10,6 +10,7 @@ import {
   adoptedSession,
   type Answer,
   assert,
+  bash,
   bridgeServer,
   channel,
   freePort,
@@ -23,7 +24,7 @@ import {
 } from '../testing/fixtures.ts';
 
 // Topics for the context (see ApiDigests.context), over the topics and the sessions of readyTopic: open t1 with a task, closed t2 with the
-// same task, and open t3 that adopted an agent, has no task and has a digest waiting for its agent, which works on its first message. tasks
+// same task, and open t3 that adopted an agent, has no task and has a digest waiting for its agent, which waits on a permission request. tasks
 // has the sinks of the thread and of the owner, which resolve at once, and its clock is at(n), n ms after 15:00, as f.tick(n) sets it.
 async function contextFixture() {
   const f = await readyTopic();
@@ -54,6 +55,9 @@ async function contextFixture() {
   f.store.links.forgetTopic(t3.id);
   const digests = (judgments = noJudgments, own = tasks) =>
     new ApiDigests(f.store.topics, { topics: f.topics, tasks: own, judgments, channel });
+  f.rt.requests['a2'] = [bash];
+  f.rt.stream('a2').open(bash.id as number);
+  await f.commit();
   await digests().give({ topicId: t3.id, key: 'k', text: 'x' });
   f.store.save();
   const closeFixture = f.close;

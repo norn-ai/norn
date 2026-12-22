@@ -25,8 +25,8 @@ import type {
 } from './session-types.ts';
 
 // The session layer of the layered design (section 二): lasting agent sessions on top of the runtime layer (see machines/agent-runtime.ts),
-// which it is the only part to call. A session keeps going while its agent's process exits and starts again; inputs go into its inbox, wait
-// there for the agent to be free, and each gets exactly one outcome; what happens in it goes to the consumers that subscribed to it, and the
+// which it is the only part to call. A session keeps going while its agent's process exits and starts again; inputs go into its inbox and
+// on to the agent at once, and each gets exactly one outcome; what happens in it goes to the consumers that subscribed to it, and the
 // outcomes of an input go to the consumer that the input names. The session layer reads for the external consumers too (see consume), so
 // that no plugin keeps its own cursor or reads again after a failure.
 //
@@ -113,12 +113,17 @@ function statusOf(s: SessionRecord, delivered: boolean): SessionStatus {
 }
 
 // The inputs that go together in the next turn: those of queued in order while their texts stay within maxTurnChars, and at least one.
+// Whether input is a command for the agent: text that starts with /, which an agent takes as a command only at the start of a prompt of its
+// own, and only between turns (see AgentRuntime.deliver).
+const command = (input: InputRecord) => input.text?.startsWith('/') === true;
+
 function nextTurn(queued: InputRecord[]) {
   const turn = [queued[0]];
+  if (command(queued[0])) return turn;
   let chars = queued[0].text?.length ?? 0;
   for (const input of queued.slice(1)) {
     chars += input.text?.length ?? 0;
-    if (chars > maxTurnChars) break;
+    if (chars > maxTurnChars || command(input)) break;
     turn.push(input);
   }
   return turn;
@@ -461,7 +466,7 @@ export class Sessions {
     this.#emit(s, { type: 'resume.failed', conversation });
   }
 
-  // Takes input into the inbox of session id, on disk, and resolves to true; the agent gets it once it is free (see pump). An input whose id
+  // Takes input into the inbox of session id, on disk, and resolves to true; the agent gets it at once (see pump). An input whose id
   // the session has had before is left as it is, and resolves to false. replyTo names the consumer that gets the outcomes of the input (see
   // handOn): another session, which gets each as an input of its own, or an external consumer, which reads each in its stream with the ids
   // of its inputs that it answers. A consumer that names inputs of its own to continue (see asConsumer and ExternalConsumer) has them back
@@ -475,14 +480,11 @@ export class Sessions {
   // nobody. Continuing ties that later turn to the input that the work was for, so X gets it as one more outcome of its input, in any chain
   // of asks, for every consumer whose input the agent was working on.
   //
-  // intoRunningTurn gives the input to the agent at once while it works on a turn, as typing into its terminal does: it joins the inputs of
-  // that turn and ends with it, since the agent may take it into the turn or go on with it after, which the session layer cannot tell. While
-  // the agent waits on a request or on its terminal, the input waits like any other.
-  async send(
-    id: SessionId,
-    input: Input,
-    options: { replyTo?: Consumer; continues?: string[]; intoRunningTurn?: boolean } = {},
-  ) {
+  // The input goes to the agent at once, also while it works on a turn, as typing into its terminal does: the agent's own queue takes it into
+  // the turn or keeps it for later, and it ends with the turn that the runtime lists it in, at the latest the turn that answers after it was
+  // typed (see AgentRuntime.deliver), whose final reply its consumer gets. While the agent waits on a request or on its terminal, the input
+  // waits.
+  async send(id: SessionId, input: Input, options: { replyTo?: Consumer; continues?: string[] } = {}) {
     if (typeof input?.id !== 'string' || !input.id || typeof input.text !== 'string')
       throw coded('invalid_params', '输入要有 id 和 text');
     const replyTo = options.replyTo === undefined ? undefined : checkedConsumer(options.replyTo, id);
@@ -501,7 +503,6 @@ export class Sessions {
         state: 'queued',
         ...(replyTo && { replyTo }),
         ...(continues.length && { continues }),
-        ...(options.intoRunningTurn && { into: true as const }),
         at: now,
       });
       s.lastActiveAt = now;
@@ -939,8 +940,11 @@ export class Sessions {
       if (this.#stopped || this.#heads.get(machine) !== current) return;
       if (s.operation && !s.process) await this.#startAgain(s);
       if (this.#heads.get(machine) !== current || this.#stopped) return;
-      const delivery = this.#store.inputs(s.id, ['delivering'])[0]?.delivery;
-      if (delivery && !s.journal) await this.#deliver(s, delivery);
+      const deliveries = new Set(this.#store.inputs(s.id, ['delivering']).map((input) => input.delivery!));
+      for (const delivery of s.journal ? [] : deliveries) {
+        await this.#deliver(this.#session(s.id), delivery);
+        if (this.#heads.get(machine) !== current || this.#stopped) return;
+      }
       if (this.#heads.get(machine) !== current || this.#stopped) return;
     }
     if (this.#heads.get(machine) !== current || this.#stopped) return;
@@ -1771,11 +1775,19 @@ export class Sessions {
     }
   }
 
-  // The inbox of session id, in its queue: delivers what is on its way to the agent, replaces the agent for a renew at its turn boundary,
-  // starts the agent again when its process is gone, and gives the agent the inputs that wait, together in one turn as far as maxTurnChars
-  // lets them, once the agent is free; the handoff of a renew goes in a turn of its own. It stops when the agent is busy, waits on a request,
-  // or cannot be reached; the next event that may free the agent, or the next tick, runs it again.
+  // The inbox of session id, in its queue: asks again about what is on its way to the agent, replaces the agent for a renew at its turn
+  // boundary, starts the agent again when its process is gone, and gives the agent the inputs that wait at once, also while it works on a
+  // turn, together as far as maxTurnChars lets them; the handoff of a renew goes in a turn of its own, and a command on its own. Bridge keeps
+  // no queue of its own in front of the agent: the agent's own queue orders what it gets while it works. On 2026-12-22 two replies relayed
+  // to an agent that never stopped between turns waited here for a turn end that never came, and the owner's message behind them waited too.
+  // It stops when the agent waits on a request, the runtime did not type a batch, or the machine cannot be reached; the next event that may
+  // change that, or the next tick, runs it again. A batch whose delivery the machine cannot confirm waits for its events without holding
+  // back the inputs after it, and a command that a busy agent did not take waits for it to be free while the inputs after it go.
   async #pump(id: string) {
+    // The deliveries that this run asked about, each once (see deliver).
+    const asked = new Set<string>();
+    // The commands that the busy agent did not take in this run.
+    const skipped = new Set<string>();
     for (;;) {
       const s = this.#store.session(id);
       // A session that closes its agent, idle or to be replaced, gives nothing to it; the exit runs this again, which starts the agent again.
@@ -1821,9 +1833,10 @@ export class Sessions {
         });
         return;
       }
-      const delivering = this.#store.inputs(id, ['delivering']);
-      if (delivering.length) {
-        if (!(await this.#deliver(s, delivering[0].delivery!))) return;
+      const unanswered = this.#store.inputs(id, ['delivering']).find((input) => !asked.has(input.delivery!));
+      if (unanswered) {
+        asked.add(unanswered.delivery!);
+        if ((await this.#deliver(s, unanswered.delivery!)) === 'stop') return;
         continue;
       }
       if (adopted(s) && !s.process) {
@@ -1837,7 +1850,7 @@ export class Sessions {
         if (!(await this.#replace(id))) return;
         continue;
       }
-      const queued = this.#store.inputs(id, ['queued']);
+      const queued = this.#store.inputs(id, ['queued']).filter((input) => !skipped.has(input.id));
       if (queued.length === 0) return;
       if (!s.process) {
         // An agent that could not be started again is tried again at its time, or at a new input (see startFailed and addInput).
@@ -1847,22 +1860,21 @@ export class Sessions {
         continue;
       }
       if (s.requests.length) return;
-      // While a turn is under way, only the inputs that go into the running turn go now; the others wait for the end of the turn. While a
-      // renew waits, the turn under way is the last of its conversation, and nothing goes into it.
-      const ready =
-        !s.inTurn && !this.#store.inputs(id, ['current']).length
-          ? queued
-          : s.renew
-            ? []
-            : queued.filter((input) => input.into);
-      if (ready.length === 0) return;
-      const handoff = ready.findIndex((input) => input.id === s.renew?.handoff);
-      const turn = handoff === 0 ? [ready[0]] : nextTurn(handoff > 0 ? ready.slice(0, handoff) : ready);
+      // While a renew waits, the turn under way is the last of its conversation, and nothing goes into it.
+      if (s.renew && (s.inTurn || this.#store.inputs(id, ['current']).length)) return;
+      const handoff = queued.findIndex((input) => input.id === s.renew?.handoff);
+      const turn = handoff === 0 ? [queued[0]] : nextTurn(handoff > 0 ? queued.slice(0, handoff) : queued);
       const delivery = uuid();
       this.#store.tx(() => {
         for (const input of turn) this.#store.saveInput({ ...input, state: 'delivering', delivery });
       });
-      if (!(await this.#deliver(s, delivery, true))) return;
+      asked.add(delivery);
+      const outcome = await this.#deliver(s, delivery, true);
+      if (outcome === 'refused' && command(turn[0])) {
+        skipped.add(turn[0].id);
+        continue;
+      }
+      if (outcome !== 'on') return;
     }
   }
 
@@ -1918,24 +1930,25 @@ export class Sessions {
     }
   }
 
-  // Delivers the inputs of session s that go in runtime input delivery, their texts joined, and returns whether the agent got them: into the
-  // running turn when they all go there. Replay the same ID on the original process until the machine returns a definitive result.
-  async #deliver(s: SessionRecord, delivery: string, first = false) {
+  // Delivers the inputs of session s that go in runtime input delivery, their texts joined, and returns what the inbox does next: on, also
+  // when the machine cannot confirm the delivery yet, whose events settle it; refused, when the runtime typed nothing (busy or waiting), and
+  // the inputs wait again in their place in the queue, to go with the next ones; stop, when the machine cannot be reached. Replay the same
+  // ID on the original process until the machine returns a definitive result.
+  async #deliver(s: SessionRecord, delivery: string, first = false): Promise<'on' | 'refused' | 'stop'> {
     const inputs = this.#delivering(s.id, delivery);
-    if (inputs.length === 0) return true;
+    if (inputs.length === 0) return 'on';
     const text = inputs.map((input) => input.text ?? '').join(inputSeparator);
-    const options = { intoRunningTurn: inputs.every((input) => input.into) };
     const target = s.process ?? s.exitedProcess;
     if (!target) throw Error('missing original delivery process');
     let result: DeliverResult;
     try {
-      result = await this.#deps.runtime(s.spec.agent.machine).deliver(target, { id: delivery, text }, options);
+      result = await this.#deps.runtime(s.spec.agent.machine).deliver(target, { id: delivery, text });
     } catch (e) {
       // An exit that settled this delivery also supersedes any late transport failure.
-      if (this.#session(s.id).process !== s.process && !this.#delivering(s.id, delivery).length) return true;
+      if (this.#session(s.id).process !== s.process && !this.#delivering(s.id, delivery).length) return 'on';
       if (e.code === 'runtime_unreachable') {
         this.#waitForRuntime(s.id);
-        return false;
+        return 'stop';
       }
       if (e.code === 'timed_out' && this.#session(s.id).exitedProcess === target) {
         this.#change(() => {
@@ -1943,13 +1956,13 @@ export class Sessions {
           this.#fail(x, this.#delivering(s.id, delivery), 'exited');
           this.#store.saveSession(x);
         });
-        return true;
+        return 'on';
       }
       if (e.code === 'machine_offline') {
-        if (e.superseded) return false;
+        if (e.superseded) return 'stop';
         if (first && e.notSent) this.#store.tx(() => this.#queueAgain(s.id, delivery));
         this.unavailable(s.spec.agent.machine, e.code, e.message);
-        return false;
+        return 'stop';
       }
       if (e.code === 'process_not_found') {
         // A first refusal precedes typing. A later lookup cannot rule out a prior write.
@@ -1960,7 +1973,7 @@ export class Sessions {
           if (lost.process === target) this.#gone(lost);
           this.#store.saveSession(lost);
         });
-        return true;
+        return 'on';
       }
       this.#log(`会话 ${s.id.slice(0, 8)} 不确定 Agent 有没有收到输入，${e.message}`);
       // The inbox goes on when the inputs were the handoff of a renew, which then replaces the agent at once (see fail).
@@ -1968,7 +1981,7 @@ export class Sessions {
         const failed = this.#session(s.id);
         this.#fail(failed, this.#delivering(s.id, delivery), 'not_delivered');
         this.#store.saveSession(failed);
-        return failed.renew?.now === true;
+        return failed.renew?.now === true ? 'on' : 'stop';
       });
     }
     if (this.#session(s.id).outage?.local)
@@ -1976,9 +1989,11 @@ export class Sessions {
         delete x.outage;
       });
     if (!result.delivered) {
-      if (result.reason !== 'gone') return false;
+      // The machine may have typed the inputs: their events settle them, and the inputs after them do not wait for those.
+      if (result.reason === 'uncertain') return 'on';
       this.#store.tx(() => this.#queueAgain(s.id, delivery));
-      return !s.process;
+      if (result.reason === 'gone') return s.process ? 'stop' : 'on';
+      return 'refused';
     }
     this.#change(() => {
       const delivered = this.#session(s.id);
@@ -1994,7 +2009,7 @@ export class Sessions {
       if (delivered.stuck === 'machine_offline') delete delivered.stuck;
       this.#store.saveSession(delivered);
     });
-    return true;
+    return 'on';
   }
 
   // The inputs of session that are on their way to the agent in runtime input delivery.

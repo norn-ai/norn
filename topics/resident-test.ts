@@ -215,7 +215,7 @@ test('the owner messages of a resident that works reach its agent at once, typed
     f.close();
   }
 });
-test('what Bridge tells the resident, a notice of an automation, waits until its agent is free and is not typed into the turn under way', async () => {
+test('what Bridge tells the resident, a notice of an automation, is typed into the turn under way at once and is given once', async () => {
   const f = residentFixture();
   try {
     const api = new ApiResident(f.store.topics, { residentSessions: f.topics.residentSessions });
@@ -231,9 +231,11 @@ test('what Bridge tells the resident, a notice of an automation, waits until its
       body: { created: true, bindingId: f.b.id },
     });
     await f.settle();
-    assert.deepEqual(f.prompts(ref), [], 'the agent works, so the notice is not typed into its turn');
+    const framed = `${automationNoticeLead}\n新需求群「计费改造」建议接手\n${automationNoticeEnd}`;
+    assert.deepEqual(f.prompts(ref), [framed]);
+    // It ends with that turn, so nothing is left to give afterwards.
     await finishTurn(f, ref, '日程整理好了');
-    assert.deepEqual(f.prompts(ref), [`${automationNoticeLead}\n新需求群「计费改造」建议接手\n${automationNoticeEnd}`]);
+    assert.deepEqual(f.prompts(ref), [framed]);
   } finally {
     f.close();
   }
@@ -723,6 +725,8 @@ test('a resident command explains that the reply remains in the topic', async (t
   await f.settle();
   const log = f.rt.log('m'),
     p = refOf(f, residentOf(f));
+  // A command goes to the agent only between turns, so it follows the end of the opening turn.
+  await finishTurn(f, p);
   const delivery = log.typed.find(([, input]) => input.text === '/help')![1];
   log.emit(p, { type: 'turn.ended', input: delivery.id, reason: 'unconfirmed', evidence: 'unmarked', final: null });
   await f.settle();
