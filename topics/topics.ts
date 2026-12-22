@@ -1,7 +1,7 @@
 import { uuid, enqueue } from '../store/core.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { notice } from '../feishu/message-cards.ts';
-import { bareMention, isRootWithdrawn, supported } from '../feishu/platform.ts';
+import { bareMention, isRootWithdrawn, supported, transient } from '../feishu/platform.ts';
 import { titleOf } from '../feishu/attachments.ts';
 import { readTimeoutMs } from '../feishu/thread-context.ts';
 import { slash } from './commands.ts';
@@ -54,6 +54,10 @@ import type { WaitingView } from '../tasks/waiting.ts';
 // keeps what is Feishu's and its own workspace; the agent, its process and its progress are the session layer's.
 
 const unsupportedNotice = '暂不支持这类消息，目前只能转发文字、图片和文件';
+// How long a notice that Feishu did not take waits before each further try (see notify): a busy moment passes within seconds, and the
+// tries hold up the topic's queue.
+const noticeRetryWaits = [2000, 5000];
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 // The tag of a message that the agent that asked a topic in a chat sends into it (see AgentTasks), and into a background ask (see
 // asks/asks.ts). It is fixed text, so that no name of a person can pass for it.
 export const askerTag = '[发起话题的 Agent]';
@@ -190,6 +194,8 @@ export type TopicsDeps = Pick<
   ) => { scheduleId: string; messageId: string; text: string } | undefined;
   now?: () => number;
   threadTimeoutMs?: number;
+  // Waits ms milliseconds before a notice is tried again (see notify); tests end it at once.
+  wait?: (ms: number) => Promise<void>;
 };
 
 // The topics of the bindings. The deps are kept as they are given, so that a test may replace one of them on the object it gave.
@@ -240,7 +246,9 @@ export class Topics {
       target: (t) => this.machineOf(t),
       directoryOf: (t) => this.#directoryOf(t),
       update: (t, fields) => this.update(t, fields),
-      notify: (_a, t, text) => this.notify(t, text),
+      notify: async (_a, t, text) => {
+        await this.notify(t, text);
+      },
     });
     this.threadContext = new ThreadContext({
       store,
@@ -1173,24 +1181,41 @@ export class Topics {
     this.store.save();
   }
 
-  // Posts text as a notice where the messages of topic t go (see post). Never rejects.
-  async notify(t: Topic, text: string) {
-    try {
-      await this.post(t, { card: notice(text) });
-    } catch (e) {
-      this.store.log('话题通知', `${agentNameOf(t)}：${brief(e)}`, 'error');
+  // Posts text as a notice where the messages of topic t go (see post), and resolves to the id of the message, or to nothing when it did
+  // not go out, which is logged. Never rejects. A notice in a thread that failed only because Feishu was not reached, did not answer in
+  // time or was busy (see transient) is tried again, at most twice, after the waits of noticeRetryWaits: a notice is how the thread learns
+  // that a message did not reach the agent or that the machine is away, and one that a busy moment of the control plane or of Feishu cost
+  // was lost for good. Every try carries the same uuid, so Feishu posts the notice once also when a try that timed out did reach it. A
+  // notice of the resident goes into the main flow of the direct chat through the channel library, which takes no uuid, so a try that may
+  // have reached Feishu is not repeated there, as no send of Bridge is (see mayHaveSent). The tries hold up the topic's queue, at most for
+  // the waits and three timeouts of a call.
+  async notify(t: Topic, text: string): Promise<string | undefined> {
+    const content = { card: notice(text) };
+    const key = uuid();
+    const waits = this.store.residents.has(t.id) ? [] : noticeRetryWaits;
+    for (let tried = 0; ; tried++) {
+      try {
+        return await this.post(t, content, { uuid: key });
+      } catch (e) {
+        if (tried === waits.length || !transient(e)) {
+          this.store.log('话题通知', `${agentNameOf(t)}：${brief(e)}`, 'error');
+          return undefined;
+        }
+        await (this.deps.wait ?? wait)(waits[tried]);
+      }
     }
   }
 
   // Posts content where the messages of topic t go, and resolves to the id of the message: into the thread of the topic, or for the resident
   // into the main flow of the direct chat, quoting the owner message that the turn under way answers, and as a plain message when it answers
   // none. The resident records the message, so that a reply to it reaches the resident. Rejects when Feishu refuses it. A topic whose root
-  // message was withdrawn ends (see Lifecycle.abandonWithdrawnRoot); the rejection still goes to the caller.
-  async post(t: Topic, content: { card: object }) {
+  // message was withdrawn ends (see Lifecycle.abandonWithdrawnRoot); the rejection still goes to the caller. A uuid makes Feishu post a reply
+  // into the thread once for every post that carries it (see Platforms.reply); the main flow of the direct chat does not take one.
+  async post(t: Topic, content: { card: object }, { uuid }: { uuid?: string } = {}) {
     const a = this.deps.app(t.appId);
     if (!this.store.residents.has(t.id)) {
       try {
-        return await this.deps.reply(a, t.chatId, t.rootId, content);
+        return await this.deps.reply(a, t.chatId, t.rootId, content, { uuid });
       } catch (e) {
         if (isRootWithdrawn(e)) await this.lifecycle.abandonWithdrawnRoot(t);
         throw e;

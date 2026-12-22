@@ -330,6 +330,37 @@ export function normalizeUnboundGroups(b: UnboundGroupsFields, data: BindingData
 // not tell (its codes send_timeout and unknown, which a network error that came after the request left also gets). Any other failure, such as
 // Feishu refusing the message or the app not being connected, kept it from going out.
 export const mayHaveSent = (e: { code?: unknown }) => e.code === 'send_timeout' || e.code === 'unknown';
+// The codes of a call to Feishu that did not get an answer in time or could not reach Feishu: those of the HTTP client (a timeout, a
+// connection that was reset or refused, a name that did not resolve, the network) and the channel library's send that timed out.
+const unreachedCodes = new Set([
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'EPIPE',
+  'ERR_NETWORK',
+  'send_timeout',
+]);
+// Feishu's code for a call that came too often.
+const frequencyLimitCode = 99991400;
+// Whether a call to Feishu that failed with e may pass when it is made again a few seconds later: Feishu did not answer in time, could not
+// be reached, said that it was called too often (code 99991400, HTTP 429) or failed on its side (HTTP 5xx). A call that Feishu refused, and
+// one that found the app not connected, would fail again. Whether making it again is safe is the caller's business: a call that timed out
+// may have been done (see mayHaveSent).
+export function transient(e: unknown) {
+  const { code, response } = (e ?? {}) as { code?: unknown; response?: { status?: unknown } };
+  const status = typeof response?.status === 'number' ? response.status : 0;
+  return (
+    (typeof code === 'string' && unreachedCodes.has(code)) ||
+    code === frequencyLimitCode ||
+    status === 429 ||
+    status >= 500
+  );
+}
 // Bridge takes every message of a person. Mentions are left to routing and topic handling.
 export const routable = (msg: Pick<NormalizedMessage, 'senderType' | 'senderId'>) =>
   msg.senderType === 'user' && Boolean(msg.senderId);
@@ -998,12 +1029,18 @@ export class Platforms {
   // openApi), not channel's own send: channel's sendOneWithFallback drops replyTo and falls back to a plain top-level message in the chat
   // when rootId's message was withdrawn, which would answer where nobody is looking any more and, for a topic, duplicate whatever else
   // already answered the same event. Bridge instead lets the rejection through, so the caller can end the topic instead of posting
-  // anywhere (see isRootWithdrawn and Lifecycle.abandonWithdrawnRoot).
-  async reply(a: App, chatId: string, rootId: string, content: { card: object }) {
+  // anywhere (see isRootWithdrawn and Lifecycle.abandonWithdrawnRoot). With a uuid, Feishu posts at most one message for all the replies
+  // that carry it within an hour, so a reply whose answer did not come can be sent again under the same uuid without posting it twice.
+  async reply(a: App, chatId: string, rootId: string, content: { card: object }, { uuid }: { uuid?: string } = {}) {
     const d = await openApi(this.connected(a), {
       method: 'POST',
       url: `/open-apis/im/v1/messages/${encodeURIComponent(rootId)}/reply`,
-      data: { content: JSON.stringify(content.card), msg_type: 'interactive', reply_in_thread: true },
+      data: {
+        content: JSON.stringify(content.card),
+        msg_type: 'interactive',
+        reply_in_thread: true,
+        ...(uuid && { uuid }),
+      },
     });
     if (!d?.message_id) throw Error('飞书未返回 message_id');
     return d.message_id as string;

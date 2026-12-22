@@ -1,6 +1,14 @@
 import test from 'node:test';
 import { Readable } from 'node:stream';
-import { normalizeApp, routable, supported, forwardable, channelCache, isRootWithdrawn } from './platform.ts';
+import {
+  normalizeApp,
+  routable,
+  supported,
+  forwardable,
+  channelCache,
+  isRootWithdrawn,
+  transient,
+} from './platform.ts';
 import { normalize } from '@larksuite/channel';
 import type { App } from './contracts.ts';
 import type { TriggerMessage } from '../schedules/contracts.ts';
@@ -361,6 +369,56 @@ test('a reply whose root message was withdrawn rejects as Feishu answered it, in
   } finally {
     f.close();
   }
+});
+test('a reply that carries a uuid asks Feishu to post one message for every request with it, so that it can be sent again', async () => {
+  const f = platformFixture(),
+    requests: ApiRequest[] = [];
+  try {
+    f.platforms.runtime.set(
+      'a',
+      runtimeOf({
+        getConnectionStatus: () => ({ state: 'connected' }),
+        rawClient: {
+          request: async (o: ApiRequest) => {
+            requests.push(o);
+            return { code: 0, data: { message_id: 'om_r' + requests.length } };
+          },
+        },
+      }),
+    );
+    await f.platforms.reply(allowed, 'oc_1', 'om_1', { card: { schema: '2.0' } }, { uuid: 'n-1' });
+    assert.deepEqual(requests[0].data, {
+      content: JSON.stringify({ schema: '2.0' }),
+      msg_type: 'interactive',
+      reply_in_thread: true,
+      uuid: 'n-1',
+    });
+  } finally {
+    f.close();
+  }
+});
+test('a call to Feishu that was not answered in time, could not reach it or found it busy may pass when made again; one that Feishu refused may not', () => {
+  const failed = (fields: object) => Object.assign(Error('x'), fields);
+  for (const e of [
+    failed({ code: 'ECONNABORTED' }),
+    failed({ code: 'ETIMEDOUT' }),
+    failed({ code: 'ECONNRESET' }),
+    failed({ code: 'ECONNREFUSED' }),
+    failed({ code: 'EAI_AGAIN' }),
+    failed({ code: 'ERR_NETWORK' }),
+    failed({ code: 'send_timeout' }),
+    failed({ code: 99991400 }),
+    failed({ response: { status: 429 } }),
+    failed({ response: { status: 502 } }),
+  ])
+    assert.equal(transient(e), true, JSON.stringify(e));
+  for (const e of [
+    Error('飞书未连接'),
+    failed({ code: 230011 }),
+    failed({ code: 99991672 }),
+    failed({ response: { status: 400 } }),
+  ])
+    assert.equal(transient(e), false, JSON.stringify(e));
 });
 test('isRootWithdrawn recognizes every shape Feishu uses to say a root message was withdrawn, and nothing else', () => {
   assert.equal(isRootWithdrawn(Object.assign(Error('x'), { code: 10011 })), true);

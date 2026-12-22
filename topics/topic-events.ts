@@ -1,5 +1,4 @@
 import { failureWords, handoffText } from '../sessions/handoff.ts';
-import { notice } from '../feishu/message-cards.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { agentNameOf } from './agent-name.ts';
 import { adoptedGone } from './lifecycle.ts';
@@ -230,11 +229,8 @@ export class TopicEvents {
     if (digests) lines.unshift(digestsLine(digests));
     const posted: string[] = [];
     for (const line of lines) {
-      try {
-        posted.push(await this.#topics.post(t, { card: notice(line) }));
-      } catch (e) {
-        this.#store.log('话题通知', `${agentNameOf(t)}：${brief(e)}`, 'error');
-      }
+      const id = await this.#topics.notify(t, line);
+      if (id) posted.push(id);
     }
     return posted;
   }
