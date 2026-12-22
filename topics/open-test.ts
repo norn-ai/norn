@@ -370,7 +370,7 @@ test('an opening topic whose session aged out opens again for how the topic it o
     f.close();
   }
 });
-test('the line in the thread of the opening topic for how a topic that it opened in a chat it may not read goes names nothing of that topic, also when the session of that topic closed before the turn took it', async () => {
+test('how a topic that it opened in a chat it may not read goes reaches the agent of the opening topic, also when the session of that topic closed before the turn took it, and the thread of the opening topic says nothing of the hand-over', async () => {
   const f = await openerFixture();
   try {
     const t = await f.open({ title: '私下的事' });
@@ -383,14 +383,14 @@ test('the line in the thread of the opening topic for how a topic that it opened
     await freeOpener(f);
     assert.ok(handedOver(f).includes(unnamed(t, '已经结束。')), handedOver(f));
     assert.deepEqual(
-      f.replies.filter((r) => r[1] === 'oc_1').map((r) => r[3]),
-      [notice('已把另一个聊天里开的话题的进展交给 Agent')],
+      f.replies.filter((r) => r[1] === 'oc_1'),
+      [],
     );
   } finally {
     f.close();
   }
 });
-test('an opened topic that cannot start tells the opening topic why, in the same chat', async () => {
+test('an opened topic that cannot start tells the opening topic why, in the same chat; the thread of the opening topic says nothing of the hand-over, while the thread of the opened topic says that it could not start', async () => {
   const f = await openerFixture();
   try {
     f.fake.fail.launch = Error('启动参数错误');
@@ -400,6 +400,14 @@ test('an opened topic that cannot start tells the opening topic why, in the same
     assert.equal(
       handedOver(f),
       named(failed, '没能处理交给它的输入：Agent 没能启动（启动失败，请在 Bridge 管理台查看原因）。'),
+    );
+    assert.deepEqual(
+      f.replies.filter((r) => r[2] === f.t.rootId),
+      [],
+    );
+    assert.deepEqual(
+      f.replies.filter((r) => r[2] === failed.rootId).map((r) => r[3]),
+      [notice('启动失败，请在 Bridge 管理台查看原因')],
     );
   } finally {
     f.close();

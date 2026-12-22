@@ -6,7 +6,6 @@ import { handoffText } from '../sessions/handoff.ts';
 import { groupLabel } from './agent-start.ts';
 import { agentNameOf } from './agent-name.ts';
 import { allEventTypes, messageInput, topicConsumer, topicLabels } from './topics.ts';
-import { askedLine, openedLine } from './topic-events.ts';
 import {
   startableConfigs,
   chosenConfigText,
@@ -394,12 +393,10 @@ export class Lifecycle {
       id: `unstarted:${t.id}:${t.endedAt}`,
       text: handoffText({ title: t.title, id: t.id }, failed, { detail: text, brief: isBrief })!,
     });
-    const chat = this.#store.data.bindings.find((b) => b.id === t.bindingId)?.name ?? '';
-    for (const { consumer, brief: isBrief, asked } of waitersOf(t, pending)) {
+    for (const { consumer, brief: isBrief } of waitersOf(t, pending)) {
       try {
         if ('external' in consumer) {
-          const line = asked ? askedLine(chat, t.title, false) : openedLine(isBrief ? undefined : t.title);
-          await this.#topics.handOff(consumer, { input: input(isBrief), continues: consumer.continues, line });
+          await this.#topics.handOff(consumer, { input: input(isBrief), continues: consumer.continues });
         } else {
           const continues = consumer.continues ? { continues: consumer.continues } : {};
           await this.#deps.sessions.send(consumer.session, input(isBrief), continues);
@@ -684,18 +681,18 @@ function followerConsumer(follower: Subscriber): Consumer {
 }
 
 // The consumers that wait for topic t, whose start failed with the messages pending that waited, each once: those that follow whether it
-// fails, briefly as their record says, and those that a message that waited names, which asked the topic (asked).
+// fails, briefly as their record says, and those that a message that waited names, which asked the topic.
 function waitersOf(t: Topic, pending: Pending[]) {
-  const waiters: { consumer: Consumer; brief: boolean; asked: boolean }[] = [];
-  const add = (consumer: Consumer, isBrief: boolean, asked: boolean) => {
+  const waiters: { consumer: Consumer; brief: boolean }[] = [];
+  const add = (consumer: Consumer, isBrief: boolean) => {
     if (waiters.some((w) => sameConsumer(w.consumer, consumer))) return;
-    waiters.push({ consumer, brief: isBrief, asked });
+    waiters.push({ consumer, brief: isBrief });
   };
   for (const follower of t.subscribers ?? []) {
-    if (follower.types.includes('failed')) add(follower.consumer, Boolean(follower.brief), false);
+    if (follower.types.includes('failed')) add(follower.consumer, Boolean(follower.brief));
   }
   for (const msg of pending) {
-    if (msg.replyTo) add(msg.replyTo, 'session' in msg.replyTo && Boolean(msg.replyTo.brief), true);
+    if (msg.replyTo) add(msg.replyTo, 'session' in msg.replyTo && Boolean(msg.replyTo.brief));
   }
   return waiters;
 }

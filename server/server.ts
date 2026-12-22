@@ -322,7 +322,6 @@ const topics = new Topics(store.topics, {
     message: (...args) => platforms.message(...args),
     members: (...args) => platforms.members(...args),
     waiting: () => waiting.view(),
-    handOffLine: (source, replied) => asks.handOffLine(source, replied),
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
   }),
   chatBindings = new ChatBindings(store.feishu, {

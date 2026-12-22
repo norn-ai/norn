@@ -8,7 +8,6 @@ import {
   coded,
   cotLog,
   noJudgments,
-  notice,
   promptsTo,
   readyTopic,
   residentFixture,
@@ -48,15 +47,11 @@ async function digestFixture(options?: TopicOptions) {
 }
 // What a digest reads like to the agent: the fixed lead line, then what the caller wrote. Digests of one turn follow each other.
 const framed = (...texts: string[]) => texts.map((text) => `${digestLead}\n\n${text}`).join('\n\n');
-// The thread is seen by the members of the topic's chat, and a digest may be about another chat or a private one: it says only how many.
-const handedOver = (n: number) => notice(`助手转来 ${n} 份相关的新消息摘要，已交给 Agent`);
-
-test('a digest for an open topic whose agent is free goes to the agent after the fixed lead line, the thread gets a notice of how many were handed over, without what they say, which the COT of the turn answers; it is given once', async () => {
+// That Bridge handed digests to the agent tells the owner nothing to do, so the thread says nothing of it: only what the agent replies to
+// them reaches the thread.
+test('a digest for an open topic whose agent is free goes to the agent after the fixed lead line, and the thread gets nothing of it: no notice, no COT, since the turn answers no message of the thread; it is given once', async () => {
   const f = await digestFixture();
   try {
-    const reply = f.topics.deps.reply;
-    let origin: string | undefined;
-    f.topics.deps.reply = async (...args) => (origin = await reply(...args));
     const text = '赵六 11-26 15:03 在「火山发文平台映射」群里回复了草稿：接口已经改好（消息 7300000000000000001）';
     const answer = await f.give({ topicId: f.t.id, key: 'route:1', text: ` ${text}\n` });
     assert.equal(answer.status, 200);
@@ -64,15 +59,8 @@ test('a digest for an open topic whose agent is free goes to the agent after the
     assert.deepEqual([held.topicId, held.key, held.created], [f.t.id, 'route:1', true]);
     await f.commit();
     assert.deepEqual(f.prompts(), [framed(text)]);
-    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', handedOver(1)]]);
-    assert.ok(
-      !/赵六|火山发文|接口已经改好|7300000000000000001/.test(JSON.stringify(f.replies)),
-      'the thread names no sender, chat, text or message of the digest',
-    );
-    assert.deepEqual(cotLog(f).slice(0, 2), [
-      ['create', origin],
-      ['update', 'c2', ['RUN_STARTED', { threadId: 'om_1', runId: origin }]],
-    ]);
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(cotLog(f), []);
     assert.ok(!JSON.stringify(f.store.data.logs).includes('赵六'), 'the logs hold no text of a digest');
     await endTurnWithoutReply(f, 'a1');
     assert.deepEqual(f.prompts(), [framed(text)], 'a digest is given once');
@@ -129,7 +117,7 @@ test('the fixed lead of the digests names no tool of the caller: the caller says
   }
 });
 
-test('digests that come while the agent is busy are given together, in the order they came, and none is dropped however many come; the thread says how many were given', async () => {
+test('digests that come while the agent is busy are given together, in the order they came, and none is dropped however many come; the thread says nothing of them', async () => {
   const f = await digestFixture();
   try {
     await f.work();
@@ -138,10 +126,7 @@ test('digests that come while the agent is busy are given together, in the order
     f.replies.length = 0;
     await f.free();
     assert.deepEqual(f.prompts(), [framed('第 1 份', '第 2 份', '第 3 份')]);
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [handedOver(3)],
-    );
+    assert.deepEqual(f.replies, []);
     await f.free();
     f.rt.calls.length = 0;
     f.replies.length = 0;
@@ -152,10 +137,7 @@ test('digests that come while the agent is busy are given together, in the order
     f.replies.length = 0;
     await f.free();
     assert.deepEqual(f.prompts(), [framed(...many)], 'all 12 are given, not the latest 10');
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [handedOver(12)],
-    );
+    assert.deepEqual(f.replies, []);
   } finally {
     f.close();
   }
@@ -456,7 +438,7 @@ test('the outcome of a draft that waits for a turn in which the agent reported t
     const outcome = '[Bridge] 你起草发到「产品讨论」的消息：所有者确认后发出了';
     await f.work();
     await f.sessions.end(f.t.session!, { achieved: true, summary: '周报已发' });
-    await f.topics.tell(f.t, { id: 'draft-confirmed:d1', text: outcome }, { line: '已把草稿的处理结果交给 Agent' });
+    await f.topics.tell(f.t, { id: 'draft-confirmed:d1', text: outcome });
     await f.free();
     assert.equal(taskView(f).state, 'achieved');
     assert.deepEqual(f.prompts(), ['先看下日志', outcome]);

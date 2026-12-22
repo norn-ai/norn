@@ -41,8 +41,6 @@ const draftTextShown = 80;
 type Op = (typeof ops)[number];
 // The sink of the owner's messages, as the task core names it.
 export const sinkName = 'as-owner';
-// The line in the thread of a topic for a turn that takes how a draft of its agent ended (see tell).
-const draftResultLine = '已把草稿的处理结果交给 Agent';
 // A request of norn message as the client of the agent's machine passes it on: the agent's reference, whatever the op; attach and
 // reply name a message by its id in the owner channel (messageId; that of reply is an input of the topic's task), send a chat (chatId), and reply and send
 // carry the text, with @<name> in it for each of mentions, the images and files that go out after it (attachments, their bytes as base64) and
@@ -681,9 +679,9 @@ export class Messages {
     return (d.body as Body).text !== (output?.body as Body | undefined)?.text;
   }
   // Tells the agent of topic t how draft d ended, with the judgment on: an input of its session under draft-<how>:<delivery id>, which waits
-  // until the agent is free, and whose turn the thread marks with draftResultLine (see Topics.tell); the resident gets it whether its session
-  // is open or not (see ResidentSessions.tell). A topic without an open session has nobody to tell, and is not started again for it. Never
-  // rejects.
+  // until the agent is free, without a word in the thread: that Bridge told the agent tells the owner nothing to do, and what the agent
+  // replies to it shows there (see Topics.tell). The resident gets it whether its session is open or not (see ResidentSessions.tell). A
+  // topic without an open session has nobody to tell, and is not started again for it. Never rejects.
   async tell(topicId: string, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {
     const t = this.store.routes().find((x) => x.id === topicId);
     if (!t || !this.deps.judge || t.going || (!t.resident && t.state !== 'open')) return;
@@ -697,7 +695,7 @@ export class Messages {
     }[how];
     const input = { id: `draft-${how}:${d.id}`, text: `[Bridge] 你起草发到「${to.chatName}」的消息：${ended}` };
     try {
-      await this.deps.topics.tellDraft(t.id, input, draftResultLine);
+      await this.deps.topics.tellDraft(t.id, input);
     } catch (e) {
       this.store.log('消息', `草稿的结果没有告诉 Agent：${brief(e)}`, 'error');
     }

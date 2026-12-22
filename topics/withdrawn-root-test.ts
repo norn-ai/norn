@@ -73,10 +73,7 @@ test('a topic whose root message was withdrawn never starts again: what another 
     // How a topic that the agent opened went, which reaches the topic as what another session hands it (see Topics.handOff).
     const handed = await f.topics.handOff(
       { external: topicConsumer(f.t.id) },
-      {
-        input: { id: 'relay:9', text: '[Bridge] 会话「修登录」（ID t2）结束了' },
-        line: '已把话题「修登录」的进展交给 Agent',
-      },
+      { input: { id: 'relay:9', text: '[Bridge] 会话「修登录」（ID t2）结束了' } },
     );
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '还在吗' });
     await f.settle();

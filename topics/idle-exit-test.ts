@@ -297,16 +297,11 @@ test('a topic that opens again while the workspace of its age-out is being remov
   }
 });
 
-// Hands the agent of topic t what another session hands it (see Topics.handOff): the reply of a topic that it asked, with the line that
-// the thread shows once a turn takes it.
+// Hands the agent of topic t what another session hands it (see Topics.handOff): the reply of a topic that it asked.
 const handOff = (f: IdleFixture, id: string, text: string) =>
-  f.topics.handOff(
-    { external: topicConsumer(f.t.id) },
-    { input: { id, text }, line: '已把「个人助手」话题「评审」的回复交给 Agent' },
-  );
-const handedLine = notice('已把「个人助手」话题「评审」的回复交给 Agent');
+  f.topics.handOff({ external: topicConsumer(f.t.id) }, { input: { id, text } });
 
-test('what another session hands a topic whose agent exited idle and then cannot start again is kept: the agent gets it once it started again for the next message, and the thread shows its line then', async () => {
+test('what another session hands a topic whose agent exited idle and then cannot start again is kept: the agent gets it once it started again for the next message, and the thread says nothing of the hand-over', async () => {
   const f = await idleFixture();
   const { t } = f;
   try {
@@ -322,10 +317,7 @@ test('what another session hands a topic whose agent exited idle and then cannot
     await f.commit();
     assert.equal(t.state, 'open');
     assert.deepEqual(f.prompts('a2'), ['接着做', '[Bridge] 会话「评审」回复了：\n通过']);
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [handedLine],
-    );
+    assert.deepEqual(f.replies, []);
   } finally {
     f.close();
   }

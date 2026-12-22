@@ -149,11 +149,6 @@ function takeReport(d: Delegation, source: Named, reply?: string) {
   return text;
 }
 
-// The line in the thread of a topic that hands its agent what came of a background ask that it made (see handOffLine): the title of the
-// ask, and whether that was a reply (replied) or progress.
-const backgroundLine = (title: string, replied: boolean) =>
-  `已把后台话题「${title}」的${replied ? '回复' : '进展'}交给 Agent`;
-
 // What a request that the agent of an ask waits on asks of the owner, for the view of what waits on the owner.
 function requestWords(request: AgentRequest) {
   if (request.kind === 'question') return `在等一个提问的回答（${request.questions?.[0]?.question ?? ''}）`;
@@ -376,13 +371,6 @@ export class Asks {
     const ask = this.askOf(caller);
     if (!ask) return undefined;
     return { ask: ask.id, title: ask.title, ...(ask.projectId && { project: ask.projectId }) };
-  }
-
-  // The line that the thread of a topic shows when its agent is handed what came of source, the session of an ask that it made, a reply
-  // (replied) or progress (see TopicsDeps.handOffLine); nothing for a session that is no ask's.
-  handOffLine(source: SessionState, replied: boolean) {
-    if (source.spec.labels?.plugin !== pluginLabel) return undefined;
-    return backgroundLine(source.spec.title, replied);
   }
 
   // The asks' rules for commands that other modules register, for the agents of asks: an ask ends with its request, so its agent cannot bind
@@ -683,7 +671,7 @@ export class Asks {
   // Ends ask, which has no session that goes on, as failed for detail: its asker is told that the agent could not start, as the session
   // layer would say it (see handoffText), its session is closed when it was opened, and its workspace is released once routing named it,
   // also when its preparation never answered or never began (see AgentSpecs.releaseWorkspace). The delegator of a delegation is told the
-  // same, once, without a line in the thread of a topic (see tell).
+  // same, once (see tell).
   async #fail(ask: Ask, detail: string) {
     const d = ask.delegation;
     const askers = this.#waitingOnStart(ask);
@@ -695,9 +683,7 @@ export class Asks {
     this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）没能启动，${detail}`, 'error');
     const event = { type: 'failed' as const, inputs: [ask.id], reason: 'start_failed' as const };
     const text = handoffText({ title: ask.title, id: ask.id }, event, { detail })!;
-    const line = d ? undefined : backgroundLine(ask.title, false);
-    for (const [input, asker] of askers)
-      await this.#tell(ask, asker, { id: `ask-unstarted:${ask.id}:${input}`, text }, line);
+    for (const [input, asker] of askers) await this.#tell(ask, asker, { id: `ask-unstarted:${ask.id}:${input}`, text });
     await this.#stopReading(ask);
     await this.#closeSession(ask);
     this.#releaseDue();
@@ -712,12 +698,11 @@ export class Asks {
   }
 
   // Tells asker, the asker of ask or its delegator, told, under an id of this plugin that makes the same telling once, continuing what the
-  // asker continued as it asked: a topic as what another session hands it (see Topics.handOff), with line in its thread when there is one,
-  // and another ask as an input of its session.
-  async #tell(ask: Ask, asker: Consumer, told: Input, line?: string) {
+  // asker continued as it asked: a topic as what another session hands it (see Topics.handOff), and another ask as an input of its session.
+  async #tell(ask: Ask, asker: Consumer, told: Input) {
     try {
       if ('external' in asker) {
-        await this.#deps.topics.handOff(asker, { input: told, continues: asker.continues, ...(line && { line }) });
+        await this.#deps.topics.handOff(asker, { input: told, continues: asker.continues });
       } else {
         await this.#deps.sessions.send(asker.session, told, asker.continues ? { continues: asker.continues } : {});
       }

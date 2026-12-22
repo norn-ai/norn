@@ -520,8 +520,6 @@ export function topicFixture({ binding, config, project, machine, machines = [],
   // Every reply, in a thread or in the main flow of the chat (quote and send, which f.quotes and f.posted record), resolves to the next
   // message id om_bot_<n>.
   const deps: Omit<DepsOf<typeof Topics>, 'tasks' | 'sessions' | 'agentSpecs' | 'workspaces'> = {
-    // No plugin of the fixture opens sessions whose outcomes a topic is handed, so none words a line for them; the asks of askFixture do.
-    handOffLine: () => undefined,
     // What the resident opens a context with: what waits on the owner among the topics of the fixture (see waitingOf).
     waiting: () => waitingOf({ store: current.store, topics: current.topics }).view(),
     files,
@@ -1740,8 +1738,6 @@ export async function askFixture() {
     });
   let asks = buildAsks();
   asks.start();
-  // The asks word the line that a topic's thread shows for what came of an ask, as in the composition root (see server.ts).
-  f.deps.handOffLine = (source, replied) => asks.handOffLine(source, replied);
   const withAsks = Object.defineProperties(f, { asks: { get: () => asks } }) as typeof f & { asks: Asks };
   const send: DepsOf<typeof AgentTasks>['send'] = async (a, chatId, content) => {
     if (post.failing) throw post.failing;

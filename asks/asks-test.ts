@@ -8,7 +8,6 @@ import {
   bash,
   coded,
   cotPath,
-  notice,
   refOf,
   replyOf,
   webapp,
@@ -26,9 +25,6 @@ const days = (n: number) => n * 24 * 3600000;
 
 // What the asker reads of what happened in ask id (see sessions/handoff.ts).
 const fact = (id: string, words: string, title = '评审 MR') => `[Bridge] 会话「${title}」（ID ${id}）${words}`;
-// The lines of the asking topic's thread when what comes back is given to its agent.
-const replyLine = (title = '评审 MR') => `已把后台话题「${title}」的回复交给 Agent`;
-const progressLine = (title = '评审 MR') => `已把后台话题「${title}」的进展交给 Agent`;
 
 // The agent of the asking topic is at work on a turn, so that what comes back waits for it.
 async function makeBusy(f: Fixture) {
@@ -183,21 +179,24 @@ test('every outcome of what the asking topic asked in the background reaches it 
   }
 });
 
-test('the thread of the asking topic says that the reply of a background ask was given to its agent, without the text of the reply', async () => {
+// That Bridge handed the agent what came of its background ask tells the owner nothing to do: the thread of the asking topic shows only
+// what its agent replies to it.
+test('the reply of a background ask reaches the asking agent, and the thread of the asking topic says nothing of the hand-over', async () => {
   const f = await askFixture();
   try {
-    await askAway(f);
+    const id = await askAway(f);
     f.endTurn('a2', '结论：通过\n1. 缺测试');
     await f.commit();
+    const posts = threadPosts(f);
     await free(f);
-    assert.deepEqual(f.replies.at(-1)![3], notice(replyLine()));
-    assert.ok(!JSON.stringify(f.replies).includes('缺测试'));
+    assert.deepEqual(handedOver(f), [fact(id, '最终回复：\n结论：通过\n1. 缺测试')]);
+    assert.deepEqual(posts, []);
   } finally {
     f.close();
   }
 });
 
-test('the thread of the asking topic says that progress of a background ask, not a reply, was given to its agent, when a turn ended without a reply or its agent exited', async () => {
+test('progress of a background ask reaches the asking agent when a turn ended without a reply or its agent exited, and the thread of the asking topic says nothing of the hand-over', async () => {
   const cases: [string, (f: Fixture) => Promise<void>][] = [
     [
       'a turn that ends without a reply',
@@ -220,8 +219,10 @@ test('the thread of the asking topic says that progress of a background ask, not
     try {
       await askAway(f);
       await happens(f);
+      const posts = threadPosts(f);
       await free(f);
-      assert.deepEqual(f.replies.at(-1)![3], notice(progressLine()), what);
+      assert.equal(handedOver(f).length, 1, what);
+      assert.deepEqual(posts, [], what);
     } finally {
       f.close();
     }
@@ -249,24 +250,23 @@ const cotOrigins = (f: Fixture) =>
     )
     .map((o) => o.data.origin_message_id);
 
-test('a background ask that cannot start tells the asking topic, whose thread says that progress of it was given to the agent, and the COT of that turn opens under that line', async () => {
+test('a background ask that cannot start tells the asking agent, and the thread of the asking topic gets neither a line nor a COT for that turn, which answers no message of the thread', async () => {
   const f = await askFixture();
   try {
     f.fake.fail.prepare = Error('磁盘满了');
     const posts = threadPosts(f);
+    const origins = cotOrigins(f).length;
     await askAway(f);
     await free(f);
-    assert.deepEqual(
-      posts.map(([, content]) => content),
-      [notice(progressLine())],
-    );
-    assert.deepEqual(cotOrigins(f), [posts[0][0]]);
+    assert.match(handedOver(f).join('\n'), /没能处理交给它的输入：Agent 没能启动（磁盘满了）/);
+    assert.deepEqual(posts, []);
+    assert.equal(cotOrigins(f).length, origins);
   } finally {
     f.close();
   }
 });
 
-test('the reply of a background ask whose session closed before the asking agent was free still shows its line in the thread of the asking topic, with the COT of that turn under it', async () => {
+test('the reply of a background ask whose session closed before the asking agent was free still reaches the asking agent, without a line or a COT in the thread of the asking topic', async () => {
   const f = await askFixture();
   try {
     const id = await askAway(f);
@@ -275,12 +275,11 @@ test('the reply of a background ask whose session closed before the asking agent
     await f.sessions.close(id);
     await f.settle();
     const posts = threadPosts(f);
+    const origins = cotOrigins(f).length;
     await free(f);
-    assert.deepEqual(
-      posts.map(([, content]) => content),
-      [notice(replyLine())],
-    );
-    assert.deepEqual(cotOrigins(f), [posts[0][0]]);
+    assert.deepEqual(handedOver(f), [fact(id, '最终回复：\n结论：通过')]);
+    assert.deepEqual(posts, []);
+    assert.equal(cotOrigins(f).length, origins);
   } finally {
     f.close();
   }
@@ -512,7 +511,7 @@ test('a background ask goes on across a restart of the control plane: one cut in
   }
 });
 
-test('what comes back to an asking topic whose session closed opens the topic again on a new session, whose agent gets it with the line in the thread', async () => {
+test('what comes back to an asking topic whose session closed opens the topic again on a new session, whose agent gets it without a line in the thread', async () => {
   const f = await askFixture();
   try {
     const id = await askAway(f);
@@ -524,10 +523,7 @@ test('what comes back to an asking topic whose session closed opens the topic ag
     await f.commit();
     assert.equal(f.t.state, 'open');
     assert.deepEqual(f.prompts(refOf(f, f.t)), [fact(id, '最终回复：\n结论：通过')]);
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice(replyLine())],
-    );
+    assert.deepEqual(f.replies, []);
     assert.equal(askOf(f, id).state, 'open');
   } finally {
     f.close();

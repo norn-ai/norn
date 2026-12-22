@@ -35,7 +35,6 @@ import type {
   FailureReason,
   Input,
   SessionEventType,
-  SessionState,
   SessionStatus,
 } from '../sessions/session-types.ts';
 import type { AskModel } from '../capabilities/model.ts';
@@ -138,10 +137,9 @@ export type TopicSessions = Pick<
 // consumer that gets what comes of it, for the request of another agent (see AgentTasks.ask).
 type Delivery = { reaction?: string; replyTo?: Consumer };
 
-// What is handed to the agent of a topic from elsewhere (see Topics.handOff): the input, the inputs of the topic's session that it
-// continues, so that what the agent does on it reaches the consumers of those (see Sessions.send), and the line that the thread shows once
-// a turn takes it (see Topic.given), if it shows one.
-export type HandOff = { input: Input; continues?: string[]; line?: string };
+// What is handed to the agent of a topic from elsewhere (see Topics.handOff): the input, and the inputs of the topic's session that it
+// continues, so that what the agent does on it reaches the consumers of those (see Sessions.send). The thread says nothing of it.
+export type HandOff = { input: Input; continues?: string[] };
 
 // What a topic that takes over the session of a run of a schedule gets (see takeOver): the title, the session, and the run's workspace: its
 // id, the machine and the agent configuration of its agent, and the project, the branch and the directory that it was prepared with.
@@ -191,10 +189,6 @@ export type TopicsDeps = Pick<
   clientOnline: (m: Machine) => boolean;
   app: (id: string) => App;
   waiting: () => Promise<WaitingView>;
-  // The line that the thread of a topic shows when its agent is handed what came of source, a session of another plugin, such as a
-  // background ask that the agent made; replied tells a reply from progress. The plugin of that session words it, and a session that it
-  // does not know of gets no line.
-  handOffLine: (source: SessionState, replied: boolean) => string | undefined;
   findScheduleMessage?: (
     bindingId: string,
     messageIds: string[],
@@ -470,13 +464,13 @@ export class Topics {
     if (!t) throw Error('话题不存在');
     return this.post(t, content);
   }
-  async tellDraft(id: string, input: Input, line: string) {
+  async tellDraft(id: string, input: Input) {
     const t = this.find(id);
     if (!t) return;
     if (this.store.residents.has(t.id)) {
       const binding = this.store.data.bindings.find((b) => b.id === t.bindingId);
       if (binding) await this.residentSessions.tell(binding, input);
-    } else if (t.state === 'open') await this.tell(t, input, { line });
+    } else if (t.state === 'open') await this.tell(t, input);
   }
   noticeTopic(a: App, msg: Inbound): Topic | undefined {
     const id = this.store.noticeTopic(a.id, repliedIds(msg));
@@ -634,17 +628,16 @@ export class Topics {
   }
 
   // Gives input to the open session of topic t without typing it into a running turn: it waits until the agent is free, as what Bridge tells
-  // the agent does (a draft's result, a digest). given is what the thread shows once a turn takes it (see Topic.given), which is on disk
-  // before the session has the input: for a digest it is what lets the digest be taken back (see ApiDigests.accessChanged). An input whose
-  // id the session had before changes nothing. A topic without an open session rejects with topic_not_open: what Bridge tells it is not
+  // the agent does (a draft's result, a digest). given marks a digest (see Topic.given), which is on disk before the session has the input:
+  // it is what lets the digest be taken back (see ApiDigests.accessChanged). An input whose id the session had before changes nothing. A topic without an open session rejects with topic_not_open: what Bridge tells it is not
   // worth starting its agent again for. A digest for a topic that may not get one any more, whose binding opened to its members since the
   // caller looked, rejects with topic_open_to_members (see digestWithheld). Resolves to whether the input is new (see Sessions.send).
-  tell(t: Topic, input: Input, given: Given) {
+  tell(t: Topic, input: Input, given?: Given) {
     return this.queue(t, async () => {
       const session = this.#openSession(t);
       if (this.#digestWithheld(t, given)) throw Object.assign(Error(digestsRefused), { code: 'topic_open_to_members' });
       const had = Boolean(t.given?.[input.id]);
-      this.#keepGiven(t, input.id, given);
+      if (given) this.#keepGiven(t, input.id, given);
       let added: boolean;
       try {
         added = await this.deps.sessions.send(session, input);
@@ -764,13 +757,11 @@ export class Topics {
     return true;
   }
 
-  // Keeps item in the carry of topic t, for its session, with the line that its thread shows; an input that waits there already stays as it
-  // is.
-  #carry(t: Topic, { input, continues, line }: HandOff) {
+  // Keeps item in the carry of topic t, for its session; an input that waits there already stays as it is.
+  #carry(t: Topic, { input, continues }: HandOff) {
     if (t.carry?.some((x) => x.id === input.id)) return;
     const carried = { id: input.id, text: input.text, ...(continues?.length && { continues }) };
     this.update(t, { carry: [...(t.carry ?? []), carried] });
-    if (line) this.#keepGiven(t, input.id, { line });
   }
 
   // In the queue of open topic t: gives its session what waits in its carry, in order, each continuing what it continues; each leaves the
@@ -815,9 +806,9 @@ export class Topics {
     this.#unhand(t, inputs);
   }
 
-  // Inputs of the session of topic t that failed for reason (see TopicEvents): what the thread was to show for them goes, and those that the
+  // Inputs of the session of topic t that failed for reason (see TopicEvents): their digest marks go, and those that the
   // topic handed its session from carry and that never reached the agent, because the agent could not start again or the session closed, go
-  // back to carry with their line, under a new id, since the session has the old one: the session gets them at the next turn of its agent,
+  // back to carry with their digest mark, under a new id, since the session has the old one: the session gets them at the next turn of its agent,
   // and a new session once it opens (see giveCarried).
   inputsFailed(t: Topic, inputs: string[], reason: FailureReason) {
     const unreached = reason === 'start_failed' || reason === 'closed';
@@ -833,7 +824,7 @@ export class Topics {
   }
 
   // Drops what waits for the next session of topic t, which will have none (see TopicEvents): the messages in pending and what is in carry,
-  // with what the thread was to show for them.
+  // with their digest marks.
   dropWaiting(t: Topic) {
     delete t.pending;
     this.#dropCarried(
@@ -845,14 +836,14 @@ export class Topics {
 
   // Takes back inputs that the topics plugin gave the agent of topic t and that still wait for it, at once, not in the queue of t, so that
   // nothing that waits there can let the agent get them first: those that wait in its carry go, and those that wait in its open session fail
-  // as withdrawn (see Sessions.withdraw), which forgets what the thread was to show for them (see TopicEvents). One that the agent got
+  // as withdrawn (see Sessions.withdraw), which forgets their digest marks (see TopicEvents). One that the agent got
   // already, or that is on its way to the agent, stays with it.
   async withdraw(t: Topic, inputs: string[]) {
     this.#dropCarried(t, inputs);
     if (t.state === 'open' && t.session) await this.deps.sessions.withdraw(t.session, inputs);
   }
 
-  // Removes inputs from the carry of topic t, with what the thread was to show for them.
+  // Removes inputs from the carry of topic t, with their digest marks.
   #dropCarried(t: Topic, inputs: string[]) {
     const dropped = (t.carry ?? []).filter((x) => inputs.includes(x.id)).map((x) => x.id);
     if (!dropped.length) return;
@@ -886,12 +877,12 @@ export class Topics {
     return !b || !takesDigests(b);
   }
 
-  // Keeps what the thread of topic t shows once a turn takes input (see Topic.given).
+  // Marks input of topic t a digest until a turn takes it or it fails (see Topic.given).
   #keepGiven(t: Topic, input: string, given: Given) {
     this.update(t, { given: { ...t.given, [input]: given } });
   }
 
-  // Forgets what the thread of topic t was to show for inputs, which a turn took or which failed.
+  // Forgets the digest marks of inputs of topic t, which a turn took or which failed.
   forgetGiven(t: Topic, inputs: string[]) {
     if (!t.given || !inputs.some((id) => id in t.given!)) return;
     const given = { ...t.given };

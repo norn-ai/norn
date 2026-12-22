@@ -8,8 +8,6 @@ type Fixture = Awaited<ReturnType<typeof askFixture>>;
 // which is the id of the topic for its first session.
 const fact = (session: string, words: string, title = '评审 MR') =>
   `[Bridge] 会话「${title}」（ID ${session}）${words}`;
-const askNotice = (chat: string, title: string) => notice(`已把「${chat}」话题「${title}」的回复交给 Agent`);
-const progressNotice = (chat: string, title: string) => notice(`已把「${chat}」话题「${title}」的进展交给 Agent`);
 
 // The agent of the asking topic is at work on a turn, so that what comes back waits for it.
 async function makeBusy(f: Fixture) {
@@ -106,7 +104,7 @@ test('the topic that is asked inherits the opener of the asking topic, so that r
     f.close();
   }
 });
-test('a final reply of the asked topic goes to its own thread and is kept for the asking topic, which gets it once its agent is free, with a notice in its thread without the reply; it is handed over once', async () => {
+test('a final reply of the asked topic goes to its own thread and is kept for the asking topic, which gets it once its agent is free, without a word in its thread; it is handed over once', async () => {
   const f = await askFixture();
   try {
     await makeBusy(f);
@@ -124,7 +122,7 @@ test('a final reply of the asked topic goes to its own thread and is kept for th
     assert.deepEqual(f.prompts('a1'), [], 'the asking agent is busy');
     await free(f);
     assert.deepEqual(f.prompts('a1'), [text]);
-    assert.deepEqual(inAskingChat(f), [['a', 'oc_1', 'om_1', askNotice('评审群', '评审 MR')]]);
+    assert.deepEqual(inAskingChat(f), [], 'the hand-over tells the owner nothing to do');
     await f.commit();
     await free(f);
     assert.deepEqual(f.prompts('a1'), [text], 'not handed over twice');
@@ -133,7 +131,7 @@ test('a final reply of the asked topic goes to its own thread and is kept for th
     f.close();
   }
 });
-test('replies of the asked topic reach the asking topic whoever started the turn, and those that came while the agent was busy are handed over together, in order, with one notice', async () => {
+test('replies of the asked topic reach the asking topic whoever started the turn, and those that came while the agent was busy are handed over together, in order, without a word in the asking thread', async () => {
   const f = await askFixture();
   try {
     await makeBusy(f);
@@ -149,10 +147,7 @@ test('replies of the asked topic reach the asking topic whoever started the turn
     assert.deepEqual(f.prompts('a1'), [
       [fact(b.id, '最终回复：\n第一条'), fact(b.id, '最终回复：\n第二条')].join('\n\n'),
     ]);
-    assert.deepEqual(
-      inAskingChat(f).map((r) => r[3]),
-      [askNotice('评审群', '评审 MR')],
-    );
+    assert.deepEqual(inAskingChat(f), []);
   } finally {
     f.close();
   }
@@ -254,7 +249,7 @@ test('an agent of the asked topic that waits for a confirmation in its terminal 
     thread: 1,
   });
 });
-test('what comes back to an asking topic whose session closed opens the topic again, and its new agent gets it, with the line in its thread', async () => {
+test('what comes back to an asking topic whose session closed opens the topic again, and its new agent gets it, without a word in its thread', async () => {
   const f = await askFixture();
   try {
     await f.ask();
@@ -267,10 +262,7 @@ test('what comes back to an asking topic whose session closed opens the topic ag
     assert.equal(f.t.state, 'open');
     assert.notEqual(f.t.session, f.t.id, 'the topic opened a new session');
     assert.deepEqual(f.prompts(refOf(f, f.t)), [fact(b.id, '最终回复：\n结论：通过')]);
-    assert.deepEqual(
-      inAskingChat(f).map((r) => r[3]),
-      [askNotice('评审群', '评审 MR')],
-    );
+    assert.deepEqual(inAskingChat(f), []);
   } finally {
     f.close();
   }
@@ -418,7 +410,7 @@ test('a turn of a topic asked in a chat that ends without a reply tells the aski
     f.close();
   }
 });
-test('the thread of the asking topic says that progress of the asked topic, not a reply, was given to its agent when a turn ended without a reply', async () => {
+test('a turn of the asked topic that ended without a reply reaches the asking agent as such, and the thread of the asking topic says nothing of the hand-over', async () => {
   const f = await askFixture();
   try {
     await makeBusy(f);
@@ -426,7 +418,8 @@ test('the thread of the asking topic says that progress of the asked topic, not 
     const b = await f.asked();
     await finishTurn(f, refOf(f, b));
     await free(f);
-    assert.deepEqual(inAskingChat(f), [['a', 'oc_1', 'om_1', progressNotice('评审群', '评审 MR')]]);
+    assert.deepEqual(f.prompts('a1'), [fact(b.id, '这一轮没有最终回复。')]);
+    assert.deepEqual(inAskingChat(f), []);
   } finally {
     f.close();
   }
@@ -741,7 +734,7 @@ for (const state of ['open', 'closed', 'achieved', 'dropped'] as const)
     stream.finish('afterwards');
     await f.commit();
     assert.equal(inReviewChat(f).length, 1);
-    assert.equal(inAskingChat(f).length, state === 'open' ? 1 : 0);
+    assert.deepEqual(inAskingChat(f), [], 'the hand-over tells the owner nothing to do');
     assert.equal(f.t.state, state === 'closed' ? 'closed' : 'open');
     if (state === 'open')
       assert.equal(handedOver(f).at(-1), fact(b.id, '后台工作完成后的汇报 · 最终回复：\nafterwards'));
@@ -813,10 +806,7 @@ test('an asking topic that also follows the confirmations of the asked topic han
     handedOver(f).filter((p) => p.includes(b.id)),
     [fact(b.id, '最终回复：\n结论：通过')],
   );
-  assert.deepEqual(
-    inAskingChat(f).map((r) => r[3]),
-    [askNotice('评审群', '评审 MR')],
-  );
+  assert.deepEqual(inAskingChat(f), []);
   assert.deepEqual(
     inReviewChat(f).map((r) => r[3]),
     [replyOf('结论：通过')],

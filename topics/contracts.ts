@@ -42,9 +42,8 @@ import type { Kind } from '../capabilities/contracts.ts';
 // reached the agent (see handed). Its session gets it in order once it opens, and the open session at the next turn of its agent, each
 // continuing the inputs that it names (see Topics.giveCarried). handed is what the topic gave its open session from carry that no turn took
 // yet, so that one that fails before it reached the agent, because the agent could not start again or the session closed, goes back to carry
-// (see Topics.inputsFailed). given says, for each input that the topics plugin gave the session of the topic besides the messages of the
-// thread, what the thread shows once a turn takes it (see TopicEvents): a line, or that it is a digest, which the thread counts with the
-// others of the turn.
+// (see Topics.inputsFailed). given marks the digests among the inputs that the topics plugin gave the session of the topic and that no turn
+// took yet, so that a digest can be taken back while it waits (see Topics.withdraw and ApiDigests.accessChanged).
 export type Topic = {
   id: string;
   bindingId: string;
@@ -107,8 +106,10 @@ export type Pending = Message & { replyTo?: Consumer };
 export type Subscriber = { consumer: Consumer; types: SessionEventType[]; brief?: true };
 // An input that waits for a session of its topic (see Topic.carry), and the inputs of that session that it continues, if it has them.
 export type Carried = { id: string; text: string; continues?: string[] };
-// What the thread of a topic shows when a turn takes an input that the topics plugin gave its session (see Topic.given).
-export type Given = { line: string } | { digest: true };
+// The mark of an input that the topics plugin gave the session of its topic as a digest (see Topic.given). A record of an earlier release
+// may still hold a line for an input instead, which the thread showed once a turn took the input; nothing reads it, and it goes with its
+// input.
+export type Given = { digest: true };
 // A message whose input waits for its outcome, marked with a reaction until its turn ends or it fails (see Reactions); its input is
 // msg:<messageId>.
 export type Reaction = { messageId: string; reactionId: string };

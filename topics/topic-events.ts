@@ -9,15 +9,6 @@ import type { Topic } from './contracts.ts';
 import type { SessionEvent, SessionState, StuckReason } from '../sessions/session-types.ts';
 import type { Topics } from './topics.ts';
 
-// The lines in a thread that say what was handed to the agent of its topic in a turn, which people read (see Topic.given): digests, counted,
-// and what came of another session: the progress of a topic that the agent opened, which names that topic only where the thread may read
-// it (title), what came of a topic that it asked, and what came of a session that is no topic, such as a background ask; each says reply
-// when a reply was handed (replied), else progress.
-const digestsLine = (count: number) => `助手转来 ${count} 份相关的新消息摘要，已交给 Agent`;
-export const openedLine = (title: string | undefined) =>
-  title === undefined ? '已把另一个聊天里开的话题的进展交给 Agent' : `已把话题「${title}」的进展交给 Agent`;
-export const askedLine = (chat: string, title: string, replied: boolean) =>
-  `已把「${chat}」话题「${title}」的${replied ? '回复' : '进展'}交给 Agent`;
 // What a thread hears when the agent of its topic waits in its terminal, which Feishu cannot answer.
 const stuckLine = (t: Topic) => `Agent ${agentNameOf(t)} 正在终端里等待操作，请到终端里打开它处理`;
 // What a thread hears when a message of a person could not reach the agent: that it never started on it, or why.
@@ -160,13 +151,13 @@ export class TopicEvents {
 
   // Event of session source, another session than those of topic t, which the topic reads under its consumer (see Topics.consumerOf): an
   // outcome of an input that named the topic (for), or an event of a topic that it follows. Its agent gets it as the session layer writes
-  // what it hands on (see handoffText), under an id of the topics plugin, continuing the inputs that the outcome continues, and the thread
-  // shows a line for it once a turn takes it, which is decided now, so that it never depends on the source being there then (see Topic.given).
-  // An outcome is written in full, since only what the topic's agent asked comes back as one; so is a reply of a topic that the agent asked
-  // in a chat, which it follows for its replies. Any other event is of a topic that the agent opened, and is written briefly when the
-  // record of that topic says so for this topic, or when the record is gone. An event of a session that is gone is dropped. Events without
-  // a hand-off text are not handed on: among them the confirmation that a progress segment was the final reply, which a topic that followed
-  // another before this release still reads, since the session layer hands the segment itself on as the final reply (see handoffText).
+  // what it hands on (see handoffText), under an id of the topics plugin, continuing the inputs that the outcome continues. The thread says
+  // nothing of the hand-over, which tells the owner nothing to do: what the agent replies to it shows there. An outcome is written in full,
+  // since only what the topic's agent asked comes back as one; so is a reply of a topic that the agent asked in a chat, which it follows for
+  // its replies. Any other event is of a topic that the agent opened, and is written briefly when the record of that topic says so for this
+  // topic, or when the record is gone. An event of a session that is gone is dropped. Events without a hand-off text are not handed on:
+  // among them the confirmation that a progress segment was the final reply, which a topic that followed another before this release still
+  // reads, since the session layer hands the segment itself on as the final reply (see handoffText).
   async #handOff(t: Topic, event: SessionEvent, source: SessionState | undefined) {
     if (!source) {
       this.#store.log('话题转交', `${agentNameOf(t)}：${event.type} 来自已经不在的会话，没有转交`);
@@ -187,13 +178,8 @@ export class TopicEvents {
     const isBrief = opened && this.#briefFor(t, source, from);
     const text = handoffText({ title: source.spec.title, id: event.session }, event, { brief: isBrief });
     if (text === undefined) return;
-    const title = from?.title ?? source.spec.title;
-    let line: string | undefined;
-    if (source.spec.labels?.plugin !== pluginLabel) line = this.#topics.deps.handOffLine(source, replied);
-    else if (opened) line = openedLine(isBrief ? undefined : title);
-    else line = askedLine(this.#chatOf(from), title, replied);
     const input = { id: `relay:${event.cursor}`, text };
-    await this.#topics.relay(t, { input, continues: event.continues, line });
+    await this.#topics.relay(t, { input, continues: event.continues });
   }
 
   // The topic whose session source is, while its record is there.
@@ -213,40 +199,19 @@ export class TopicEvents {
     return follower ? Boolean(follower.brief) : true;
   }
 
-  // The name of the chat of topic t, or nothing once its binding is gone.
-  #chatOf(t: Topic | undefined) {
-    return this.#store.data.bindings.find((b) => b.id === t?.bindingId)?.name ?? '';
-  }
-
-  // A turn of the agent of topic t started with inputs. The thread hears what was handed to the agent besides its messages, and the COT of
-  // the turn opens under the message that the turn answers: the first message of the thread among its inputs, else the first line that the
-  // thread heard now. A turn that someone typed in the terminal has none. The agent runs, so what waits in the topic's carry because it
-  // could not start before goes to the session now, and waits there until the agent is free (see Topics.giveCarried). The resident decides
-  // for itself (see ResidentSessions).
+  // A turn of the agent of topic t started with inputs, which the topic keeps no more (see Topics.inputsTaken and Topic.given). The COT of
+  // the turn opens under the message of the thread that the turn answers, the first among its inputs. A turn without one has no COT: one
+  // that someone typed in the terminal, and one that only what Bridge handed the agent started, such as a digest or what came of another
+  // session, which the thread does not mention, so that it has no message to answer. The agent runs, so what waits in the topic's carry
+  // because it could not start before goes to the session now, and waits there until the agent is free (see Topics.giveCarried). The
+  // resident decides for itself (see ResidentSessions).
   async #turnStarted(t: Topic, inputs: string[]) {
     if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.turnStarted(t, inputs);
     this.#topics.inputsTaken(t, inputs);
-    const lines = await this.#givenLines(t, inputs);
-    const origin = inputs.map(messageOfInput).find((id) => id !== undefined) ?? lines[0];
+    this.#topics.forgetGiven(t, inputs);
+    const origin = inputs.map(messageOfInput).find((id) => id !== undefined);
     if (origin) await this.#topics.cot.open(t, origin);
     await this.#topics.giveCarried(t);
-  }
-
-  // Posts in the thread of topic t the lines of what was given to its agent among inputs besides the messages of the thread (see
-  // Topic.given): the digests in one line that counts them, then every other line once. The inputs are given now, so what the thread was to
-  // show for them goes. Resolves to the ids of the lines posted.
-  async #givenLines(t: Topic, inputs: string[]) {
-    const given = inputs.flatMap((id) => (t.given?.[id] ? [t.given[id]] : []));
-    this.#topics.forgetGiven(t, inputs);
-    const digests = given.filter((g) => 'digest' in g).length;
-    const lines = [...new Set(given.flatMap((g) => ('line' in g ? [g.line] : [])))];
-    if (digests) lines.unshift(digestsLine(digests));
-    const posted: string[] = [];
-    for (const line of lines) {
-      const id = await this.#topics.notify(t, line);
-      if (id) posted.push(id);
-    }
-    return posted;
   }
 
   // The agent of topic t waits in its terminal, its machine is offline and what was given to it waits, or it could not start again and what
@@ -274,7 +239,7 @@ export class TopicEvents {
     );
   }
 
-  // Inputs of topic t that will not be answered: what the thread was to show for them goes, what the topic handed the session that never
+  // Inputs of topic t that will not be answered: their digest marks go, what the topic handed the session that never
   // reached the agent waits for the next start (see Topics.inputsFailed), their messages lose their reactions, the COT of a turn that the
   // agent left shows that it failed, and the thread hears why for the messages of people. Inputs that fail because the session closed are
   // the topic's end, which says it.

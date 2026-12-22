@@ -182,34 +182,21 @@ async function freeTopic(f: TopicFixture, content: string): Promise<[Topic, stri
   return [topic, ref];
 }
 test('draft results reach both a normal topic and a resident session without digest framing', async () => {
-  // Normal work topic: draft result is delivered when the agent is free, with no digest lead and with a draft-result thread notice.
+  // Normal work topic: the draft result is delivered when the agent is free, with no digest lead. That Bridge handed it over tells the
+  // owner nothing to do, so the thread says nothing of it, and the turn, which answers no message of the thread, has no COT.
   const work = residentFixture({});
   try {
     const [topic, ref] = await freeTopic(work, '起草一条回复');
-    // What the bot posts in the thread from now on, as [message id, content], to tell which message the COT of the turn opens under.
-    const posted: [string, string][] = [];
-    const reply = work.topics.deps.reply;
-    work.topics.deps.reply = async (...args) => {
-      const id = await reply(...args);
-      posted.push([id, JSON.stringify(args[3])]);
-      return id;
-    };
+    work.replies.length = 0;
+    work.api.length = 0;
     await judgingMessages(work).tell(topic.id, deliveryOf('del-work-1'), 'confirmed');
     await work.commit();
     const prompt = promptsTo(work, ref).at(-1)!;
     assert.equal(prompt, told('所有者确认后发出了'));
     assert.ok(!prompt.includes('以下是助手整理的飞书消息摘要'));
     await startTurn(work, ref);
-    const lastReplyCard = JSON.stringify(work.replies.at(-1)?.[3]);
-    assert.ok(lastReplyCard.includes('已把草稿的处理结果交给 Agent'));
-    assert.ok(!lastReplyCard.includes('新消息摘要'));
-    const [line] = posted.find(([, content]) => content.includes('已把草稿的处理结果交给 Agent'))!;
-    assert.deepEqual(
-      cotLog(work)
-        .filter((c) => c[0] === 'create')
-        .at(-1),
-      ['create', line],
-    );
+    assert.deepEqual(work.replies, []);
+    assert.deepEqual(cotLog(work), []);
   } finally {
     work.close();
   }
@@ -241,10 +228,9 @@ test('draft results still reach an open topic after its task ended, dedupe after
     assert.equal(promptsTo(work, ref)[1], told('所有者确认后发出了'));
     assert.ok(!promptsTo(work, ref)[1].includes('以下是助手整理的飞书消息摘要'));
     assert.equal(work.tasks.get(taskId).state, 'achieved', 'ended task is not reopened');
+    work.replies.length = 0;
     await startTurn(work, ref);
-    const lastReplyCard = JSON.stringify(work.replies.at(-1)?.[3]);
-    assert.ok(lastReplyCard.includes('已把草稿的处理结果交给 Agent'));
-    assert.ok(!lastReplyCard.includes('新消息摘要'));
+    assert.deepEqual(work.replies, [], 'the thread says nothing of the hand-over');
     // Telling the exact same draft outcome again after delivery is deduped and not queued again.
     await endTurnWithoutReply(work, ref);
     await messages.tell(topic.id, delivery, 'confirmed');
