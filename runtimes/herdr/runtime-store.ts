@@ -35,6 +35,9 @@ export function databasePath({ root = path.join(os.homedir(), '.local/state/herd
   return path.join(dir, key, 'runtime.db');
 }
 
+// A native input of a root turn, the delivery it was matched to, and whether it started the turn.
+export type TurnBinding = [native: string, input: string, primary: boolean];
+
 export type Registration = {
   attached?: true;
   exitedAt?: number;
@@ -85,13 +88,18 @@ export type Registration = {
   closePending?: 'drain' | 'gap';
   log?: string;
   binding?: object;
+  // The opt-in records that the last open of the log asked for (see openFeatures). herdr publishes
+  // a root turn.started only when turn_started is among them.
+  features?: string[];
   position: number;
   ack: number;
   paused?: string;
   // A system turn can reach the reader after a new prompt has already been
   // accepted locally. Keep the prompt's delivery separate until its own turn.
   continuation?: { id: string; parent: string; joined: string[]; bindings?: [string, string][] };
-  turn?: { id?: string; input?: string; joined: string[] };
+  // A root turn.started records the native inputs of its turn before any boundary does. Keep what
+  // they were matched to with the turn, because later pages cannot match a recorded native input again.
+  turn?: { id?: string; input?: string; joined: string[]; bindings?: TurnBinding[] };
   requests: string[];
 };
 

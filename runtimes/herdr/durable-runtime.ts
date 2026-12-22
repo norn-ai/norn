@@ -24,7 +24,15 @@ import { askHerdr, herdrSocket } from './relay.ts';
 import { launchArgs } from './launch.ts';
 import { listedAgents, request } from './mapping.ts';
 import type { HerdrAgent, HerdrSnapshot, HerdrRequest } from './mapping.ts';
-import { unopened, assess, transferring, journalFeatures, journalWaitMs, socketFeatures } from './preflight.ts';
+import {
+  unopened,
+  assess,
+  transferring,
+  journalFeatures,
+  journalWaitMs,
+  openFeatures,
+  socketFeatures,
+} from './preflight.ts';
 
 type Options = Scope & {
   env: NodeJS.ProcessEnv;
@@ -68,11 +76,20 @@ const sameTerminal = (p: Registration, a: Agent) => a.terminal_id === p.terminal
 const same = (p: Registration, a: Agent) =>
   sameTerminal(p, a) && (!p.session || !a.agent_session?.value || a.agent_session.value === p.session);
 const transient = (e: Error & { code?: string }) => e.code === 'runtime_unreachable' || e.code === 'timed_out';
-// Whether the terminal of agent a has no work left. herdr reports an idle
-// agent as done until someone views its pane after a finished turn. Bridge
-// starts its agents in hidden workspaces that nobody views, so an agent that
-// has finished a turn stays done rather than idle.
-const withoutWork = (a: Agent) => (a.agent_status === 'idle' || a.agent_status === 'done') && !a.request_ids?.length;
+// Whether the terminal of agent a, whose process is p, has no work left, for
+// the quiet window of #reconcile. herdr reports an idle agent as done until
+// someone views its pane after a finished turn. Bridge starts its agents in
+// hidden workspaces that nobody views, so an agent that has finished a turn
+// stays done rather than idle. But done does not prove that the agent has not
+// started on a typed prompt: on 2026-12-22 the window settled the prompt of an
+// agy agent that herdr reported done while it worked on it, because its journal
+// showed nothing for 85 seconds. Without a root turn.started, the first record
+// of a Claude or agy turn is its first text. So done counts only when the open
+// of the journal asked for turn_started. That record follows the prompt within
+// about a second, so 30 quiet seconds without a turn then mean none started.
+const withoutWork = (a: Agent, p: Registration) =>
+  (a.agent_status === 'idle' || (a.agent_status === 'done' && p.features?.includes('turn_started'))) &&
+  !a.request_ids?.length;
 
 // The journal worker encodes its recovery class in error.message. Only
 // interpret protocol tokens here. Never forward arbitrary peer text.
@@ -575,12 +592,16 @@ export class DurableRuntime implements AgentRuntime {
     // binding. Reopen the persisted binding in its original mode.
     const start = isRecord(p.binding) ? p.binding.start : p.name || p.instance ? 'process' : 'takeover';
     if (start !== 'process' && start !== 'takeover') throw unreachable('invalid_binding');
+    // Ask for the opt-in records the running herdr lists for this kind. Every open asks again, so a
+    // reopen after a handoff to a herdr that lists more or fewer of them follows it.
+    const features = openFeatures(this.#health?.report.info, p.kind);
     const stream = await this.#stream('agent.events.open', {
       target: p.terminal,
       instance: p.instance ?? p.process,
       session_id: p.session,
       reader: this.store.stream,
       start,
+      ...(features.length > 0 && { features }),
     });
     const b = stream.binding;
     // Herdr advances the epoch after verifying the resumed owner and file.
@@ -634,6 +655,8 @@ export class DurableRuntime implements AgentRuntime {
     }
     p.log = stream.log_id;
     p.binding = b;
+    if (features.length) p.features = features;
+    else delete p.features;
     return resumed;
   }
   // Only a committed position can be acknowledged. Resend an outstanding
@@ -716,10 +739,12 @@ export class DurableRuntime implements AgentRuntime {
   // turn, and a key pressed in the pane can eat the Enter that submits it,
   // which leaves the text in the composer (Esc on 2026-12-22). Start a quiet
   // window only after the stream is caught up and the terminal has no work
-  // left. After 30 quiet seconds, the deliveries that no turn claimed settle
-  // once as unconfirmed, so that their consumers hear of it and the session
-  // can give the agent its next inputs. The reader samples after each long
-  // wait of 25 seconds, so this happens at most about 80 seconds after typing.
+  // left (see withoutWork). After 30 quiet seconds, the deliveries that no turn
+  // claimed settle once as unconfirmed, so that their consumers hear of it and
+  // the session can give the agent its next inputs. The reader samples after
+  // each long wait of 25 seconds, so this happens at most about 80 seconds
+  // after typing. A journal without turn_started never starts the window for
+  // an agent that herdr reports done.
   //
   // The prompt is never submitted again. herdr shows the composer only as
   // screen text, and Claude shows a paste of more than two lines as
@@ -736,7 +761,7 @@ export class DurableRuntime implements AgentRuntime {
       !p.requests.length &&
       !streamFault(p) &&
       (await this.#snapshot()).agents.find((a) => same(p, a));
-    if (!a || !withoutWork(a)) {
+    if (!a || !withoutWork(a, p)) {
       if (p.unmatchedSince !== undefined) {
         delete p.unmatchedSince;
         this.#save(p);
@@ -809,6 +834,7 @@ export class DurableRuntime implements AgentRuntime {
       p.ref = agent.pane_id;
       this.#save(p);
     }
+    const requested = p.features;
     let resumed: boolean;
     try {
       resumed = await this.#open(p);
@@ -832,7 +858,8 @@ export class DurableRuntime implements AgentRuntime {
       }
       await this.#enableAnswers(p);
     }
-    if (resumed) this.#save(p);
+    // The journal reads a root turn.started only from a log whose open asked for it.
+    if (resumed || !isDeepStrictEqual(requested, p.features)) this.#save(p);
     if (p.requests.length) {
       const waiting = await this.#requests(p);
       const stale = p.requests.filter((id) => !waiting.some((r) => r.id === id));

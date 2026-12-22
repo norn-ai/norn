@@ -4583,11 +4583,21 @@ for (const mode of ['isolated', 'unknown', 'unmatched'])
     );
   });
 
+// herdr lists per agent kind the journal events a reader can ask for when it opens a journal (agent.events.info).
+function advertise(f: Awaited<ReturnType<typeof setup>>, kind: 'claude' | 'agy', features: string[]) {
+  Object.assign(f.state.info.integrations[kind], { features });
+}
+function opens(f: Awaited<ReturnType<typeof setup>>) {
+  return f.api.requests.filter((r) => r.method === 'agent.events.open').map((r) => r.params);
+}
+
 // Bridge starts its agents in hidden workspaces that nobody looks at. Once such an agent has finished a turn, herdr reports it
 // as done (idle, not yet seen) rather than idle. On 2026-12-22 Esc pressed in such a pane ate the Enter of a typed prompt: the
-// prompt sat in the composer, no turn started, and its session held every later input for an hour.
+// prompt sat in the composer, no turn started, and its session held every later input for an hour. done counts as idle only
+// while the journal reports each root turn as it starts.
 async function finishedHiddenPane(t: test.TestContext) {
   const f = await setup(t);
+  advertise(f, 'claude', ['turn_started']);
   const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
   f.state.agents[0].agent_status = 'done';
   const clock = { now: Date.now() };
@@ -4656,6 +4666,7 @@ for (const draft of [false, true])
       const sessions = new Sessions({ database: ':memory:', runtime: () => f.runtime, now: () => clock.now });
       sessions.start();
       t.after(() => sessions.stop());
+      advertise(f, 'claude', ['turn_started']);
       const start = { ...f.spec, kind: 'claude' as const };
       const { session } = await sessions.open({ title: 'coordinator', agent: { machine: 'm', start } });
       const told: SessionEvent[] = [];
@@ -4693,6 +4704,246 @@ for (const draft of [false, true])
       );
     },
   );
+// Without root turn.started records, the first journal record of a Claude or agy turn is its first text, which can come long
+// after the agent began working: on 2026-12-22 an agy journal showed nothing for 85 s while herdr reported the agent done, and
+// the quiet window settled the prompt it was working on as unconfirmed.
+test('without native turn starts a done agent keeps its unclaimed prompt past the quiet window, an idle one settles it', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start({ ...f.spec, kind: 'agy' }, 'op');
+  f.state.agents[0].agent_status = 'done';
+  const clock = { now: Date.now() };
+  t.mock.method(Date, 'now', () => clock.now);
+  await f.runtime.deliver(process, input);
+  await f.runtime.collect();
+  clock.now += 30000;
+  await f.runtime.collect();
+  clock.now += 60000;
+  await f.runtime.collect();
+  assert.deepEqual(turnEnds(f), []);
+  assert.deepEqual(await f.runtime.deliver(process, { id: 'next', text: 'another' }), {
+    delivered: false,
+    reason: 'busy',
+  });
+  f.state.agents[0].agent_status = 'idle';
+  await f.runtime.collect();
+  clock.now += 30000;
+  await f.runtime.collect();
+  assert.deepEqual(turnEnds(f), [['unconfirmed', 'unmatched', ['one']]]);
+});
+
+// Since 2026-12-22 herdr can publish the root turn.started of a Claude or agy turn as soon as the transcript shows its prompt,
+// and the tool calls of the turn, when the open asks for them (features turn_started and tool_calls). Before, the first
+// journal record of such a turn was its first text: a turn that began with tool calls looked unstarted for minutes, and
+// each reply waited for the end of the turn to learn its input.
+function rootStart(kind: 'claude' | 'agy', seq: number, turn: string, native: string, prompt: string) {
+  return tagged(statusFact(kind, seq, turn, { type: 'turn.started', inputs: [native] }), prompt);
+}
+function statusReply(kind: 'claude' | 'agy', seq: number, turn: string, native: string) {
+  return statusFact(kind, seq, turn, {
+    type: 'reply',
+    phase: 'progress',
+    id: 'message-' + seq,
+    text: 'step ' + seq,
+    inputs: [native],
+  });
+}
+for (const kind of ['claude', 'agy'] as const)
+  test(
+    kind + ' root turn.started of an opted-in journal binds its prompt before any reply, across restart',
+    async (t) => {
+      const f = await setup(t);
+      advertise(f, kind, ['tool_calls', 'later', 'turn_started']);
+      const { process } = await f.runtime.start({ ...f.spec, kind }, 'op');
+      assert.deepEqual(opens(f).at(-1).features, ['turn_started', 'tool_calls']);
+      await f.runtime.deliver(process, input);
+      const ofTurn = () => f.runtime.store.read().filter((e) => e.turnId === 'turn-x');
+      const started = rootStart(kind, 1, 'turn-x', 'native-x', tokens(f)[0]);
+      f.state.pages.set(log, [started]);
+      await f.runtime.collect();
+      assert.deepEqual(
+        ofTurn().map((e) => [e.type, e.type === 'turn.started' && e.input]),
+        [['turn.started', 'one']],
+      );
+      await f.restart();
+      assert.deepEqual(opens(f).at(-1).features, ['turn_started', 'tool_calls']);
+      const answer = statusReply(kind, 2, 'turn-x', 'native-x');
+      f.state.pages.set(log, [started, answer]);
+      await f.runtime.collect();
+      const reply = ofTurn().at(-1)!;
+      assert.ok(reply.type === 'reply');
+      assert.deepEqual([reply.deliveries, reply.attributionPending], [['one'], undefined]);
+      const more = { id: 'two', text: 'also this' };
+      assert.deepEqual(await f.runtime.deliver(process, more, { intoRunningTurn: true }), { delivered: true });
+      const ended = statusFact(kind, 3, 'turn-x', {
+        type: 'turn.ended',
+        reason: 'completed',
+        evidence: 'status_idle',
+        inputs: ['native-x', 'native-y'],
+        background_pending: false,
+        final: answer.source_id,
+      });
+      f.state.pages.set(log, [started, answer, tagged(ended, ...tokens(f))]);
+      await f.runtime.collect();
+      assert.deepEqual(
+        ofTurn().map((e) => e.type),
+        ['turn.started', 'reply', 'turn.ended'],
+      );
+      const end = ofTurn().at(-1)!;
+      assert.ok(end.type === 'turn.ended');
+      assert.deepEqual([end.input, end.joined, end.deliveries], ['one', ['two'], ['one', 'two']]);
+    },
+  );
+test('a journal opened where herdr advertises no features for the kind asks for none and still rejects a root turn.started', async (t) => {
+  const f = await setup(t);
+  advertise(f, 'agy', ['turn_started', 'tool_calls']);
+  const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  assert.equal('features' in opens(f).at(-1), false);
+  await f.runtime.deliver(process, input);
+  f.state.pages.set(log, [rootStart('claude', 1, 'turn-x', 'native-x', tokens(f)[0])]);
+  await assert.rejects(f.runtime.collect());
+  assert.equal(f.state.acks.size, 0);
+  assert.equal(f.runtime.store.get('operation', 'op')?.position, 0);
+});
+// norn is deployed first. A later handoff to a herdr that lists the features reopens each journal, which then asks for them.
+test('a journal opened before herdr offered the features asks for them when it reopens after the handoff', async (t) => {
+  const f = await setup(t);
+  const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  assert.equal('features' in opens(f).at(-1), false);
+  advertise(f, 'claude', ['turn_started', 'tool_calls']);
+  f.state.info.server_instance = 'upgraded';
+  await f.runtime.collect();
+  assert.deepEqual(opens(f).at(-1).features, ['turn_started', 'tool_calls']);
+  // Someone types a prompt in the terminal before norn delivers anything.
+  const typed = tagged(statusFact('claude', 1, 'turn-t', { type: 'turn.started', inputs: ['turn-t'] }), null);
+  const typedEnd = tagged(statusEnd('claude', 2, 'turn-t', 'completed', 'status_idle'), null);
+  f.state.pages.set(log, [typed, typedEnd]);
+  await f.runtime.collect();
+  await f.runtime.deliver(process, input);
+  f.state.pages.set(log, [typed, typedEnd, rootStart('claude', 3, 'turn-x', 'native-x', tokens(f)[0])]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'turn.started')
+      .map((e) => [e.turnId, e.type === 'turn.started' && e.input]),
+    [
+      ['turn-t', undefined],
+      ['turn-x', 'one'],
+    ],
+  );
+});
+test('the tool calls of a turn that begins without text reach the session as they happen', async (t) => {
+  const f = await setup(t);
+  advertise(f, 'claude', ['turn_started', 'tool_calls']);
+  const sessions = new Sessions({ database: ':memory:', runtime: () => f.runtime });
+  sessions.start();
+  t.after(() => sessions.stop());
+  const start = { ...f.spec, kind: 'claude' as const };
+  const { session } = await sessions.open({ title: 'worker', agent: { machine: 'm', start } });
+  await sessions.subscribe(session, { external: 'thread' }, ['turn.started', 'tool', 'reply']);
+  const thread: SessionEvent[] = [];
+  sessions.consume('thread', (e) => {
+    thread.push(e);
+  });
+  await sessions.send(session, { id: 'a', text: 'check the build' });
+  await taken(sessions);
+  // The start and the end of one call are two records. The last slot of the source ID tells them apart.
+  const call = (seq: number, phase: 'start' | 'end', result?: string) => {
+    const record = statusFact('claude', seq, 'turn-a', {
+      type: 'tool',
+      id: 'toolu_1',
+      name: 'Bash',
+      phase,
+      inputs: ['native-a'],
+      ...(result && { result }),
+    });
+    record.source_id[6] = phase;
+    return record;
+  };
+  f.state.pages.set(log, [rootStart('claude', 1, 'turn-a', 'native-a', tokens(f)[0]), call(2, 'start')]);
+  await f.runtime.collect();
+  await taken(sessions);
+  f.state.pages.set(log, [
+    rootStart('claude', 1, 'turn-a', 'native-a', tokens(f)[0]),
+    call(2, 'start'),
+    call(3, 'end', 'success'),
+  ]);
+  await f.runtime.collect();
+  await taken(sessions);
+  assert.deepEqual(
+    thread.map((e) =>
+      e.type === 'tool' ? [e.type, e.call, e.name, e.phase, e.result] : [e.type, e.type === 'turn.started' && e.inputs],
+    ),
+    [
+      ['turn.started', ['a']],
+      ['tool', 'toolu_1', 'Bash', 'start', 'unknown'],
+      ['tool', 'toolu_1', 'Bash', 'end', 'success'],
+    ],
+  );
+});
+test('a root turn.started that comes after other records of its turn binds its prompt without starting the turn again', async (t) => {
+  const f = await setup(t);
+  advertise(f, 'claude', ['turn_started']);
+  const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  await f.runtime.deliver(process, input);
+  const started = rootStart('claude', 2, 'turn-x', 'native-x', tokens(f)[0]);
+  f.state.pages.set(log, [statusReply('claude', 1, 'turn-x', 'native-x')]);
+  await f.runtime.collect();
+  f.state.pages.set(log, [
+    statusReply('claude', 1, 'turn-x', 'native-x'),
+    started,
+    statusReply('claude', 3, 'turn-x', 'native-x'),
+  ]);
+  await f.runtime.collect();
+  const ended = statusFact('claude', 4, 'turn-x', {
+    type: 'turn.ended',
+    reason: 'completed',
+    evidence: 'status_idle',
+    inputs: ['native-x'],
+    background_pending: false,
+    final: null,
+  });
+  f.state.pages.set(log, [
+    statusReply('claude', 1, 'turn-x', 'native-x'),
+    started,
+    statusReply('claude', 3, 'turn-x', 'native-x'),
+    tagged(ended, tokens(f)[0]),
+  ]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.turnId === 'turn-x')
+      .map((e) => [e.type, e.deliveries, 'attributionPending' in e]),
+    [
+      ['turn.started', undefined, false],
+      ['reply', undefined, true],
+      ['reply', ['one'], false],
+      ['reply.attributed', ['one'], false],
+      ['turn.ended', ['one'], false],
+    ],
+  );
+});
+test('a root turn.started of a turn that already ended changes nothing', async (t) => {
+  const f = await setup(t);
+  advertise(f, 'claude', ['turn_started']);
+  const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  await f.runtime.deliver(process, input);
+  const ended = tagged(statusEnd('claude', 1, 'turn-x', 'completed', 'status_idle'), tokens(f)[0]);
+  f.state.pages.set(log, [ended]);
+  await f.runtime.collect();
+  f.state.pages.set(log, [ended, rootStart('claude', 2, 'turn-x', 'turn-x', tokens(f)[0])]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'turn.started' || e.type === 'turn.ended')
+      .map((e) => e.type),
+    ['turn.started', 'turn.ended'],
+  );
+  assert.equal(f.state.acks.get(log), 2);
+  assert.deepEqual(await f.runtime.deliver(process, { id: 'next', text: 'another' }), { delivered: true });
+});
 test('queued Claude input survives a busy minute and belongs to the next turn', async (t) => {
   const f = await setup(t);
   const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');

@@ -1,6 +1,6 @@
 import { isRecord } from '../../store/core.ts';
 import type { EventTimes, AgentRequest, RuntimeEventBody, SourceId, ToolEvent } from '../../machines/agent-runtime.ts';
-import type { Registration, RuntimeStore } from './runtime-store.ts';
+import type { Registration, RuntimeStore, TurnBinding } from './runtime-store.ts';
 
 const seq = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const named = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
@@ -38,6 +38,10 @@ function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
   const active = p.continuation?.id ?? p.turn?.id;
   for (const [native, input] of p.continuation?.bindings ?? [])
     matches.set(native, { turn: p.continuation!.id, input, primary: false });
+  // A root turn.started bound the inputs of the open turn on an earlier page (see startRoot).
+  const root = p.turn;
+  if (root?.id)
+    for (const [native, input, primary] of root.bindings ?? []) matches.set(native, { turn: root.id, input, primary });
   const insert = store.db.prepare('insert or ignore into native_inputs values(?,?)');
   const assigned = new Set<string>();
   for (const item of events) {
@@ -154,6 +158,50 @@ function readerless(id: unknown, e: Record<string, unknown>, p: Registration): i
   );
 }
 
+type Matches = ReturnType<typeof attribution>['matches'];
+type Attributed = ReturnType<ReturnType<typeof attribution>['identify']>;
+
+// The deliveries that the native inputs of a turn.started of turnId were matched to on this page.
+function boundAtStart(matches: Matches, turnId: string, inputs: unknown) {
+  const bound: TurnBinding[] = [];
+  if (Array.isArray(inputs))
+    for (const native of inputs) {
+      const match = matches.get(native);
+      if (match?.turn === turnId) bound.push([native, match.input, match.primary]);
+    }
+  return bound;
+}
+
+// herdr publishes the root turn.started of a Claude or agy turn as soon as the
+// transcript shows its prompt, when the open of the journal asked for it
+// (turn_started). It binds the prompt to its delivery before any reply, so the
+// replies of the turn are attributed as they come rather than at its end. The
+// binding stays with the turn: its native inputs are recorded now, so the later
+// boundaries of the turn cannot match them again.
+function startRoot(
+  store: RuntimeStore,
+  p: Registration,
+  turnId: string,
+  attributed: Attributed,
+  bound: TurnBinding[],
+  times: EventTimes,
+) {
+  requireFact(!p.continuation && (!p.turn || p.turn.id === turnId), 'turn_mismatch');
+  // Another record of the turn, such as a hook, can reach the journal first and
+  // open the turn. Bind its prompt without starting it again.
+  if (p.turn) {
+    p.turn.bindings = [...(p.turn.bindings ?? []), ...bound];
+    if (attributed.input !== undefined || attributed.joined.length) Object.assign(p.turn, attributed);
+    return;
+  }
+  // A start that comes after the end of its turn would open a turn that never
+  // ends. It tells nothing that the end did not.
+  const end = JSON.stringify(['file', p.kind, p.session, 'turn.ended', turnId, null, null]);
+  if (store.db.prepare('select 1 from sources where log=? and identity=?').get(p.log!, end)) return;
+  p.turn = { id: turnId, ...attributed, bindings: bound };
+  store.append(p, { type: 'turn.started', turnId, input: p.turn.input, ...times });
+}
+
 function apply(
   store: RuntimeStore,
   p: Registration,
@@ -225,21 +273,14 @@ function apply(
   }
   if (e.type === 'turn.started') {
     const parent = e.continues_turn_id;
-    requireFact(
-      p.kind !== 'codex' &&
-        id[5] === null &&
-        id[6] === null &&
-        named(parent) &&
-        parent !== turnId &&
-        !p.continuation &&
-        !p.turn?.id,
-    );
-    const bindings: [string, string][] = [];
-    if (Array.isArray(e.inputs))
-      for (const native of e.inputs) {
-        const match = matches.get(native);
-        if (match?.turn === turnId) bindings.push([native, match.input]);
-      }
+    requireFact(p.kind !== 'codex' && id[5] === null && id[6] === null);
+    const bound = boundAtStart(matches, turnId, e.inputs);
+    if (parent === undefined && p.features?.includes('turn_started')) {
+      startRoot(store, p, turnId, attributed, bound, times);
+      return;
+    }
+    requireFact(named(parent) && parent !== turnId && !p.continuation && !p.turn?.id);
+    const bindings = bound.map(([native, input]): [string, string] => [native, input]);
     p.continuation = { id: turnId, parent, joined: attributed.joined, bindings };
     store.append(p, {
       type: 'turn.started',

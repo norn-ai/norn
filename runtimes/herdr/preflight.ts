@@ -80,6 +80,18 @@ export const journalWaitMs = 25000;
 export const journalFeatures = ['durable_accept', 'continuous_replay', 'ack', 'handoff'];
 export const socketFeatures = ['control', 'max_wait_ms', 'wait_while_paused'];
 
+// The opt-in journal records that this adapter can read: the root turn.started of a turn as soon as the
+// transcript shows its prompt, and the start and end of each tool call. herdr publishes them for a journal
+// only when its open asks for them, and lists per agent kind in agent.events.info which ones it can
+// publish. An older herdr lists none, gets an open without features and publishes as before.
+const readableFeatures = ['turn_started', 'tool_calls'];
+export function openFeatures(info: unknown, kind: Kind) {
+  const integrations = isRecord(info) ? info.integrations : undefined;
+  const item = isRecord(integrations) ? integrations[kind] : undefined;
+  const advertised = isRecord(item) && Array.isArray(item.features) ? item.features : [];
+  return readableFeatures.filter((feature) => advertised.includes(feature));
+}
+
 export function assess(machine: string, session: string, info: unknown, perStream = false) {
   const data = isRecord(info) ? info : {};
   const missing: string[] = [];
