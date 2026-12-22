@@ -15,8 +15,6 @@ import type {
   RuntimeErrorCode,
   StartSpec,
 } from '../../machines/agent-runtime.ts';
-import { importRuntime } from './cutover.ts';
-import type { ImportKey } from '../../machines/cutover.ts';
 import { RuntimeStore } from './runtime-store.ts';
 import type { Scope, Registration } from './runtime-store.ts';
 import { bindSession, commitPage, exit, finishRetired, opened, outstanding, streamFault, withdraw } from './journal.ts';
@@ -588,8 +586,8 @@ export class DurableRuntime implements AgentRuntime {
     });
   }
   async #open(p: Registration) {
-    // A migration also allocates a new journal instance, but freezes a takeover
-    // binding. Reopen the persisted binding in its original mode.
+    // A process that the cutover from the polled runtime of 6A imported has an instance of its own, but was
+    // frozen with a takeover binding. Reopen the persisted binding in its original mode.
     const start = isRecord(p.binding) ? p.binding.start : p.name || p.instance ? 'process' : 'takeover';
     if (start !== 'process' && start !== 'takeover') throw unreachable('invalid_binding');
     // Ask for the opt-in records the running herdr lists for this kind. Every open asks again, so a
@@ -920,18 +918,6 @@ export class DurableRuntime implements AgentRuntime {
       }
       if (error && !recovering) throw unreachable(error.message);
     });
-  }
-  async importRuntime(key: ImportKey) {
-    const receipt = await this.#run(async () => {
-      try {
-        return await importRuntime(this.store, this.#options, key);
-      } catch (e) {
-        throw failure('runtime_unreachable', e.message);
-      }
-    });
-    // Include the frozen suffix in the head the control plane waits for.
-    await this.collect(true);
-    return receipt;
   }
   // The process ID remains stable for the control plane. Only the journal
   // instance changes. Persist its nonce before close/open so either response

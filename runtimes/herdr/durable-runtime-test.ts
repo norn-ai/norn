@@ -109,6 +109,30 @@ test('private exclusive store requires explicit initialization and detects loss'
   await assert.rejects(DurableRuntime.open(f.options), /runtime.db/);
   assert.equal(fs.existsSync(f.file), false);
 });
+// The cutover from the polled runtime of 6A kept its stage in runtime.db: the frozen plan, the sources and the receipt of the import. Once
+// the cutover is done nothing reads it, and opening the store takes it away, leaving the processes and the stream as they are.
+test('opening the store takes away what the cutover from the polled runtime left and keeps the processes', async (t) => {
+  const f = await setup(t);
+  const p = await f.runtime.start(f.spec, 'op');
+  const head = f.runtime.head();
+  await f.runtime.stop();
+  const left = new DatabaseSync(f.file);
+  left.exec(
+    `create table cutover(id integer primary key, data text not null); insert into cutover values(1, '{"plan":{}}')`,
+  );
+  left.close();
+  await f.restart();
+  const held = (await f.runtime.processes()).flatMap((row) => (row.attached ? [row.process] : []));
+  assert.deepEqual(held, [p.process]);
+  assert.equal(f.runtime.head(), head);
+  await f.runtime.stop();
+  const db = new DatabaseSync(f.file, { readOnly: true });
+  try {
+    assert.equal(db.prepare("select 1 from sqlite_schema where name = 'cutover'").get(), undefined);
+  } finally {
+    db.close();
+  }
+});
 test('production registration survives SIGKILL after an EXTRA commit', async (t) => {
   const f = await setup(t);
   await f.runtime.stop();

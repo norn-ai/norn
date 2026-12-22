@@ -324,7 +324,7 @@ Claude 和 agy 的日志还可以按需带两种记录：一轮的根 `turn.star
 
 断开控制面时可以省略 `address` 和 `machine` 重开原库。提供身份时，打开过程会核对 `metadata` 的控制面地址和机器 ID。身份变更时停止连接并核实新旧归属。确认要迁移后，在停止其他写者的情况下，以原身份打开 `RuntimeStore`，调用 `store.rebind(previous, next)`，再关闭并以新身份重开。两个参数均为含 `address` 和 `machine` 的对象。仅从未绑定过的本机库首次绑定时传 `previous=null`。旧身份不匹配时事务失败，原有读者、游标和事件均保留。此方法供本机集成使用，目前没有面向用户的迁移命令。
 
-Node 内置 SQLite 独占写入，使用回滚日志和 `synchronous=EXTRA`。在独占锁模式下，提交时清零回滚日志头部并同步文件，日志文件保留。SIGKILL 测试只能验证操作系统已接收写入且进程重启后可恢复，不能证明断电持久性。表 `metadata` 保存机器流和来源库身份，`processes` 保存操作、实例绑定、对话、轮次、请求、清理意图和来源位置，`deliveries` 以进程和输入 ID 去重，`native_inputs` 按进程记录已见的原生输入 ID，`pending_replies` 按进程和回复序号保存待定段落的原生输入列表，独立于正文保留期限，与进程的当前轮次和来源位置一同提交，归属事件提交或退出时在同一事务内清除，`sources` 保存日志位置、原始标识及内容摘要，`events` 按事务提交顺序保存派生事件。游标包含机器流 ID 和序号。
+Node 内置 SQLite 独占写入，使用回滚日志和 `synchronous=EXTRA`。在独占锁模式下，提交时清零回滚日志头部并同步文件，日志文件保留。SIGKILL 测试只能验证操作系统已接收写入且进程重启后可恢复，不能证明断电持久性。表 `metadata` 保存机器流和来源库身份，`processes` 保存操作、实例绑定、对话、轮次、请求、清理意图和来源位置，`deliveries` 以进程和输入 ID 去重，`native_inputs` 按进程记录已见的原生输入 ID，`pending_replies` 按进程和回复序号保存待定段落的原生输入列表，独立于正文保留期限，与进程的当前轮次和来源位置一同提交，归属事件提交或退出时在同一事务内清除，`sources` 保存日志位置、原始标识及内容摘要，`events` 按事务提交顺序保存派生事件。游标包含机器流 ID 和序号。从 6A 的轮询运行时切换过来时，冻结和导入进程的记录存在 `cutover` 表里；切换在每台机器上都做完了，打开时删掉这张表。
 
 - 每轮最多保留 64 条未结算投递，ID 列表的 UTF-8 JSON 最多 256 KiB。轮末可能携带两份 ID，因此在敲入前对超限请求返回 `busy`。即使来源标识需要截断，本机投递 ID 仍完整保留。
 - 投递前在同一事务中保存 `sending`、请求 ID 和摘要，成功后提交 `delivered`。本机 socket 在写请求前连接失败时，用同一事务撤销投递和待归属记录，返回 `runtime_unreachable`，允许用原投递 ID 重试。Herdr 明确拒绝提示词（`agent_busy`、`server_unavailable`）时也撤销预留。开始写请求后若结果不明，保存 `unknown`，崩溃遗留的 `sending` 也转为 `unknown`。核对原投递返回 `delivered=false, reason=uncertain`，只等事件，不再输入。

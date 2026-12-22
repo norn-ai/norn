@@ -61,7 +61,6 @@ const eventTypes: SessionEventType[] = [
   'request.opened',
   'request.closed',
   'stuck',
-  'migration.notice',
   'turn.ended',
   'failed',
   'ended',
@@ -77,7 +76,6 @@ const coded = (code: string, message: string) => Object.assign(Error(message), {
 type Deps = {
   // The runtime of machine machine.
   runtime: (machine: string) => AgentRuntime;
-  migrationObserver?: (session: string) => string | undefined;
   failed?: (machine: string, message: string) => void;
   // The path of the database that keeps the records.
   database: string;
@@ -1377,7 +1375,6 @@ export class Sessions {
           // The text remains visible to subscribers without linking it to a truncated delivery ID.
           event = { ...event, deliveries: [] };
           break;
-        case 'migration.notice':
         case 'stuck':
         case 'journal':
           // These handlers only consume display text or a status, never body identifiers.
@@ -1432,14 +1429,6 @@ export class Sessions {
     s.lastActiveAt = this.#now();
     let mayBeFree = false;
     switch (event.type) {
-      case 'migration.notice': {
-        // A 6A subscription cannot name this new event. Address only its
-        // topic, without changing the subscription or attributing an answer.
-        const seq = this.#store.append(s.id, this.#now(), { type: event.type, message: event.message });
-        const consumer = this.#deps.migrationObserver?.(s.id);
-        if (consumer) this.#store.addReply(consumer, seq, s.id, []);
-        break;
-      }
       case 'started':
         // The start asked to go on with a conversation; the runtime says whether the agent did.
         if (s.resuming !== undefined) {

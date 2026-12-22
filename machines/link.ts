@@ -4,7 +4,6 @@
 // is the answer to a request of this side. It uses only addEventListener, send and readyState, which Node's WebSocket on the client and
 // the ws package on the control plane both have, and imports only types: the client runs without node_modules.
 
-import type { ImportKey, Receipt } from './cutover.ts';
 import type { Kind, WorkMode } from './contracts.ts';
 import type { OwnerApi, Timed } from './owner-channel.ts';
 import type { Release } from '../releases/release.ts';
@@ -68,6 +67,10 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // Still 23: deliver no longer takes intoRunningTurn, since a client types every input at once, also into a working agent. A client of
 // 23 from before reads the missing option as false and answers busy while the agent works, so that input waits for the agent to be free,
 // as all inputs but the owner's messages did; the control plane and the machines update together, so this lasts only for the switch.
+// Still 23: the hello no longer answers migration and runtimeStatus no longer takes receipt, since the cutover from 22 is done on every
+// machine and the control plane refuses a state whose cutover is not (see refuseOlderState). Both were optional and set only for a machine
+// that still had to import its processes, so nothing else changes: a control plane of 23 from before sends migration to no machine once
+// all imported, and a client of 23 from before sends receipt only in answer to it.
 export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
@@ -279,14 +282,13 @@ export type ControlApi = {
     result: {
       generation: string;
       create: boolean;
-      migration?: ImportKey;
       machine: { id: string; name: string };
       heartbeatMs: number;
       release: Release | null;
     };
   };
   runtimeStatus: {
-    params: { generation: string; receipt?: Receipt } & ({ error: string; unavailableMs?: number } | Snapshot);
+    params: { generation: string } & ({ error: string; unavailableMs?: number } | Snapshot);
     result: {};
   };
   forward: { params: { machine: string; request: object }; result: { response: object } };

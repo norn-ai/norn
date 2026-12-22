@@ -251,11 +251,14 @@ export class RuntimeStore {
         process text, native text, primary key(process,native));
         create table if not exists pending_replies(
           process text, seq integer, inputs text, primary key(process,seq))`);
+      // The cutover from the polled runtime of 6A kept its stage here: the frozen plan, the sources and the receipt of the import. The
+      // cutover is done on every machine and nothing reads it any more (see docs/releases.md, 「最早能更新上来的发布版」).
+      db.exec('drop table if exists cutover');
       db.exec("update deliveries set status='unknown' where status='sending'");
     } catch (error) {
       db.close();
       if (error.errcode === 5 || error.errcode === 6)
-        throw Error('机器「' + scope.machine + '」的运行库正被占用，请检查是否有另一个客户端或迁移工具在运行');
+        throw Error('机器「' + scope.machine + '」的运行库正被占用，请检查是否有另一个客户端在运行');
       throw error;
     }
   }

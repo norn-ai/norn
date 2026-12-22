@@ -19,7 +19,7 @@ import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../ca
 import { ChatBindings } from '../feishu/chat-bindings.ts';
 import { Registrations } from '../feishu/registration.ts';
 import { refuseOlderState, dropCutoverRecords, migrateState, workspacesOfState } from './migration.ts';
-import { Topics, topicConsumer } from '../topics/topics.ts';
+import { Topics } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { consoleTopics } from '../topics/console-topics.ts';
 import { MachineAgents } from '../capabilities/machine-agents.ts';
@@ -197,10 +197,6 @@ const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject
 // The session layer commits each event and its position together in tasks.db.
 const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
 const sessions = new Sessions({
-  migrationObserver: (session) => {
-    const t = store.data.topics.find((t) => t.session === session);
-    return t && topicConsumer(t.id);
-  },
   runtime: (machineId) => runtime.of(machine(machineId)),
   failed: (id, message) => {
     const state = { state: 'error' as const, error: publicText(message), agents: [], checkedAt: Date.now() };

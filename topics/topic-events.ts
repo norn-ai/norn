@@ -74,8 +74,6 @@ export class TopicEvents {
       case 'request.closed':
         await topics.requestCards.closed(t, event.request);
         return topics.cot.waiting(t, t.cards.length > 0);
-      case 'migration.notice':
-        return topics.notify(t, event.message);
       case 'stuck':
         await this.#replies.stopped(t);
         if (event.reason === 'journal_paused' && event.journalReason === 'agent_busy')

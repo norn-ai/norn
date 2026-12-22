@@ -514,7 +514,7 @@ export async function main(argv: string[], env = process.env) {
       },
     }),
     release,
-    ({ machine, generation, create, migration }, center, signal) => {
+    ({ machine, generation, create }, center, signal) => {
       runtime.network?.join(machine.name, () => peer());
       let revision = 0;
       let retry: NodeJS.Timeout | undefined;
@@ -543,10 +543,7 @@ export async function main(argv: string[], env = process.env) {
             active = await opening;
           }
           if (error) throw Error(error);
-          if (migration && !active.importRuntime) throw Error('当前运行时不支持导入 6A 记录');
-          const receipt = migration ? await active.importRuntime!(migration) : undefined;
           const snapshot = {
-            receipt,
             agents: await active.processes(),
             head: active.head(),
             unavailable: active.unavailable,
@@ -555,7 +552,6 @@ export async function main(argv: string[], env = process.env) {
           const key = JSON.stringify(snapshot);
           if (key === last) return;
           await center.call('runtimeStatus', { generation, ...snapshot });
-          migration = undefined;
           last = key;
         } catch (e) {
           if (signal.aborted || id !== revision) return;
