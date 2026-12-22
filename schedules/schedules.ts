@@ -1,7 +1,8 @@
 import { failureWords } from '../sessions/handoff.ts';
 import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
-import { notice, replyCards } from '../feishu/message-cards.ts';
+import { replyCards } from '../feishu/message-cards.ts';
+import { runCard, failureCard } from '../feishu/schedule-cards.ts';
 import { backgroundFallback, runResult, type Conclusion } from '../sessions/run-result.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
@@ -142,11 +143,6 @@ const deletedReason = '定时任务已删除，这次运行中止了';
 
 const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const runTimeText = (s: Schedule, due: number) => when(due, s.timeZone ?? localTimeZone());
-
-// The card of run n of schedule s in mode into, due at due: which schedule, which run, when, and its task.
-const runCard = (s: Schedule, n: number, due: number) => ({
-  card: notice(`定时任务 ${short(s)} · 第 ${n} 次运行 · ${runTimeText(s, due)}\n${clip(s.task, 300)}`),
-});
 
 type RunOptions = { messages?: TriggerMessage[]; manual?: boolean };
 
@@ -1253,14 +1249,22 @@ export class Schedules {
     await this.notifyFailure(s, b, n, due, reason);
   }
 
-  // Notifies the owners of the app of binding b of a failed run of schedule s in their direct chats with its bot (see ownerChats), and never
-  // in a group, whose people must not read why it failed. A notice that Feishu refuses, as for an owner outside the availability of the app,
-  // is logged and goes nowhere else. Schedules keeps notices by topic even after schedule removal, so that a reply to
-  // one in a direct chat without a binding reaches it (see Topics.handleUnbound).
+  // Notifies the owners of the app of binding b of a failed run of schedule s with a card (see failureCard) in their direct chats with its
+  // bot (see ownerChats), and never in a group, whose people must not read why it failed. A notice that Feishu refuses, as for an owner
+  // outside the availability of the app, is logged and goes nowhere else. Schedules keeps notices by topic even after schedule removal, so
+  // that a reply to one in a direct chat without a binding reaches it (see Topics.handleUnbound).
   async notifyFailure(s: Schedule, b: Binding | undefined, n: number | undefined, due: number, reason: string) {
     if (!b) return;
-    const runPart = n != null ? ` · 第 ${n} 次` : '';
-    const text = `定时任务 ${short(s)} 运行失败（${b.name}${runPart} · ${runTimeText(s, due)}）：${reason}`;
+    const card = failureCard({
+      scheduleId: short(s),
+      trigger: triggerOf(s),
+      phrase: this.describeSchedule(s, due).cronPhrase,
+      task: s.task,
+      chat: b.name,
+      n,
+      time: runTimeText(s, due),
+      reason,
+    });
     let a: App;
     try {
       a = this.app(b.appId);
@@ -1275,7 +1279,7 @@ export class Schedules {
     const topicId = s.topicId ?? s.createdBy.topicId;
     for (const to of chats) {
       try {
-        const id = await this.send(a, to, { card: notice(text) });
+        const id = await this.send(a, to, { card });
         if (topicId) this.store.routing.keepNotice(topicId, id);
       } catch (e) {
         this.log(s, `定时任务 ${short(s)} 的失败通知未能发给所有者，${brief(e)}`, 'error');
@@ -1296,9 +1300,16 @@ export class Schedules {
     if (status === 'waiting' || status === 'stuck')
       return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
     const n = s.count + 1;
+    const shown = {
+      scheduleId: short(s),
+      n,
+      phrase: this.describeSchedule(s, due).cronPhrase,
+      time: runTimeText(s, due),
+      task: s.task,
+    };
     let card: string;
     try {
-      card = await this.topics.post(t, runCard(s, n, due));
+      card = await this.topics.post(t, { card: runCard(shown) });
     } catch (e) {
       this.record(s, { due, at, outcome: 'failed', reason: '未能在话题里发出这次运行的消息' });
       this.log(s, `定时任务 ${short(s)} 未能发出运行的消息，${brief(e)}`, 'error');

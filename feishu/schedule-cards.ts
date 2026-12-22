@@ -1,11 +1,21 @@
-import { card, plain, by } from './request-cards.ts';
+import { card, plain, grey, by, clip } from './request-cards.ts';
+import { summaryOf } from './message-cards.ts';
+import { hideAddressesInPlainText } from './card-text.ts';
 import type { ButtonValue } from './request-cards.ts';
 import type { Mode, TriggerKind } from '../schedules/contracts.ts';
-// Feishu cards (JSON 2.0) that ask a person to confirm a schedule that the agent of a topic submitted, or a change to one (see
-// AgentSchedules), and what they show once clicked or expired, without buttons. A card shows a view of the schedule: {kind add|update,
-// scheduleId (the short id, once there is one), phrase, cron, timeZone, next (wall times of the next runs, when they are shown), task,
-// taskChanged, mode, here (whether mode into goes into this topic), topicTitle, binding (what it says of the binding), before (for a
-// changed time, the time it had: {phrase, cron, timeZone})}. The task is the agent's text, shown as plain text, never as markdown.
+// Feishu cards (JSON 2.0) about schedules: the card that asks a person to confirm a schedule that the agent of a topic submitted, or a change
+// to one (see AgentSchedules), and what it shows once clicked or expired, without buttons; the card of a run that goes into a topic; and the
+// card that tells the owners that a run failed (see Schedules).
+//
+// Every card says what happened in its header, with the schedule in words as the subtitle and the colour of the outcome. The facts that a
+// person checks stand as small labelled fields, two to a row; the details that only some readers need, such as the cron expression, the time
+// zone and what a mode means, follow as grey notes, so that the card does not read as one block of text. The task is the agent's text: it is
+// shown as plain text, never as markdown, in a panel that is open when the task is short and folded when it is long, so that a long task
+// does not push the facts and the buttons out of view.
+//
+// A confirmation card shows a view of the schedule: {kind add|update, scheduleId (the short id, once there is one), trigger, phrase, cron,
+// timeZone, next (wall times of the next runs, when they are shown), task, taskChanged, mode, here (whether mode into goes into this topic),
+// topicTitle, binding (what it says of the binding), before (for a changed time, the time it had: {phrase, cron, timeZone})}.
 type Time = { phrase: string; cron: string; timeZone: string };
 export type View = {
   kind: 'add' | 'update';
@@ -49,32 +59,125 @@ const templates: Record<Result, string> = {
   expired: 'grey',
   failed: 'red',
 };
-const heading = (v: View, result: Result) => headings[v.kind][result] + (v.scheduleId ? ' · ' + v.scheduleId : '');
-const time = (x: Time) => `${x.phrase}（${x.timeZone}，cron：${x.cron}）`;
-function mode(v: View) {
-  if (v.mode === 'run')
-    return '独立运行。每次运行由新的 Agent 在后台执行，不开飞书话题；有需要通知的内容时以机器人发消息，最终回复记为运行结论';
-  return v.here
-    ? '发进这个话题。每次运行把任务发给这个话题里的 Agent'
-    : `发进话题「${v.topicTitle ?? '已删除的话题'}」。每次运行把任务发给那个话题里的 Agent`;
+// The tag beside a field or the task where a change makes the schedule differ from what it was.
+const changedTag = "<text_tag color='orange'>已修改</text_tag>";
+// A task of at most this many lines and characters shows open; a longer one is folded.
+const openTask = { lines: 4, length: 200 };
+// How much of the task the card of a run shows. The run gives the agent the whole task, and its card only marks the run in the thread, so
+// the task is cut to a length that fits a card whatever characters it holds: a schedule made through the interface had no confirmation card
+// to measure it, and its task may be as long as any prompt.
+const runTaskShown = 1000;
+// How long the one line of the task on a failure card is: enough to recognise the task in a direct chat that lists the failures of every
+// schedule of the app.
+const taskLineLength = 40;
+
+// When a schedule of trigger kind runs, in words: its time, or the messages that it waits for.
+const triggerWords = (trigger: TriggerKind | undefined, phrase: string) =>
+  trigger === 'message' ? `收到消息时（${phrase}）` : phrase;
+
+// A card whose header says what happened (title), which schedule (subtitle), and in its colour (template). summary, when given, is what the
+// chat list and notifications show instead of the title.
+function headed(header: { title: string; subtitle: string; template: string; summary?: string }, elements: object[]) {
+  const base = card(header.title, header.template, elements);
+  return {
+    ...base,
+    config: { ...base.config, ...(header.summary && { summary: summaryOf(header.summary) }) },
+    header: { ...base.header, subtitle: { tag: 'plain_text', content: hideAddressesInPlainText(header.subtitle) } },
+  };
 }
-// What every card says of schedule v: when, in words with the expression and the time zone, and the time it had; the next runs, when
-// given; the task; the mode; and the binding.
+
+// A fact on a card: its label, its value, whether a change made it differ from what the schedule had, and a line under the value, such as
+// what it was before.
+type Field = { label: string; value: string; changed?: boolean; under?: string };
+// A label is Bridge's own words, so it can be markdown, which carries its grey and the tag of a change. The value may come from a person
+// or the agent, so it is plain text.
+function fieldColumn(field: Field) {
+  const label = `<font color='grey'>${field.label}</font>` + (field.changed ? ' ' + changedTag : '');
+  return {
+    tag: 'column',
+    width: 'weighted',
+    weight: 1,
+    vertical_spacing: '4px',
+    elements: [
+      { tag: 'markdown', content: label, text_size: 'notation' },
+      plain(field.value),
+      ...(field.under ? [grey(field.under)] : []),
+    ],
+  };
+}
+// Fields two to a row, in their order. A field left over at the end has its row to itself and keeps its left edge with the fields above.
+function fieldRows(fields: Field[]) {
+  const rows: object[] = [];
+  for (let i = 0; i < fields.length; i += 2)
+    rows.push({ tag: 'column_set', horizontal_spacing: '16px', columns: fields.slice(i, i + 2).map(fieldColumn) });
+  return rows;
+}
+
+const isShort = (task: string) => task.split('\n').length <= openTask.lines && [...task].length <= openTask.length;
+// The task in a panel that a click opens or folds; changed marks a task that a change replaced.
+function taskPanel(task: string, { open, changed = false }: { open: boolean; changed?: boolean }) {
+  return {
+    tag: 'collapsible_panel',
+    expanded: open,
+    header: {
+      title: { tag: 'markdown', content: '**任务**' + (changed ? ' ' + changedTag : '') },
+      icon: { tag: 'standard_icon', token: 'down-small-ccm_outlined', size: '16px 16px' },
+      icon_position: 'right',
+      icon_expanded_angle: -180,
+    },
+    border: { color: 'grey', corner_radius: '5px' },
+    padding: '8px',
+    elements: [plain(task)],
+  };
+}
+
+function modeLabel(v: View) {
+  if (v.mode === 'run') return '独立运行';
+  return v.here ? '发进这个话题' : `发进话题「${v.topicTitle ?? '已删除的话题'}」`;
+}
+function modeMeaning(v: View) {
+  if (v.mode === 'run')
+    return '每次运行由新的 Agent 在后台执行，不开飞书话题；有需要通知的内容时以机器人发消息，最终回复记为运行结论。';
+  return v.here ? '每次运行把任务发给这个话题里的 Agent。' : '每次运行把任务发给那个话题里的 Agent。';
+}
+// The facts of schedule v: when it runs, with the time it had for a changed time; its next run, when the card lists the runs; its mode; and
+// its binding.
+function facts(v: View): Field[] {
+  const when: Field =
+    v.trigger === 'message'
+      ? { label: '触发', value: triggerWords(v.trigger, v.phrase) }
+      : { label: '时间', value: v.phrase, ...(v.before && { changed: true, under: '原来：' + v.before.phrase }) };
+  return [
+    when,
+    ...(v.next ? [{ label: '下次运行', value: v.next[0] ?? '不会再运行' }] : []),
+    { label: '模式', value: modeLabel(v) },
+    { label: '聊天', value: v.binding },
+  ];
+}
+// What a person reads only to make sure: the time zone and the expression of the time and of the time it had, the runs after the next one,
+// and what the mode means.
+function details(v: View) {
+  const lines: string[] = [];
+  if (v.trigger !== 'message') {
+    lines.push(`时区 ${v.timeZone}，cron：${v.cron}`);
+    if (v.before) lines.push(`原来：时区 ${v.before.timeZone}，cron：${v.before.cron}`);
+  }
+  if (v.next && v.next.length > 1) lines.push('之后：' + v.next.slice(1).join('、'));
+  lines.push(modeMeaning(v));
+  return grey(lines.join('\n'));
+}
+// What every confirmation card says of schedule v, whatever its outcome.
 const about = (v: View) => [
-  v.trigger === 'message'
-    ? plain(`触发方式：收到消息时（${v.phrase}）`)
-    : plain(
-        '时间：' +
-          time({ phrase: v.phrase, cron: v.cron!, timeZone: v.timeZone! }) +
-          (v.before ? '\n原来的时间：' + time(v.before) : ''),
-      ),
-  ...(v.next
-    ? [plain(v.next.length ? `接下来 ${v.next.length} 次运行：\n${v.next.join('\n')}` : '之后不会再运行')]
-    : []),
-  plain(`任务${v.taskChanged ? '（已修改）' : ''}：\n${v.task}`),
-  plain('模式：' + mode(v)),
-  plain('会话绑定：' + v.binding),
+  ...fieldRows(facts(v)),
+  taskPanel(v.task, { open: isShort(v.task), changed: v.taskChanged }),
+  details(v),
 ];
+const header = (v: View, result: Result) => ({
+  title: headings[v.kind][result],
+  subtitle: [triggerWords(v.trigger, v.phrase), v.scheduleId].filter(Boolean).join(' · '),
+  template: templates[result],
+});
+
 const button = (content: string, type: string, value: ButtonValue) => ({
   tag: 'column',
   width: 'auto',
@@ -83,14 +186,14 @@ const button = (content: string, type: string, value: ButtonValue) => ({
 // The card that asks to confirm schedule v of proposal id, valid until expires (a wall time). Its buttons carry the proposal's id, which
 // is new for every card: the channel drops a click that repeats the card, person and button value of an earlier one.
 export function pendingCard(v: View, id: string, expires: string) {
-  return card(heading(v, 'pending'), templates.pending, [
+  return headed(header(v, 'pending'), [
     plain(
       v.kind === 'add'
         ? '这个话题里的 Agent 提交了一个定时任务，核对无误后点「确认」才会生效。'
         : `这个话题里的 Agent 提交了对定时任务 ${v.scheduleId} 的修改，核对无误后点「确认」才会生效。`,
     ),
     ...about(v),
-    plain(`到 ${expires} 前有效，过期没有确认就不会生效`),
+    grey(`到 ${expires} 前有效，过期没有确认就不会生效`),
     {
       tag: 'column_set',
       horizontal_spacing: '8px',
@@ -110,5 +213,59 @@ export function settledCard(v: View, { result, openId, reason }: Outcome) {
     expired: () => plain('过期前没有确认，没有生效'),
     failed: () => plain('没有生效：' + reason),
   }[result]();
-  return card(heading(v, result), templates[result], [...about(v), end]);
+  return headed(header(v, result), [...about(v), end]);
+}
+
+// A run of a schedule that goes into a topic: the schedule's short id, the run's number, the schedule's time in words, the wall time that
+// the run was due, and the task.
+export type RunView = { scheduleId: string; n: number; phrase: string; time: string; task: string };
+// The card of run r in the thread of its topic, under which the agent's reply to the task follows. The topic's people saw the task when
+// the schedule was confirmed, so it stays folded. The card is not drawn again later.
+export function runCard(r: RunView) {
+  return headed(
+    { title: `定时任务 · 第 ${r.n} 次运行`, subtitle: `${r.phrase} · ${r.time} · ${r.scheduleId}`, template: 'wathet' },
+    [taskPanel(clip(r.task, runTaskShown), { open: false })],
+  );
+}
+
+// A failed run: the schedule's short id, how it is triggered and when in words, its task, the chat of its binding, the run's number when it
+// started, the wall time that it was due, and why it failed.
+export type Failure = {
+  scheduleId: string;
+  trigger: TriggerKind;
+  phrase: string;
+  task: string;
+  chat: string;
+  n?: number;
+  time: string;
+  reason: string;
+};
+// The first line of a task, cut to taskLineLength; an ellipsis marks that more of the task follows.
+function taskLine(task: string) {
+  const [first, ...rest] = task.trim().split('\n');
+  const line = first.trim();
+  if ([...line].length > taskLineLength) return clip(line, taskLineLength);
+  return rest.length ? line + '…' : line;
+}
+// The card that tells the owners in their direct chats that run f failed: the reason first, since it is what the owner acts on, then which
+// task, chat and run, and when.
+export function failureCard(f: Failure) {
+  const kind = f.trigger === 'message' ? '自动化任务' : '定时任务';
+  return headed(
+    {
+      title: kind + '运行失败',
+      subtitle: `${triggerWords(f.trigger, f.phrase)} · ${f.scheduleId}`,
+      template: 'red',
+      summary: `${kind} ${f.scheduleId} 运行失败：${f.reason}`,
+    },
+    [
+      ...fieldRows([{ label: '原因', value: f.reason }]),
+      ...fieldRows([
+        { label: '任务', value: taskLine(f.task) },
+        { label: '聊天', value: f.chat },
+        ...(f.n != null ? [{ label: '运行', value: `第 ${f.n} 次` }] : []),
+        { label: '时间', value: f.time },
+      ]),
+    ],
+  );
 }

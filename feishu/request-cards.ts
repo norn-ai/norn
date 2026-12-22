@@ -51,6 +51,11 @@ export const plain = (content: string) => ({
   tag: 'div',
   text: { tag: 'plain_text', content: hideAddressesInPlainText(content) },
 });
+// Secondary plain text, small and grey, in a documented JSON 2.0 text style.
+export const grey = (content: string) => ({
+  tag: 'div',
+  text: { tag: 'plain_text', content: hideAddressesInPlainText(content), text_size: 'notation', text_color: 'grey' },
+});
 // s cut to n code points, the last one an ellipsis.
 export const clip = (s: string, n: number) => ([...s].length > n ? [...s].slice(0, n - 1).join('') + '…' : s);
 export const card = (heading: string, template: string, elements: object[]) => ({

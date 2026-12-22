@@ -27,6 +27,21 @@ import {
   webapp,
   withProjects,
 } from '../testing/fixtures.ts';
+import { readScheduleCard } from '../testing/schedule-cards.ts';
+
+// What the card that tells the owners of a failed run of schedule s shows (see notifyFailure): the reason first, then which task, chat and
+// run, and when. The schedules of these tests run every 5 minutes, and their task is that of the daily fixture.
+const failureShown = (s: { id: string }, n: number, time: string, reason: string) => ({
+  title: '定时任务运行失败',
+  subtitle: `每 5 分钟 · ${s.id.slice(0, 8)}`,
+  template: 'red',
+  summary: `定时任务 ${s.id.slice(0, 8)} 运行失败：${reason}`,
+  body: [
+    { fields: { 原因: reason } },
+    { fields: { 任务: '总结昨天的提交', 聊天: '个人助手' } },
+    { fields: { 运行: `第 ${n} 次`, 时间: time } },
+  ],
+});
 
 // The runs of schedules in mode run: each is a session of its own on the session layer (see docs/sessions.md), over the machine event source of
 // the fixture's runtime f.rt. The agent of the first run is a1 in f.rt, the next a2, and so on. Schedules in mode into are in runs-test.ts.
@@ -214,7 +229,10 @@ test('a run whose agent reported with norn task end that the job cannot be done 
       f.posted.map(([appId, to]) => [appId, to]),
       [[allowed.id, 'ou_user']],
     );
-    assert.match(JSON.stringify(f.posted[0][2]), /运行失败（个人助手 · 第 1 次[^"]*周报目录没有写权限/);
+    assert.deepEqual(
+      readScheduleCard(f.posted[0][2].card),
+      failureShown(s, 1, '2026-11-06 09:05', 'Agent 放弃了：周报目录没有写权限'),
+    );
   } finally {
     f.close();
   }
@@ -239,7 +257,10 @@ test('a run whose agent ends its turn without reporting the outcome with norn ta
       f.posted.map(([appId, to]) => [appId, to]),
       [[allowed.id, 'ou_user']],
     );
-    assert.match(JSON.stringify(f.posted[0][2]), /运行失败（个人助手 · 第 1 次[^"]*Agent 没有说明结果就结束了/);
+    assert.deepEqual(
+      readScheduleCard(f.posted[0][2].card),
+      failureShown(s, 1, '2026-11-06 09:05', 'Agent 没有说明结果就结束了'),
+    );
   } finally {
     f.close();
   }
@@ -1421,7 +1442,14 @@ test('every owner of an app without a direct chat binding gets the failure notic
         [allowed.id, 'ou_second'],
       ],
     );
-    assert.match(JSON.stringify(f.posted[0][2]), /定时任务 \w+ 运行失败（个人助手 · 第 1 次/);
+    assert.deepEqual(
+      f.posted.map(([, , content]) => readScheduleCard(content.card).title),
+      ['定时任务运行失败', '定时任务运行失败'],
+    );
+    assert.deepEqual((readScheduleCard(f.posted[0][2].card).body[2] as { fields: object }).fields, {
+      运行: '第 1 次',
+      时间: '2026-11-06 09:05',
+    });
     // Feishu refuses every post now: each owner is tried once, and nothing goes to the group instead.
     f.posted.length = 0;
     f.postFails = coded(230013, 'Bot has NO availability to this user.');

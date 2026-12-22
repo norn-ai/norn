@@ -15,15 +15,19 @@ import {
   webapp,
   withProjects,
 } from '../testing/fixtures.ts';
+import { readScheduleCard } from '../testing/schedule-cards.ts';
 
 // The schedules in mode into, which give their task to the agent of a Feishu topic. The runs of mode run, each a session of its own, are in
 // schedule-runs-test.ts.
 
-// The card of run n of schedule s, due at wall time time.
-const runNotice = (s: Schedule, n: number, time: string) => {
-  const text = `定时任务 ${s.id.slice(0, 8)} · 第 ${n} 次运行 · ${time}\n${s.task}`;
-  return notice(text, text.replace(/\s+/g, ' '));
-};
+// What the card of run n of schedule s, due at wall time time, shows: which run of which schedule, its time in words and when, and its task
+// folded.
+const runShown = (s: Schedule, n: number, phrase: string, time: string) => ({
+  title: `定时任务 · 第 ${n} 次运行`,
+  subtitle: `${phrase} · ${time} · ${s.id.slice(0, 8)}`,
+  template: 'wathet',
+  body: [{ panel: '任务', task: s.task, open: false }],
+});
 // A topic whose agent finished its first turn, so that it is free for what comes next.
 async function freeTopic() {
   const f = scheduleFixture();
@@ -50,7 +54,10 @@ test('at its time a schedule in mode into posts the card of the run into the thr
     await f.tick();
     assert.equal(f.prompts(f.ref).length, 1);
     assert.match(f.prompts(f.ref)[0], /先做这个/);
-    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', runNotice(s, 1, '2026-11-06 10:05')]]);
+    assert.deepEqual(
+      f.replies.map(([app, chat, root, content]) => [app, chat, root, readScheduleCard(content.card)]),
+      [['a', 'oc_1', 'om_1', runShown(s, 1, '每 5 分钟', '2026-11-06 10:05')]],
+    );
     f.endTurn(f.ref, '好的');
     await f.commit();
     assert.deepEqual(f.prompts(f.ref).slice(1), ['回复当前时间']);
@@ -268,7 +275,11 @@ test('a schedule in mode into gives its run to a topic whose agent exited, or sa
         [[['started', 1]], false],
         how,
       );
-      assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', runNotice(s, 1, '2026-11-06 13:00')]], how);
+      assert.deepEqual(
+        f.replies.map(([app, chat, root, content]) => [app, chat, root, readScheduleCard(content.card)]),
+        [['a', 'oc_1', 'om_1', runShown(s, 1, '每天 13:00', '2026-11-06 13:00')]],
+        how,
+      );
     } finally {
       f.close();
     }
@@ -306,7 +317,10 @@ test('a weekly schedule in mode into whose topic aged out meanwhile opens the to
       [f.schedules.runs(s.id).map((r) => [r.outcome, r.n]), f.store.data.schedules[0].paused],
       [[['started', 1]], false],
     );
-    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_1', runNotice(s, 1, '2026-11-16 10:00')]]);
+    assert.deepEqual(
+      f.replies.map(([app, chat, root, content]) => [app, chat, root, readScheduleCard(content.card)]),
+      [['a', 'oc_1', 'om_1', runShown(s, 1, '每周一 10:00', '2026-11-16 10:00')]],
+    );
   } finally {
     f.close();
   }

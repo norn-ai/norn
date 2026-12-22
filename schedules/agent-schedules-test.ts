@@ -14,16 +14,15 @@ import {
   allowed,
   assert,
   at,
-  cardOf,
   daily,
   type DepsOf,
   fixtureApp,
   loose,
-  plainText,
   refOf,
   route,
   scheduleLogs,
 } from '../testing/fixtures.ts';
+import { readScheduleCard } from '../testing/schedule-cards.ts';
 // The agent schedules over a schedule fixture, as server.ts has them. f.deps is the deps of the agent schedules, whose updateCard is given
 // here as the topics have it.
 function agentsFixture(options?: Parameters<typeof agentFixture>[0]) {
@@ -67,16 +66,31 @@ const nextWeekdays = [
   '2026-11-12 周四 09:30',
   '2026-11-13 周五 09:30',
 ];
-const aboutWeekdays = (task = '总结昨天的提交') => [
-  plainText('时间：每周一至周五 09:30（Asia/Shanghai，cron：30 9 * * 1-5）'),
-  plainText('接下来 5 次运行：\n' + nextWeekdays.join('\n')),
-  plainText('任务：\n' + task),
-];
-const newTopicMode = plainText(
-    '模式：独立运行。每次运行由新的 Agent 在后台执行，不开飞书话题；有需要通知的内容时以机器人发消息，最终回复记为运行结论',
-  ),
-  intoThisMode = plainText('模式：发进这个话题。每次运行把任务发给这个话题里的 Agent');
-const boundTo = plainText('会话绑定：个人助手');
+// What the cards of a schedule at 09:30 on weekdays show: the fields with the next run when the card lists the runs, else without it; the
+// task; and the notes, with the runs after the next one when listed, and what the mode means.
+const weekdayFields = (mode: string, next = true) =>
+  next
+    ? [
+        { fields: { 时间: '每周一至周五 09:30', 下次运行: nextWeekdays[0] } },
+        { fields: { 模式: mode, 聊天: '个人助手' } },
+      ]
+    : [{ fields: { 时间: '每周一至周五 09:30', 模式: mode } }, { fields: { 聊天: '个人助手' } }];
+const task = (text = '总结昨天的提交', changed = false) => ({
+  panel: changed ? '任务（已修改）' : '任务',
+  task: text,
+  open: true,
+});
+const runMeaning =
+    '每次运行由新的 Agent 在后台执行，不开飞书话题；有需要通知的内容时以机器人发消息，最终回复记为运行结论。',
+  intoThisMeaning = '每次运行把任务发给这个话题里的 Agent。';
+const weekdayNotes = (meaning: string, next = true) => ({
+  note: [
+    '时区 Asia/Shanghai，cron：30 9 * * 1-5',
+    ...(next ? ['之后：' + nextWeekdays.slice(1).join('、')] : []),
+    meaning,
+  ].join('\n'),
+});
+const validUntil = { note: '到 2026-11-06 周五 10:30 前有效，过期没有确认就不会生效' };
 test('an agent is known by the machine whose client passed its request on and by its reference: an open topic there whose session holds the agent; any other agent, machine or topic is refused, and a topic whose session closed is refused too', async () => {
   const other: Machine = { id: 'm2', name: 'machine-a', enabled: true };
   const f = agentsFixture({ machines: [other] });
@@ -202,23 +216,23 @@ test("an agent submits a schedule as a card in its topic's thread that shows it 
         next: nextWeekdays.map((x) => at(x.replace(/ 周. /, 'T') + ':00+08:00')),
       },
     });
-    assert.deepEqual(f.replies, [
-      [
-        'a',
-        'oc_1',
-        'om_1',
-        {
-          card: cardOf('确认定时任务', 'blue', [
-            plainText('这个话题里的 Agent 提交了一个定时任务，核对无误后点「确认」才会生效。'),
-            ...aboutWeekdays(),
-            newTopicMode,
-            boundTo,
-            plainText('到 2026-11-06 周五 10:30 前有效，过期没有确认就不会生效'),
-            confirmButtons(id),
-          ]),
-        },
+    assert.deepEqual(
+      f.replies.map((r) => r.slice(0, 3)),
+      [['a', 'oc_1', 'om_1']],
+    );
+    assert.deepEqual(readScheduleCard(f.replies[0][3].card), {
+      title: '确认定时任务',
+      subtitle: '每周一至周五 09:30',
+      template: 'blue',
+      body: [
+        '这个话题里的 Agent 提交了一个定时任务，核对无误后点「确认」才会生效。',
+        ...weekdayFields('独立运行'),
+        task(),
+        weekdayNotes(runMeaning),
+        validUntil,
+        confirmButtons(id),
       ],
-    ]);
+    });
     // The proposal is on disk with the topic; nothing is added yet.
     assert.deepEqual(new Store(f.dir).schedules.routing.proposal(f.store.data.topics[0].id), {
       id,
@@ -247,18 +261,26 @@ test("an agent submits a schedule as a card in its topic's thread that shows it 
     );
     assert.equal(!!f.store.schedules.routing.proposal(t!.id), false);
     assert.equal(!!new Store(f.dir).schedules.routing.proposal(f.store.data.topics[0].id), false);
-    assert.deepEqual(f.updated, [
+    assert.deepEqual(
+      f.updated.map((u) => [u[0], u[1], readScheduleCard(u[2])]),
       [
-        'a',
-        'om_bot_1',
-        cardOf('定时任务已生效 · ' + s.id.slice(0, 8), 'green', [
-          ...aboutWeekdays(),
-          newTopicMode,
-          boundTo,
-          { tag: 'markdown', content: '已确认 · <at id=ou_user></at>' },
-        ]),
+        [
+          'a',
+          'om_bot_1',
+          {
+            title: '定时任务已生效',
+            subtitle: '每周一至周五 09:30 · ' + s.id.slice(0, 8),
+            template: 'green',
+            body: [
+              ...weekdayFields('独立运行'),
+              task(),
+              weekdayNotes(runMeaning),
+              { tag: 'markdown', content: '已确认 · <at id=ou_user></at>' },
+            ],
+          },
+        ],
       ],
-    ]);
+    );
     // A second click finds nothing to confirm.
     assert.deepEqual(f.click(id, 'confirm'), { toast: { type: 'info', content: '这张卡片已失效' } });
     assert.equal(f.store.data.schedules.length, 1);
@@ -280,28 +302,33 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     assert.deepEqual(f.click(first!.id, 'cancel', 'ou_other'), { toast: { type: 'info', content: '已取消' } });
     await f.drawn();
     assert.deepEqual(f.store.data.schedules, []);
-    assert.deepEqual(f.updated.at(-1), [
-      'a',
-      first!.messageId,
-      cardOf('定时任务已取消', 'grey', [
-        aboutWeekdays()[0],
-        aboutWeekdays()[2],
-        newTopicMode,
-        boundTo,
+    assert.deepEqual(f.updated.at(-1)!.slice(0, 2), ['a', first!.messageId]);
+    assert.deepEqual(readScheduleCard(f.updated.at(-1)![2]), {
+      title: '定时任务已取消',
+      subtitle: '每周一至周五 09:30',
+      template: 'grey',
+      body: [
+        ...weekdayFields('独立运行', false),
+        task(),
+        weekdayNotes(runMeaning, false),
         { tag: 'markdown', content: '已取消 · <at id=ou_other></at>' },
-      ]),
-    ]);
+      ],
+    });
     // Mode into: this topic.
     await f.call('add', { ...weekdays930, mode: 'into' });
     const into = f.store.schedules.routing.proposal(t!.id);
-    assert.deepEqual(f.replies.at(-1)![3].card.body.elements.slice(4, 6), [intoThisMode, boundTo]);
+    assert.deepEqual(readScheduleCard(f.replies.at(-1)![3].card).body.slice(1, 5), [
+      ...weekdayFields('发进这个话题'),
+      task(),
+      weekdayNotes(intoThisMeaning),
+    ]);
     f.click(into!.id, 'confirm');
     await f.drawn();
     assert.deepEqual(
       f.store.data.schedules.map((s) => [s.mode, s.topicId]),
       [['into', t!.id]],
     );
-    assert.equal(f.updated.at(-1)![2].body.elements[3].text.content, intoThisMode.text.content);
+    assert.deepEqual(readScheduleCard(f.updated.at(-1)![2]).body.slice(0, 2), weekdayFields('发进这个话题'));
     // The topic ends while its card waits: confirming adds nothing and the card says why.
     await f.call('add', { ...weekdays930, mode: 'into', task: '再看一次' });
     const late = f.store.schedules.routing.proposal(t!.id);
@@ -313,17 +340,18 @@ test("取消 drops a submitted schedule, a mode into schedule goes into the agen
     });
     await f.drawn();
     assert.equal(f.store.data.schedules.length, 1);
-    assert.deepEqual(f.updated.at(-1), [
-      'a',
-      late!.messageId,
-      cardOf('定时任务没有生效', 'red', [
-        aboutWeekdays()[0],
-        plainText('任务：\n再看一次'),
-        intoThisMode,
-        boundTo,
-        plainText('没有生效：该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务'),
-      ]),
-    ]);
+    assert.deepEqual(f.updated.at(-1)!.slice(0, 2), ['a', late!.messageId]);
+    assert.deepEqual(readScheduleCard(f.updated.at(-1)![2]), {
+      title: '定时任务没有生效',
+      subtitle: '每周一至周五 09:30',
+      template: 'red',
+      body: [
+        ...weekdayFields('发进这个话题', false),
+        task('再看一次'),
+        weekdayNotes(intoThisMeaning, false),
+        '没有生效：该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务',
+      ],
+    });
     // Mode run does not need the topic.
     const n = await openTopic(f, 'om_2');
     await f.call('add', weekdays930, n);
@@ -419,20 +447,14 @@ test('a topic has one card waiting at a time: another submission is refused unti
     await f.agents.expire();
     assert.equal(!!f.store.schedules.routing.proposal(t!.id), false);
     assert.equal(!!f.store.schedules.routing.proposal(u!.id), false);
-    assert.deepEqual(
-      f.updated.find((x) => x[1] === first!.messageId),
-      [
-        'a',
-        first!.messageId,
-        cardOf('定时任务的确认已过期', 'grey', [
-          aboutWeekdays()[0],
-          aboutWeekdays()[2],
-          newTopicMode,
-          boundTo,
-          plainText('过期前没有确认，没有生效'),
-        ]),
-      ],
-    );
+    const expired = f.updated.find((x) => x[1] === first!.messageId)!;
+    assert.equal(expired[0], 'a');
+    assert.deepEqual(readScheduleCard(expired[2]), {
+      title: '定时任务的确认已过期',
+      subtitle: '每周一至周五 09:30',
+      template: 'grey',
+      body: [...weekdayFields('独立运行', false), task(), weekdayNotes(runMeaning, false), '过期前没有确认，没有生效'],
+    });
     assert.deepEqual(f.click(first!.id, 'confirm'), { toast: { type: 'info', content: '这张卡片已失效' } });
     await f.call('add', weekdays930);
     const second = f.store.schedules.routing.proposal(t!.id);
@@ -514,20 +536,27 @@ test('an agent changes the time or the task of a schedule through a card that sh
         { mode: 'run', cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交' },
       ],
     );
-    assert.deepEqual(
-      f.replies[0][3].card,
-      cardOf('确认修改定时任务 · ' + short, 'blue', [
-        plainText(`这个话题里的 Agent 提交了对定时任务 ${short} 的修改，核对无误后点「确认」才会生效。`),
-        plainText(
-          '时间：每周一至周五 09:30（Asia/Shanghai，cron：30 9 * * 1-5）\n原来的时间：每天 09:00（Asia/Shanghai，cron：0 9 * * *）',
-        ),
-        ...aboutWeekdays().slice(1),
-        newTopicMode,
-        boundTo,
-        plainText('到 2026-11-06 周五 10:30 前有效，过期没有确认就不会生效'),
+    assert.deepEqual(readScheduleCard(f.replies[0][3].card), {
+      title: '确认修改定时任务',
+      subtitle: '每周一至周五 09:30 · ' + short,
+      template: 'blue',
+      body: [
+        `这个话题里的 Agent 提交了对定时任务 ${short} 的修改，核对无误后点「确认」才会生效。`,
+        { fields: { '时间（已修改）': '每周一至周五 09:30\n原来：每天 09:00', 下次运行: nextWeekdays[0] } },
+        { fields: { 模式: '独立运行', 聊天: '个人助手' } },
+        task(),
+        {
+          note: [
+            '时区 Asia/Shanghai，cron：30 9 * * 1-5',
+            '原来：时区 Asia/Shanghai，cron：0 9 * * *',
+            '之后：' + nextWeekdays.slice(1).join('、'),
+            runMeaning,
+          ].join('\n'),
+        },
+        validUntil,
         confirmButtons(p!.id),
-      ]),
-    );
+      ],
+    });
     f.at('2026-11-06T10:01:00+08:00');
     assert.deepEqual(f.click(p!.id, 'confirm'), { toast: { type: 'success', content: '定时任务已修改' } });
     await f.drawn();
@@ -535,20 +564,21 @@ test('an agent changes the time or the task of a schedule through a card that sh
       [f.store.data.schedules[0].cron, f.store.data.schedules[0].handledUntil],
       ['30 9 * * 1-5', at('2026-11-06T10:01:00+08:00')],
     );
-    assert.equal(f.updated[0][2].header!.title.content, '定时任务已修改 · ' + short);
+    const changed = readScheduleCard(f.updated[0][2]);
+    assert.deepEqual([changed.title, changed.subtitle], ['定时任务已修改', '每周一至周五 09:30 · ' + short]);
     // A task alone: the card marks the task as changed and keeps the time as it was.
     await f.call('update', { id: short, task: '新的任务' });
-    assert.deepEqual(f.replies.at(-1)![3].card.body.elements.slice(1, 4), [
-      aboutWeekdays()[0],
-      aboutWeekdays()[1],
-      plainText('任务（已修改）：\n新的任务'),
+    assert.deepEqual(readScheduleCard(f.replies.at(-1)![3].card).body.slice(1, 4), [
+      ...weekdayFields('独立运行'),
+      task('新的任务', true),
     ]);
     f.schedules.remove(s.id);
     assert.deepEqual(f.click(f.store.schedules.routing.proposal(t!.id)!.id, 'confirm'), {
       toast: { type: 'error', content: '没有生效：定时任务不存在' },
     });
     await f.drawn();
-    assert.equal(f.updated.at(-1)![2].header!.title.content, '修改没有生效 · ' + short);
+    const refused = readScheduleCard(f.updated.at(-1)![2]);
+    assert.deepEqual([refused.title, refused.subtitle], ['修改没有生效', '每周一至周五 09:30 · ' + short]);
     assert.deepEqual(f.store.data.schedules, []);
   } finally {
     f.close();
@@ -579,8 +609,8 @@ test('a click that comes before the post of its card has resolved draws the card
     await sent;
     assert.equal(new Store(f.dir).schedules.routing.proposal(f.store.data.topics[0].id)?.id, next.proposal!.id);
     assert.deepEqual(
-      f.updated.map((u) => [u[1], u[2].header!.title.content]),
-      [['om_any', '定时任务已生效 · ' + f.store.data.schedules[0].id.slice(0, 8)]],
+      f.updated.map((u) => [u[1], readScheduleCard(u[2]).title, readScheduleCard(u[2]).subtitle]),
+      [['om_any', '定时任务已生效', '每周一至周五 09:30 · ' + f.store.data.schedules[0].id.slice(0, 8)]],
     );
   } finally {
     f.close();

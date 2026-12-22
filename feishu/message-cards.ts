@@ -7,12 +7,13 @@ import type { Block } from './card-text.ts';
 // with its whitespace collapsed. The chat list shows one line of it and a notification a few lines, which 100 code points fill; a short
 // summary also takes little of the room of a reply card (see replyCards).
 const summaryLength = 100;
+// The summary of a card that says text, for the config of any card.
+export const summaryOf = (text: string) => ({
+  content: hideAddressesInPlainText(clip(text.replace(/\s+/g, ' ').trim(), summaryLength)),
+});
 export const untitled = (text: string, elements: object[], config?: object) => ({
   schema: '2.0',
-  config: {
-    ...config,
-    summary: { content: hideAddressesInPlainText(clip(text.replace(/\s+/g, ' ').trim(), summaryLength)) },
-  },
+  config: { ...config, summary: summaryOf(text) },
   body: { elements },
 });
 // Notices are a line or a few: they keep the default width.
