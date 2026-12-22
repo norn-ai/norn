@@ -728,7 +728,7 @@ test('a resident command explains that the reply remains in the topic', async (t
   // A command goes to the agent only between turns, so it follows the end of the opening turn.
   await finishTurn(f, p);
   const delivery = log.typed.find(([, input]) => input.text === '/help')![1];
-  log.emit(p, { type: 'turn.ended', input: delivery.id, reason: 'unconfirmed', evidence: 'unmarked', final: null });
+  log.emit(p, { type: 'turn.ended', input: delivery.id, reason: 'unconfirmed', evidence: 'command', final: null });
   await f.settle();
   assert.deepEqual(f.quotes.at(-1), [
     'a',

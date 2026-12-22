@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { Kind } from '../../machines/contracts.ts';
 import type { RuntimeEvent, RuntimeEventBody, SourceId } from '../../machines/agent-runtime.ts';
+import { forgetMarkers } from './journal.ts';
 
 type Owner = { address: string; machine: string };
 export type Scope = { root?: string; session: string; address?: string; machine?: string };
@@ -34,9 +35,6 @@ export function databasePath({ root = path.join(os.homedir(), '.local/state/herd
     .digest('hex');
   return path.join(dir, key, 'runtime.db');
 }
-
-// A native input of a root turn, the delivery it was matched to, and whether it started the turn.
-export type TurnBinding = [native: string, input: string, primary: boolean];
 
 export type Registration = {
   attached?: true;
@@ -71,14 +69,11 @@ export type Registration = {
   unmatchedSince?: number;
   // Remember a retryable refusal across reconnects so repeated attempts share one notice.
   promptBlocked?: boolean;
-  // Save the exact outer request ID before typing. An uncertain reply can
-  // still be attributed by the durable native boundary after a restart.
-  // unmarked: herdr typed the prompt without its marker (marked=false), so no
-  // boundary will carry its digest. Only a root turn.started can claim it.
-  // typedIntoWork: when the prompt was typed into an agent that was working,
-  // in milliseconds. Such a prompt that no record claims joins the turn whose
-  // next reply was written after it (see joinTyped in journal.ts).
-  pending?: { input: string; request: string; digest: string; unmarked?: true; typedIntoWork?: number }[];
+  // The deliveries typed into the agent that have not ended yet, in the order in which they were typed. request is the outer request ID
+  // of the agent.prompt that typed the delivery, saved before typing, so that a refusal finds its reservation again. typedIntoWork: when
+  // the delivery was typed into an agent that was working, in milliseconds. Which turn takes a delivery follows from these two (see
+  // claimAtStart and joinAtReply in journal.ts).
+  pending?: { input: string; request: string; typedIntoWork?: number }[];
   // Only a clean, live last page can release the takeover input guard.
   awaitingIdle?: boolean;
   failure?: string;
@@ -99,14 +94,11 @@ export type Registration = {
   position: number;
   ack: number;
   paused?: string;
-  // A system turn can reach the reader after a new prompt has already been
-  // accepted locally. Keep the prompt's delivery separate until its own turn.
-  // typed: the deliveries that joined the turn because it answered after they were typed, though no
-  // record named them (see joinTyped in journal.ts).
-  continuation?: { id: string; parent: string; joined: string[]; bindings?: [string, string][]; typed?: string[] };
-  // A root turn.started records the native inputs of its turn before any boundary does. Keep what
-  // they were matched to with the turn, because later pages cannot match a recorded native input again.
-  turn?: { id?: string; input?: string; joined: string[]; bindings?: TurnBinding[]; typed?: string[] };
+  // The open turn of the agent, a continuation or a root turn, and the deliveries that it took: input started a root turn, joined lists
+  // the others in the order in which they joined. startedAt is when a continuation started, in milliseconds: it takes only deliveries
+  // typed after that (see joinAtReply in journal.ts).
+  continuation?: { id: string; parent: string; joined: string[]; startedAt?: number };
+  turn?: { id?: string; input?: string; joined: string[] };
   requests: string[];
 };
 
@@ -247,10 +239,7 @@ export class RuntimeStore {
       const stream = owner?.stream;
       if (typeof stream !== 'string' || !stream) throw Error('invalid runtime.db');
       this.stream = stream;
-      db.exec(`create table if not exists native_inputs(
-        process text, native text, primary key(process,native));
-        create table if not exists pending_replies(
-          process text, seq integer, inputs text, primary key(process,seq))`);
+      forgetMarkers(this);
       // The cutover from the polled runtime of 6A kept its stage here: the frozen plan, the sources and the receipt of the import. The
       // cutover is done on every machine and nothing reads it any more (see docs/releases.md, 「最早能更新上来的发布版」).
       db.exec('drop table if exists cutover');

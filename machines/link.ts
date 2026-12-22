@@ -71,6 +71,10 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // machine and the control plane refuses a state whose cutover is not (see refuseOlderState). Both were optional and set only for a machine
 // that still had to import its processes, so nothing else changes: a control plane of 23 from before sends migration to no machine once
 // all imported, and a client of 23 from before sends receipt only in answer to it.
+// Still 23: a client no longer reads the markers of herdr; it counts each input with a turn by when it was typed. Its events keep their
+// shape, but it no longer holds a reply back with attributionPending and sends reply.attributed only once, for the replies that a client
+// of 23 from before left waiting in its runtime.db. A control plane of 23 from before handles both as before; a control plane from now
+// on ignores both when a client of 23 from before still sends them during the switch.
 export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.

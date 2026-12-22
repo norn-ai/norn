@@ -1,6 +1,6 @@
 import { isRecord } from '../../store/core.ts';
 import type { EventTimes, AgentRequest, RuntimeEventBody, SourceId, ToolEvent } from '../../machines/agent-runtime.ts';
-import type { Registration, RuntimeStore, TurnBinding } from './runtime-store.ts';
+import type { Registration, RuntimeStore } from './runtime-store.ts';
 
 const seq = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const named = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
@@ -29,127 +29,120 @@ export function outstanding(p: Registration) {
   return (p.pending ?? []).map((item) => item.input);
 }
 
-// Only native boundaries carry request digests. Look ahead within the
-// transaction so earlier replies on the same page can share that evidence.
-// Never delay a progress reply waiting for a later page.
-function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
-  const matches = new Map<string, { turn: string; input: string; primary: boolean }>();
-  const boundaries = new Set<string>();
-  const active = p.continuation?.id ?? p.turn?.id;
-  for (const [native, input] of p.continuation?.bindings ?? [])
-    matches.set(native, { turn: p.continuation!.id, input, primary: false });
-  // A root turn.started bound the inputs of the open turn on an earlier page (see startRoot).
-  const root = p.turn;
-  if (root?.id)
-    for (const [native, input, primary] of root.bindings ?? []) matches.set(native, { turn: root.id, input, primary });
-  const insert = store.db.prepare('insert or ignore into native_inputs values(?,?)');
-  const assigned = new Set<string>();
-  const marked = (digest: string) => {
-    if (assigned.has(digest)) return;
-    const prompt = p.pending?.find((item) => item.digest === digest);
-    if (prompt) assigned.add(digest);
-    return prompt;
-  };
-  // The unmarked prompts that no turn has claimed yet, in the order they were
-  // typed (see #unmarked in durable-runtime.ts). A native input without a
-  // prompt ID in a root turn.started is the prompt that started the turn. It is
-  // one of these, unless someone typed into the hidden pane of the agent while
-  // they were outstanding. Continuations and later boundaries never claim
-  // them: their inputs without a prompt ID are the agent's own or were typed
-  // in the terminal.
-  const claimed = new Set([...matches.values()].map((match) => match.input));
-  const unmarked = (p.pending ?? []).filter((item) => item.unmarked && !claimed.has(item.input));
-  for (const item of events) {
-    if (!isRecord(item) || !isRecord(item.event)) continue;
-    const e = item.event;
-    if (e.type !== 'turn.started' && e.type !== 'turn.ended' && e.type !== 'exited') continue;
-    if (e.type === 'exited' && e.prompt_ids == null) continue;
-    const { inputs, prompt_ids, turn_id } = e;
-    requireFact(
-      Array.isArray(inputs) &&
-        inputs.every(named) &&
-        Array.isArray(prompt_ids) &&
-        prompt_ids.length === inputs.length &&
-        (named(turn_id) || (e.type === 'exited' && !inputs.length)),
-    );
-    if (!named(turn_id)) continue;
-    if (e.type !== 'turn.started') boundaries.add(turn_id);
-    const opensRoot =
-      e.type === 'turn.started' && e.continues_turn_id === undefined && p.features?.includes('turn_started');
-    for (const [i, native] of inputs.entries()) {
-      const digest = prompt_ids[i];
-      requireFact(digest === null || (named(digest) && /^[0-9a-f]{64}$/.test(digest)));
-      if (!insert.run(p.process, native).changes) continue;
-      const prompt = digest !== null ? marked(digest) : opensRoot ? unmarked.shift() : undefined;
-      if (!prompt) continue;
-      matches.set(native, { turn: turn_id, input: prompt.input, primary: i === 0 && !e.continues_turn_id });
-    }
-  }
-  function identify(turn: string, inputs: unknown) {
-    let input: string | undefined;
-    const joined: string[] = [];
-    if (Array.isArray(inputs))
-      for (const native of new Set(inputs)) {
-        const match = matches.get(native);
-        if (match?.turn !== turn) continue;
-        if (match.primary) input = match.input;
-        else joined.push(match.input);
-      }
-    return { input, joined };
-  }
-  // A process has at most one open turn. Resolve its earlier segments before any
-  // new text on the boundary page. Each segment saw only a prefix of the inputs.
-  if (active && boundaries.has(active)) {
-    const typed = (p.continuation ?? p.turn)?.typed ?? [];
-    const rows = store.db.prepare('select seq,inputs from pending_replies where process=? order by seq');
-    for (const row of rows.iterate(p.process)) {
-      const { input, joined } = identify(active, JSON.parse(String(row.inputs)));
-      store.append(p, {
-        type: 'reply.attributed',
-        turnId: active,
-        replyCursor: store.stream + ':' + row.seq,
-        deliveries: withTyped(input === undefined ? joined : [input, ...joined], typed),
-      });
-    }
-    clearReplies(store, p);
-  }
-  return { identify, boundaries, matches };
-}
-
-function clearReplies(store: RuntimeStore, p: Registration) {
-  store.db.prepare('delete from pending_replies where process=?').run(p.process);
-}
-
 type OpenTurn = NonNullable<Registration['turn'] | Registration['continuation']>;
 
-// herdr types each prompt at once, also while the agent works, and the agent's own queue takes it. Claude
-// takes a prompt typed while it works into the running turn as an attachment, which the journal does not
-// read, so no record may ever name it. A prompt typed into a working agent that no record has claimed joins
-// the open turn at the first reply written after it was typed: that turn answers after it, so it ends with
-// that turn and has its final reply, never waiting for a record or the quiet window (see #reconcile in
-// durable-runtime.ts). A reply written before it was typed cannot answer it; it waits for the next one. A
-// record that names it first still claims it, and once it ended with a turn no later record can. A prompt
-// typed into a free agent is left to the turn that it starts, and so is an unmarked one (see #unmarked).
-function joinTyped(p: Registration, open: OpenTurn, writtenAt: unknown, matches: Matches) {
-  const claimed = new Set([...matches.values()].map((match) => match.input));
-  for (const item of p.pending ?? []) {
-    if (item.unmarked || item.typedIntoWork === undefined || claimed.has(item.input)) continue;
-    if (('input' in open && open.input === item.input) || open.joined.includes(item.input)) continue;
-    if (open.typed?.includes(item.input)) continue;
-    if (seq(writtenAt) && writtenAt < item.typedIntoWork) continue;
-    (open.typed ??= []).push(item.input);
+// The deliveries of open turn open: the one that started it first, then those that joined it, in the order in which they did.
+function members(open: OpenTurn) {
+  return [...('input' in open && open.input !== undefined ? [open.input] : []), ...open.joined];
+}
+
+// The deliveries of process p that no turn has taken yet, in the order in which they were typed. A process has at most one open
+// turn, a root turn or a continuation.
+function unclaimed(p: Registration) {
+  const open = p.continuation ?? p.turn;
+  const taken = open ? members(open) : [];
+  return (p.pending ?? []).filter((item) => !taken.includes(item.input));
+}
+
+// When a turn started, by the clock of the machine: when the agent says it did, or when herdr saw it.
+function startOf(times: EventTimes) {
+  return seq(times.sourceAt) ? times.sourceAt : seq(times.observedAt) ? times.observedAt : undefined;
+}
+
+// A root turn starts, with its root turn.started or, in a journal without one, with its first record. It takes every delivery that no
+// turn has taken: those typed while the agent was free, and those typed while it worked before this turn started. A delivery typed into
+// the agent's work after the turn started joins it only at a reply written after it (see joinAtReply). Without a start time the turn
+// takes them all. No record of the agent says which delivery a turn answers: the order in which the deliveries were typed and when tell it,
+// and docs/sessions.md describes the mistakes that this can make.
+function claimAtStart(p: Registration, turn: NonNullable<Registration['turn']>, startedAt: number | undefined) {
+  for (const item of unclaimed(p)) {
+    if (item.typedIntoWork !== undefined && startedAt !== undefined && item.typedIntoWork > startedAt) continue;
+    if (turn.input === undefined) turn.input = item.input;
+    else turn.joined.push(item.input);
   }
 }
 
-// deliveries, followed by those of typed that it does not have yet.
-function withTyped(deliveries: string[], typed: string[]) {
-  return [...deliveries, ...typed.filter((input) => !deliveries.includes(input))];
+// herdr types each prompt at once, also while the agent works, and the agent's own queue takes it. Claude takes a prompt typed while it
+// works into the running turn as an attachment, which the journal does not read. A delivery typed into the agent's work joins the open turn
+// at the first reply written after it was typed (writtenAt, the source time of the reply): that turn answers after it, so it ends with that
+// turn and has its final reply. A reply written before it was typed cannot answer it; it waits for the next one. A continuation, a turn
+// that the agent starts on its own when background work ends, takes only deliveries typed after it started: one typed before belongs to the
+// turn that the agent starts for it, not to the report of the background work. A delivery typed while the agent was free is left to the
+// root turn that it starts (see claimAtStart). A turn that ends without taking a delivery leaves it to a later turn or to the quiet window
+// (see #reconcile in durable-runtime.ts).
+function joinAtReply(p: Registration, open: OpenTurn, writtenAt: unknown) {
+  const since = 'parent' in open ? open.startedAt : undefined;
+  for (const item of unclaimed(p)) {
+    if (item.typedIntoWork === undefined) continue;
+    if (seq(writtenAt) && writtenAt < item.typedIntoWork) continue;
+    if (since !== undefined && item.typedIntoWork < since) continue;
+    open.joined.push(item.input);
+  }
 }
 
-// Records what the native inputs of a turn were matched to on this page. The joined inputs only grow.
-function bindTurn(turn: NonNullable<Registration['turn']>, attributed: Attributed) {
-  if (attributed.input !== undefined) turn.input = attributed.input;
-  for (const input of attributed.joined) if (!turn.joined.includes(input)) turn.joined.push(input);
+// Up to ad87d5b the runtime matched each delivery to its turn by a marker that herdr typed in front of the prompt and named again on the
+// boundaries of the turn. It kept the native inputs that it had matched (native_inputs) and the replies that waited for a boundary
+// (pending_replies), and on the records the digests of the markers (digest, unmarked), what the native inputs of a turn were matched to
+// (bindings) and the deliveries that joined a turn because it answered after they were typed (typed). A runtime.db of that release goes
+// on by the rules above. An open root turn takes the deliveries typed while the agent was free that it has not taken, which only its
+// boundary would have named. Each waiting reply settles at once with reply.attributed for the deliveries of its turn, so that a control
+// plane of that release, during an update or after a rollback, still hands it on. A client of that release opens the result again: it
+// creates both tables anew, and the fields that it reads from the records have defaults.
+export function forgetMarkers(store: RuntimeStore) {
+  const tables = store.db
+    .prepare("select name from sqlite_master where type='table' and name in ('native_inputs','pending_replies')")
+    .all()
+    .map((row) => row.name);
+  if (!tables.length) return;
+  store.tx(() => {
+    const records = new Map<string, Registration>();
+    for (const row of store.db.prepare('select record from processes').all()) {
+      const before = String(row.record);
+      const p: Registration = JSON.parse(before);
+      withoutMarkers(p);
+      records.set(p.process, p);
+      if (JSON.stringify(p) !== before) store.save(p);
+    }
+    const waiting = tables.includes('pending_replies')
+      ? store.db.prepare('select seq,process from pending_replies order by seq').all()
+      : [];
+    for (const row of waiting) {
+      const p = records.get(String(row.process));
+      const reply = store.db.prepare('select body from events where seq=?').get(row.seq);
+      if (!p || !reply) continue;
+      const turnId = JSON.parse(String(reply.body)).turnId;
+      const open = p.continuation ?? p.turn;
+      store.append(p, {
+        type: 'reply.attributed',
+        turnId,
+        replyCursor: store.stream + ':' + row.seq,
+        deliveries: open && open.id === turnId ? members(open) : [],
+      });
+    }
+    store.db.exec('drop table if exists pending_replies; drop table if exists native_inputs');
+  });
+}
+
+function withoutMarkers(p: Registration) {
+  for (const item of p.pending ?? []) {
+    const marked = item as { digest?: string; unmarked?: true };
+    delete marked.digest;
+    delete marked.unmarked;
+  }
+  for (const open of [p.turn, p.continuation]) {
+    if (!open) continue;
+    const matched = open as { bindings?: unknown; typed?: string[] };
+    for (const input of matched.typed ?? []) if (!members(open).includes(input)) open.joined.push(input);
+    delete matched.typed;
+    delete matched.bindings;
+  }
+  const turn = p.turn;
+  if (!turn) return;
+  for (const item of unclaimed(p)) {
+    if (item.typedIntoWork !== undefined) continue;
+    if (turn.input === undefined) turn.input = item.input;
+    else turn.joined.push(item.input);
+  }
 }
 
 export function finishRetired(store: RuntimeStore, p: Registration) {
@@ -169,13 +162,11 @@ export function finishRetired(store: RuntimeStore, p: Registration) {
   delete p.pending;
   delete p.turn;
   delete p.continuation;
-  clearReplies(store, p);
 }
 
 export function exit(store: RuntimeStore, p: Registration, reason?: string, times?: EventTimes, turnId?: string) {
   for (const id of p.requests) withdraw(store, p, id);
   const deliveries = outstanding(p);
-  clearReplies(store, p);
   p.state = 'exited';
   delete p.closePending;
   delete p.cleanup;
@@ -207,48 +198,29 @@ function readerless(id: unknown, e: Record<string, unknown>, p: Registration): i
   );
 }
 
-type Matches = ReturnType<typeof attribution>['matches'];
-type Attributed = ReturnType<ReturnType<typeof attribution>['identify']>;
-
-// The deliveries that the native inputs of a turn.started of turnId were matched to on this page.
-function boundAtStart(matches: Matches, turnId: string, inputs: unknown) {
-  const bound: TurnBinding[] = [];
-  if (Array.isArray(inputs))
-    for (const native of inputs) {
-      const match = matches.get(native);
-      if (match?.turn === turnId) bound.push([native, match.input, match.primary]);
-    }
-  return bound;
-}
-
-// herdr publishes the root turn.started of a Claude or agy turn as soon as the
-// transcript shows its prompt, when the open of the journal asked for it
-// (turn_started). It binds the prompt to its delivery before any reply, so the
-// replies of the turn are attributed as they come rather than at its end. The
-// binding stays with the turn: its native inputs are recorded now, so the later
-// boundaries of the turn cannot match them again.
-function startRoot(
-  store: RuntimeStore,
-  p: Registration,
-  turnId: string,
-  attributed: Attributed,
-  bound: TurnBinding[],
-  times: EventTimes,
-) {
+// herdr publishes the root turn.started of a Claude or agy turn as soon as the transcript shows its prompt, when the open of the journal
+// asked for it (turn_started). The turn takes its deliveries then, before any reply, so that its replies carry them as they come.
+function startRoot(store: RuntimeStore, p: Registration, turnId: string, times: EventTimes) {
   requireFact(!p.continuation && (!p.turn || p.turn.id === turnId), 'turn_mismatch');
-  // Another record of the turn, such as a hook, can reach the journal first and
-  // open the turn. Bind its prompt without starting it again.
+  // Another record of the turn, such as a hook, can reach the journal first and open the turn. That took the deliveries typed until
+  // then; the start takes those typed since, without starting the turn again.
   if (p.turn) {
-    p.turn.bindings = [...(p.turn.bindings ?? []), ...bound];
-    bindTurn(p.turn, attributed);
+    claimAtStart(p, p.turn, startOf(times));
     return;
   }
-  // A start that comes after the end of its turn would open a turn that never
-  // ends. It tells nothing that the end did not.
+  // A start that comes after the end of its turn would open a turn that never ends. It tells nothing that the end did not.
   const end = JSON.stringify(['file', p.kind, p.session, 'turn.ended', turnId, null, null]);
   if (store.db.prepare('select 1 from sources where log=? and identity=?').get(p.log!, end)) return;
-  p.turn = { id: turnId, ...attributed, bindings: bound };
-  store.append(p, { type: 'turn.started', turnId, input: p.turn.input, ...times });
+  openRoot(store, p, turnId, times);
+}
+
+// Opens root turn turnId with the deliveries that it takes at its start. A turn of a journal without root turn.started starts with its
+// first record.
+function openRoot(store: RuntimeStore, p: Registration, turnId: string, times: EventTimes) {
+  const turn: NonNullable<Registration['turn']> = { id: turnId, joined: [] };
+  claimAtStart(p, turn, startOf(times));
+  p.turn = turn;
+  store.append(p, { type: 'turn.started', turnId, input: turn.input, deliveries: members(turn), ...times });
 }
 
 function apply(
@@ -258,7 +230,6 @@ function apply(
   e: Record<string, unknown>,
   waiting: AgentRequest[],
   gap: unknown,
-  { identify, boundaries, matches }: ReturnType<typeof attribution>,
 ) {
   requireFact(p.state === 'live' && (readerless(id, e, p) || (named(e.session_id) && e.session_id === p.session)));
   const times = {
@@ -300,7 +271,6 @@ function apply(
   }
   const turnId = e.turn_id;
   requireFact(named(turnId));
-  const attributed = identify(turnId, e.inputs);
   const hook = e.type === 'integration';
   if (hook) {
     requireFact(id[0] === 'hook' && id[1] === p.session && id[2] === turnId && id[3] === e.id && id[4] === e.action);
@@ -323,42 +293,27 @@ function apply(
   if (e.type === 'turn.started') {
     const parent = e.continues_turn_id;
     requireFact(p.kind !== 'codex' && id[5] === null && id[6] === null);
-    const bound = boundAtStart(matches, turnId, e.inputs);
     if (parent === undefined && p.features?.includes('turn_started')) {
-      startRoot(store, p, turnId, attributed, bound, times);
+      startRoot(store, p, turnId, times);
       return;
     }
     requireFact(named(parent) && parent !== turnId && !p.continuation && !p.turn?.id);
-    const bindings = bound.map(([native, input]): [string, string] => [native, input]);
-    p.continuation = { id: turnId, parent, joined: attributed.joined, bindings };
-    store.append(p, {
-      type: 'turn.started',
-      turnId,
-      continuesTurnId: parent,
-      deliveries: [...p.continuation.joined],
-      ...times,
-    });
+    // A continuation takes no delivery at its start: the agent starts it on its own (see joinAtReply).
+    p.continuation = { id: turnId, parent, joined: [], startedAt: startOf(times) ?? Date.now() };
+    store.append(p, { type: 'turn.started', turnId, continuesTurnId: parent, deliveries: [], ...times });
     return;
   }
   const late = e.type === 'tool' && e.inputs === null;
   const continuation = late ? undefined : p.continuation;
-  if (continuation) {
-    requireFact(continuation.id === turnId, 'turn_mismatch');
-    for (const input of attributed.joined) if (!continuation.joined.includes(input)) continuation.joined.push(input);
-  } else if (!late) {
-    if (!p.turn) {
-      p.turn = { id: turnId, ...attributed };
-      store.append(p, { type: 'turn.started', turnId, input: p.turn.input, ...times });
-    }
-    requireFact(p.turn.id === turnId, 'turn_mismatch');
-    bindTurn(p.turn, attributed);
+  if (continuation) requireFact(continuation.id === turnId, 'turn_mismatch');
+  else if (!late) {
+    if (!p.turn) openRoot(store, p, turnId, times);
+    requireFact(p.turn!.id === turnId, 'turn_mismatch');
   }
   const turn = late || continuation ? undefined : p.turn;
   const open = continuation ?? turn;
-  if (e.type === 'reply' && open) joinTyped(p, open, e.source_at_ms, matches);
-  const typed = open?.typed ?? [];
-  const joined = open && withTyped(open.joined, typed).filter((input) => input !== turn?.input);
-  const deliveries = [...(turn?.input === undefined ? [] : [turn.input]), ...(joined ?? [])];
+  if (e.type === 'reply' && open) joinAtReply(p, open, e.source_at_ms);
+  const deliveries = open ? members(open) : [];
   const emit = (body: RuntimeEventBody) => store.append(p, { ...body, turnId, deliveries, ...times });
   if (e.type === 'reply') {
     requireFact(
@@ -368,22 +323,8 @@ function apply(
         named(e.text) &&
         (e.phase === 'progress' || (p.kind === 'codex' && e.phase === 'final')),
     );
-    const inputs = e.inputs;
-    requireFact(Array.isArray(inputs) && inputs.every(named));
-    const pending =
-      p.pending?.length && !boundaries.has(turnId) && inputs.some((native) => matches.get(native)?.turn !== turnId);
-    const position = store.append(p, {
+    emit({
       type: 'reply',
-      turnId,
-      ...times,
-      ...(pending
-        ? { attributionPending: true }
-        : {
-            deliveries: withTyped(
-              attributed.input === undefined ? attributed.joined : [attributed.input, ...attributed.joined],
-              typed,
-            ),
-          }),
       text: e.text,
       sourceId: id,
       phase: e.phase,
@@ -391,8 +332,6 @@ function apply(
       sourceTruncated: e.source_truncated === true,
       displayTruncated: e.display_truncated === true,
     });
-    if (pending)
-      store.db.prepare('insert into pending_replies values(?,?,?)').run(p.process, position, JSON.stringify(inputs));
   } else if (e.type === 'tool' || hook) {
     const phase = hook ? (e.action === 'tool_start' ? 'start' : 'end') : e.phase;
     const result = hook
@@ -471,7 +410,7 @@ function apply(
       evidence,
       final,
       input: turn?.input,
-      ...(joined?.length && { joined }),
+      ...(open?.joined.length && { joined: open.joined }),
     });
     p.pending = p.pending?.filter((item) => !deliveries.includes(item.input));
     if (continuation) delete p.continuation;
@@ -540,7 +479,6 @@ export function commitPage(
   )
     store.tx(() => {
       if (events.length || pause !== p.streamPause) delete p.unmatchedSince;
-      const attributionPage = attribution(store, p, events);
       for (const item of events) {
         requireFact(isRecord(item) && item.seq === p.position + 1, 'journal_gap');
         requireFact(isRecord(item.event) && (key(item.source_id) || readerless(item.source_id, item.event, p)));
@@ -550,7 +488,7 @@ export function commitPage(
           bindSession(store, p, item.source_id[1]);
         p.position++;
         if (store.remember(log_id, p.position, item.source_id, item.event))
-          apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte, attributionPage);
+          apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte);
       }
       // The sampled status belongs to the tail, not to an earlier page.
       // Only a turn.ended record can settle an isolated input. Repeated

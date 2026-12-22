@@ -123,17 +123,18 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 // - resume: the id of the agent's conversation, which a later start passes back to go on with it. The runtime reports it when it learns of
 //   it, sometimes only after the first input, and again when it changes.
 // - turn.started / turn.ended: a turn of the agent, for the input with id input; a turn that someone typed in the terminal has none.
-//   Every reply and tool call of a turn comes before its turn.ended. A process that exits during a turn ends with exited alone. The inputs
-//   that were typed into the turn while it was under way (see deliver) have no turn.started of their own: joined lists them on the
-//   turn.ended of the turn, which ends them too.
+//   Every reply and tool call of a turn comes before its turn.ended. A process that exits during a turn ends with exited alone. The
+//   turn.started of a turn lists in deliveries every input that it took when it started, input first. The inputs that joined the turn
+//   while it was under way (see deliver) have no turn.started of their own: joined lists them on the turn.ended of the turn, which ends
+//   them too.
 //   A system continuation has its own turnId. Both boundaries carry continuesTurnId so a consumer can follow the
 //   parent across intervening turns and restarts. Both can also carry deliveries. A continuation never inherits
-//   the parent's inputs. It settles only the queued inputs the source reports as joined, including on unconfirmed.
+//   the parent's inputs and takes none when it starts: only an input typed after it started joins it, including on unconfirmed.
 //   backgroundPending records evidence of background work at the boundary. A later continuation is possible even
 //   though this turn has ended. unconfirmed is terminal when the source can prove neither completion nor cancellation.
 //   It has no final reply and leaves no input waiting for a second end.
 //   A local unconfirmed outcome without a native turnId ends only the indicated deliveries. Evidence is
-//   unmarked when Herdr accepted a command without a marker and its journal reports no root turn starts, or
+//   command when the input was a command (text that starts with /) and the journal of the agent reports no root turn starts, or
 //   unmatched after an idle verification window. Neither assigns the text of a later terminal turn to the delivery.
 //   reason records the outcome the source can establish. evidence records how the source established the boundary.
 //   final is the full sourceId of the earlier reply that concludes this turn, or null when there is no conclusion.
@@ -143,6 +144,8 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   Publish that reply immediately to the topic. Keep it by process and cursor until replyCursor identifies it
 //   for forwarding to the listed deliveries, in original reply order, without publishing the text again.
 //   An exit without native input evidence ends the wait without assigning that text to queued deliveries.
+//   Only the runtime of ad87d5b and earlier, which matched inputs by the markers of herdr, holds replies back. A later runtime
+//   produces neither, except a reply.attributed for each reply that such a runtime left waiting, once, when it opens its database.
 // - reply: what the agent said; truncated when the runtime cut the text, so that a view can say that the rest is in the terminal.
 //   phase tells whether the source published progress or explicitly marked this reply as final. Even a final reply
 //   leaves the turn open until its end event. sourceTruncated records that the source omitted text. displayTruncated
@@ -227,9 +230,11 @@ export type AgentRuntime = {
   // Starts an agent and resolves once it is ready for inputs. A start that fails leaves no process and no agent behind.
   start(spec: StartSpec, operationId: string): Promise<{ process: ProcessId }>;
   // Types an input into the agent's terminal at once, whether the agent is free or works on a turn, as when someone types there: the agent's
-  // own queue takes it into the turn or keeps it for later. The turn.ended of the turn that it went with lists it in joined; when the
-  // agent's records do not say which turn took an input typed while it worked, the runtime counts it with the turn that answers after it
-  // was typed, so that it never waits for an attribution that does not come. An input id that was delivered before answers as it did then,
+  // own queue takes it into the turn or keeps it for later. The agent's records do not say which turn took an input, so the runtime
+  // counts it by when it was typed: an input typed while the agent was free, or while it worked before the next turn started, goes with
+  // that turn; one typed while a turn was under way goes with that turn when the turn answers after it was typed, and otherwise with the
+  // next turn. An input that no turn takes settles as unconfirmed after the agent has been quiet for a while. The turn.ended of the turn
+  // that it went with lists it. An input id that was delivered before answers as it did then,
   // and nothing is typed again. An agent that waits on a request or on its terminal does not get it (waiting). Text that starts with / is a
   // command, which an agent takes only between turns: a busy agent does not get it (busy). busy and waiting mean that nothing was typed,
   // and the caller decides whether to try again. A durable Herdr turn admits at most 64 outstanding deliveries whose IDs fit in 256 KiB of

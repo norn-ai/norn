@@ -101,7 +101,8 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
           event &&
           ['turn.started', 'turn.ended', 'exited'].includes(event.type) &&
           Array.isArray(event.inputs) &&
-          !('prompt_ids' in event)
+          !('prompt_ids' in event) &&
+          state.marking
         )
           event.prompt_ids = event.inputs.map(() => null);
       }
@@ -186,6 +187,9 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     ]);
   }
   const state = {
+    // Whether this herdr marks the prompts that it types and publishes their prompt_ids on the turn boundaries, as herdr up to
+    // a75043fc does. A herdr without markers types a prompt as it is and publishes neither.
+    marking: true,
     unverified,
     holdSamples: false,
     reservation: undefined as 'server_unavailable' | 'agent_busy' | undefined,
@@ -351,6 +355,11 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
         )
           return { error: { code: 'agent_busy', message: 'waiting for idle after journal takeover' } };
         if (state.reservation) return { error: { code: state.reservation } };
+        if (!state.marking) {
+          state.typed.push(p.text);
+          state.inputs.push(p.text);
+          return { result: { type: 'agent_prompted', agent: a } };
+        }
         state.typed.push(
           p.text.startsWith('/') ? p.text : '[h:' + (++marker).toString(16).padStart(10, '0') + '] ' + p.text,
         );
@@ -432,7 +441,9 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
                 session_id: session,
                 turn_id: tail.turn_id,
                 inputs: tail.inputs,
-                prompt_ids: tail.inputs.map((v: string) => evidence.get(log)?.get(v) ?? null),
+                ...(state.marking && {
+                  prompt_ids: tail.inputs.map((v: string) => evidence.get(log)?.get(v) ?? null),
+                }),
               }
             : {};
           for (const [id, owner] of hooks) if (owner === log) state.withdraw(id);

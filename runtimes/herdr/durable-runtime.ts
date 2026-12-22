@@ -752,11 +752,11 @@ export class DurableRuntime implements AgentRuntime {
   // draft that stays makes herdr refuse the next prompt (agent_busy), and the
   // session then tells the owner once to send or clear it.
   //
-  // A prompt typed into a working agent is not settled here: it waits for the
-  // turn that answers after it (see joinTyped in journal.ts), never as
-  // unconfirmed because no record named it.
+  // A prompt typed into a working agent after its last reply takes part too:
+  // the turn under way did not answer it, and when no turn follows, nothing
+  // else would ever settle it.
   async #reconcile(p: Registration) {
-    const unclaimed = (p.pending ?? []).filter((item) => item.typedIntoWork === undefined);
+    const unclaimed = p.pending ?? [];
     if (!unclaimed.length || p.state !== 'live' || p.cleanup || p.ending || p.retired) return;
     const a =
       !p.turn &&
@@ -800,7 +800,7 @@ export class DurableRuntime implements AgentRuntime {
       this.store.save(p);
     });
   }
-  #unconfirmed(p: Registration, deliveries: string[], evidence: 'unmarked' | 'unmatched') {
+  #unconfirmed(p: Registration, deliveries: string[], evidence: 'command' | 'unmatched') {
     p.pending = p.pending?.filter((item) => !deliveries.includes(item.input));
     delete p.unmatchedSince;
     this.store.append(p, {
@@ -1456,8 +1456,8 @@ export class DurableRuntime implements AgentRuntime {
     return this.#verify(p);
   }
   // Types the input into the agent's terminal at once, also while it works: the agent's own queue orders
-  // it. A prompt typed into a working agent ends with the turn that answers after it (see joinTyped in
-  // journal.ts); one typed into a free agent ends with the turn that it starts.
+  // it. A prompt typed into a free agent ends with the turn that starts next; one typed into a working agent
+  // ends with the turn that answers after it (see claimAtStart and joinAtReply in journal.ts).
   deliver(process: string, input: Input): Promise<DeliverResult> {
     return this.#run<DeliverResult>(async () => {
       const p = this.#record(process);
@@ -1472,10 +1472,10 @@ export class DurableRuntime implements AgentRuntime {
         return { delivered: false, reason: 'waiting' };
       if (p.awaitingIdle || streamFault(p)) return { delivered: false, reason: 'busy' };
       const working = Boolean(p.pending?.length || p.turn || p.continuation || a.agent_status === 'working');
-      // Herdr does not mark slash commands, and an agent takes one as a command
-      // only between turns. Their independent settlement must never end an
-      // in-progress turn that can still receive replies.
-      if (working && input.text.startsWith('/')) return { delivered: false, reason: 'busy' };
+      // An agent takes a command only between turns, and the settlement of a
+      // command (see #command) must never end a turn under way.
+      const command = input.text.startsWith('/');
+      if (working && command) return { delivered: false, reason: 'busy' };
       // Each ID can occur twice on a turn end. Keep both copies well
       // below the event limit even for unusually long, escaped IDs.
       const pending = outstanding(p);
@@ -1486,24 +1486,16 @@ export class DurableRuntime implements AgentRuntime {
       const request = createHash('sha256')
         .update(JSON.stringify([process, input.id, randomUUID()]))
         .digest('hex');
-      const digest = createHash('sha256').update(request).digest('hex');
       this.store.tx(() => {
         delete p.unmatchedSince;
-        (p.pending ??= []).push({ input: input.id, request, digest, ...(working && { typedIntoWork: Date.now() }) });
+        (p.pending ??= []).push({ input: input.id, request, ...(working && { typedIntoWork: Date.now() }) });
         this.store.save(p);
         db.prepare("insert into deliveries values(?,?,'sending')").run(process, input.id);
       });
-      let marked: boolean;
       try {
         const r = await this.#control(p, 'agent.prompt', { target: p.ref, text: input.text }, request);
-        if (
-          r.type !== 'agent_prompted' ||
-          !isRecord(r.agent) ||
-          r.agent.terminal_id !== p.terminal ||
-          typeof r.marked !== 'boolean'
-        )
+        if (r.type !== 'agent_prompted' || !isRecord(r.agent) || r.agent.terminal_id !== p.terminal)
           throw Error('uncertain');
-        marked = r.marked;
       } catch (e) {
         if (e.code === 'process_not_found') return { delivered: false, reason: 'gone' };
         if (e.notSent) {
@@ -1530,35 +1522,25 @@ export class DurableRuntime implements AgentRuntime {
       }
       this.store.tx(() => {
         this.#accepted(p);
-        if (!marked) {
-          this.#unmarked(p, input.id);
-          this.store.save(p);
-        }
+        if (command) this.#command(p, input.id);
         db.prepare("update deliveries set status='delivered' where process=? and input=?").run(process, input.id);
       });
       return { delivered: true };
     });
   }
-  // herdr types a prompt that starts with / without its marker, so that a
-  // slash command reaches the agent unchanged, and answers marked=false. No
-  // boundary will carry the digest of such a prompt. Whether the agent takes
-  // it as a command or as an ordinary prompt is the agent's decision: Claude
-  // reads it as a command only when its first word is a command name. On
-  // 2026-12-22 a question that began with an API path was settled here as
-  // unconfirmed while Claude worked on it, and its answer reached nobody.
-  //
-  // A journal that asked for turn_started shows within about a second
-  // whether the prompt started a turn: the root turn.started of that turn has
-  // a native input without a prompt ID, and the journal binds the prompt to
-  // it (see attribution in journal.ts). A prompt that starts no turn, such as
-  // a local command, stays outstanding until the quiet window of #reconcile
-  // settles it. Without turn_started no record can claim the prompt, and an
-  // agent that herdr reports done never starts that window, so it is settled
-  // at once.
-  #unmarked(p: Registration, input: string) {
-    const item = p.pending?.find((item) => item.input === input);
-    if (item && p.features?.includes('turn_started')) item.unmarked = true;
-    else this.#unconfirmed(p, [input], 'unmarked');
+  // Whether the agent takes text that starts with / as a command or as an
+  // ordinary prompt is its own decision: Claude reads it as a command only
+  // when its first word is a command name, and a command such as /compact
+  // starts no turn. A journal that asked for turn_started shows within about
+  // a second whether the prompt started a turn, so a command waits like any
+  // other delivery for the turn that takes it or for the quiet window of
+  // #reconcile. Without turn_started, an agent that herdr reports done never
+  // starts that window, so a command settles at once as unconfirmed. It was
+  // typed only into a free agent, so it ends no turn under way.
+  #command(p: Registration, input: string) {
+    if (p.features?.includes('turn_started')) return;
+    this.#unconfirmed(p, [input], 'command');
+    this.store.save(p);
   }
   answer(process: string, id: string, answer: Answer) {
     return this.#run(async () => {
