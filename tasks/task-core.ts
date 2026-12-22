@@ -308,6 +308,12 @@ export class Tasks {
     });
   }
 
+  // One output, or not_found.
+  output(id: string): Output {
+    const output = this.#store.output(id);
+    if (!output) throw fail('not_found', '没有这个输出：' + id);
+    return output;
+  }
   // One task with its inputs, outputs and deliveries.
   get(id: string): TaskView {
     return {

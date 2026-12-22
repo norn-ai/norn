@@ -1084,7 +1084,7 @@ test('/release while disconnected keeps the adopted topic until its machine can 
   assert.equal(f.rt.calls.filter((c) => c[0] === 'release').length, 1);
 });
 
-test('/release posts the unread machine tail including the final answer and preserves a completed turn', async (t) => {
+test('/release keeps the unread machine tail in the task log, posts its final answer into the thread, and preserves a completed turn', async (t) => {
   const f = await adopting();
   t.after(f.close);
   const topic = await adoptTopic(f, 'om_cmd', claudeChoice);
@@ -1104,9 +1104,15 @@ test('/release posts the unread machine tail including the final answer and pres
   };
   await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '/release' });
   await f.settle();
+  // /release ended the COT of the turn before the tail came, so the progress shows only in the task log; the final answer goes into the
+  // thread.
   const text = JSON.stringify(f.replies);
-  for (const word of ['q1', 'q2', 'q3']) assert.ok(text.includes(word), text);
-  assert.ok(text.indexOf('q1') < text.indexOf('q2') && text.indexOf('q2') < text.indexOf('q3'));
+  assert.ok(text.includes('q3') && !text.includes('q1') && !text.includes('q2'), text);
+  const outputs = f.tasks.get(f.store.links.idFor(topic!.id)!).outputs;
+  assert.deepEqual(
+    outputs.slice(-3).map((o) => (o.body as { text: string }).text),
+    ['q1', 'q2', 'q3'],
+  );
   assert.equal(topic!.state, 'closed');
   assert.ok(!text.includes('消息没有发给 Agent'));
 });

@@ -1,9 +1,11 @@
 import { clip } from './request-cards.ts';
+import { hideAddressesInPlainText } from './card-text.ts';
 import type { OpenApi } from './platform.ts';
 import type { ToolEvent } from '../sessions/session-types.ts';
-// Feishu COT messages, which show an agent's turn under the message that started it in a topic thread: its status and a step per tool call
-// (see Cot.open). The three calls are not in the SDK: request(options) calls an OpenAPI and resolves to its data (see openApi in
-// platform.ts). A COT is {cotId, messageId}; what it shows is a list of AG-UI events, each sent with the event's JSON as content.
+// Feishu COT messages, which show an agent's turn under the message that started it in a topic thread: its status, a step per tool call and
+// what the agent said on its way (see Cot.open). The three calls are not in the SDK: request(options) calls an OpenAPI and resolves to its
+// data (see openApi in platform.ts). A COT is {cotId, messageId}; what it shows is a list of AG-UI events, each sent with the event's JSON as
+// content.
 const path = '/open-apis/im/v1/message_cot';
 export type Cot = { cotId: string; messageId: string };
 // A new COT in chat chatId that answers message origin in its thread, or in the main flow of the chat when inThread is false.
@@ -54,12 +56,20 @@ export const runStarted = (run: Run) => event('RUN_STARTED', run);
 // status done, or interrupted by /stop.
 export const runFinished = (run: Run, status: 'done' | 'interrupted') => event('RUN_FINISHED', { ...run, status });
 export const runError = (message: string) => event('RUN_ERROR', { message });
-// A line of text, which the COT shows as its status while it runs.
-export const status = (messageId: string, text: string) => [
+// A text of the COT, the one kind of node besides the steps that the COT shows: a line that says that the agent waits or goes on, which the
+// COT also shows as its status while it runs, and what the agent said on its way through the turn (see said). messageId tells it from the
+// other texts of the COT.
+export const text = (messageId: string, content: string) => [
   event('TEXT_MESSAGE_START', { messageId, role: 'assistant' }),
-  event('TEXT_MESSAGE_CONTENT', { messageId, delta: text }),
+  event('TEXT_MESSAGE_CONTENT', { messageId, delta: content }),
   event('TEXT_MESSAGE_END', { messageId }),
 ];
+// How many characters of what the agent said the COT shows: the COT shows how the turn goes, and the task log keeps the whole text.
+export const saidLength = 500;
+// What the agent said on its way through a turn, as a text of the COT: clipped to saidLength characters, and with the email-like text that
+// Feishu's review refuses in a message of a bot masked, as in a card (see hideAddressesInPlainText).
+export const said = (messageId: string, words: string) =>
+  text(messageId, hideAddressesInPlainText(clip(words.trim(), saidLength)));
 // The icon Feishu draws for a step, by what the tool name of any agent says the tool does; other tools get the default icon.
 const icons: [string, RegExp][] = [
   ['bash', /bash|shell|command/],

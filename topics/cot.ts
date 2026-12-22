@@ -1,4 +1,14 @@
-import { createCot, updateCot, completeCot, runStarted, runFinished, runError, status, step } from '../feishu/cot.ts';
+import {
+  createCot,
+  updateCot,
+  completeCot,
+  runStarted,
+  runFinished,
+  runError,
+  said,
+  step,
+  text,
+} from '../feishu/cot.ts';
 import { isRootWithdrawn } from '../feishu/platform.ts';
 import { agentNameOf } from './agent-name.ts';
 import { brief } from './notices.ts';
@@ -22,9 +32,9 @@ export type CotDeps = {
 };
 
 // The Chain-of-Thought (COT) message of each turn of a topic, which shows the turn's progress under the message that it answers: it opens
-// when the turn starts, shows each tool call of the agent as a step and when the agent waits on a request or its terminal, and closes when
-// the turn ends, is interrupted, or the topic ends (see TopicEvents). It is separate from Topics so the Feishu COT OpenAPI protocol stays
-// self-contained.
+// when the turn starts, shows each tool call of the agent as a step, what the agent said on its way as text (see TurnReplies) and when the
+// agent waits on a request or its terminal, and closes when the turn ends, is interrupted, or the topic ends (see TopicEvents). It is
+// separate from Topics so the Feishu COT OpenAPI protocol stays self-contained.
 export class Cot {
   #deps: CotDeps;
   // In memory: how many lines the COTs showed, which numbers the next one, since each line needs an id of its own.
@@ -68,6 +78,15 @@ export class Cot {
     await this.#show(t, [...going, ...step(e)]);
   }
 
+  // The agent of topic t said words on its way through the turn of the open COT, which are not its final reply (see TurnReplies): a text of
+  // the COT, clipped (see said), after a line that the agent goes on when it showed the agent waiting, as a step is. id tells the text from
+  // the others of the COT.
+  async said(t: Topic, id: string, words: string) {
+    if (!t.cot) return;
+    const going = t.cot.waiting ? this.#line(t, false) : [];
+    await this.#show(t, [...going, ...said(`said-${id}`, words)]);
+  }
+
   // The agent of topic t waits on a request or its terminal (waiting), or goes on after it: a line of the open COT, once per change.
   async waiting(t: Topic, waiting: boolean) {
     if (!t.cot || t.cot.waiting === waiting) return;
@@ -79,7 +98,7 @@ export class Cot {
     const cot = t.cot!;
     cot.waiting = waiting;
     this.#deps.store.save();
-    return status(`status-${++this.#lines}`, waiting ? '等待确认' : '继续运行');
+    return text(`status-${++this.#lines}`, waiting ? '等待确认' : '继续运行');
   }
 
   // The turn of the open COT of topic t ended.

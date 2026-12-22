@@ -91,7 +91,13 @@ export type Topic = {
   carry?: Carried[];
   handed?: Carried[];
   given?: Record<string, Given>;
+  // The progress segments of the turn under way of the agent, which the thread does not show as they come (see TurnReplies).
+  segments?: Segment[];
 };
+// A progress segment of a turn of the agent of a topic (see TurnReplies): the cursor of its session event, which tells the same event read
+// again after a restart, the task output that keeps its text, and where it went. A segment that went nowhere yet is the newest of the
+// turn, held until the topic knows what it is; then it goes into the COT of the turn (cot) or into the thread (thread).
+export type Segment = { cursor: string; output: string; shown?: 'cot' | 'thread' };
 // A message that waits for the session of its topic, with the consumer that gets what comes of it (see Topics.deliver).
 export type Pending = Message & { replyTo?: Consumer };
 // Who follows a topic, the consumer that each session of the topic has, for events of types: a topic, under the external consumer under

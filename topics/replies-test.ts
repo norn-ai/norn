@@ -199,7 +199,7 @@ test('when an agent says its last replies and ends its turn, the replies are sen
   }
 });
 
-test('progress leaves reactions and COT open until the machine confirms its final pointer; the progress shows as its text alone and the confirmation posts nothing', async (t) => {
+test('progress leaves reactions and COT open until the machine confirms its final pointer; the thread shows the progress only once the turn names it the final reply, as its text alone, once', async (t) => {
   const f = await readyTopic();
   t.after(f.close);
   const log = f.rt.log(f.m.id);
@@ -210,7 +210,7 @@ test('progress leaves reactions and COT open until the machine confirms its fina
   await f.settle();
   assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);
   assert.ok(f.t.cot);
-  assert.deepEqual(f.replies[0][3].card.body.elements, [{ tag: 'markdown', content: 'pending' }, truncatedNote]);
+  assert.deepEqual(f.replies, []);
   log.emit('a1', {
     type: 'turn.ended',
     reason: 'completed',
@@ -225,6 +225,7 @@ test('progress leaves reactions and COT open until the machine confirms its fina
     ['a', 'om_2', 'r_om_2'],
   ]);
   assert.equal(f.replies.length, 1);
+  assert.deepEqual(f.replies[0][3].card.body.elements, [{ tag: 'markdown', content: 'pending' }, truncatedNote]);
 });
 
 // The report of background work that the agent finished after its turn ended shows as its text alone, like any other reply: a line that

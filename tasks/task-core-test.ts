@@ -65,6 +65,14 @@ test('create journals the task and its first inputs; goal changes are journaled'
   assert.throws(() => tasks.setGoal('nope', 'x'), code('not_found'));
 });
 
+test('an output is read back by its id, with its task and body; an unknown id is not_found', () => {
+  const { tasks } = fixture();
+  const t = tasks.create('report');
+  const o = tasks.addOutput(t.id, { text: 'done' });
+  assert.deepEqual(tasks.output(o.id), o);
+  assert.throws(() => tasks.output('nope'), code('not_found'));
+});
+
 test('addInput with a ref already in the task returns the existing input and journals nothing', async () => {
   const { tasks } = fixture();
   const t = tasks.create('g'),

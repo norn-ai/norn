@@ -747,9 +747,10 @@ for (const state of ['open', 'closed', 'achieved', 'dropped'] as const)
       assert.equal(handedOver(f).at(-1), fact(b.id, '后台工作完成后的汇报 · 最终回复：\nafterwards'));
   });
 
-// The asked topic shows a segment whose attribution is pending at once. The asker gets it once the machine attributes it to the asker's
-// message and the turn says what it was: here the final reply, which comes once and with no confirmation after it. A segment that the
-// machine attributes to no message stays in the asked topic, and the asker hears that its message got no final reply.
+// The asked topic holds a segment whose attribution is pending like any progress, and shows it in its thread once the turn names it the
+// final reply (see TurnReplies). The asker gets it once the machine attributes it to the asker's message and the turn says what it was:
+// here the final reply, which comes once and with no confirmation after it. A segment that the machine attributes to no message stays in
+// the asked topic, and the asker hears that its message got no final reply.
 for (const assigned of [true, false])
   test('a chat asker receives pending text only after managed attribution ' + assigned, async (t) => {
     const f = await askFixture();
@@ -761,7 +762,7 @@ for (const assigned of [true, false])
     const stream = f.rt.stream(ref);
     stream.emit({ type: 'reply', text: 'delayed', phase: 'progress', attributionPending: true });
     await f.commit();
-    assert.equal(inReviewChat(f).length, 1);
+    assert.equal(inReviewChat(f).length, 0);
     assert.equal(inAskingChat(f).length, 0);
     const event = log.log.find((e) => e.type === 'reply' && e.text === 'delayed');
     if (event?.type !== 'reply') throw Error('missing reply');
@@ -776,6 +777,10 @@ for (const assigned of [true, false])
     assert.equal(inAskingChat(f).length, 0);
     stream.emit({ type: 'turn.ended', input: delivery, final: event.sourceId });
     await f.commit();
+    assert.deepEqual(
+      inReviewChat(f).map((r) => r[3]),
+      [replyOf('delayed')],
+    );
     assert.deepEqual(
       handedOver(f).filter((p) => p.includes(b.id)),
       [fact(b.id, assigned ? '最终回复：\ndelayed' : '这一轮没有最终回复。')],

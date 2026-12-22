@@ -1,5 +1,5 @@
 import { failureWords, handoffText } from '../sessions/handoff.ts';
-import { threadSinkName } from './thread-sink.ts';
+import { TurnReplies } from './turn-replies.ts';
 import { agentNameOf } from './agent-name.ts';
 import { adoptedGone } from './lifecycle.ts';
 import { messageInput, messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
@@ -29,17 +29,20 @@ export const failedLine = (t: Topic, reason: keyof typeof failureWords) =>
 export const resumeFailedLine = '未能恢复之前的 Agent 会话，已启动新的会话';
 
 // What a topic does with what it reads under its consumer (see Topics.follow), in the topic's queue. The events of its session: the thread
-// shows the turns, the replies, the requests and what goes wrong, and the task log keeps the replies and the end (see docs/topics.md). The
-// events of other sessions that are addressed to the topic, as the outcomes of what its agent asked or how a topic that it follows goes,
-// are handed to its agent (see handOff). Events of an earlier session of the topic are left as they are. Never rejects: what Feishu
-// refuses is logged, since an event whose handling fails would be read again and again (see Sessions.consume).
+// shows the final replies, the requests and what goes wrong, the COT of each turn shows how it goes (see TurnReplies), and the task log
+// keeps the replies and the end (see docs/topics.md). The events of other sessions that are addressed to the topic, as the outcomes of what
+// its agent asked or how a topic that it follows goes, are handed to its agent (see handOff). Events of an earlier session of the topic are
+// left as they are. Never rejects: what Feishu refuses is logged, since an event whose handling fails would be read again and again (see
+// Sessions.consume).
 export class TopicEvents {
   #store: Store;
   #topics: Topics;
+  #replies: TurnReplies;
 
   constructor({ store, topics }: { store: Store; topics: Topics }) {
     this.#store = store;
     this.#topics = topics;
+    this.#replies = new TurnReplies({ store, topics });
   }
 
   async handle(t: Topic, event: SessionEvent) {
@@ -63,15 +66,18 @@ export class TopicEvents {
     const topics = this.#topics;
     switch (event.type) {
       case 'turn.started':
+        await this.#replies.started(t);
         return this.#turnStarted(t, event.inputs);
       case 'reply':
-        return this.#reply(t, event.text, event.truncated);
+        return this.#replies.said(t, event);
       case 'reply.confirmed':
-        // The segment is in the thread already; that it was the final reply tells the owner nothing to do.
+        // The end of the turn, which comes next, names the same segment the final reply (see TurnReplies.ended).
         return;
       case 'tool':
+        await this.#replies.goesOn(t);
         return topics.cot.tool(t, event);
       case 'request.opened':
+        await this.#replies.stopped(t);
         await topics.requestCards.opened(t, event.request);
         return topics.cot.waiting(t, true);
       case 'request.closed':
@@ -80,6 +86,7 @@ export class TopicEvents {
       case 'migration.notice':
         return topics.notify(t, event.message);
       case 'stuck':
+        await this.#replies.stopped(t);
         if (event.message) return topics.notify(t, event.message);
         if (event.reason === 'journal_paused' && event.journalReason === 'agent_busy')
           return topics.notify(t, '终端暂时无法接收输入，norn 会继续尝试。如果终端里有未发出的草稿，请先发出或清空。');
@@ -87,6 +94,7 @@ export class TopicEvents {
           return topics.notify(t, '事件流已暂停（' + event.journalReason + '），输入已保留，恢复后继续处理。');
         return this.#stuck(t, event.reason);
       case 'turn.ended': {
+        await this.#replies.ended(t, event);
         await topics.cot.done(t);
         await this.#dropReactions(t, event.inputs);
         const message = topics.settleReplies(t, event.inputs);
@@ -111,7 +119,10 @@ export class TopicEvents {
         return;
       }
       case 'failed':
-        if (event.reason === 'exited') await this.#finish(t);
+        if (event.reason === 'exited') {
+          await this.#replies.stopped(t);
+          await this.#finish(t);
+        }
         return this.#failed(t, event.inputs, event.reason);
       case 'ended':
         return this.#store.links.reportFor(t.id, { achieved: event.achieved, summary: event.summary });
@@ -127,7 +138,10 @@ export class TopicEvents {
       case 'renewed':
         if (this.#store.residents.has(t.id)) await topics.residentSessions.renewed(t, event.cursor);
         return;
+      case 'suspended':
+        return this.#replies.stopped(t);
       case 'closed':
+        await this.#replies.stopped(t);
         await this.#finish(t);
         return this.#closed(t);
       default:
@@ -233,23 +247,6 @@ export class TopicEvents {
       if (id) posted.push(id);
     }
     return posted;
-  }
-
-  // A reply of the agent of topic t: an output of its task, which the thread sink posts as cards (see threadSink), saying at the end that the
-  // runtime cut it when it did. The cards show the text alone: whether it was progress, the final reply or a report of background work tells
-  // the owner nothing to do. The replies of the handoff of the resident are its own (see ResidentSessions.inHandoff).
-  async #reply(t: Topic, text: string, truncated?: true) {
-    if (this.#store.residents.has(t.id) && this.#topics.residentSessions.inHandoff(t)) return;
-    const tasks = this.#topics.tasks;
-    const task = this.#topics.task(t);
-    // What the session hands the agent after its task ended, such as how a topic that it opened went, may have it reply again; the reply
-    // goes out all the same, so the task is open again, as a message of the owner opens it (see Topics.record).
-    if (tasks.get(task).state !== 'open') tasks.reopen(task, 'the agent replied again');
-    const output = tasks.addOutput(task, { text, ...(truncated && { truncated }) });
-    const d = await tasks.deliver(output.id, { sink: threadSinkName, to: task });
-    const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
-    if (d.state === 'failed') this.#store.log('回复转发', `${b?.name}：${agentNameOf(t)} 的回复${d.error}`, 'error');
-    else this.#store.log('回复转发', `${b?.name}：已转发 ${agentNameOf(t)} 的回复`);
   }
 
   // The agent of topic t waits in its terminal, its machine is offline and what was given to it waits, or it could not start again and what
