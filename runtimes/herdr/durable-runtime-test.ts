@@ -4525,7 +4525,7 @@ test('server_unavailable releases the reservation for the same delivery after re
   assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
   assert.deepEqual(f.state.inputs, [input.text]);
 });
-test('unmarked command settles immediately without consuming a later reply', async (t) => {
+test('without root turn starts an unmarked command settles immediately without consuming a later reply', async (t) => {
   const f = await setup(t);
   const { process } = await f.runtime.start(f.spec, 'op');
   const cmd = { id: 'slash', text: '/help' };
@@ -4735,7 +4735,7 @@ test('without native turn starts a done agent keeps its unclaimed prompt past th
 // and the tool calls of the turn, when the open asks for them (features turn_started and tool_calls). Before, the first
 // journal record of such a turn was its first text: a turn that began with tool calls looked unstarted for minutes, and
 // each reply waited for the end of the turn to learn its input.
-function rootStart(kind: 'claude' | 'agy', seq: number, turn: string, native: string, prompt: string) {
+function rootStart(kind: 'claude' | 'agy', seq: number, turn: string, native: string, prompt: string | null) {
   return tagged(statusFact(kind, seq, turn, { type: 'turn.started', inputs: [native] }), prompt);
 }
 function statusReply(kind: 'claude' | 'agy', seq: number, turn: string, native: string) {
@@ -4943,6 +4943,107 @@ test('a root turn.started of a turn that already ended changes nothing', async (
   );
   assert.equal(f.state.acks.get(log), 2);
   assert.deepEqual(await f.runtime.deliver(process, { id: 'next', text: 'another' }), { delivered: true });
+});
+// herdr types a prompt that starts with / without its marker, so that a slash command reaches the agent unchanged, and
+// answers marked=false. The agent decides whether such text is a command: Claude reads it as one only when its first word
+// is a command name. On 2026-12-22 the owner asked "/api/threads/activity为啥要新增，现有接口不行么" in a topic. Claude worked on
+// it as an ordinary prompt and answered a minute later, but the delivery had been settled as unconfirmed the moment herdr
+// answered, and the thread said the agent could not confirm the outcome. A journal that reports root turns shows within a
+// second whether such a prompt started a turn: the native input of that turn has no prompt ID.
+const pathQuestion = { id: 'question', text: '/api/threads/activity为啥要新增，现有接口不行么' };
+function unmarkedTurn(kind: 'claude' | 'agy') {
+  const started = rootStart(kind, 1, 'turn-q', 'native-q', null);
+  const answer = statusReply(kind, 2, 'turn-q', 'native-q');
+  const ended = statusFact(kind, 3, 'turn-q', {
+    type: 'turn.ended',
+    reason: 'completed',
+    evidence: 'status_idle',
+    inputs: ['native-q'],
+    background_pending: false,
+    final: answer.source_id,
+  });
+  return { started, answer, ended: tagged(ended, null) };
+}
+for (const kind of ['claude', 'agy'] as const)
+  test(kind + ' an unmarked prompt belongs to the root turn it starts', async (t) => {
+    const f = await setup(t);
+    advertise(f, kind, ['turn_started', 'tool_calls']);
+    const { process } = await f.runtime.start({ ...f.spec, kind }, 'op');
+    assert.deepEqual(await f.runtime.deliver(process, pathQuestion), { delivered: true });
+    assert.deepEqual(f.state.typed, [pathQuestion.text]);
+    await f.runtime.collect();
+    await f.restart();
+    const { started, answer, ended } = unmarkedTurn(kind);
+    f.state.pages.set(log, [started]);
+    await f.runtime.collect();
+    await f.restart();
+    f.state.pages.set(log, [started, answer, ended]);
+    await f.runtime.collect();
+    assert.deepEqual(
+      f.runtime.store
+        .read()
+        .filter((e) => e.type === 'turn.started' || e.type === 'reply')
+        .map((e) => [e.type, e.type === 'turn.started' ? e.input : e.deliveries]),
+      [
+        ['turn.started', 'question'],
+        ['reply', ['question']],
+      ],
+    );
+    assert.deepEqual(turnEnds(f), [['completed', 'status_idle', ['question']]]);
+  });
+test("an unmarked command that starts no turn settles once after the quiet window, and a turn typed later is nobody's", async (t) => {
+  const { f, process, clock } = await finishedHiddenPane(t);
+  const command = { id: 'command', text: '/cost' };
+  assert.deepEqual(await f.runtime.deliver(process, command), { delivered: true });
+  await f.runtime.collect();
+  await f.restart();
+  clock.now += 29999;
+  await f.runtime.collect();
+  assert.deepEqual(turnEnds(f), []);
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: false, reason: 'busy' });
+  clock.now++;
+  await f.runtime.collect();
+  assert.deepEqual(turnEnds(f), [['unconfirmed', 'unmatched', ['command']]]);
+  // Someone types in the terminal after the command was settled. Its turn has no prompt ID and belongs to no delivery.
+  f.state.pages.set(log, [rootStart('claude', 1, 'turn-t', 'native-t', null)]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'turn.started')
+      .map((e) => [e.turnId, e.type === 'turn.started' && e.input]),
+    [['turn-t', undefined]],
+  );
+});
+// The owner-visible side of the 2026-12-22 case: the consumer of the question hears its answer and a completed turn.
+test('a session whose question starts with / hears the answer of the turn it started, not an unconfirmed end', async (t) => {
+  const f = await setup(t);
+  const sessions = new Sessions({ database: ':memory:', runtime: () => f.runtime });
+  sessions.start();
+  t.after(() => sessions.stop());
+  advertise(f, 'claude', ['turn_started', 'tool_calls']);
+  const start = { ...f.spec, kind: 'claude' as const };
+  const { session } = await sessions.open({ title: 'topic', agent: { machine: 'm', start } });
+  const told: SessionEvent[] = [];
+  sessions.consume('thread', (e) => {
+    told.push(e);
+  });
+  await sessions.send(session, pathQuestion, { replyTo: { external: 'thread' }, intoRunningTurn: true });
+  await taken(sessions);
+  assert.deepEqual(f.state.inputs, [pathQuestion.text]);
+  await f.runtime.collect();
+  await taken(sessions);
+  const { started, answer, ended } = unmarkedTurn('claude');
+  f.state.pages.set(log, [started, answer, ended]);
+  await f.runtime.collect();
+  await taken(sessions);
+  assert.deepEqual(
+    told.map((e) => [e.type, e.type === 'turn.ended' ? e.reason : e.type === 'reply' ? e.phase : undefined, e.for]),
+    [
+      ['reply', 'final', ['question']],
+      ['turn.ended', 'completed', ['question']],
+    ],
+  );
 });
 test('queued Claude input survives a busy minute and belongs to the next turn', async (t) => {
   const f = await setup(t);

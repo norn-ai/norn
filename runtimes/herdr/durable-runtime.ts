@@ -1535,13 +1535,34 @@ export class DurableRuntime implements AgentRuntime {
       this.store.tx(() => {
         this.#accepted(p);
         if (!marked) {
-          this.#unconfirmed(p, [input.id], 'unmarked');
+          this.#unmarked(p, input.id);
           this.store.save(p);
         }
         db.prepare("update deliveries set status='delivered' where process=? and input=?").run(process, input.id);
       });
       return { delivered: true };
     });
+  }
+  // herdr types a prompt that starts with / without its marker, so that a
+  // slash command reaches the agent unchanged, and answers marked=false. No
+  // boundary will carry the digest of such a prompt. Whether the agent takes
+  // it as a command or as an ordinary prompt is the agent's decision: Claude
+  // reads it as a command only when its first word is a command name. On
+  // 2026-12-22 a question that began with an API path was settled here as
+  // unconfirmed while Claude worked on it, and its answer reached nobody.
+  //
+  // A journal that asked for turn_started shows within about a second
+  // whether the prompt started a turn: the root turn.started of that turn has
+  // a native input without a prompt ID, and the journal binds the prompt to
+  // it (see attribution in journal.ts). A prompt that starts no turn, such as
+  // a local command, stays outstanding until the quiet window of #reconcile
+  // settles it. Without turn_started no record can claim the prompt, and an
+  // agent that herdr reports done never starts that window, so it is settled
+  // at once.
+  #unmarked(p: Registration, input: string) {
+    const item = p.pending?.find((item) => item.input === input);
+    if (item && p.features?.includes('turn_started')) item.unmarked = true;
+    else this.#unconfirmed(p, [input], 'unmarked');
   }
   answer(process: string, id: string, answer: Answer) {
     return this.#run(async () => {

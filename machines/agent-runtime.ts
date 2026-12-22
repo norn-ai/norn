@@ -133,8 +133,8 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   though this turn has ended. unconfirmed is terminal when the source can prove neither completion nor cancellation.
 //   It has no final reply and leaves no input waiting for a second end.
 //   A local unconfirmed outcome without a native turnId ends only the indicated deliveries. Evidence is
-//   unmarked when Herdr accepted a command without a marker, or unmatched after an idle verification window.
-//   Neither assigns the text of a later terminal turn to the delivery.
+//   unmarked when Herdr accepted a command without a marker and its journal reports no root turn starts, or
+//   unmatched after an idle verification window. Neither assigns the text of a later terminal turn to the delivery.
 //   reason records the outcome the source can establish. evidence records how the source established the boundary.
 //   final is the full sourceId of the earlier reply that concludes this turn, or null when there is no conclusion.
 //   A producer without settlement evidence can omit these fields. A consumer can use the reference without publishing

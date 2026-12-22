@@ -44,6 +44,21 @@ function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
     for (const [native, input, primary] of root.bindings ?? []) matches.set(native, { turn: root.id, input, primary });
   const insert = store.db.prepare('insert or ignore into native_inputs values(?,?)');
   const assigned = new Set<string>();
+  const marked = (digest: string) => {
+    if (assigned.has(digest)) return;
+    const prompt = p.pending?.find((item) => item.digest === digest);
+    if (prompt) assigned.add(digest);
+    return prompt;
+  };
+  // The unmarked prompts that no turn has claimed yet, in the order they were
+  // typed (see #unmarked in durable-runtime.ts). A native input without a
+  // prompt ID in a root turn.started is the prompt that started the turn. It is
+  // one of these, unless someone typed into the hidden pane of the agent while
+  // they were outstanding. Continuations and later boundaries never claim
+  // them: their inputs without a prompt ID are the agent's own or were typed
+  // in the terminal.
+  const claimed = new Set([...matches.values()].map((match) => match.input));
+  const unmarked = (p.pending ?? []).filter((item) => item.unmarked && !claimed.has(item.input));
   for (const item of events) {
     if (!isRecord(item) || !isRecord(item.event)) continue;
     const e = item.event;
@@ -59,13 +74,14 @@ function attribution(store: RuntimeStore, p: Registration, events: unknown[]) {
     );
     if (!named(turn_id)) continue;
     if (e.type !== 'turn.started') boundaries.add(turn_id);
+    const opensRoot =
+      e.type === 'turn.started' && e.continues_turn_id === undefined && p.features?.includes('turn_started');
     for (const [i, native] of inputs.entries()) {
       const digest = prompt_ids[i];
       requireFact(digest === null || (named(digest) && /^[0-9a-f]{64}$/.test(digest)));
-      if (!insert.run(p.process, native).changes || digest === null || assigned.has(digest)) continue;
-      const prompt = p.pending?.find((item) => item.digest === digest);
+      if (!insert.run(p.process, native).changes) continue;
+      const prompt = digest !== null ? marked(digest) : opensRoot ? unmarked.shift() : undefined;
       if (!prompt) continue;
-      assigned.add(digest);
       matches.set(native, { turn: turn_id, input: prompt.input, primary: i === 0 && !e.continues_turn_id });
     }
   }

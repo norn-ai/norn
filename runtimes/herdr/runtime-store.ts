@@ -73,7 +73,9 @@ export type Registration = {
   promptBlocked?: boolean;
   // Save the exact outer request ID before typing. An uncertain reply can
   // still be attributed by the durable native boundary after a restart.
-  pending?: { input: string; request: string; digest: string }[];
+  // unmarked: herdr typed the prompt without its marker (marked=false), so no
+  // boundary will carry its digest. Only a root turn.started can claim it.
+  pending?: { input: string; request: string; digest: string; unmarked?: true }[];
   // Only a clean, live last page can release the takeover input guard.
   awaitingIdle?: boolean;
   failure?: string;
