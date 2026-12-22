@@ -47,7 +47,7 @@ import type { Platforms } from '../feishu/platform.ts';
 // targets lists the projects and the agent configurations that open and ask can name, and list the topics that the calling agent opened.
 // ask asks another agent in a chat, which opens a topic there, or in the background, which a session of the asks plugin runs (see
 // asks/asks.ts); continue says more to either. What comes of a request reaches the agent that made it: the topic of the agent, whichever
-// session it has by then (see Topics.consumerOf), or the session of its background ask, as inputs of its own (see Sessions.send). The agent
+// session it has by then (see consumerOf), or the session of its background ask, as inputs of its own (see Sessions.send). The agent
 // of a background ask may do all of these, as the agent of a topic does.
 //
 // delegate hands a goal to an agent in the background, as a background ask whose replies go back to nobody (see Asks.delegate): its agent
@@ -169,7 +169,6 @@ type Deps = {
     | 'post'
     | 'openedByOwner'
     | 'takeOver'
-    | 'consumerOf'
     | 'receiving'
     | 'followsReplies'
     | 'chats'
@@ -179,7 +178,7 @@ type Deps = {
   tasks: Pick<Tasks, 'get'>;
   history: Pick<AgentHistory, 'allowCaller'>;
   runs: Pick<Schedules, 'runOf' | 'handOver'>;
-  sessions: Pick<Sessions, 'end' | 'asConsumer'>;
+  sessions: Pick<Sessions, 'end'>;
   asks: Pick<Asks, 'ask' | 'continue' | 'delegate' | 'redelegate' | 'find' | 'askOf' | 'holds'>;
   app: (id: string) => App;
   online: (m: Machine) => boolean;
@@ -330,7 +329,7 @@ export class AgentTasks {
     const own = this.deps.topics.chats.of(caller);
     const reader = { chatId: own?.chatId ?? '', direct: own?.chatType === 'p2p' };
     return {
-      consumer: followerOf(caller),
+      consumer: consumerOf(caller),
       types: openerTypes,
       ...(!mayRead({ chatId: b.chatId }, reader) && { brief: true as const }),
     };
@@ -432,14 +431,14 @@ export class AgentTasks {
     );
     const chosen = this.choice(b, asker.opener, request);
     const a = this.deps.app(b.appId);
-    const replyTo = await this.consumerOf(asker);
+    const replyTo = consumerOf(asker);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, askRootText(title, body));
     const topic = beginPrompted(this.deps.topics, a, b, root, {
       title,
       prompt: body,
       opener: asker.opener,
       asker: replyTo,
-      subscribers: [{ consumer: followerOf(asker), types: ['turn.ended'] }],
+      subscribers: [{ consumer: replyTo, types: ['turn.ended'] }],
       ...chosen,
     });
     this.store.log('开话题', `${b.name}：Agent 提了请求，开了话题「${title}」`);
@@ -459,7 +458,7 @@ export class AgentTasks {
     const b = this.deps.topics.chats.ownerChat(asker.appId);
     const chosen = this.choice(b, asker.opener, request);
     const ask = await this.deps.asks.ask({
-      asker: await this.consumerOf(asker),
+      asker: consumerOf(asker),
       title,
       text: body,
       binding: b,
@@ -483,14 +482,14 @@ export class AgentTasks {
     const asked = this.deps.topics.find(id) ?? (await this.deps.topics.topicOfSession(id));
     if (!asked) throw Error(`没有这个话题：${id}`);
     const self = this.topicOrAskOf(agent);
-    const asking = Boolean(self && this.deps.topics.followsReplies(asked, followerOf(self)));
+    const asking = Boolean(self && this.deps.topics.followsReplies(asked, consumerOf(self)));
     const delegatee = !asking && self && delegatedBy(self, { external: topicConsumer(asked.id) }) ? self : undefined;
     const caller = asking
       ? await this.askingCaller(agent)
       : (delegatee ?? (await this.messagingTopic(agent, asked.id)));
     const { app, chat: b } = this.deps.topics.receiving(asked);
     const body = askText(request.text);
-    const replyTo = await this.consumerOf(caller);
+    const replyTo = consumerOf(caller);
     const messageId = await this.postInThread(asked, body);
     // The agent of the topic is not waited for: it may have to start, which takes minutes. What keeps the message from it is told to the
     // thread and to the caller (see TopicEvents).
@@ -503,12 +502,6 @@ export class AgentTasks {
     this.store.log('开话题', `${b.name}：Agent ${asking ? '接着问了' : '发了消息给'}话题「${asked.title}」`);
     return { topicId: asked.id, title: asked.title, chat: b.name, messageId };
   }
-  // The consumer that caller, the topic or the background ask of the calling agent, names for what it asks now: the topic, continuing what
-  // its agent works on (see Topics.consumerOf), or the session of the ask, likewise (see Sessions.asConsumer).
-  consumerOf(caller: Topic | Ask): Promise<Consumer> {
-    if (isAsk(caller)) return this.deps.sessions.asConsumer(caller.id);
-    return this.deps.topics.consumerOf(caller);
-  }
   // continue to background ask ask (see Asks.continue): the agent that asked it first, the agent of a delegation that ask delegated, which
   // asks its delegator to decide, or the agent of a topic that may message what it did not ask (see messagingTopic), gets the outcome of
   // what it says, tagged as from whom it comes; the agent of the ask itself cannot. The ask routes on the owner's direct chat, which must
@@ -517,15 +510,15 @@ export class AgentTasks {
     const self = this.topicOrAskOf(agent);
     if (self && isAsk(self) && self.id === ask.id) throw Error('不能把消息发给自己所在的话题');
     let caller: Consumer, tag: string;
-    if (self && ask.asker && sameConsumer(ask.asker, followerOf(self))) {
-      caller = await this.consumerOf(await this.askingCaller(agent));
+    if (self && ask.asker && sameConsumer(ask.asker, consumerOf(self))) {
+      caller = consumerOf(await this.askingCaller(agent));
       tag = askerTag;
     } else if (self && delegatedBy(self, { session: ask.id })) {
-      caller = await this.consumerOf(self);
+      caller = consumerOf(self);
       tag = delegateeTag(self);
     } else {
       const topic = await this.messagingTopic(agent, ask.id);
-      caller = await this.consumerOf(topic);
+      caller = consumerOf(topic);
       tag = otherAgentTag(topic.title);
     }
     const b = this.deps.topics.chats.of(ask);
@@ -547,7 +540,7 @@ export class AgentTasks {
     const b = this.deps.topics.chats.ownerChat(delegator.appId);
     const chosen = this.choice(b, delegator.opener, request);
     const ask = await this.deps.asks.delegate({
-      asker: await this.consumerOf(delegator),
+      asker: consumerOf(delegator),
       title,
       text: body,
       binding: b,
@@ -569,13 +562,13 @@ export class AgentTasks {
     if (!ask.delegation)
       throw Error(`后台会话「${ask.title}」是用 norn task ask 提的请求，不是交办：接着说用 norn task ask --topic`);
     const self = this.topicOrAskOf(agent);
-    if (!self || !sameConsumer(ask.delegation.delegator, followerOf(self)))
+    if (!self || !sameConsumer(ask.delegation.delegator, consumerOf(self)))
       throw Error(`后台会话「${ask.title}」不是你交办的：只有交办它的 Agent 能追加要求`);
     const delegator = await this.askingCaller(agent, delegateRefusals);
     const b = this.deps.topics.chats.of(ask);
     if (!b || !b.enabled)
       throw Error(`后台会话「${ask.title}」按所有者的单聊运行，单聊的绑定已经不存在或已停用，不能追加要求`);
-    await this.deps.asks.redelegate(ask.id, await this.consumerOf(delegator), body);
+    await this.deps.asks.redelegate(ask.id, consumerOf(delegator), body);
     return { topicId: ask.id, title: ask.title };
   }
   // Whether the agent of a delegation of delegator, a topic or a background ask, can ask it back with ask --topic: a background ask always
@@ -649,12 +642,12 @@ export class AgentTasks {
     return chats.ownerChat(caller.appId);
   }
 }
-// The consumer under which caller, the topic or the background ask of an agent, follows another topic: the topic's own consumer, under which
-// it reads whatever session it has (see Topics.consumerOf), or the session of the ask.
-const followerOf = (caller: Topic | Ask): Consumer =>
+// The consumer that caller, the topic or the background ask of an agent, names for what it asks and under which it follows another session:
+// the topic's own consumer, under which it reads whatever session it has by then (see topicConsumer), or the session of the ask.
+const consumerOf = (caller: Topic | Ask): Consumer =>
   isAsk(caller) ? { session: caller.id } : { external: topicConsumer(caller.id) };
-// Whether caller, the topic or the background ask of an agent, is a delegation that delegator, a consumer as a topic or an ask follows
-// another (see followerOf), delegated.
+// Whether caller, the topic or the background ask of an agent, is a delegation that delegator, a consumer as a topic or an ask names it (see
+// consumerOf), delegated.
 const delegatedBy = (caller: Topic | Ask, delegator: Consumer) =>
   isAsk(caller) && Boolean(caller.delegation && sameConsumer(caller.delegation.delegator, delegator));
 // What askingCaller tells an agent that has no topic or background ask, and one whose topic a member opened: for ask, and for delegate.

@@ -298,3 +298,68 @@ for (const after of [false, true]) {
     assert.equal(next.links.idFor('t'), 'shared');
   });
 }
+// A state of ad87d5b: consumers of topics and background asks name the inputs of their session that what they were handed continued, and a
+// topic that asked another follows its replies. The start drops the names and has the topic follow the ends of the turns, which carry the
+// final replies, so that the records are what this release reads; once is enough, and every other field stays.
+test('upgrade drops the inputs that the consumers of the release before said they continue, and has a topic that followed replies follow the ends of turns', (t) => {
+  const { dir, store, close } = managedStore();
+  t.after(close);
+  const topics = [
+    {
+      id: 'a',
+      state: 'open',
+      session: 's-a',
+      carry: [{ id: 'relay:7', text: '会话「评审」回复了', continues: ['q1'] }],
+      handed: [{ id: 'relay:6', text: '会话「评审」结束了', continues: ['q1'] }],
+      pending: [{ id: 'om_1', text: '看一下', replyTo: { external: 'topic:b', continues: ['q2'] } }],
+      subscribers: [
+        { consumer: { external: 'topic:b', continues: ['q2'] }, types: ['reply', 'failed'] },
+        { consumer: { session: 'ask-1' }, types: ['turn.ended', 'reply'] },
+      ],
+    },
+    { id: 'b', state: 'open', session: 's-b' },
+  ];
+  const asks = [
+    {
+      id: 'ask-1',
+      title: '评审',
+      state: 'open',
+      asker: { external: 'topic:a', continues: ['q1'] },
+      askers: { 'ask-1': { external: 'topic:a', continues: ['q1'] }, again: { session: 's-c' } },
+    },
+    {
+      id: 'ask-2',
+      title: '交办',
+      state: 'open',
+      delegation: { delegator: { session: 'ask-1', continues: ['ask-1'] }, asksBack: true },
+    },
+  ];
+  fs.writeFileSync(store.file, JSON.stringify({ ...store.data, topics, asks }));
+  const next = upgrade(dir);
+  assert.deepEqual(next.data.topics, [
+    {
+      id: 'a',
+      state: 'open',
+      session: 's-a',
+      carry: [{ id: 'relay:7', text: '会话「评审」回复了' }],
+      handed: [{ id: 'relay:6', text: '会话「评审」结束了' }],
+      pending: [{ id: 'om_1', text: '看一下', replyTo: { external: 'topic:b' } }],
+      subscribers: [
+        { consumer: { external: 'topic:b' }, types: ['failed', 'turn.ended'] },
+        { consumer: { session: 'ask-1' }, types: ['turn.ended'] },
+      ],
+    },
+    { id: 'b', state: 'open', session: 's-b' },
+  ]);
+  assert.deepEqual(next.data.asks, [
+    {
+      id: 'ask-1',
+      title: '评审',
+      state: 'open',
+      asker: { external: 'topic:a' },
+      askers: { 'ask-1': { external: 'topic:a' }, again: { session: 's-c' } },
+    },
+    { id: 'ask-2', title: '交办', state: 'open', delegation: { delegator: { session: 'ask-1' }, asksBack: true } },
+  ]);
+  assert.deepEqual(upgrade(dir).data, next.data);
+});

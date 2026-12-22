@@ -3,13 +3,12 @@ import type { Kind } from '../capabilities/contracts.ts';
 import type { Consumer, SessionReport } from '../sessions/session-types.ts';
 // A request of norn task ask without a chat, which a session of its own runs in the background (see asks/asks.ts). id is also the id of its
 // session and of its workspace. asker is who asked first (none for one that the update from background topics found without one), the
-// consumer that the outcomes of its inputs go to: a topic, under the external consumer under which it reads (see Topics.consumerOf), or the
-// session of another ask, each continuing the inputs that its agent was working on when it asked (see Sessions.asConsumer). The ask routes
-// on the binding of the owner's direct chat bindingId, of app appId, with the opener of the asker. text is the request until its session has
-// it. projectId, agentConfigId, machineId and branch are what routing decided, cwd the directory of its workspace once it is prepared.
-// askers names who gets the outcomes of each input, by the id of the input, for as long as the ask is open, since what its agent does later on
-// what comes back of its own asks reaches the asker of the input that it continues (see Sessions.send); unanswered lists the inputs whose
-// turn has not ended yet. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
+// consumer that the outcomes of the request go to and, unless it is a delegation, the default consumer of the session of the ask (see
+// Sessions.open), which gets what the ask concludes on what names no consumer: a topic, under the external
+// consumer under which it reads (see topicConsumer), or the session of another ask. The ask routes on the binding of the owner's direct
+// chat bindingId, of app appId, with the opener of the asker. text is the request until its session has it. projectId, agentConfigId,
+// machineId and branch are what routing decided, cwd the directory of its workspace once it is prepared. askers names who gets the outcomes
+// of each input, by the id of the input, for as long as the ask is open; unanswered lists the inputs whose turn has not ended yet. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
 // its session, for the console. releasing: its workspace waits to be released, once routing named it. lastInputAt is when it last got
 // something to do. delegation marks an ask that norn task delegate made (see Delegation).
 export type Ask = {
@@ -38,9 +37,9 @@ export type Ask = {
   closedAt?: number;
   delegation?: Delegation;
 };
-// What an ask that norn task delegate made keeps besides an ask (see Asks.delegate). Its inputs name no consumer, so that nothing that its
-// agent replies goes back by itself; its agent reports with norn task end instead. delegator is who delegated, as it last did, with what it
-// worked on then: it gets each report and each failure that the agent cannot report itself, once. asksBack says whether the agent can ask
+// What an ask that norn task delegate made keeps besides an ask (see Asks.delegate). Its inputs name no consumer and its delegator does not
+// follow its session, so that nothing that its agent replies goes back by itself; its agent reports with norn task end instead. delegator is
+// who delegated, as it last did: it gets each report and each failure that the agent cannot report itself, once. asksBack says whether the agent can ask
 // the delegator with norn task ask --topic, which the topic of the resident agent and an adopted topic do not take. owed: a report is owed,
 // since no report went to the delegator after the latest goal that it gave. report is the latest report of the turn under way, which goes to
 // the delegator with the final reply once the turn ends. idleSince is when the agent last went idle after a turn that did more than answer a

@@ -313,7 +313,9 @@ test('an asking topic that was opened again on a new session gets the replies of
     f.close();
   }
 });
-test('a topic that another asked with ask --topic and whose agent asks in the background gets the answer of the background ask, and what its agent writes on it reaches the topic that asked', async () => {
+// What ask --topic sends is a one-off wait: its asker gets what settled that message, the turn that the agent answered it in, and does not
+// follow the asked topic. So what the agent writes once the help that it asked for in the background came back stays with that topic.
+test('a topic that another asked with ask --topic and whose agent asks in the background gets the answer of the background ask, and the topic that asked gets the turn that settled its message only', async () => {
   const f = await askFixture();
   try {
     // An agent in the owner's direct chat may send to a topic that it did not ask, which it opened in another chat.
@@ -336,10 +338,7 @@ test('a topic that another asked with ask --topic and whose agent asks in the ba
     assert.equal(f.prompts(ref).at(-1), fact(inner, '最终回复：\n二审通过', '二审'));
     await finishTurn(f, ref, '结论：通过');
     await free(f);
-    assert.deepEqual(handedOver(f), [
-      fact(c.id, '最终回复：\n已请人二审', '修登录'),
-      fact(c.id, '最终回复：\n结论：通过', '修登录'),
-    ]);
+    assert.deepEqual(handedOver(f), [fact(c.id, '最终回复：\n已请人二审', '修登录')]);
   } finally {
     f.close();
   }

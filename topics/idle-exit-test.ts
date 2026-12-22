@@ -298,7 +298,7 @@ test('a topic that opens again while the workspace of its age-out is being remov
 
 // Hands the agent of topic t what another session hands it (see Topics.handOff): the reply of a topic that it asked.
 const handOff = (f: IdleFixture, id: string, text: string) =>
-  f.topics.handOff({ external: topicConsumer(f.t.id) }, { input: { id, text } });
+  f.topics.handOff({ external: topicConsumer(f.t.id) }, { id, text });
 
 test('what another session hands a topic whose agent exited idle and then cannot start again is kept: the agent gets it once it started again for the next message, and the thread says nothing of the hand-over', async () => {
   const f = await idleFixture();

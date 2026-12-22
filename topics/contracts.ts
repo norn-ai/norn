@@ -1,7 +1,7 @@
 import type { ResourceDescriptor } from '@larksuite/channel';
 import type { Cot } from '../feishu/cot.ts';
 import type { Message } from './inbound.ts';
-import type { Consumer, SessionEventType } from '../sessions/session-types.ts';
+import type { Consumer, Input, SessionEventType } from '../sessions/session-types.ts';
 import type { Person } from '../feishu/contracts.ts';
 import type { Kind } from '../capabilities/contracts.ts';
 // A Feishu topic of a binding (see topics.ts): the thread of a message in a bound chat, whose agent runs in a session of the session layer
@@ -39,8 +39,7 @@ import type { Kind } from '../capabilities/contracts.ts';
 //
 // carry is what Bridge has for the agent of the topic that no session of the topic has: what another session handed it while the topic had
 // no open session, such as after its session aged out (see Topics.relay), and what the topic handed its session that failed before it
-// reached the agent (see handed). Its session gets it in order once it opens, and the open session at the next turn of its agent, each
-// continuing the inputs that it names (see Topics.giveCarried). handed is what the topic gave its open session from carry that no turn took
+// reached the agent (see handed). Its session gets it in order once it opens, and the open session at once (see Topics.giveCarried). handed is what the topic gave its open session from carry that no turn took
 // yet, so that one that fails before it reached the agent, because the agent could not start again or the session closed, goes back to carry
 // (see Topics.inputsFailed). given marks the digests among the inputs that the topics plugin gave the session of the topic and that no turn
 // took yet, so that a digest can be taken back while it waits (see Topics.withdraw and ApiDigests.accessChanged).
@@ -87,8 +86,8 @@ export type Topic = {
   openedBy?: { topic: string } | { ask: string };
 
   subscribers?: Subscriber[];
-  carry?: Carried[];
-  handed?: Carried[];
+  carry?: Input[];
+  handed?: Input[];
   given?: Record<string, Given>;
   // The progress segments of the turn under way of the agent, which the thread does not show as they come (see TurnReplies).
   segments?: Segment[];
@@ -104,8 +103,6 @@ export type Pending = Message & { replyTo?: Consumer };
 // which gets facts without content, decided once when the topic opened (see AgentTasks.openerOf); a topic follower reads the mark here,
 // since the topics plugin writes what it hands on itself (see TopicEvents).
 export type Subscriber = { consumer: Consumer; types: SessionEventType[]; brief?: true };
-// An input that waits for a session of its topic (see Topic.carry), and the inputs of that session that it continues, if it has them.
-export type Carried = { id: string; text: string; continues?: string[] };
 // The mark of an input that the topics plugin gave the session of its topic as a digest (see Topic.given). A record of an earlier release
 // may still hold a line for an input instead, which the thread showed once a turn took the input; nothing reads it, and it goes with its
 // input.

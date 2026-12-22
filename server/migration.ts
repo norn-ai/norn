@@ -202,6 +202,19 @@ export function migrateState(store: Store) {
   for (const ask of data.asks) drop(ask, 'cursor');
   for (const t of data.topics) drop(t, 'conversationLost');
   if (followFinalReplies(data.topics)) changed = true;
+  // Up to ad87d5b a consumer could name inputs of its session that what it was handed continued, and so could what waited for the session of
+  // a topic. Now whoever waits for more than the outcomes of one input is the default consumer of the session (see Sessions.open) or
+  // subscribes to it, and the names go.
+  for (const t of data.topics) {
+    for (const input of [...(t.carry ?? []), ...(t.handed ?? [])]) drop(input, 'continues');
+    for (const message of t.pending ?? []) drop(message.replyTo, 'continues');
+    for (const follower of t.subscribers ?? []) drop(follower.consumer, 'continues');
+  }
+  for (const ask of data.asks) {
+    drop(ask.asker, 'continues');
+    for (const asker of Object.values(ask.askers ?? {})) drop(asker, 'continues');
+    drop(ask.delegation?.delegator, 'continues');
+  }
   if (changed) {
     store.save(data);
     Object.assign(store.data, data);

@@ -27,9 +27,10 @@ import type {
 
 // The session layer of the layered design (section 二): lasting agent sessions on top of the runtime layer (see machines/agent-runtime.ts),
 // which it is the only part to call. A session keeps going while its agent's process exits and starts again; inputs go into its inbox and
-// on to the agent at once, and each gets exactly one outcome; what happens in it goes to the consumers that subscribed to it, and the
-// outcomes of an input go to the consumer that the input names. The session layer reads for the external consumers too (see consume), so
-// that no plugin keeps its own cursor or reads again after a failure.
+// on to the agent at once, and each gets exactly one outcome; what happens in it goes to the consumers that subscribed to it, the outcomes
+// of an input go to the consumer that the input names, and what names no consumer goes to the default consumer of the session, when it has
+// one (see open). The session layer reads for the external consumers too (see consume), so that no plugin keeps its own cursor or reads
+// again after a failure.
 //
 // Everything is on disk (see session-store.ts). The events of each machine's runtime are taken one at a time, and each changes the records
 // together with the cursor of the runtime's stream, so a restart of the control plane neither takes an event twice nor loses one. Inputs on
@@ -139,8 +140,8 @@ type Recipient = { consumer: Consumer; inputs: string[] };
 // event of the process says whether it did; lost names the conversation that the start fell back from (see Sessions.startResuming).
 type StartedProcess = { process: string; repliesIncomplete?: true; resuming?: string; lost?: string };
 
-// Adds consumer to recipients, for input when it is given, so that each consumer is in it once: a consumer that is named more than once
-// continues the inputs of every naming, and a consumer session is brief only when every naming is.
+// Adds consumer to recipients, for input when it is given, so that each consumer is in it once: a consumer session is brief only when every
+// naming is.
 function addRecipient(recipients: Recipient[], consumer: Consumer, input?: string) {
   const known = recipients.find((r) => sameConsumer(r.consumer, consumer));
   if (!known) {
@@ -148,12 +149,12 @@ function addRecipient(recipients: Recipient[], consumer: Consumer, input?: strin
     return;
   }
   if (input !== undefined && !known.inputs.includes(input)) known.inputs.push(input);
-  if (consumer.continues) {
-    const continues = new Set([...(known.consumer.continues ?? []), ...consumer.continues]);
-    known.consumer.continues = [...continues];
-  }
   if ('session' in known.consumer && 'session' in consumer && !consumer.brief) delete known.consumer.brief;
 }
+
+// Whether event gives a consumer that waits for what a session concludes, rather than for an input of its own, something to act on: the
+// end of a turn only with a final reply.
+const concludes = (event: SessionEventBody) => event.type !== 'turn.ended' || event.replied;
 
 const isIdList = (ids: unknown) => Array.isArray(ids) && ids.every((id) => typeof id === 'string' && id !== '');
 
@@ -161,7 +162,6 @@ function checkedConsumer(consumer: Consumer | undefined, of: string) {
   const valid =
     consumer !== null &&
     typeof consumer === 'object' &&
-    (consumer.continues === undefined || isIdList(consumer.continues)) &&
     (('session' in consumer &&
       typeof consumer.session === 'string' &&
       consumer.session !== '' &&
@@ -332,17 +332,26 @@ export class Sessions {
   // session, for a layer above that gives out the id before the agent is ready; an id that a session has rejects with invalid_params and
   // starts nothing, and the id of a start that failed can be used again. consumers subscribe to the session in the change that records it,
   // so that they get every event of the session from its first one; a consumer session that is not there or ended rejects before anything
-  // starts, as subscribe does. A start spec that resumes a conversation starts a new one when the resume fails, as a start again does (see
+  // starts, as subscribe does. defaultConsumer is the consumer of what names no consumer of its own (see consumersOf): the outcomes of the
+  // inputs that name none, such as what another session hands this one, and the ends of the turns that take no input, such as one that
+  // someone typed into the terminal or one that reports background work. It is for the layer above that waits for whatever the session
+  // concludes, as the asker of a background ask does; a consumer session that ended by then gets nothing, as it gets nothing of an input
+  // that names it. A start spec that resumes a conversation starts a new one when the resume fails, as a start again does (see
   // startAgain); the session then says resume.failed, and is on no conversation until the agent reports its new one.
   async open(
     spec: SessionSpec,
-    options: { id?: SessionId; consumers?: { consumer: Consumer; types: SessionEventType[] }[] } = {},
+    options: {
+      id?: SessionId;
+      consumers?: { consumer: Consumer; types: SessionEventType[] }[];
+      defaultConsumer?: Consumer;
+    } = {},
   ): Promise<{ session: SessionId }> {
     checkedSpec(spec);
     if (options.id !== undefined && (typeof options.id !== 'string' || !options.id))
       throw coded('invalid_params', '会话 ID 不能是空的');
     const id = options.id ?? uuid();
     const consumers = checkedConsumers(options.consumers, id);
+    const defaultConsumer = options.defaultConsumer && checkedConsumer(options.defaultConsumer, id);
     if (this.#store.session(id)) throw coded('invalid_params', `会话 ID 已经在用：${id}`);
     for (const { consumer } of consumers) {
       if ('session' in consumer) this.#openConsumer(consumer.session);
@@ -394,6 +403,7 @@ export class Sessions {
       createdAt: now,
       lastActiveAt: now,
       ...(started.resuming && { resuming: started.resuming }),
+      ...(defaultConsumer && { defaultConsumer }),
     };
     const saved = this.#change(() => {
       // Another open under the same id may have finished while this agent started.
@@ -459,32 +469,21 @@ export class Sessions {
   // Takes input into the inbox of session id, on disk, and resolves to true; the agent gets it at once (see pump). An input whose id
   // the session has had before is left as it is, and resolves to false. replyTo names the consumer that gets the outcomes of the input (see
   // handOn): another session, which gets each as an input of its own, or an external consumer, which reads each in its stream with the ids
-  // of its inputs that it answers. A consumer that names inputs of its own to continue (see asConsumer and ExternalConsumer) has them back
-  // with what it is handed; a consumer session passes them on as the inputs that what it is handed continues, and an external consumer may
-  // do the same with continues.
-  //
-  // continues names inputs of the same session that the input continues: what the agent does on it reaches their consumers too, as outcomes
-  // of those inputs, and so on back through what they continue. Ids that the session does not have are left out. This is how a session that
-  // asks another for help keeps answering for the work it asked in: when its agent, working on an input of consumer X, asks another session
-  // and its turn ends, the answer comes back as an input without a consumer of its own, and the reply that the agent writes on it would reach
-  // nobody. Continuing ties that later turn to the input that the work was for, so X gets it as one more outcome of its input, in any chain
-  // of asks, for every consumer whose input the agent was working on.
+  // of its inputs that it answers. A consumer that waits for more than the outcomes of one input, as the agent that asked a session in the
+  // background does for its later turns, subscribes to the session (see subscribe).
   //
   // The input goes to the agent at once, also while it works on a turn, as typing into its terminal does: the agent's own queue takes it into
   // the turn or keeps it for later, and it ends with the turn that the runtime lists it in, at the latest the turn that answers after it was
   // typed (see AgentRuntime.deliver), whose final reply its consumer gets. While the agent waits on a request or on its terminal, the input
   // waits.
-  async send(id: SessionId, input: Input, options: { replyTo?: Consumer; continues?: string[] } = {}) {
+  async send(id: SessionId, input: Input, options: { replyTo?: Consumer } = {}) {
     if (typeof input?.id !== 'string' || !input.id || typeof input.text !== 'string')
       throw coded('invalid_params', '输入要有 id 和 text');
     const replyTo = options.replyTo === undefined ? undefined : checkedConsumer(options.replyTo, id);
-    if (options.continues !== undefined && !isIdList(options.continues))
-      throw coded('invalid_params', '接着做的输入要是输入 ID 的列表');
     const added = this.#change(() => {
       const s = this.#session(id);
       if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
       if (this.#store.input(id, input.id)) return false;
-      const continues = (options.continues ?? []).filter((earlier) => this.#store.input(id, earlier));
       const now = this.#now();
       this.#addInput(s, {
         session: id,
@@ -492,7 +491,6 @@ export class Sessions {
         text: input.text,
         state: 'queued',
         ...(replyTo && { replyTo }),
-        ...(continues.length && { continues }),
         at: now,
       });
       s.lastActiveAt = now;
@@ -540,21 +538,10 @@ export class Sessions {
     });
   }
 
-  // The consumer that session id names when its agent asks something of another session now: the session, continuing the inputs of the turn
-  // that its agent is working on, so that what it does on the answer reaches the consumers of those inputs (see send). The caller takes it
-  // when the agent asks, not when the ask reaches the other session, which may be after that turn ended. A session whose agent works on no
-  // input, as when someone types into its terminal, names itself alone. Rejects with session_not_found.
-  async asConsumer(id: SessionId): Promise<Consumer> {
-    const s = this.#session(id);
-    const current = this.#store.inputs(s.id, ['current']).map((input) => input.id);
-    return { session: s.id, ...(current.length && { continues: current }) };
-  }
-
   // Lets consumer get the events of types of session id from now on: an external consumer reads them in its stream until the session closes,
-  // and a consumer session gets each as an input of its own (see handoffText), continuing the inputs that it names, until either session
-  // closes. An event that the consumer also gets as the outcome of an input that names it reaches it once. Subscribing again changes
-  // nothing; a consumer session that ended rejects with closed. What an external consumer names to continue counts only where an input names
-  // it (see ExternalConsumer).
+  // and a consumer session gets each as an input of its own (see handoffText) until either session closes, the end of a turn only when it
+  // has a final reply (see handOn). An event that the consumer also gets as the outcome of an input that names it reaches it once.
+  // Subscribing again changes nothing; a consumer session that is not there rejects with session_not_found, one that ended with closed.
   async subscribe(id: SessionId, consumer: Consumer, types: SessionEventType[]) {
     checkedConsumer(consumer, id);
     checkedTypes(types);
@@ -645,13 +632,20 @@ export class Sessions {
   // subscribes, after the plugin that held it forgot its consumer (see forget). idleExitAfter counts from now on (see tick). agent is the
   // agent that the next start of the session uses: the process that runs goes on as it is until it exits or a renew replaces it, so that
   // nothing it works on is cut short. A conversation goes on only with an agent of its kind on its machine, so an agent of another kind or on
-  // another machine starts on a new conversation. Rejects with session_not_found, with closed for a session that ended, and with
-  // invalid_params for an agent or an idleExitAfter of an adopted session, which cannot be started again.
+  // another machine starts on a new conversation. defaultConsumer becomes the default consumer of the session (see open) from now on, for a
+  // layer above whose sessions an earlier release opened without one. Rejects with session_not_found, with closed for a session that ended,
+  // and with invalid_params for an agent or an idleExitAfter of an adopted session, which cannot be started again.
   async configure(
     id: SessionId,
-    changes: { labels?: Record<string, string>; idleExitAfter?: number; agent?: { machine: string; start: StartSpec } },
+    changes: {
+      labels?: Record<string, string>;
+      idleExitAfter?: number;
+      agent?: { machine: string; start: StartSpec };
+      defaultConsumer?: Consumer;
+    },
   ) {
     const { labels, idleExitAfter, agent } = checkedChanges(changes);
+    const defaultConsumer = changes.defaultConsumer && checkedConsumer(changes.defaultConsumer, id);
     this.#store.tx(() => {
       const s = this.#session(id);
       if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
@@ -663,6 +657,7 @@ export class Sessions {
         ...(idleExitAfter !== undefined && { idleExitAfter }),
       };
       if (agent) s.nextAgent = { machine: agent.machine, start: withoutResume(agent.start) };
+      if (defaultConsumer) s.defaultConsumer = defaultConsumer;
       this.#store.saveSession(s);
     });
   }
@@ -1108,62 +1103,51 @@ export class Sessions {
     return seq;
   }
 
-  // Hands event, the one with seq seq of session s, to each consumer that the inputs it is an outcome of name, once however many of its
-  // inputs it answers, and to each session that subscribed to its type, once also when an input names it as well: an external consumer reads
-  // it in its stream, a session gets it as an input (see handoffText). Every outcome of an input goes this way, so an outcome that the session
-  // layer adds reaches the consumers as well. A session that only subscribed gets the end of a turn only when the turn has a final reply: an
-  // end without one, a cancel or an end that cannot be confirmed tells only the consumers of the inputs of the turn what came of them, so that
-  // the consumer that subscribed does not spend a turn on each turn that said nothing. A consumer session that ended gets nothing. (External
-  // consumers read the events that they subscribed to from the session's own events, see SessionStore.consumerEvents.)
+  // Hands event, the one with seq seq of session s, to its consumers as an outcome (see consumersOf), and to each session that subscribed to
+  // its type, once also when it is a consumer of the event as well: an external consumer reads it in its stream, a session gets it as an
+  // input (see handoffText). Every outcome goes this way, so an outcome that the session layer adds reaches the consumers as well. A session
+  // that only subscribed gets the end of a turn only when the turn has a final reply: an end without one, a cancel or an end that cannot be
+  // confirmed tells only the consumers of the inputs of the turn what came of them, so that the consumer that subscribed does not spend a
+  // turn on each turn that said nothing. A consumer session that ended gets nothing. (External consumers read the events that they
+  // subscribed to from the session's own events, see SessionStore.consumerEvents.)
   #handOn(s: SessionRecord, event: SessionEventBody, seq: number) {
-    const recipients = this.#consumersOf(s.id, this.#concerned(s, event));
-    const told = event.type !== 'turn.ended' || event.replied;
+    const recipients = this.#consumersOf(s, event, this.#concerned(s, event));
     for (const { consumer, types } of this.#store.subscriberSessions(s.id, seq)) {
-      if (told && types.includes(event.type)) addRecipient(recipients, consumer);
+      if (concludes(event) && types.includes(event.type)) addRecipient(recipients, consumer);
     }
     this.#handToRecipients(s, event, seq, recipients);
   }
 
   #handToRecipients(s: SessionRecord, event: SessionEventBody, seq: number, recipients: Recipient[]) {
     for (const { consumer, inputs } of recipients) {
-      if ('external' in consumer) this.#store.addReply(consumer.external, seq, s.id, inputs, consumer.continues);
+      if ('external' in consumer) this.#store.addReply(consumer.external, seq, s.id, inputs);
       else this.#handToSession(s, event, seq, consumer);
     }
   }
 
-  // The consumers of the outcomes of inputs of session id, each once, with the inputs that it knows them by: the consumer that an input
-  // names, with the input's own id, and, for an input that continues others of the session (see send), the consumers of those, with their
-  // ids, and so on back (see addRecipient).
-  #consumersOf(id: string, inputs: InputRecord[]) {
-    const consumers: Recipient[] = [];
-    const seen = new Set<string>();
-    const visit = (input: InputRecord) => {
-      if (seen.has(input.id)) return;
-      seen.add(input.id);
-      if (input.replyTo) addRecipient(consumers, input.replyTo, input.id);
-      for (const earlier of input.continues ?? []) {
-        const continued = this.#store.input(id, earlier);
-        if (continued) visit(continued);
-      }
-    };
-    for (const input of inputs) visit(input);
-    return consumers;
+  // The consumers of event of session s as the outcome of inputs, each once, with the inputs of its own that it knows it by (see
+  // addRecipient): the consumer that each input names, and the default consumer of s (see open) for the inputs that name none and for the
+  // end of a turn that took no input, which it knows by no input of its own. The default consumer gets the end of a turn only with a final
+  // reply, as a session that subscribed does (see handOn): it waits for what the session concludes, not for an input. An event whose inputs
+  // all name other consumers is none of its business.
+  #consumersOf(s: SessionRecord, event: SessionEventBody, inputs: InputRecord[]) {
+    const recipients: Recipient[] = [];
+    let unnamed = event.type === 'turn.ended' && inputs.length === 0;
+    for (const input of inputs) {
+      if (input.replyTo) addRecipient(recipients, input.replyTo, input.id);
+      else unnamed = true;
+    }
+    if (unnamed && s.defaultConsumer && concludes(event)) addRecipient(recipients, s.defaultConsumer);
+    return recipients;
   }
 
   // The inputs of session s that event is an outcome of: those that it lists for the end of a turn or a failure, and every input without an
-  // outcome for what keeps them all waiting; none for the other events. A reply is the outcome of no input (see the reply event).
-  //
-  // The end of a continuation with a final reply also goes to the consumers of the inputs of the turn that it continues (inherited), as a
-  // report of the background work that they waited for. This keeps the reports reaching the asker until the asker follows the session that
-  // it asked, which replaces it.
+  // outcome for what keeps them all waiting; none for the other events. A reply is the outcome of no input (see the reply event), and the
+  // end of a continuation is the outcome of the inputs that went into it only: the report of background work goes to the default consumer
+  // of the session (see consumersOf).
   #concerned(s: SessionRecord, event: SessionEventBody): InputRecord[] {
     switch (event.type) {
-      case 'turn.ended': {
-        const inherited = event.continuesTurnId && event.replied ? (s.inherited ?? []) : [];
-        return [...event.inputs, ...inherited]
-          .map((id) => this.#store.input(s.id, id))
-          .filter((input) => input !== undefined);
-      }
+      case 'turn.ended':
       case 'failed':
         return event.inputs.map((id) => this.#store.input(s.id, id)).filter((input) => input !== undefined);
       case 'stuck':
@@ -1174,14 +1158,14 @@ export class Sessions {
     }
   }
 
-  // Puts event of session s into the inbox of the consumer session, as an input that continues the inputs that the consumer names; briefly
-  // for a brief consumer (see handoffText). The end of a turn carries the text of its final reply. Its id is made from the event, so that it
-  // is put there once, and says nothing to the layers above.
+  // Puts event of session s into the inbox of the consumer session, as an input of its own; briefly for a brief consumer (see handoffText).
+  // The end of a turn carries the text of its final reply. Its id is made from the event, so that it is put there once, and says nothing to
+  // the layers above.
   #handToSession(
     s: SessionRecord,
     event: SessionEventBody,
     seq: number,
-    { session: consumer, continues, brief }: SessionConsumer,
+    { session: consumer, brief }: SessionConsumer,
   ) {
     const final = event.type === 'turn.ended' && event.final ? this.#finalReply(s.id, event.final) : undefined;
     const text = handoffText({ title: s.spec.title, id: s.id }, event, { brief: brief === true, final });
@@ -1199,7 +1183,6 @@ export class Sessions {
       id,
       text,
       state: 'queued',
-      ...(continues && { continues }),
       at: now,
     });
     target.lastActiveAt = now;
@@ -1240,7 +1223,7 @@ export class Sessions {
   // read (see SessionStore.retell); one that has the event or a retelling of it already gets nothing more. The subscribers of s do not read
   // retellings, so they hear nothing twice.
   #retell(s: SessionRecord, event: SessionEventBody, seq: number, input: InputRecord) {
-    this.#retellTo(s, event, seq, this.#consumersOf(s.id, [input]));
+    this.#retellTo(s, event, seq, this.#consumersOf(s, event, [input]));
   }
 
   #retellTo(s: SessionRecord, event: SessionEventBody, seq: number, recipients: Recipient[]) {
@@ -1252,7 +1235,7 @@ export class Sessions {
       }
       if (this.#store.heard(consumer.external, s.id, seq)) continue;
       retelling ??= this.#store.retell(seq, event);
-      this.#store.addReply(consumer.external, retelling, s.id, inputs, consumer.continues);
+      this.#store.addReply(consumer.external, retelling, s.id, inputs);
     }
   }
 
@@ -1436,7 +1419,6 @@ export class Sessions {
       }
       case 'turn.started': {
         s.parent = event.continuesTurnId;
-        s.inherited = s.parent ? this.#store.inherited(s, s.parent) : [];
         // The machine lists every input that the turn took as it started; a machine of ad87d5b names the one that started it alone.
         const inputs = (event.deliveries ?? (event.input === undefined ? [] : [event.input])).flatMap((d) =>
           this.#moveDelivery(s.id, d, ['delivering', 'current'], 'current'),
@@ -1519,7 +1501,6 @@ export class Sessions {
         const inputs = deliveries.flatMap((delivery) =>
           this.#moveDelivery(s.id, delivery, ['delivering', 'current'], 'done'),
         );
-        if (event.turnId) this.#store.rememberTurn(s, event.turnId, [...new Set([...(s.inherited ?? []), ...inputs])]);
         this.#emit(s, {
           type: 'turn.ended',
           inputs,
@@ -1533,7 +1514,6 @@ export class Sessions {
           ...(event.reason === 'unconfirmed' && { unconfirmed: true as const }),
         });
         delete s.parent;
-        delete s.inherited;
         s.inTurn = false;
         delete s.replies;
         delete s.turnInterrupted;
@@ -1591,7 +1571,6 @@ export class Sessions {
     delete s.journalReason;
     delete s.journalSince;
     delete s.parent;
-    delete s.inherited;
     delete s.process;
     delete s.suspending;
     delete s.renewing;

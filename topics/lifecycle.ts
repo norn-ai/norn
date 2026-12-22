@@ -395,12 +395,8 @@ export class Lifecycle {
     });
     for (const { consumer, brief: isBrief } of waitersOf(t, pending)) {
       try {
-        if ('external' in consumer) {
-          await this.#topics.handOff(consumer, { input: input(isBrief), continues: consumer.continues });
-        } else {
-          const continues = consumer.continues ? { continues: consumer.continues } : {};
-          await this.#deps.sessions.send(consumer.session, input(isBrief), continues);
-        }
+        if ('external' in consumer) await this.#topics.handOff(consumer, input(isBrief));
+        else await this.#deps.sessions.send(consumer.session, input(isBrief));
       } catch (e) {
         this.#store.log('Agent 会话', `${agentNameOf(t)}：没能告诉等它的会话话题没有启动，${brief(e)}`, 'error');
       }

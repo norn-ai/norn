@@ -14,6 +14,7 @@ import {
 } from '../testing/fixtures.ts';
 import { waitingLines } from '../tasks/waiting-lines.ts';
 import { identify } from '../capabilities/commands.ts';
+import { topicConsumer } from '../topics/topics.ts';
 
 // Background asks: norn task ask without a chat, which a session of its own runs (see asks/asks.ts), over the machine event source of the
 // fixture's runtime f.rt. The asking topic is f.t, whose agent is a1; the agent of the first ask is a2, the next a3, and so on.
@@ -266,7 +267,7 @@ test('a background ask that cannot start tells the asking agent, and the thread 
   }
 });
 
-test('the reply of a background ask whose session closed while the asking agent waited on a request still reaches the asking agent once that is answered, without a line or a COT in the thread of the asking topic', async () => {
+test('the reply of a background ask whose session closed while the asking agent waited on a request still reaches the asking agent once that is answered, without a word that the session ended, a line or a COT in the thread of the asking topic', async () => {
   const f = await askFixture();
   try {
     const id = await askAway(f);
@@ -312,7 +313,7 @@ test('what keeps a background ask from starting tells the asker once and leaves 
       'a project that is gone',
       async (f) => {
         const { id } = await f.asks.ask({
-          asker: await f.topics.consumerOf(f.t),
+          asker: { external: topicConsumer(f.t.id) },
           title: '评审 MR',
           text: '请评审 MR !12',
           binding: f.store.data.bindings.find((b) => b.id === 'dm')!,
@@ -384,13 +385,10 @@ test('an ask that the agent of a background ask makes hands its outcomes to the 
     const release = holdStart(f);
     const inner = await f.api.run(f.m, 'ask', { agent: 'a2', title: '二审', text: '帮我再看一遍' });
     assert.deepEqual(inner, { topicId: f.store.data.asks[1].id, title: '二审', background: true });
-    // The inner ask continues the request of the topic, the first input of the outer ask, whose id is the ask's: taken as the agent asked,
-    // while the inner ask still starts, so that it holds when the turn of the outer agent ends before then.
+    // The asker of the inner ask is the session of the outer ask, which follows the inner one, and whose own asker, the topic, follows it in
+    // turn: so what the outer agent writes on the answer reaches the topic, however its turns fall.
     await until(() => f.rt.calls.filter((c) => c[0] === 'start').length === 2);
-    assert.deepEqual(
-      [askOf(f, inner.topicId).state, askOf(f, inner.topicId).asker],
-      ['starting', { session: outer, continues: [outer] }],
-    );
+    assert.deepEqual([askOf(f, inner.topicId).state, askOf(f, inner.topicId).asker], ['starting', { session: outer }]);
     release();
     await f.settle();
     assert.deepEqual(f.prompts('a3'), ['[发起话题的 Agent] 帮我再看一遍']);
@@ -404,6 +402,151 @@ test('an ask that the agent of a background ask makes hands its outcomes to the 
     await f.commit();
     await free(f);
     assert.deepEqual(handedOver(f), [fact(outer, '最终回复：\n已经请人二审'), fact(outer, '最终回复：\n结论：通过')]);
+  } finally {
+    f.close();
+  }
+});
+
+// The asker of a background ask is the default consumer of its session: it gets the final reply of the turn that the agent writes once the
+// help that it asked for came back, which answers no input of its own, whichever session the asking topic has by then.
+test('the conclusion that a background ask writes once its helper answered reaches the asking topic after the topic changed its session', async () => {
+  const f = await askFixture();
+  try {
+    const outer = await askAway(f);
+    const inner = await f.api.run(f.m, 'ask', { agent: 'a2', title: '二审', text: '帮我再看一遍' });
+    await f.settle();
+    f.endTurn('a2', '已经请人二审');
+    await f.commit();
+    await free(f);
+    assert.deepEqual(handedOver(f), [fact(outer, '最终回复：\n已经请人二审')]);
+    // The session of the asking topic ends, and the topic opens again on a new session for what comes back.
+    await f.sessions.close(f.t.session!);
+    await f.settle();
+    f.endTurn('a3', '二审通过');
+    await f.commit();
+    assert.deepEqual(f.prompts('a2').at(-1), fact(inner.topicId, '最终回复：\n二审通过', '二审'));
+    f.endTurn('a2', '结论：通过');
+    await f.commit();
+    await f.commit();
+    assert.equal(f.t.state, 'open');
+    assert.deepEqual(f.prompts(refOf(f, f.t)), [fact(outer, '最终回复：\n结论：通过')]);
+  } finally {
+    f.close();
+  }
+});
+
+// Whoever starts a turn of a background ask, its final reply is what the ask concluded, and its asker gets it: here someone typed into the
+// terminal of its agent.
+test('the final reply of a turn that someone typed into the terminal of a background ask reaches its asker', async () => {
+  const f = await askFixture();
+  try {
+    const id = await askAway(f);
+    f.endTurn('a2', '结论：通过');
+    await f.commit();
+    f.rt.stream('a2').terminalTurn();
+    f.endTurn('a2', '补充：还要补一个测试');
+    await f.commit();
+    await f.commit();
+    await free(f);
+    assert.deepEqual(handedOver(f), [fact(id, '最终回复：\n结论：通过'), fact(id, '最终回复：\n补充：还要补一个测试')]);
+  } finally {
+    f.close();
+  }
+});
+
+// A background ask that a release before this one opened has a session without a default consumer, and nothing else that hands its asker
+// what the ask concludes on its own. When the asks start, each open ask that is no delegation makes its asker the default consumer of its
+// session, which changes nothing for one that is already, so its later turns reach the asker once.
+test('when the asks start, the asker of each open background ask gets what its session concludes, once however often they start', async () => {
+  const f = await askFixture();
+  try {
+    const id = await askAway(f);
+    f.endTurn('a2', '结论：通过');
+    await f.commit();
+    await free(f);
+    await f.restartAsks(() => {
+      const db = new DatabaseSync(path.join(f.dir, 'tasks.db'));
+      db.prepare("update sessions set data = json_remove(data, '$.defaultConsumer') where id = ?").run(id);
+      db.prepare('delete from session_subscriber_sessions where session = ?').run(id);
+      db.prepare("delete from session_subscriptions where session = ? and consumer like 'topic:%'").run(id);
+      db.close();
+    });
+    await f.restartAsks();
+    f.rt.stream('a2').terminalTurn();
+    f.endTurn('a2', '补充：还要补一个测试');
+    await f.commit();
+    await f.commit();
+    await free(f);
+    assert.deepEqual(handedOver(f), [fact(id, '最终回复：\n结论：通过'), fact(id, '最终回复：\n补充：还要补一个测试')]);
+  } finally {
+    f.close();
+  }
+});
+
+// The asker of an ask is the default consumer of its session from the start (see Sessions.open). An asker that is a session that ended by
+// then gets nothing of it, and the ask goes on all the same, as an outcome that the session layer hands a session that ended goes nowhere.
+test('a background ask whose asker is a session that ended before the ask started still starts and takes the request', async () => {
+  const f = await askFixture();
+  try {
+    const outer = await askAway(f);
+    const release = holdStart(f);
+    const inner = await f.api.run(f.m, 'ask', { agent: 'a2', title: '二审', text: '帮我再看一遍' });
+    await until(() => f.rt.calls.filter((c) => c[0] === 'start').length === 2);
+    await f.sessions.close(outer);
+    release();
+    await f.settle();
+    assert.equal(askOf(f, inner.topicId).state, 'open');
+    assert.deepEqual(f.prompts('a3'), ['[发起话题的 Agent] 帮我再看一遍']);
+  } finally {
+    f.close();
+  }
+});
+
+// An ask that closes after 7 days without activity tells nothing to its asker when nothing that the asker gave it waits: a topic that asked
+// and closed meanwhile stays closed, and no agent starts for it.
+test('a background ask that closes after 7 days without activity, with no input that waits, tells its asker nothing and opens no asking topic that closed', async () => {
+  const f = await askFixture();
+  try {
+    const id = await askAway(f);
+    f.endTurn('a2', '结论：通过');
+    await f.commit();
+    await free(f);
+    await f.sessions.close(f.t.session!);
+    await f.settle();
+    assert.equal(f.t.state, 'closed');
+    const started = f.rt.started;
+    f.later(days(7));
+    await f.tick();
+    await f.tick();
+    assert.equal(askOf(f, id).state, 'closed');
+    assert.equal(f.t.state, 'closed');
+    assert.equal(f.rt.started, started);
+    assert.deepEqual(handedOver(f), [fact(id, '最终回复：\n结论：通过')]);
+  } finally {
+    f.close();
+  }
+});
+
+// What comes back of a helper that the agent of an ask asked names no consumer, and what comes of it is the asker's: here the agent exits
+// in the turn on it.
+test('the agent of a background ask that exits in the turn on what came back of its helper tells the asker of the ask that this input failed', async () => {
+  const f = await askFixture();
+  try {
+    const outer = await askAway(f);
+    const inner = await f.api.run(f.m, 'ask', { agent: 'a2', title: '二审', text: '帮我再看一遍' });
+    await f.settle();
+    f.endTurn('a2', '已经请人二审');
+    await f.commit();
+    f.endTurn('a3', '二审通过');
+    await f.commit();
+    assert.deepEqual(f.prompts('a2').at(-1), fact(inner.topicId, '最终回复：\n二审通过', '二审'));
+    f.rt.stream('a2').exit();
+    await f.commit();
+    await free(f);
+    assert.deepEqual(handedOver(f), [
+      fact(outer, '最终回复：\n已经请人二审'),
+      fact(outer, '没能处理交给它的输入：Agent 在这一轮中途退出了。'),
+    ]);
   } finally {
     f.close();
   }
@@ -436,9 +579,9 @@ test('norn task ask --topic with the id of a background ask gives its agent the 
     assert.deepEqual(handedOver(f), [fact(id, '最终回复：\n第一轮'), fact(id, '最终回复：\n测试也没问题')]);
 
     // A topic that did not ask: refused from a group, and from the owner's direct chat its own message goes in with its title and its
-    // outcome comes back to it alone.
+    // outcomes come back to it alone, not to the asker of the ask, here the session of the first ask, whose agent is a2.
     const { id: other } = await f.asks.ask({
-      asker: { session: 'another-session' },
+      asker: { session: id },
       title: '别人的请求',
       text: '看一下日志',
       binding: f.store.data.bindings.find((b) => b.id === 'dm')!,
@@ -457,8 +600,17 @@ test('norn task ask --topic with the id of a background ask gives its agent the 
     assert.equal(f.prompts('a3').at(-1), `[来自话题「${f.t.title}」的 Agent] 我也想问`);
     f.endTurn('a3', '日志没问题');
     await f.commit();
+    await f.again({ topic: other, text: '再看一处' });
+    await f.settle();
+    f.rt.stream('a3').exit();
+    await f.commit();
     await free(f);
-    assert.deepEqual(handedOver(f).at(-1), fact(other, '最终回复：\n日志没问题', '别人的请求'));
+    const toOther = (texts: string[]) => texts.flatMap((p) => p.split('\n\n')).filter((text) => text.includes(other));
+    assert.deepEqual(toOther(handedOver(f)), [
+      fact(other, '最终回复：\n日志没问题', '别人的请求'),
+      fact(other, '没能处理交给它的输入：Agent 在这一轮中途退出了。', '别人的请求'),
+    ]);
+    assert.deepEqual(toOther(f.prompts('a2')), [fact(other, '这一轮没有最终回复。', '别人的请求')]);
 
     // From the ask itself, and after the ask ended.
     await assert.rejects(
@@ -599,12 +751,14 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
     f.sessions.reconnect(f.m.id, f.rt.log(f.m.id).head(), () => {});
     await free(f);
     // The old fixture finished the second agent early on a missed list. Without that synthetic exit
-    // both asks expire offline and their closures replay in session creation order.
+    // both asks expire offline and their closures replay in session creation order: the input that waits fails, which its asker hears
+    // once, and nothing tells it that the session ended.
     assert.deepEqual(
-      handedOver(f).slice(-2),
-      [id, second].map((key) =>
-        fact(key, '没能处理交给它的输入：会话已经结束。', key === second ? '另一个' : '评审 MR'),
-      ),
+      handedOver(f).filter((text) => text.endsWith('已经结束。')),
+      [
+        fact(id, '没能处理交给它的输入：会话已经结束。'),
+        fact(second, '没能处理交给它的输入：会话已经结束。', '另一个'),
+      ],
     );
     await f.tick();
     await f.tick();

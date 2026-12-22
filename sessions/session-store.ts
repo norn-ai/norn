@@ -57,7 +57,6 @@ export type SessionRecord = {
   journalSince?: number;
   retryJournal?: { at: number; delay: number };
   parent?: string;
-  inherited?: string[];
   replies?: { source?: string; seq: number; progress?: number }[];
   inTurn: boolean;
 
@@ -79,14 +78,14 @@ export type SessionRecord = {
   closeReason?: CloseHow;
   // Keep consuming through exited up to this deadline during explicit close.
   drainUntil?: number;
+  // The consumer of what names no consumer of its own (see Sessions.open).
+  defaultConsumer?: Consumer;
 };
 
 // An input of a session: queued while it waits, delivering while it is on its way to the agent in runtime input delivery, current in the
 // turn under way, and done or failed once it has its outcome. Its text is kept only until then; replyTo is the consumer that gets its
-// outcomes (see Sessions.send), and continues names the inputs of the same session whose consumers get them as well, for an input that
-// brings back what came of an ask made while those inputs were worked on (see Consumer). into marks an input that goes into the running
-// turn rather than waiting for it to end (see Sessions.send). ahead marks an input that goes before those that wait without the mark: the
-// handoff of a renew, and what its turn carries to the new agent (see Sessions.renew).
+// outcomes (see Sessions.send). ahead marks an input that goes before those that wait without the mark: the handoff of a renew, and what
+// its turn carries to the new agent (see Sessions.renew).
 export type InputState = 'queued' | 'delivering' | 'current' | 'done' | 'failed';
 export type InputRecord = {
   session: string;
@@ -95,7 +94,6 @@ export type InputRecord = {
   state: InputState;
   delivery?: string;
   replyTo?: Consumer;
-  continues?: string[];
   ahead?: true;
   at: number;
 };
@@ -123,13 +121,9 @@ create table if not exists session_inputs(
   state text not null,
   delivery text,
   reply_to text,
-  continues text,
   ahead integer not null default 0,
   at integer not null,
   primary key(session, id));
-create table if not exists session_turns(
- session text not null, process text not null, turn text not null, inputs text not null,
- primary key(session,process,turn));
 create table if not exists session_events(
   seq integer primary key autoincrement,
   session text not null,
@@ -148,7 +142,6 @@ create index if not exists session_subscriptions_consumer on session_subscriptio
 create table if not exists session_subscriber_sessions(
   session text not null,
   consumer text not null,
-  continues text,
   brief integer not null default 0,
   from_seq integer not null default 0,
   types text not null,
@@ -159,7 +152,6 @@ create table if not exists session_replies(
   seq integer not null,
   session text not null,
   inputs text not null,
-  continues text,
   primary key(consumer, seq));
 create index if not exists session_replies_session on session_replies(session);
 create table if not exists session_runtime_cursors(
@@ -170,7 +162,7 @@ create table if not exists session_consumer_cursors(
   seq integer not null);`;
 
 function sessionOf(row: Row): SessionRecord {
-  const data = withoutHeldReplies(JSON.parse(row.data));
+  const data = withoutOldFields(JSON.parse(row.data));
   return {
     id: row.id,
     ...(row.process !== null && { process: row.process }),
@@ -181,12 +173,14 @@ function sessionOf(row: Row): SessionRecord {
   };
 }
 
-// The fields of a session that a release up to ad87d5b kept, to hold the replies of a turn back from the consumers of its inputs until it
-// knew their phase and their inputs: the record reads without them, and the next save drops them.
-function withoutHeldReplies(
-  data: Omit<SessionRecord, 'id' | 'closing' | 'createdAt'> & { repliesUnattributed?: true },
+// The fields of a session that a release up to ad87d5b kept: those that held the replies of a turn back from the consumers of its inputs until
+// it knew their phase and their inputs, and the inputs of the turn that a continuation continues, whose consumers got its replies. The record
+// reads without them, and the next save drops them.
+function withoutOldFields(
+  data: Omit<SessionRecord, 'id' | 'closing' | 'createdAt'> & { repliesUnattributed?: true; inherited?: string[] },
 ) {
   delete data.repliesUnattributed;
+  delete data.inherited;
   if (data.replies) data.replies = data.replies.map(({ source, seq, progress }) => ({ source, seq, progress }));
   return data;
 }
@@ -205,14 +199,13 @@ function inputOf(row: Row): InputRecord {
     state: row.state,
     ...(row.delivery !== null && { delivery: row.delivery }),
     ...(row.reply_to !== null && { replyTo: JSON.parse(row.reply_to) }),
-    ...(row.continues !== null && { continues: JSON.parse(row.continues) }),
     ...(row.ahead === 1 && { ahead: true as const }),
     at: row.at,
   };
 }
 
-// An event as an external consumer reads it: with the inputs of the consumer that it answers (answers), and the inputs that those named
-// for the consumer to continue (continues), when it was handed to the consumer as their outcome.
+// An event as an external consumer reads it: with the inputs of the consumer that it answers (answers), when it was handed to the consumer
+// as their outcome.
 function eventOf(row: Row): SessionEvent {
   const body = JSON.parse(row.body);
   const answers: string[] | undefined = row.answers === null ? undefined : JSON.parse(row.answers);
@@ -222,8 +215,8 @@ function eventOf(row: Row): SessionEvent {
     cursor: String(row.seq),
     type: row.type,
     ...body,
-    ...(answers && { for: answers }),
-    ...(row.continues !== null && { continues: JSON.parse(row.continues) }),
+    // What was handed to an external consumer as the default consumer of the session answers none of its inputs (see Sessions.consumersOf).
+    ...(answers && answers.length > 0 && { for: answers }),
   };
 }
 
@@ -240,10 +233,21 @@ export class SessionStore {
     this.#db.exec(schema);
     this.#addInputColumns();
     this.#addEventColumns();
-    this.#addReplyColumns();
     if (!this.#all('pragma table_info(session_subscriber_sessions)').some((row) => row.name === 'from_seq'))
       this.#db.exec('alter table session_subscriber_sessions add column from_seq integer not null default 0');
     this.#followFinalReplies();
+    this.#forgetContinuedInputs();
+  }
+
+  // Up to ad87d5b an input could continue others of its session (continues), so that what its turn did reached their consumers too, and a
+  // continuation reached the consumers of the turn that it continues (session_turns). Now whoever waits for more than the outcomes of one
+  // input is the default consumer of the session (see Sessions.open) or subscribes to it, and the columns and the table of such a release
+  // go, each once.
+  #forgetContinuedInputs() {
+    for (const table of ['session_inputs', 'session_replies', 'session_subscriber_sessions'])
+      if (this.#all(`pragma table_info(${table})`).some((row) => row.name === 'continues'))
+        this.#db.exec(`alter table ${table} drop column continues`);
+    this.#db.exec('drop table if exists session_turns');
   }
 
   // Up to ad87d5b a consumer that followed the replies of another session got each segment: an external consumer marked relay_replies, which
@@ -274,13 +278,12 @@ export class SessionStore {
     });
   }
 
-  // Adds the columns of the consumers of the inputs, of the inputs that an input continues and of those that go ahead to a database that the
-  // session layer wrote before inputs had them. It drops the column that marked the inputs that went into the running turn, from before
-  // every input went to the agent at once; a release from before adds it again.
+  // Adds the columns of the consumers of the inputs and of those that go ahead to a database that the session layer wrote before inputs had
+  // them. It drops the column that marked the inputs that went into the running turn, from before every input went to the agent at once; a
+  // release from before adds it again.
   #addInputColumns() {
     const columns = this.#all('pragma table_info(session_inputs)').map((row) => row.name);
     if (!columns.includes('reply_to')) this.#db.exec('alter table session_inputs add column reply_to text');
-    if (!columns.includes('continues')) this.#db.exec('alter table session_inputs add column continues text');
     if (columns.includes('into_running_turn'))
       this.#db.exec('alter table session_inputs drop column into_running_turn');
     if (!columns.includes('ahead'))
@@ -291,13 +294,6 @@ export class SessionStore {
   #addEventColumns() {
     const columns = this.#all('pragma table_info(session_events)').map((row) => row.name);
     if (!columns.includes('retells')) this.#db.exec('alter table session_events add column retells integer');
-  }
-
-  // Adds the column of the inputs that an outcome handed to an external consumer continues to a database that the session layer wrote before
-  // outcomes had it.
-  #addReplyColumns() {
-    const columns = this.#all('pragma table_info(session_replies)').map((row) => row.name);
-    if (!columns.includes('continues')) this.#db.exec('alter table session_replies add column continues text');
   }
 
   // Runs fn in one transaction: all its writes land together or none does. fn must not await.
@@ -380,7 +376,6 @@ export class SessionStore {
   deleteSession(id: string) {
     this.#run('delete from session_inputs where session = ?', id);
     this.#run('delete from session_replies where session = ?', id);
-    this.#run('delete from session_turns where session = ?', id);
     this.#run('delete from session_events where session = ?', id);
     this.#run('delete from session_subscriptions where session = ?', id);
     this.dropSubscriberSessions(id);
@@ -393,15 +388,14 @@ export class SessionStore {
 
   addInput(input: InputRecord) {
     this.#run(
-      `insert into session_inputs(session, id, text, state, delivery, reply_to, continues, ahead, at)
-       values(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into session_inputs(session, id, text, state, delivery, reply_to, ahead, at)
+       values(?, ?, ?, ?, ?, ?, ?, ?)`,
       input.session,
       input.id,
       input.text ?? null,
       input.state,
       input.delivery ?? null,
       input.replyTo ? JSON.stringify(input.replyTo) : null,
-      input.continues ? JSON.stringify(input.continues) : null,
       input.ahead ? 1 : 0,
       input.at,
     );
@@ -432,27 +426,6 @@ export class SessionStore {
     return this.#all(sql, session, delivery).map(inputOf);
   }
 
-  // Appends an event of session at time at, and returns its seq.
-  rememberTurn(s: SessionRecord, turn: string, inputs: string[]) {
-    this.#run(
-      'insert into session_turns(session,process,turn,inputs) values(?,?,?,?)',
-      s.id,
-      s.process!,
-      turn,
-      JSON.stringify(inputs),
-    );
-  }
-
-  inherited(s: SessionRecord, turn: string): string[] {
-    const row = this.#all(
-      'select inputs from session_turns where session=? and process=? and turn=?',
-      s.id,
-      s.process!,
-      turn,
-    )[0];
-    return row ? JSON.parse(row.inputs) : [];
-  }
-
   replyText(session: string, seq: number): string | undefined {
     return this.reply(session, seq)?.text;
   }
@@ -466,6 +439,7 @@ export class SessionStore {
     return row ? { type: 'reply', ...JSON.parse(row.body) } : undefined;
   }
 
+  // Appends an event of session at time at, and returns its seq.
   append(session: string, at: number, event: SessionEventBody): number {
     const { type, ...body } = event;
     this.#eventsAddedTo.add(session);
@@ -479,17 +453,15 @@ export class SessionStore {
     return Number(result.lastInsertRowid);
   }
 
-  // Hands the event with seq seq of session to external consumer consumer, as the outcome of its inputs inputs, which named continues for it
-  // to continue.
-  addReply(consumer: string, seq: number, session: string, inputs: string[], continues?: string[]) {
+  // Hands the event with seq seq of session to external consumer consumer, as the outcome of its inputs inputs.
+  addReply(consumer: string, seq: number, session: string, inputs: string[]) {
     this.#consumersTouched.add(consumer);
     this.#run(
-      'insert or ignore into session_replies(consumer, seq, session, inputs, continues) values(?, ?, ?, ?, ?)',
+      'insert or ignore into session_replies(consumer, seq, session, inputs) values(?, ?, ?, ?)',
       consumer,
       seq,
       session,
       JSON.stringify(inputs),
-      continues?.length ? JSON.stringify(continues) : null,
     );
   }
 
@@ -561,13 +533,13 @@ export class SessionStore {
   consumerEvents(consumer: string, after: number, limit: number): SessionEvent[] {
     const rows = this.#all(
       `select * from (
-         select e.*, null as answers, null as continues from session_events e
+         select e.*, null as answers from session_events e
          join session_subscriptions s on s.session = e.session
          where s.consumer = ? and e.seq > s.from_seq and e.seq > ? and e.retells is null
            and e.type in (select value from json_each(s.types))
            and not exists (select 1 from session_replies r where r.consumer = s.consumer and r.seq = e.seq)
          union all
-         select e.*, r.inputs as answers, r.continues as continues from session_replies r
+         select e.*, r.inputs as answers from session_replies r
          join session_events e on e.seq = r.seq
          where r.consumer = ? and r.seq > ?)
        order by seq limit ?`,
@@ -629,10 +601,9 @@ export class SessionStore {
   // Subscribes consumer, a session, to the events of types of session; a consumer that subscribed to it before stays as it was.
   subscribeSession(session: string, consumer: SessionConsumer, types: SessionEventType[]) {
     this.#run(
-      'insert or ignore into session_subscriber_sessions(session, consumer, continues, brief, types, from_seq) values(?, ?, ?, ?, ?, ?)',
+      'insert or ignore into session_subscriber_sessions(session, consumer, brief, types, from_seq) values(?, ?, ?, ?, ?)',
       session,
       consumer.session,
-      consumer.continues ? JSON.stringify(consumer.continues) : null,
       consumer.brief ? 1 : 0,
       JSON.stringify(types),
       this.lastSeq(),
@@ -657,7 +628,6 @@ export class SessionStore {
     return rows.map((row) => ({
       consumer: {
         session: row.consumer,
-        ...(row.continues !== null && { continues: JSON.parse(row.continues) }),
         ...(row.brief === 1 && { brief: true }),
       },
       types: JSON.parse(row.types),

@@ -22,16 +22,12 @@ export type SessionSpec = {
 };
 
 // Who gets what a session does: another session, which gets it as inputs into its inbox, or an external consumer, which reads it with
-// Sessions.consume under its name. A consumer session may name inputs of its own that what it is handed continues (see Sessions.asConsumer):
-// what that session does on it then reaches the consumers of those inputs as well, as outcomes of those inputs (see Sessions.send).
+// Sessions.consume under its name.
 //
 // A brief consumer session is handed facts without content: the id of the session and what kind of thing happened, but no title, reply,
 // request, report or failure detail (see handoffText). The layer above decides who may read what; the session layer only keeps the mark.
-export type SessionConsumer = { session: SessionId; continues?: string[]; brief?: boolean };
-// An external consumer that hands what it reads on to a session of its own may name, as a consumer session does, inputs of that session that
-// the outcomes continue: the session layer keeps them with the input that names the consumer, and gives them back with each outcome that it
-// hands the consumer (see SessionEvent.continues), for the consumer to pass on (see Sessions.send).
-export type ExternalConsumer = { external: string; continues?: string[] };
+export type SessionConsumer = { session: SessionId; brief?: boolean };
+export type ExternalConsumer = { external: string };
 export type Consumer = SessionConsumer | ExternalConsumer;
 
 // Who runs a command (see Sessions.caller): the session that holds the agent, with the labels by which the plugin of the session knows it,
@@ -118,18 +114,12 @@ export type SessionEventBody =
   | { type: 'renewed'; carried: boolean }
   | { type: 'closed'; reason: string };
 export type SessionEventType = SessionEventBody['type'];
-// for: in the stream of an external consumer that inputs named as their consumer (see Sessions.send), the ids of those inputs that the event
-// answers; continues: the inputs that those inputs named for the consumer to continue, together (see ExternalConsumer).
 // The final reply of a turn, as a consumer reads it: its text, and whether the runtime cut it.
 export type FinalReply = { text: string; truncated?: true };
 
-export type SessionEvent = {
-  session: SessionId;
-  at: number;
-  cursor: Cursor;
-  for?: string[];
-  continues?: string[];
-} & SessionEventBody;
+// for: in the stream of an external consumer that inputs named as their consumer (see Sessions.send), the ids of those inputs that the event
+// answers.
+export type SessionEvent = { session: SessionId; at: number; cursor: Cursor; for?: string[] } & SessionEventBody;
 
 // starting: the agent starts or starts again; working: it works on a turn; idle: it runs and has nothing to do; waiting: it waits on a
 // request; stuck: its inputs wait (see StuckReason); suspended: its process exited, and the next input starts it again; closed: the session

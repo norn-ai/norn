@@ -140,13 +140,14 @@ export class TopicEvents {
     }
   }
 
-  // Event of session source, another session than those of topic t, which the topic reads under its consumer (see Topics.consumerOf): an
-  // outcome of an input that named the topic (for), or an event of a topic that it follows. Its agent gets it as the session layer writes
-  // what it hands on (see handoffText), under an id of the topics plugin, continuing the inputs that the outcome continues. The thread says
-  // nothing of the hand-over, which tells the owner nothing to do: what the agent replies to it shows there. An outcome is written in full,
-  // since only what the topic's agent asked comes back as one. An event of a topic that the agent follows is written briefly when the
-  // record of that topic says so for this topic, or when the record is gone; the end of a turn that the topic only follows comes only with
-  // a final reply, as the agent that asked the topic in a chat follows it, since a turn that said nothing gives the agent nothing to act on.
+  // Event of session source, another session than those of topic t, which the topic reads under its consumer (see topicConsumer): an
+  // outcome of an input that named the topic (for), or an event without for: what a background ask that the topic asked hands it as the
+  // default consumer of its session (see Sessions.open), or an event of a topic that it opened or asked in a chat, which it follows. Its
+  // agent gets it as the session layer writes what it hands on (see handoffText), under an id of the topics plugin. The thread says nothing
+  // of the hand-over, which tells the owner nothing to do: what the agent replies to it shows there. An outcome is written in full, since
+  // only what the topic's agent asked comes back as one. An event of a topic that the agent follows is written briefly when the record of
+  // that topic says so for this topic, or when the record is gone; the end of a turn without for comes only with a final reply, since a
+  // turn that said nothing gives the agent nothing to act on, and the session layer hands it on so too.
   // The end of a continuation, the report of background work, goes only to a topic that is open with a session and an open task: it opens
   // no topic again. An event of a session that is gone is dropped. Events without a hand-off text are not handed on, among them a reply
   // or the confirmation that a progress segment was the final reply, which a topic that followed another before this release still reads.
@@ -172,7 +173,7 @@ export class TopicEvents {
     const text = handoffText({ title: source.spec.title, id: event.session }, event, { brief: isBrief, final });
     if (text === undefined) return;
     const input = { id: `relay:${event.cursor}`, text };
-    await this.#topics.relay(t, { input, continues: event.continues });
+    await this.#topics.relay(t, input);
   }
 
   // The topic whose session source is, while its record is there.

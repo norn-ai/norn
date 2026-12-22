@@ -472,6 +472,8 @@ test('the agent of a background ask may delegate too: its delegated agent asks i
     f.endTurn('a2', '结论：登录修好了');
     await f.commit();
     await free(f);
+    // The topic is the default consumer of the session of the ask that it asked: it hears what the ask concludes on the report, which names
+    // no consumer, and not the answer that the agent of the ask gives the delegated agent, which goes to that agent alone.
     assert.deepEqual(handedOver(f), [
       fact(outer, '最终回复：\n已经交办出去了', '评审 MR'),
       fact(outer, '最终回复：\n结论：登录修好了', '评审 MR'),
