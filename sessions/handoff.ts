@@ -33,7 +33,9 @@ const draftWords = '的终端暂时不接收输入，可能留着没有发出的
 // source session's content is: its title, the reply, what a request asks, the summary of a report and the detail of a failure.
 export type HandoffOptions = { detail?: string; brief?: boolean };
 
-function replyText(text: string) {
+// A reply as a hand-off carries it: cut at maxReplyChars, with a note that says so. The layers above cut a reply that they hand on themselves
+// the same way.
+export function replyText(text: string) {
   if (text.length <= maxReplyChars) return text;
   return `${text.slice(0, maxReplyChars)}\n（回复超过 ${maxReplyChars} 个字，后面的部分没有交给你）`;
 }

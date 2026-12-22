@@ -1167,11 +1167,17 @@ export const noRuns: Pick<Schedules, 'runOf' | 'handOver'> = {
   },
 };
 // The background asks that the agent tasks of a fixture without them see: there are none, and nothing asks in the background.
-export const noAsks: Pick<Asks, 'ask' | 'continue' | 'find' | 'askOf' | 'holds'> = {
+export const noAsks: Pick<Asks, 'ask' | 'continue' | 'delegate' | 'redelegate' | 'find' | 'askOf' | 'holds'> = {
   ask: () => {
     throw Error('no background asks in this fixture');
   },
   continue: async () => {
+    throw Error('no background asks in this fixture');
+  },
+  delegate: () => {
+    throw Error('no background asks in this fixture');
+  },
+  redelegate: async () => {
     throw Error('no background asks in this fixture');
   },
   find: () => undefined,

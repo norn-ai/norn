@@ -65,8 +65,15 @@ export const askerTag = '[发起话题的 Agent]';
 // AgentTasks.continueAsked): it names the title of the sender's own topic, since this target never opened that topic and the tag must not
 // read as if it had.
 export const otherAgentTag = (title: string) => `[来自话题「${title}」的 Agent]`;
-const askerTagOf = (fromAsker: true | { title: string }) =>
-  fromAsker === true ? askerTag : otherAgentTag(fromAsker.title);
+// The tag of a message that the agent of a delegation sends with norn task ask --topic to the topic or the background ask that delegated
+// the work to it (see AgentTasks.continueAsked): it names the background session of the delegation by its title and id, which the
+// delegator knows from norn task delegate.
+export const delegateeTag = ({ title, id }: { title: string; id: string }) =>
+  `[你交办的会话「${title}」（ID ${id}）的 Agent]`;
+const askerTagOf = (fromAsker: NonNullable<Message['fromAsker']>) => {
+  if (fromAsker === true) return askerTag;
+  return 'delegatee' in fromAsker ? delegateeTag(fromAsker.delegatee) : otherAgentTag(fromAsker.title);
+};
 // What norn task end tells the resident agent of a direct chat (see register).
 const residentEndRefusal =
   '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。';

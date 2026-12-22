@@ -619,8 +619,8 @@ test('norn task --help describes ask: both forms, that without a chat it asks a 
     // An input that may not have reached the agent failed: even if it did, the reply of that turn never comes back, so it is sent again.
     '不确定 Agent 有没有收到，用 ask --topic 再说一次，说明这可能是重复的',
     '已经结束，不能接着说（ask --topic）',
-    '--project <项目名称>       open、ask：选填',
-    '--agent-config <配置名称>  open、ask：选填',
+    '--project <项目名称>       open、ask、delegate：选填',
+    '--agent-config <配置名称>  open、ask、delegate：选填',
     'targets 列出 open 和 ask 的 --project',
     '有 N 个单聊、没有可用的单聊（open、ask）',
     '没有名为「…」的项目、没有名为「…」的 Agent 配置（open、ask）',
@@ -1045,6 +1045,141 @@ test('norn task --help describes agents and history: what they are for, the ids,
     '没有这个话题或 Agent',
     '客户端不在线',
     '没有找到这个会话的对话记录',
+  ])
+    assert.ok(usage.includes(fact), fact);
+});
+test('norn task delegate sends the title, the text, --project and --agent-config to /tasks/delegate and prints that the work went to a background session whose replies do not come back, what does, and how to add to it', async () => {
+  let answer: object = { topicId: 't6', title: '修登录', agentConfig: '实现用' };
+  const client = await fakeClient(() => answer);
+  try {
+    const args = [
+      'delegate',
+      '--project',
+      'webapp',
+      '--agent-config=实现用',
+      '--title',
+      '修登录',
+      '--text',
+      '把登录修好',
+    ];
+    const told =
+      '它的回复不会交给你。它做完或者放弃时用 norn task end 汇报，汇报和那一轮的最终回复会交给你一次；' +
+      '它中途退出、没能启动、停在终端里、在等权限或提问的回答、所在的机器连不上或者会话结束时，Bridge 也会告诉你一次。' +
+      '这些都会自己来，不用查看，也不要用读所有者飞书的 skill 去读；要追加要求，用 norn task delegate --topic';
+    assert.deepEqual(await run(client.socket, args), {
+      code: 0,
+      out:
+        '已在后台把这件事交办给 Agent 配置「实现用」：会话「修登录」，ID t6。飞书里不会出现它，所有者在管理台的「会话」里看得到。' +
+        `${told} t6 --text <要求>。\n`,
+      err: '',
+    });
+    answer = { topicId: 't7', title: 't' };
+    assert.deepEqual(await run(client.socket, ['delegate', '--title', 't', '--text', 'x']), {
+      code: 0,
+      out:
+        '已在后台把这件事交办出去，Bridge 会按要做的事选一套 Agent 配置：会话「t」，ID t7。飞书里不会出现它，所有者在管理台的「会话」里看得到。' +
+        `${told} t7 --text <要求>。\n`,
+      err: '',
+    });
+    answer = { topicId: 't7', title: 't' };
+    assert.deepEqual(await run(client.socket, ['delegate', '--topic', 't7', '--text', '再加上注销']), {
+      code: 0,
+      out: '已把追加的要求交给后台会话「t」。它的回复同样不会交给你，它再用 norn task end 汇报时，汇报会交给你。\n',
+      err: '',
+    });
+    assert.deepEqual(client.calls, [
+      [
+        'tasks',
+        {
+          op: 'delegate',
+          caller: { agent: 'w1:p1' },
+          body: { title: '修登录', text: '把登录修好', project: 'webapp', agentConfig: '实现用' },
+        },
+        { timeoutMs: 60000 },
+      ],
+      ['tasks', { op: 'delegate', caller: { agent: 'w1:p1' }, body: { title: 't', text: 'x' } }, { timeoutMs: 60000 }],
+      [
+        'tasks',
+        { op: 'delegate', caller: { agent: 'w1:p1' }, body: { topic: 't7', text: '再加上注销' } },
+        { timeoutMs: 60000 },
+      ],
+    ]);
+  } finally {
+    await client.close();
+  }
+});
+test('norn task delegate reports a form that is neither of its two, a missing or blank option and options of other operations with the usage and status 2 without calling Bridge', async () => {
+  const client = await fakeClient(() => ({}));
+  try {
+    const cases: [string[], RegExp][] = [
+      [['delegate', '--text', 'x'], /delegate 交办要给出 --title，追加要求要给出 --topic/],
+      [['delegate', '--title', 't'], /delegate 需要 --text/],
+      [['delegate', '--title', 't', '--text', ' '], /--text 不能为空/],
+      [['delegate', '--title', 't', '--text', 'x', '--project', ' '], /--project 不能为空/],
+      [['delegate', '--topic', ' ', '--text', 'x'], /--topic 不能为空/],
+      [['delegate', '--topic', 't'], /delegate 需要 --text/],
+      ...['--title', '--project', '--agent-config'].map((flag): [string[], RegExp] => [
+        ['delegate', '--topic', 't', '--text', 'x', flag, 'c'],
+        /--topic 不能和 --title、--project、--agent-config 一起用/,
+      ]),
+      [['delegate', '--chat', 'c', '--title', 't', '--text', 'x'], /delegate 不接受 --chat/],
+      [['delegate', '--title', 't', '--prompt', 'x'], /delegate 不接受 --prompt/],
+    ];
+    for (const [args, error] of cases) {
+      const result = await run(client.socket, args);
+      assert.equal(result.code, 2, args.join(' '));
+      assert.match(result.err, error, args.join(' '));
+      assert.ok(result.err.endsWith(usage), args.join(' '));
+    }
+    assert.deepEqual(client.calls, []);
+  } finally {
+    await client.close();
+  }
+});
+test('norn task end from the agent of a delegation prints that the report reaches the delegating agent with the final reply when the turn ends', async () => {
+  const client = await fakeClient((_op, body) => ({
+    ask: 'k1',
+    delegated: true,
+    outcome: (body as { outcome: string }).outcome,
+    reason: (body as { reason: string }).reason,
+  }));
+  try {
+    assert.deepEqual(await run(client.socket, ['end', '--achieved', '--reason', '登录修好了']), {
+      code: 0,
+      out: '已记下汇报（已完成）：登录修好了。它会在这一轮结束时，连同这一轮的最终回复，交给交办给你的 Agent；之后照常写最终回复。\n',
+      err: '',
+    });
+    const dropped = await run(client.socket, ['end', '--dropped', '--reason', '没有权限']);
+    assert.match(dropped.out, /^已记下汇报（已放弃）：没有权限。/);
+  } finally {
+    await client.close();
+  }
+});
+test('norn task --help describes delegate: both forms, that it is for work that takes its own time while ask is for an answer, that the replies do not come back and what does, the contract of the delegated agent, and what to do on each refusal', () => {
+  for (const fact of [
+    '  norn task delegate [--project <项目名称>] [--agent-config <配置名称>] --title <标题> --text <要做的事>',
+    '  norn task delegate --topic <会话 ID> --text <追加的要求>',
+    // When to choose it over ask.
+    '要拿一个回答（评审、诊断、回答问题）用 ask',
+    '交给别的 Agent 自己做完、可能要很久（实现、带着别的 Agent 做、等部署和测试）的事用 delegate',
+    // What comes back, and what does not.
+    '它的回复和过程都不会交给你',
+    '汇报和那一轮的最终回复交给你一次',
+    '报告了结果：已完成。<原因>',
+    '这一轮的最终回复：',
+    '中途退出、没能启动、停在终端里、在等权限或提问的回答、所在的机器连不上、会话结束',
+    // What the delegated agent is told and may do.
+    '在后台会话里被交办了一件事',
+    '[你交办的会话「<标题>」（ID <会话 ID>）的 Agent]',
+    // Options and refusals.
+    '--text <文字>    ask、delegate：必填',
+    '--topic <ID>     ask、delegate',
+    '--project <项目名称>       open、ask、delegate：选填',
+    '--agent-config <配置名称>  open、ask、delegate：选填',
+    '没有这个交办出去的后台会话（delegate --topic）',
+    '是用 norn task ask 提的请求，不是交办（delegate --topic）',
+    '不是你交办的（delegate --topic）',
+    '群成员开的话题不能交办（delegate）',
   ])
     assert.ok(usage.includes(fact), fact);
 });

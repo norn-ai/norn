@@ -1,13 +1,13 @@
 import { enqueue, publicText, uuid } from '../store/core.ts';
-import { handoffText } from '../sessions/handoff.ts';
+import { handoffText, replyText } from '../sessions/handoff.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import { chosenConfig, chosenConfigText, startableConfigs } from '../capabilities/agent-configs.ts';
 import { withoutAttachments } from '../feishu/attachments.ts';
-import { askerTag, otherAgentTag } from '../topics/topics.ts';
-import { idleExitMs, sameConsumer } from '../topics/lifecycle.ts';
+import { askerTag } from '../topics/topics.ts';
+import { idleExitMs } from '../topics/lifecycle.ts';
 import { sessionWords, statusWords, taskWords } from '../topics/opened-topics.ts';
 import type { Store } from './storage.ts';
-import type { Ask } from './contracts.ts';
+import type { Ask, Delegation } from './contracts.ts';
 import type { Binding, Person } from '../feishu/contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
@@ -15,8 +15,11 @@ import type { Sessions } from '../sessions/sessions.ts';
 import type {
   AgentRequest,
   Consumer,
+  FailureReason,
+  Input,
   SessionEvent,
   SessionEventType,
+  SessionReport,
   SessionState,
 } from '../sessions/session-types.ts';
 import type { AgentSpecs } from '../capabilities/agent-spec.ts';
@@ -41,6 +44,12 @@ import type { BlockedWait, UnansweredAsk } from '../tasks/waiting.ts';
 // session layer would (see fail). An ask whose session saw nothing for 7 days is closed, so that its workspace can go; it cannot be continued
 // after that. Its agent exits after 2 hours idle meanwhile, and the next input starts it again on its conversation (see
 // SessionSpec.idleExitAfter).
+//
+// A delegation (norn task delegate) is an ask whose inputs name no consumer: a coordinator that works for hours, asking helpers and checking
+// on them, would otherwise wake its delegator with every turn, since the session layer hands each turn that continues an input to the
+// consumer of that input. Only the agent knows when the work is done, so it reports with norn task end, and this plugin hands that report,
+// with the final reply of its turn, to the delegator once (see delegationTold). What the agent cannot report itself, as an exit or a wait in
+// its terminal, this plugin tells the delegator once, from the session's own events.
 
 // The label that marks the sessions of asks.
 const pluginLabel = 'ask';
@@ -51,6 +60,11 @@ export const askLifetimeMs = 7 * 24 * 3600000;
 // The events of its session that an ask reads for itself: the end of each input, which settles who still waits for something, and the end
 // of the session.
 const consumedTypes: SessionEventType[] = ['turn.ended', 'failed', 'closed'];
+// The events that a delegation reads besides: the reports of its agent, and the waits that the delegator hears of (see delegationTold).
+const delegationTypes: SessionEventType[] = [...consumedTypes, 'ended', 'stuck', 'request.opened'];
+// The failures of inputs of a delegation that the delegator hears of: the agent left a turn, could not start, or may not have got what it was
+// given. A session that closed says so with its closed event, and inputs are withdrawn only by the layers above, which tell no delegator.
+const toldFailures: readonly FailureReason[] = ['exited', 'start_failed', 'kind_unsupported', 'not_delivered'];
 // The external consumer under which the session layer reads the events of the session of ask id for it (see read).
 export const consumerOf = (id: string) => `ask-${id}`;
 // Why an ask that a restart of the control plane found starting fails.
@@ -67,8 +81,53 @@ const short = (ask: Ask) => ask.id.slice(0, 8);
 const cardsRefusal = (command: string) =>
   `${command} 不能在后台会话里用：这个会话是另一个 Agent 用 norn task ask 在后台请来的，飞书里没有它的线程，所有者看不到要确认的卡片。` +
   '把要说的写进回复，提请求的 Agent 会收到';
+// What command tells the agent of a delegation instead, whose replies go back to nobody.
+const delegatedCardsRefusal = (command: string) =>
+  `${command} 不能在后台会话里用：这件事是另一个 Agent 用 norn task delegate 在后台交办给你的，飞书里没有你的线程，所有者看不到要确认的卡片。` +
+  '要让交办给你的 Agent 知道的，写进 norn task end 的汇报';
 // What norn task bind tells the agent of an ask.
 const bindRefusal = '这个 Agent 是另一个 Agent 在后台请来的，会随这个后台会话结束，不能绑定到话题';
+
+// The delegator as the texts of a delegated agent name it: the title and the id of the topic or the ask that delegated, which norn task ask
+// --topic takes.
+type Named = { title: string; id: string };
+
+// How the agent of a delegation asks the delegator to decide something: with norn task ask --topic, whose answer comes back to it, when
+// the delegator takes that; otherwise in a report that it gave up, which the delegator answers with more to do.
+function askBackWords(delegator: Named | undefined, asksBack: boolean) {
+  if (delegator && asksBack) return `用 norn task ask --topic ${delegator.id} --text <问题> 问它`;
+  return '用 norn task end --dropped 汇报，原因里写清要它决定什么';
+}
+
+// What follows the goal in the first input of a delegated agent: who delegated it, that its replies go back to nobody, how to report and
+// when, and how to ask the delegator.
+function delegationNote(delegator: Named | undefined, asksBack: boolean) {
+  const who = delegator ? `「${delegator.title}」（ID ${delegator.id}）的 Agent` : '另一个 Agent';
+  const decided =
+    delegator && asksBack ? '，它的回答会交给你。' : '；它决定以后会用 norn task delegate --topic 把要求交给你。';
+  return (
+    `[Bridge] 这件事是${who} 用 norn task delegate 交办给你的，你在一个后台会话里做，飞书里没有你的话题。` +
+    '你的回复不会自动交给它。做完了，或者决定不做了，用 norn task end --achieved 或 --dropped --reason <结果或原因> 汇报，' +
+    '汇报和那一轮的最终回复会交给它一次；还有后台任务（例如部署、测试）在跑时，等它结束再汇报。' +
+    `需要它决定的事，${askBackWords(delegator, asksBack)}${decided}`
+  );
+}
+
+// What the delegator reads of report, which the agent of source made in a turn whose final reply was reply: the report as the session
+// layer words it, and the reply under it, cut as a hand-off cuts it.
+function reportText(source: Named, report: SessionReport, reply: string | undefined) {
+  const reported = handoffText(source, { type: 'ended', ...report })!;
+  const text = reply?.trim();
+  return text ? `${reported}\n这一轮的最终回复：\n${replyText(text)}` : reported;
+}
+
+// The report that delegation d waits to hand on, as the delegator reads it, with reply; nothing is owed after it.
+function takeReport(d: Delegation, source: Named, reply?: string) {
+  const text = reportText(source, d.report!, reply);
+  delete d.report;
+  d.owed = false;
+  return text;
+}
 
 // The line in the thread of a topic that hands its agent what came of a background ask that it made (see handOffLine): the title of the
 // ask, and whether that was a reply (replied) or progress.
@@ -112,7 +171,7 @@ export type AskPlace = { ask: string; title: string; project?: string };
 type Deps = {
   sessions: Pick<
     Sessions,
-    'open' | 'send' | 'subscribe' | 'consume' | 'forget' | 'get' | 'close' | 'settled' | 'asConsumer'
+    'open' | 'send' | 'subscribe' | 'consume' | 'forget' | 'get' | 'close' | 'settled' | 'asConsumer' | 'finalReply'
   >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   // The record of the workspaces of the capability layer, where routing reserves the branch of an ask.
@@ -174,9 +233,22 @@ export class Asks {
   // Records a background ask of request and starts it in its queue (see begin); resolves to the ask, whose id the asker uses from then on,
   // before its agent is ready. The asker continues what its agent works on as it asks (see askerNow).
   async ask(request: AskRequest): Promise<Ask> {
+    return this.#record(request, await this.#askerNow(request.asker));
+  }
+
+  // Records a delegation of request, a background ask whose inputs name no consumer, and starts it as ask does. Its delegator is the asker,
+  // which gets the reports of its agent and what the agent cannot report itself (see delegationTold); asksBack says whether the agent can
+  // ask the delegator with norn task ask --topic.
+  async delegate(request: AskRequest & { asksBack: boolean }): Promise<Ask> {
+    const delegator = await this.#askerNow(request.asker);
+    return this.#record(request, delegator, { delegator, asksBack: request.asksBack, owed: true });
+  }
+
+  // Records the ask of request from asker, a delegation when delegation is given, and starts it in its queue (see begin). The first input of
+  // an ask names the asker as its consumer, that of a delegation nobody (see handOver).
+  async #record(request: AskRequest, asker: Consumer, delegation?: Delegation): Promise<Ask> {
     const id = uuid();
     const now = this.#now();
-    const asker = await this.#askerNow(request.asker);
     const ask: Ask = {
       id,
       title: request.title,
@@ -188,14 +260,16 @@ export class Asks {
       ...(request.projectId && { projectId: request.projectId }),
       ...(request.agentConfigId && { agentConfigId: request.agentConfigId }),
       state: 'starting',
-      askers: { [id]: asker },
-      unanswered: [id],
+      askers: delegation ? {} : { [id]: asker },
+      unanswered: delegation ? [] : [id],
       createdAt: now,
       lastInputAt: now,
+      ...(delegation && { delegation }),
     };
     this.#store.data.asks.push(ask);
     this.#store.save();
-    this.#store.log(logKind, `Agent 在后台提了请求「${ask.title}」（${short(ask)}）`);
+    const what = delegation ? '交办了' : '提了请求';
+    this.#store.log(logKind, `Agent 在后台${what}「${ask.title}」（${short(ask)}）`);
     this.#track(this.#queue(id, () => this.#begin(ask)));
     return ask;
   }
@@ -205,16 +279,14 @@ export class Asks {
     return this.#store.data.asks.find((a) => a.id === id);
   }
 
-  // Gives text to the agent of the ask with id id, as a message of caller, which gets its outcome; tagged as from the agent that asked first
-  // when caller is that one, else with title, the title of the caller's own topic. Rejects, with what to tell the agent, while the ask starts
-  // and once it ended.
-  async continue(id: string, from: Consumer, title: string, text: string) {
+  // Gives text to the agent of the ask with id id, as a message of caller, which gets its outcome, after tag, which says who sends it (see
+  // AgentTasks.continueAsk). Rejects, with what to tell the agent, while the ask starts and once it ended.
+  async continue(id: string, from: Consumer, tag: string, text: string) {
     const ask = this.find(id);
     if (!ask) throw Error(`没有这个后台会话：${id}`);
     if (ask.state === 'starting') throw Error(`后台会话「${ask.title}」还在启动，等它回复以后再接着说`);
     if (ask.state !== 'open')
       throw Error(`后台会话「${ask.title}」已经结束，不能接着说；需要的话用 norn task ask 重新提`);
-    const tag = ask.asker && sameConsumer(ask.asker, from) ? askerTag : otherAgentTag(title);
     const caller = await this.#askerNow(from);
     const input = uuid();
     // Recorded before the input goes in, so that its outcome finds whom it is for.
@@ -234,6 +306,38 @@ export class Asks {
     }
     this.#store.log(logKind, `Agent 接着问了后台会话「${ask.title}」（${short(ask)}）`);
     return ask;
+  }
+
+  // Gives text, more to do, to the agent of the delegation with id id from its delegator from, as an input that names no consumer, like the
+  // first: a report is owed again, which reaches from as it delegates now (see askerNow). In the queue of the ask, so that what its events do
+  // to the delegation never overlaps. Rejects, with what to tell the agent, while the delegation starts and once it ended.
+  async redelegate(id: string, from: Consumer, text: string) {
+    const ask = this.find(id);
+    if (!ask?.delegation) throw Error(`没有这个交办出去的后台会话：${id}`);
+    if (ask.state === 'starting') throw Error(`后台会话「${ask.title}」还在启动，等它开始做以后再追加要求`);
+    const ended = () => Error(`后台会话「${ask.title}」已经结束，不能追加要求；需要的话用 norn task delegate 重新交办`);
+    if (ask.state !== 'open') throw ended();
+    const delegator = await this.#askerNow(from);
+    return this.#track(
+      enqueue(this.#queues, id, async () => {
+        const d = ask.delegation!;
+        const before = { delegator: d.delegator, owed: d.owed };
+        // Recorded before the input goes in, so that a report on it finds whom it is for.
+        Object.assign(d, { delegator, owed: true });
+        ask.lastInputAt = this.#now();
+        this.#store.save();
+        try {
+          await this.#deps.sessions.send(id, { id: uuid(), text: `${askerTag} ${text}` });
+        } catch (e) {
+          Object.assign(d, before);
+          this.#store.save();
+          if (e.code === 'closed' || e.code === 'session_not_found') throw ended();
+          throw e;
+        }
+        this.#store.log(logKind, `Agent 给交办出去的后台会话「${ask.title}」（${short(ask)}）追加了要求`);
+        return ask;
+      }),
+    );
   }
 
   // Whether caller, the agent of a command (see capabilities/commands.ts), is held by the session of an ask, by the session's labels.
@@ -265,20 +369,27 @@ export class Asks {
   // itself to a topic, and it has no thread for the cards of norn message and norn schedule.
   register(commands: Commands) {
     commands.guard('tasks', (caller) => (this.holds(caller) ? bindRefusal : undefined), ['bind']);
-    commands.guard('messages', (caller) => (this.holds(caller) ? cardsRefusal('norn message') : undefined));
-    commands.guard('schedules', (caller) => (this.holds(caller) ? cardsRefusal('norn schedule') : undefined));
+    commands.guard('messages', (caller) => this.#cardsRefusal(caller, 'norn message'));
+    commands.guard('schedules', (caller) => this.#cardsRefusal(caller, 'norn schedule'));
+  }
+
+  // What command, of norn message or norn schedule, tells the agent of caller when an ask holds it, by whether it is a delegation; nothing for
+  // any other agent.
+  #cardsRefusal(caller: Pick<Caller, 'session' | 'labels'>, command: string) {
+    if (!this.holds(caller)) return undefined;
+    return this.askOf(caller)?.delegation ? delegatedCardsRefusal(command) : cardsRefusal(command);
   }
 
   // The asks whose answer has not come back, which the owner waits on (see tasks/waiting.ts): one that starts, or an open one with inputs
-  // that have no outcome yet, from askers that are still there (see places). Each with what its agent is doing and since when: its latest
-  // input.
+  // that have no outcome yet, or a delegation whose report is owed, from askers that are still there (see places). Each with what its agent
+  // is doing and since when: its latest input.
   async unanswered(): Promise<UnansweredAsk[]> {
     const items: UnansweredAsk[] = [];
     for (const ask of this.#store.data.asks) {
       if (ask.state !== 'starting' && ask.state !== 'open') continue;
-      const askers = this.#places(
-        ask.unanswered.map((input) => ask.askers[input]).filter((asker) => asker !== undefined),
-      );
+      const waiting = ask.unanswered.map((input) => ask.askers[input]).filter((asker) => asker !== undefined);
+      if (ask.delegation?.owed) waiting.push(ask.delegation.delegator);
+      const askers = this.#places(waiting);
       if (!askers.length) continue;
       const session = ask.state === 'open' ? await this.#sessionState(ask.id) : undefined;
       items.push({ kind: 'ask', topic: ask, askers, status: statusOf(ask, session), since: ask.lastInputAt });
@@ -474,13 +585,24 @@ export class Asks {
   }
 
   // In the queue of ask, whose session is open: subscribes to its session and gives the agent the request, as the input whose id is the
-  // ask's, whose outcomes go to the asker; then the ask is open and reads the events of its session. Both are kept by the session layer
-  // under their names, so doing them again after a restart changes nothing. A failure ends the ask and closes the session.
+  // ask's, whose outcomes go to the asker; then the ask is open and reads the events of its session. The goal of a delegation names no
+  // consumer and carries how to report (see delegationNote), and the delegation reads more of the events of its session. Both are kept by
+  // the session layer under their names, so doing them again after a restart changes nothing. A failure ends the ask and closes the session.
   async #handOver(ask: Ask) {
     try {
-      await this.#deps.sessions.subscribe(ask.id, { external: consumerOf(ask.id) }, consumedTypes);
-      const text = `${askerTag} ${ask.text ?? ''}`;
-      await this.#deps.sessions.send(ask.id, { id: ask.id, text }, { replyTo: ask.asker! });
+      const d = ask.delegation;
+      await this.#deps.sessions.subscribe(
+        ask.id,
+        { external: consumerOf(ask.id) },
+        d ? delegationTypes : consumedTypes,
+      );
+      const request = `${askerTag} ${ask.text ?? ''}`;
+      if (d) {
+        const text = `${request}\n\n${delegationNote(this.#named(d.delegator), d.asksBack)}`;
+        await this.#deps.sessions.send(ask.id, { id: ask.id, text });
+      } else {
+        await this.#deps.sessions.send(ask.id, { id: ask.id, text: request }, { replyTo: ask.asker! });
+      }
     } catch (e) {
       return this.#fail(ask, brief(e));
     }
@@ -513,9 +635,12 @@ export class Asks {
 
   // Ends ask, which has no session that goes on, as failed for detail: its asker is told that the agent could not start, as the session
   // layer would say it (see handoffText), its session is closed when it was opened, and its workspace is released once routing named it,
-  // also when its preparation never answered or never began (see AgentSpecs.releaseWorkspace).
+  // also when its preparation never answered or never began (see AgentSpecs.releaseWorkspace). The delegator of a delegation is told the
+  // same, once, without a line in the thread of a topic (see tell).
   async #fail(ask: Ask, detail: string) {
-    const askers = ask.unanswered.map((input) => [input, ask.askers[input]] as const).filter(([, asker]) => asker);
+    const d = ask.delegation;
+    const askers = this.#waitingOnStart(ask);
+    if (d) d.owed = false;
     Object.assign(ask, { state: 'failed', error: detail, closedAt: this.#now(), askers: {}, unanswered: [] });
     delete ask.text;
     if (ask.machineId) ask.releasing = true;
@@ -523,27 +648,41 @@ export class Asks {
     this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）没能启动，${detail}`, 'error');
     const event = { type: 'failed' as const, inputs: [ask.id], reason: 'start_failed' as const };
     const text = handoffText({ title: ask.title, id: ask.id }, event, { detail })!;
-    for (const [input, asker] of askers) await this.#tellUnstarted(ask, asker, input, text);
+    const line = d ? undefined : backgroundLine(ask.title, false);
+    for (const [input, asker] of askers)
+      await this.#tell(ask, asker, { id: `ask-unstarted:${ask.id}:${input}`, text }, line);
     await this.#stopReading(ask);
     await this.#closeSession(ask);
     this.#releaseDue();
   }
 
-  // Tells asker, who gave input to ask, that the agent could not start for it, with text, under an id of this plugin that makes the same
-  // telling once, continuing what the asker continued as it asked: a topic as what another session hands it (see Topics.handOff), with the
-  // line of its thread, and another ask as an input of its session.
-  async #tellUnstarted(ask: Ask, asker: Consumer, input: string, text: string) {
-    const told = { id: `ask-unstarted:${ask.id}:${input}`, text };
+  // Who waits on the start of ask, each with the input that it waits on: the askers of the inputs that have no outcome, or the delegator of
+  // a delegation whose report is owed.
+  #waitingOnStart(ask: Ask): (readonly [string, Consumer])[] {
+    const d = ask.delegation;
+    if (d) return d.owed ? [[ask.id, d.delegator]] : [];
+    return ask.unanswered.flatMap((input) => (ask.askers[input] ? [[input, ask.askers[input]] as const] : []));
+  }
+
+  // Tells asker, the asker of ask or its delegator, told, under an id of this plugin that makes the same telling once, continuing what the
+  // asker continued as it asked: a topic as what another session hands it (see Topics.handOff), with line in its thread when there is one,
+  // and another ask as an input of its session.
+  async #tell(ask: Ask, asker: Consumer, told: Input, line?: string) {
     try {
       if ('external' in asker) {
-        const line = backgroundLine(ask.title, false);
-        await this.#deps.topics.handOff(asker, { input: told, continues: asker.continues, line });
+        await this.#deps.topics.handOff(asker, { input: told, continues: asker.continues, ...(line && { line }) });
       } else {
         await this.#deps.sessions.send(asker.session, told, asker.continues ? { continues: asker.continues } : {});
       }
     } catch (e) {
       this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）的结果没有交给提请求的会话，${brief(e)}`);
     }
+  }
+
+  // The delegator as the texts of a delegated agent name it: the topic or the ask that it is, while it is there.
+  #named(delegator: Consumer): Named | undefined {
+    const place = this.#placeOf(delegator);
+    return place && { title: place.title, id: place.id };
   }
 
   // Has the session layer read the events of the session of ask for it, which handles each in the ask's queue (see handle), up to the close
@@ -566,14 +705,55 @@ export class Asks {
       );
   }
 
-  // In the queue of ask: settles the inputs that event ends, and ends the ask when its session closed, saved. The askers get the outcomes
-  // from the session layer.
+  // In the queue of ask: settles the inputs that event ends, tells the delegator of a delegation what it hears of (see delegationTold), and
+  // ends the ask when its session closed, saved. The askers get the outcomes from the session layer. What the delegation keeps is saved
+  // before the delegator is told, and the telling has an id of its own, so an event that is read again after a restart is told once.
   async #handle(ask: Ask, event: SessionEvent) {
     // The askers stay: a later turn of the agent on what comes back of its own asks continues these inputs, and its outcomes name them.
     if (event.type === 'turn.ended' || event.type === 'failed')
       ask.unanswered = ask.unanswered.filter((input) => !event.inputs.includes(input));
+    const d = ask.delegation;
+    if (d && ask.state === 'open') {
+      const delegator = d.delegator;
+      const told = this.#delegationTold(ask, d, event);
+      this.#store.save();
+      if (told) await this.#tell(ask, delegator, told);
+    }
     if (event.type === 'closed') await this.#closed(ask);
     this.#store.save();
+  }
+
+  // What event of the session of ask, delegation d, keeps and what the delegator hears of it, if anything:
+  // - A report of the agent is kept until the end of its turn, the latest of the turn winning, and then goes with the final reply of that
+  //   turn; a turn that ends as the agent exits, or as the session closes, takes the report along without a reply. A report always goes,
+  //   since only the agent knows that the work is done.
+  // - What the agent cannot report itself goes while a report is owed: an input that failed for a reason the agent could not help (see
+  //   toldFailures), a wait in the terminal, on the machine or on the runtime, a request, the end of the session. Nothing else goes: the
+  //   replies of the agent and the ends of its turns are its own.
+  #delegationTold(ask: Ask, d: Delegation, event: SessionEvent): Input | undefined {
+    const source = { title: ask.title, id: ask.id };
+    const told = (text: string) => ({ id: `delegated:${ask.id}:${event.cursor}`, text });
+    switch (event.type) {
+      case 'ended':
+        d.report = { achieved: event.achieved, summary: event.summary };
+        return undefined;
+      case 'turn.ended':
+        return d.report && told(takeReport(d, source, this.#deps.sessions.finalReply(event)));
+      case 'failed':
+        if (d.report && (event.reason === 'exited' || event.reason === 'closed')) return told(takeReport(d, source));
+        if (!d.owed || !toldFailures.includes(event.reason)) return undefined;
+        return told(handoffText(source, event)!);
+      case 'stuck':
+      case 'request.opened':
+        return d.owed ? told(handoffText(source, event)!) : undefined;
+      case 'closed':
+        if (d.report) return told(takeReport(d, source));
+        if (!d.owed) return undefined;
+        d.owed = false;
+        return told(handoffText(source, event)!);
+      default:
+        return undefined;
+    }
   }
 
   // The session of ask closed: the ask is closed, keeps what it takes to read its conversation later, and its workspace is released.

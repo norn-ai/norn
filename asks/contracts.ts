@@ -11,7 +11,7 @@ import type { Consumer, SessionReport } from '../sessions/session-types.ts';
 // what comes back of its own asks reaches the asker of the input that it continues (see Sessions.send); unanswered lists the inputs whose
 // turn has not ended yet. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
 // its session, for the console. releasing: its workspace waits to be released, once routing named it. lastInputAt is when it last got
-// something to do.
+// something to do. delegation marks an ask that norn task delegate made (see Delegation).
 export type Ask = {
   id: string;
   title: string;
@@ -36,4 +36,17 @@ export type Ask = {
   createdAt: number;
   lastInputAt: number;
   closedAt?: number;
+  delegation?: Delegation;
+};
+// What an ask that norn task delegate made keeps besides an ask (see Asks.delegate). Its inputs name no consumer, so that nothing that its
+// agent replies goes back by itself; its agent reports with norn task end instead. delegator is who delegated, as it last did, with what it
+// worked on then: it gets each report and each failure that the agent cannot report itself, once. asksBack says whether the agent can ask
+// the delegator with norn task ask --topic, which the topic of the resident agent and an adopted topic do not take. owed: a report is owed,
+// since no report went to the delegator after the latest goal that it gave. report is the latest report of the turn under way, which goes to
+// the delegator with the final reply once the turn ends.
+export type Delegation = {
+  delegator: Consumer;
+  asksBack: boolean;
+  owed: boolean;
+  report?: SessionReport;
 };

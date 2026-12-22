@@ -6,7 +6,7 @@ import { postRoot, beginPrompted } from '../topics/api-topics.ts';
 import { chosenConfig, kinds, startableConfigs } from '../capabilities/agent-configs.ts';
 import { mayRead, openerTypes } from '../topics/opened-topics.ts';
 import { sameConsumer } from '../topics/lifecycle.ts';
-import { topicConsumer } from '../topics/topics.ts';
+import { askerTag, delegateeTag, otherAgentTag, topicConsumer } from '../topics/topics.ts';
 import type { Store } from './storage.ts';
 import type { App, Binding, Person } from '../feishu/contracts.ts';
 import type { Ask } from '../asks/contracts.ts';
@@ -50,6 +50,10 @@ import type { Platforms } from '../feishu/platform.ts';
 // session it has by then (see Topics.consumerOf), or the session of its background ask, as inputs of its own (see Sessions.send). The agent
 // of a background ask may do all of these, as the agent of a topic does.
 //
+// delegate hands a goal to an agent in the background, as a background ask whose replies go back to nobody (see Asks.delegate): its agent
+// reports with end, and the delegator gets that report once; delegate --topic gives it more to do. The agent of a delegation may ask the
+// delegator with ask --topic, which is how it asks for a decision.
+//
 // agents and history show what the other agents are doing and what they said lately; AgentHistory registers and answers them, and says
 // who may ask. waiting shows what waits on the owner and what the owner waits on; Waiting registers and answers it, and says who may ask.
 // What every request carries: the reference of the agent, as its runtime gave it (see Runtime.caller).
@@ -58,9 +62,9 @@ export type AgentRequestFields = {};
 export type TaskRequest = AgentRequestFields & { outcome?: string; reason?: string };
 // What end resolves to, for norn task to print: how and why the work is going to end, and what ends: the task of the agent's topic, or the
 // run of an automation task that the agent does, by the id of its schedule and its number; or, for the agent of a background ask, the ask
-// whose session keeps the conclusion, where nothing ends.
+// whose session keeps the conclusion, where nothing ends, and which hands the report to its delegator when it is a delegation (delegated).
 export type EndAnswer = { outcome: Outcome; reason: string } & (
-  { task: string } | { schedule: string; run: number } | { ask: string }
+  { task: string } | { schedule: string; run: number } | { ask: string; delegated?: true }
 );
 // The chats that are bound to Bridge (see Chats).
 export type ChatsAnswer = { chats: ChatEntry[] };
@@ -113,6 +117,19 @@ export type ContinueRequest = AgentRequestFields & { topic?: unknown; text?: unk
 export type ContinueAnswer = { topicId: string; title: string } & (
   { chat: string; messageId: string } | { background: true }
 );
+// What delegate asks: a goal for an agent in the background, with its title, its text and, as ask does, the exact names of the project and
+// the agent configuration, each of which routing decides when absent; or, with topic, the id of a delegation of the caller, and more to do in
+// text.
+export type DelegateRequest = AgentRequestFields & {
+  title?: unknown;
+  text?: unknown;
+  project?: unknown;
+  agentConfig?: unknown;
+  topic?: unknown;
+};
+// What delegate resolves to: the id of the background session and its title, with the name of the agent configuration when the request
+// named one; otherwise routing chooses one when the delegation starts.
+export type DelegateAnswer = { topicId: string; title: string; agentConfig?: string };
 const outcomes: readonly Outcome[] = ['achieved', 'dropped'];
 // What end tells an agent that has neither a topic nor a run of an automation task: it has nothing to end.
 const nothingToEnd =
@@ -126,6 +143,7 @@ export type TaskOps = {
   targets: { request: AgentRequestFields; answer: TargetsAnswer };
   ask: { request: AskRequest; answer: AskAnswer };
   continue: { request: ContinueRequest; answer: ContinueAnswer };
+  delegate: { request: DelegateRequest; answer: DelegateAnswer };
   agents: { request: AgentRequestFields; answer: AgentsAnswer };
   history: { request: HistoryRequest; answer: HistoryAnswer };
   waiting: { request: AgentRequestFields; answer: WaitingView };
@@ -162,7 +180,7 @@ type Deps = {
   history: Pick<AgentHistory, 'allowCaller'>;
   runs: Pick<Schedules, 'runOf' | 'handOver'>;
   sessions: Pick<Sessions, 'end' | 'asConsumer'>;
-  asks: Pick<Asks, 'ask' | 'continue' | 'find' | 'askOf' | 'holds'>;
+  asks: Pick<Asks, 'ask' | 'continue' | 'delegate' | 'redelegate' | 'find' | 'askOf' | 'holds'>;
   app: (id: string) => App;
   online: (m: Machine) => boolean;
   send: Platforms['send'];
@@ -195,6 +213,11 @@ export class AgentTasks {
       words,
       run: (caller, body) => this.continueAsked(caller, body),
     });
+    commands.register('tasks', 'delegate', {
+      needs: 'session',
+      words,
+      run: (caller, body) => this.delegate(caller, body),
+    });
   }
   // end: checks the outcome and the reason, then reports on the session of the open topic of the agent, in the topic's queue; the agent of a
   // run of an automation task reports on the session of its run instead (see reportRun), and the agent of a background ask on the session of
@@ -206,7 +229,7 @@ export class AgentTasks {
     if (typeof reason !== 'string' || !reason.trim()) throw Error('需要说明原因：用一两句话写结果，或者为什么放弃');
     const run = this.deps.runs.runOf(caller);
     if (run) return this.reportRun(caller.session, run, outcome, reason.trim());
-    if (this.deps.asks.holds(caller)) return this.reportAsk(caller.session, outcome, reason.trim());
+    if (this.deps.asks.holds(caller)) return this.reportAsk(caller, outcome, reason.trim());
     const t = this.deps.topics.topicOf(caller);
     if (!t) throw Error(nothingToEnd);
     return this.deps.topics.queue(t, () => this.end(t, outcome, reason.trim()));
@@ -217,11 +240,13 @@ export class AgentTasks {
     await this.report(session, outcome, reason);
     return { schedule: run.scheduleId, run: run.run, outcome, reason };
   }
-  // end from the agent of the background ask whose session is session: the report goes to the session (see Sessions.end), which the console
-  // shows; the asker reads how it went in the replies. An ask whose session has closed has ended, and has nothing to end.
-  async reportAsk(session: string, outcome: Outcome, reason: string): Promise<EndAnswer> {
-    await this.report(session, outcome, reason);
-    return { ask: session, outcome, reason };
+  // end from the agent of the background ask whose session holds caller: the report goes to the session (see Sessions.end), which the
+  // console shows; the asker reads how it went in the replies. The delegator of a delegation gets the report once the turn ends (see
+  // Asks.delegate). An ask whose session has closed has ended, and has nothing to end.
+  async reportAsk(caller: CallerOf<'session'>, outcome: Outcome, reason: string): Promise<EndAnswer> {
+    await this.report(caller.session, outcome, reason);
+    const delegated = Boolean(this.deps.asks.askOf(caller)?.delegation);
+    return { ask: caller.session, outcome, reason, ...(delegated && { delegated: true as const }) };
   }
   // In the queue of open topic t: reports the end on its session, which the task log takes once the turn ends (see TopicEvents). The latest
   // report of a turn wins. A task that has ended cannot end again, and an achieved task has no draft waiting for the owner or still being
@@ -459,14 +484,21 @@ export class AgentTasks {
     if (!asked) throw Error(`没有这个话题：${id}`);
     const self = this.topicOrAskOf(agent);
     const asking = Boolean(self && this.deps.topics.followsReplies(asked, followerOf(self)));
-    const caller = asking ? await this.askingCaller(agent) : await this.messagingTopic(agent, asked.id);
+    const delegatee = !asking && self && delegatedBy(self, { external: topicConsumer(asked.id) }) ? self : undefined;
+    const caller = asking
+      ? await this.askingCaller(agent)
+      : (delegatee ?? (await this.messagingTopic(agent, asked.id)));
     const { app, chat: b } = this.deps.topics.receiving(asked);
     const body = askText(request.text);
     const replyTo = await this.consumerOf(caller);
     const messageId = await this.postInThread(asked, body);
     // The agent of the topic is not waited for: it may have to start, which takes minutes. What keeps the message from it is told to the
     // thread and to the caller (see TopicEvents).
-    const fromAsker = asking ? (true as const) : { title: caller.title };
+    const fromAsker = asking
+      ? (true as const)
+      : delegatee
+        ? { delegatee: { title: delegatee.title, id: delegatee.id } }
+        : { title: caller.title };
     void this.deps.topics.deliver(app, b, asked, { messageId, content: body, fromAsker }, { replyTo });
     this.store.log('开话题', `${b.name}：Agent ${asking ? '接着问了' : '发了消息给'}话题「${asked.title}」`);
     return { topicId: asked.id, title: asked.title, chat: b.name, messageId };
@@ -477,26 +509,85 @@ export class AgentTasks {
     if (isAsk(caller)) return this.deps.sessions.asConsumer(caller.id);
     return this.deps.topics.consumerOf(caller);
   }
-  // continue to background ask ask (see Asks.continue): the agent that asked it first, or the agent of a topic that may message what it did
-  // not ask (see messagingTopic), gets the outcome of what it says; the agent of the ask itself cannot. The ask routes on the owner's direct
-  // chat, which must still be there.
+  // continue to background ask ask (see Asks.continue): the agent that asked it first, the agent of a delegation that ask delegated, which
+  // asks its delegator to decide, or the agent of a topic that may message what it did not ask (see messagingTopic), gets the outcome of
+  // what it says, tagged as from whom it comes; the agent of the ask itself cannot. The ask routes on the owner's direct chat, which must
+  // still be there.
   async continueAsk(agent: CallerOf<'session'>, request: Record<string, unknown>, ask: Ask): Promise<ContinueAnswer> {
     const self = this.topicOrAskOf(agent);
     if (self && isAsk(self) && self.id === ask.id) throw Error('不能把消息发给自己所在的话题');
-    let caller: Consumer, title: string;
+    let caller: Consumer, tag: string;
     if (self && ask.asker && sameConsumer(ask.asker, followerOf(self))) {
       caller = await this.consumerOf(await this.askingCaller(agent));
-      title = '';
+      tag = askerTag;
+    } else if (self && delegatedBy(self, { session: ask.id })) {
+      caller = await this.consumerOf(self);
+      tag = delegateeTag(self);
     } else {
       const topic = await this.messagingTopic(agent, ask.id);
       caller = await this.consumerOf(topic);
-      title = topic.title;
+      tag = otherAgentTag(topic.title);
     }
     const b = this.deps.topics.chats.of(ask);
     if (!b || !b.enabled)
       throw Error(`后台会话「${ask.title}」按所有者的单聊运行，单聊的绑定已经不存在或已停用，不能接着问`);
-    await this.deps.asks.continue(ask.id, caller, title, askText(request.text));
+    await this.deps.asks.continue(ask.id, caller, tag, askText(request.text));
     return { topicId: ask.id, title: ask.title, background: true };
+  }
+  // delegate: hands the goal in request.text to an agent in the background, as a delegation of the calling agent's topic or background ask
+  // (see Asks.delegate), which routes on the owner's direct chat with the project and the agent configuration that the request names, as a
+  // background ask does (see askInBackground). With request.topic, it gives more to do to a delegation of the caller instead (see
+  // redelegate). Whether the delegated agent can ask the delegator back is settled now: a topic that takes no message of another agent, as
+  // the session of the resident agent or an adopted topic, cannot be asked (see Topics.receiving).
+  async delegate(agent: CallerOf<'session'>, request: Record<string, unknown>): Promise<DelegateAnswer> {
+    if (request.topic != null) return this.redelegate(agent, request);
+    const delegator = await this.askingCaller(agent, delegateRefusals);
+    const title = clip(text(request.title, 'title（交办的事的标题）'), titleLimit),
+      body = delegatedText(request.text);
+    const b = this.deps.topics.chats.ownerChat(delegator.appId);
+    const chosen = this.choice(b, delegator.opener, request);
+    const ask = await this.deps.asks.delegate({
+      asker: await this.consumerOf(delegator),
+      title,
+      text: body,
+      binding: b,
+      ...(delegator.opener && { opener: delegator.opener }),
+      ...chosen,
+      asksBack: this.asksBack(delegator),
+    });
+    const config = this.store.data.agentConfigs.find((c) => c.id === chosen.agentConfigId);
+    return { topicId: ask.id, title, ...(config && { agentConfig: config.name }) };
+  }
+  // delegate --topic: more to do for the delegation with the id in request.topic, from the agent that delegated it, which gets the next
+  // report (see Asks.redelegate). An ask that is no delegation is continued with ask --topic instead, and a delegation of someone else is
+  // not the caller's to extend. The delegation routes on the owner's direct chat, which must still be there.
+  async redelegate(agent: CallerOf<'session'>, request: Record<string, unknown>): Promise<DelegateAnswer> {
+    const id = text(request.topic, 'topic（交办出去的后台会话的 ID，norn task delegate 输出的）');
+    const body = delegatedText(request.text);
+    const ask = this.deps.asks.find(id);
+    if (!ask) throw Error(`没有这个交办出去的后台会话：${id}`);
+    if (!ask.delegation)
+      throw Error(`后台会话「${ask.title}」是用 norn task ask 提的请求，不是交办：接着说用 norn task ask --topic`);
+    const self = this.topicOrAskOf(agent);
+    if (!self || !sameConsumer(ask.delegation.delegator, followerOf(self)))
+      throw Error(`后台会话「${ask.title}」不是你交办的：只有交办它的 Agent 能追加要求`);
+    const delegator = await this.askingCaller(agent, delegateRefusals);
+    const b = this.deps.topics.chats.of(ask);
+    if (!b || !b.enabled)
+      throw Error(`后台会话「${ask.title}」按所有者的单聊运行，单聊的绑定已经不存在或已停用，不能追加要求`);
+    await this.deps.asks.redelegate(ask.id, await this.consumerOf(delegator), body);
+    return { topicId: ask.id, title: ask.title };
+  }
+  // Whether the agent of a delegation of delegator, a topic or a background ask, can ask it back with ask --topic: a background ask always
+  // can while it is open, and a topic when it takes a message of another agent.
+  asksBack(delegator: Topic | Ask) {
+    if (isAsk(delegator)) return true;
+    try {
+      this.deps.topics.receiving(delegator);
+      return true;
+    } catch {
+      return false;
+    }
   }
   // The caller's own topic, for a message to askedId, a topic or a background ask that the caller did not ask: who may send one follows the
   // same rule as norn task agents and history (see AgentHistory.allowCaller), since the risk is the same, that what the caller puts into
@@ -530,14 +621,13 @@ export class AgentTasks {
       throw Error('机器人未能在这个话题里发消息：' + publicText(e.message).split('\n')[0].slice(0, 200));
     }
   }
-  // The topic or the background ask of the calling agent, which gets what comes of what it asks. An agent without either is told to bind a
-  // topic first; one that a member opened is refused: a member's message would make the bot post into another chat, or start an agent as
-  // the owner.
-  async askingCaller(agent: CallerOf<'session'>): Promise<Topic | Ask> {
+  // The topic or the background ask of the calling agent, which gets what comes of what it asks or delegates. An agent without either is told
+  // to bind a topic first; one that a member opened is refused: a member's message would make the bot post into another chat, or start an
+  // agent as the owner. refusals words both for the command.
+  async askingCaller(agent: CallerOf<'session'>, refusals = askRefusals): Promise<Topic | Ask> {
     const caller = this.topicOrAskOf(agent);
-    if (!caller)
-      throw Error('这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 norn task bind 绑定一个话题，再提请求');
-    if (!this.deps.topics.openedByOwner(caller)) throw Error('群成员开的话题不能向别的聊天提请求');
+    if (!caller) throw Error(refusals.noTopic);
+    if (!this.deps.topics.openedByOwner(caller)) throw Error(refusals.member);
     return caller;
   }
   // The open topic or the background ask whose session holds the agent of caller, or nothing: the agent of a run, or one that Bridge has no
@@ -563,6 +653,19 @@ export class AgentTasks {
 // it reads whatever session it has (see Topics.consumerOf), or the session of the ask.
 const followerOf = (caller: Topic | Ask): Consumer =>
   isAsk(caller) ? { session: caller.id } : { external: topicConsumer(caller.id) };
+// Whether caller, the topic or the background ask of an agent, is a delegation that delegator, a consumer as a topic or an ask follows
+// another (see followerOf), delegated.
+const delegatedBy = (caller: Topic | Ask, delegator: Consumer) =>
+  isAsk(caller) && Boolean(caller.delegation && sameConsumer(caller.delegation.delegator, delegator));
+// What askingCaller tells an agent that has no topic or background ask, and one whose topic a member opened: for ask, and for delegate.
+const askRefusals = {
+  noTopic: '这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 norn task bind 绑定一个话题，再提请求',
+  member: '群成员开的话题不能向别的聊天提请求',
+};
+const delegateRefusals = {
+  noTopic: '这个 Agent 还没有飞书话题，汇报没有地方交给它：先用 norn task bind 绑定一个话题，再交办',
+  member: '群成员开的话题不能交办',
+};
 // The root message of a topic that an agent bound: it says that an agent works on title.
 const rootText = (title: string) => `Agent：${title}`;
 // The root message of an ask: the title, and under it the request, which everybody in the chat reads.
@@ -586,6 +689,15 @@ const messagingRefusal = (where: string) =>
   Error(`${where}的 Agent 不能用 ask --topic 向没问过的话题发消息：${messagingRisks[where] ?? '不合适'}`);
 // Whether asker, a topic or a background ask, is a background ask.
 const isAsk = (asker: Topic | Ask): asker is Ask => 'askers' in asker;
+// The text of a delegation: what to do, not blank, trimmed, of at most promptLimit characters, like the prompt of open, since nothing posts
+// it in a chat. Line breaks are kept.
+function delegatedText(v: unknown) {
+  if (typeof v !== 'string' || !v.trim())
+    throw Error('需要 text（交给后台 Agent 的事：目标、背景、材料在哪里、要交付什么）');
+  const body = v.trim();
+  if (body.length > promptLimit) throw Error(`text 超过 ${promptLimit} 个字符，缩短后再试`);
+  return body;
+}
 // The prompt of a request: a text that is not blank, trimmed, of at most promptLimit characters. Line breaks are kept.
 function promptOf(v: unknown) {
   if (typeof v !== 'string' || !v.trim()) throw Error('需要 prompt（新 Agent 的第一条消息，写清楚要做什么）');
