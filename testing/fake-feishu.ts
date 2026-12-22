@@ -136,7 +136,8 @@ export class FakeConnection {
 // The tenant access token that the fake hands out, which a test can look for where it must not be.
 export const fakeTenantToken = 't-fake-tenant-token';
 export type FakeFeishu = Awaited<ReturnType<typeof fakeFeishu>>;
-// refused are the paths of calls that the fake answers with HTTP 500 and an error of Feishu's shape.
+// refused are the paths of calls that the fake answers with HTTP 500 and an error of Feishu's shape. The fake reads the list on every call,
+// so a test that changes it makes Feishu refuse a call for a while.
 export async function fakeFeishu({ refused = [] }: { refused?: string[] } = {}) {
   const connections: FakeConnection[] = [];
   const waiting: { index: number; resolve: (c: FakeConnection) => void }[] = [];

@@ -151,6 +151,26 @@ for (const refused of ['/open-apis/auth/v3/tenant_access_token/internal', '/open
     }
   });
 
+test('an enabled app whose first connect Feishu refuses connects by itself 5 seconds later once Feishu answers again, and takes messages', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const refused = ['/open-apis/bot/v3/info'];
+  const s = await withFeishu({ refused });
+  try {
+    await assert.rejects(s.start(), /飞书连接失败/);
+    assert.equal(s.connection(), 'error');
+    refused.length = 0;
+    t.mock.timers.tick(5000);
+    const c = await s.feishu.connection(0);
+    await c.pinged();
+    await until(() => s.connection() === 'connected');
+    await c.push(ownerMessage('om_after_retry'));
+    await until(() => s.delivered().length === 1);
+    assert.deepEqual(s.delivered(), ['om_after_retry']);
+  } finally {
+    await s.close();
+  }
+});
+
 test('a message that Feishu pushes again is handled once: over the same connection, over a new connection after a reconnect, and after Bridge restarts', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const s = await withFeishu();

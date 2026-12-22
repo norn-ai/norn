@@ -452,19 +452,40 @@ function libraryLogger(store: Pick<Store, 'log'>, a: Pick<App, 'name'>): NonNull
   };
   return { error: log, warn: log, info() {}, debug() {}, trace() {} };
 }
-// The connection of an app (see Platforms.channel).
+// The connection of an app (see Platforms.channel). failures counts the attempts to connect that failed in a row, and retry is the timer of
+// the next attempt after them (see Platforms.failed).
 type Runtime = {
   state: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
   error: string;
   stopped: boolean;
   channel: LarkChannel;
   connecting?: Promise<void> | null;
+  failures: number;
+  retry?: NodeJS.Timeout;
 };
+// What the console shows for a failed connect: of an enabled app, which tries again by itself, and of an app that the owner was enabling,
+// which stays disabled.
+const retryingError = '飞书连接失败，正在自动重试；一直连不上请检查应用配置',
+  failedError = '飞书连接失败，请检查应用配置';
+// The wait before an enabled app tries to connect again after failures attempts in a row failed: 5 seconds after the first, twice as long
+// after each further one, and at most 5 minutes. The failure that made the retry necessary was a call to Feishu that timed out right after
+// a restart while the machine was busy, which passes within seconds, so the first retry comes soon. Doubling keeps the attempts few while
+// Feishu or the network stays down for longer, and the cap bounds how long an app stays disconnected once the cause is gone; an attempt
+// itself takes up to 25 seconds (10 for a call and 15 for the handshake, see channel), and the SDK waits 120 seconds between its own
+// attempts to connect again, so 5 minutes is the same order.
+function retryDelay(failures: number) {
+  return Math.min(5000 * 2 ** (failures - 1), 5 * 60000);
+}
+// A wait of ms milliseconds as the log says it.
+function waitText(ms: number) {
+  return ms % 60000 ? `${ms / 1000} 秒` : `${ms / 60000} 分钟`;
+}
 type Deps = {
   onMessage: (app: App, binding: Binding, msg: NormalizedMessage) => unknown;
   onUnbound: (app: App, msg: NormalizedMessage) => unknown;
   onCardAction: (app: App, evt: Click) => CardActionResponse | Promise<CardActionResponse>;
   onBotMessage?: (app: App, binding: Binding, msg: TriggerMessage) => unknown;
+  onConnected?: (app: App) => void;
   received: ReceivedMessages;
   channelFactory?: (options: LarkChannelOptions) => LarkChannel;
   fetch?: typeof globalThis.fetch;
@@ -475,6 +496,7 @@ export class Platforms {
   declare onUnbound: Deps['onUnbound'];
   declare onCardAction: Deps['onCardAction'];
   declare onBotMessage: Deps['onBotMessage'];
+  declare onConnected: NonNullable<Deps['onConnected']>;
   declare received: ReceivedMessages;
   declare channelFactory: NonNullable<Deps['channelFactory']>;
   declare fetch: typeof globalThis.fetch;
@@ -486,8 +508,10 @@ export class Platforms {
   // onMessage(app,binding,msg) receives every allowed message of a bound chat, a person's or another bot's that @-mentions the bot;
   // onUnbound(app,msg) those of an owner in a chat without a binding, which ask for one unless they reply to a card of a topic (see
   // Topics.handleUnbound); onCardAction(app,evt) every card click of a person on the allowlist and returns the callback response;
-  // onBotMessage receives every message of other bots in enabled bound groups. received keeps the ids of the messages taken, so that a
-  // message that Feishu pushes again is handled once. fetch downloads bot avatars.
+  // onBotMessage receives every message of other bots in enabled bound groups. onConnected(app) is called every time an app connects,
+  // whether started or retrying (see start and failed), once its bot, the names of its bindings and its slash commands are synced; what it
+  // starts runs on its own, without holding up start. received keeps the ids of the messages taken, so that a message that Feishu pushes
+  // again is handled once. fetch downloads bot avatars.
   constructor(
     store: Store,
     {
@@ -495,6 +519,7 @@ export class Platforms {
       onUnbound,
       onCardAction,
       onBotMessage,
+      onConnected = () => {},
       received,
       channelFactory = createLarkChannel,
       fetch = globalThis.fetch,
@@ -505,6 +530,7 @@ export class Platforms {
     this.onUnbound = onUnbound;
     this.onCardAction = onCardAction;
     this.onBotMessage = onBotMessage;
+    this.onConnected = onConnected;
     this.received = received;
     this.channelFactory = channelFactory;
     this.fetch = fetch;
@@ -569,9 +595,9 @@ export class Platforms {
       keepalive: { enabled: true },
       logger: libraryLogger(this.store, a),
     });
-    const rt: Runtime = { state: 'idle', error: '', stopped: false, channel };
+    const rt: Runtime = { state: 'idle', error: '', stopped: false, channel, failures: 0 };
     this.runtime.set(a.id, rt);
-    const current = () => this.runtime.get(a.id) === rt && !rt.stopped;
+    const current = () => this.current(a, rt);
     channel.on('message', (msg) => {
       if (current()) this.receive(a, msg);
     });
@@ -718,38 +744,50 @@ export class Platforms {
     const rt = this.runtime.get(id);
     if (!rt) return;
     rt.stopped = true;
+    clearTimeout(rt.retry);
     this.runtime.delete(id);
     try {
       await this.dispose(rt.channel);
     } catch {}
   }
+  // Connects app a now, also when a retry of an earlier failure waits (see failed), and resolves once it is connected and synced. A failure
+  // rejects for the caller to show, such as the console or the start of the control plane, and an enabled app goes on trying by itself.
   async start(a: App) {
     if (!a.allowedUsers.length) throw Error('启用前至少指定一位允许操作的飞书用户');
     // channel(a) keeps the runtime of the app.
-    const channel = this.channel(a),
-      rt = this.runtime.get(a.id)!;
+    this.channel(a);
+    const rt = this.runtime.get(a.id)!;
     if (rt.state === 'connected') return;
     if (rt.connecting) return rt.connecting;
+    clearTimeout(rt.retry);
     rt.state = 'connecting';
     rt.error = '';
+    return this.attempt(a, rt);
+  }
+  // Whether rt is still the runtime of app a: a runtime that was stopped, or replaced by a later start, is done with.
+  current(a: App, rt: Runtime) {
+    return !rt.stopped && this.runtime.get(a.id) === rt;
+  }
+  // One attempt to connect runtime rt of app a, made by start or by a retry. Once connected, the bot, the names of the bindings and the
+  // slash commands are synced and onConnected is called; a failure rejects with what the console shows (see failed).
+  attempt(a: App, rt: Runtime) {
+    const channel = rt.channel;
     rt.connecting = (async () => {
       try {
         await channel.connect();
-        if (rt.stopped || this.runtime.get(a.id) !== rt) {
+        if (!this.current(a, rt)) {
           await this.dispose(channel);
           throw Error('连接已停用');
         }
         a.verifiedAt = Date.now();
         rt.state = 'connected';
+        rt.error = '';
+        rt.failures = 0;
         this.store.save();
         this.store.log('平台连接', a.name + ' 已连接');
-      } catch (e) {
+      } catch {
         await this.dispose(channel).catch(() => {});
-        if (this.runtime.get(a.id) === rt) {
-          rt.state = 'error';
-          rt.error = '飞书连接失败，请检查应用配置';
-        }
-        throw Error('飞书连接失败，请检查应用配置');
+        throw Error(this.failed(a, rt));
       } finally {
         rt.connecting = null;
       }
@@ -759,8 +797,38 @@ export class Platforms {
       );
       await this.syncNames(a, channel);
       await this.syncCommands(a, channel);
+      this.onConnected(a);
     })();
     return rt.connecting;
+  }
+  // Records a failed attempt of runtime rt and returns what the console shows for it. An enabled app tries again after retryDelay, for as
+  // long as rt is its runtime, which stop ends, and the console says so, since a wrong configuration fails the same way. An app that is not
+  // enabled yet is one that the owner is enabling: it stays disabled and does not retry, and the owner sees the failure there. The caller
+  // of the first attempt reports its failure, so the log has a line for the retries only, when the failures in a row reach 2, 4, 8 and so
+  // on: an app that stays unreachable for a day adds about ten lines to a log that keeps its last 200.
+  failed(a: App, rt: Runtime) {
+    if (!this.current(a, rt)) return failedError;
+    rt.state = 'error';
+    rt.failures++;
+    if (!a.enabled) {
+      rt.error = failedError;
+      return rt.error;
+    }
+    rt.error = retryingError;
+    const delay = retryDelay(rt.failures);
+    rt.retry = setTimeout(() => this.retry(a, rt), delay);
+    // A retry alone does not keep the process running.
+    rt.retry.unref();
+    if (rt.failures > 1 && Number.isInteger(Math.log2(rt.failures))) {
+      this.store.log('平台连接', `${a.name}：飞书连接已连续失败 ${rt.failures} 次，${waitText(delay)}后重试`, 'error');
+    }
+    return rt.error;
+  }
+  // The attempt that a failure scheduled, unless the runtime is done with, the app was disabled or another attempt is under way. The
+  // console keeps showing the failure while it tries; the attempt schedules the next one when it fails again (see failed).
+  retry(a: App, rt: Runtime) {
+    if (!this.current(a, rt) || !a.enabled || rt.connecting) return;
+    this.attempt(a, rt).catch(() => {});
   }
   // The name of chat chatId in Feishu, or undefined when it has none. Rejects without a connection or when Feishu refuses.
   async chatName(a: App, chatId: string) {

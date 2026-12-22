@@ -270,6 +270,8 @@ const platforms = new Platforms(store.feishu, {
       if (!topics.handleUnbound(a, msg)) void chatBindings.open(a, msg);
     },
     onBotMessage: (_a, b, msg) => void schedules.receiveMessage(b.id, msg),
+    // Cards of drafts that wait for the owner move to the owner's direct chat once the app can post there, after a retry as well.
+    onConnected: (a) => void messages.moveCards(a),
     // The ids of the messages taken, in a table of tasks.db, so that a message that Feishu pushes again after a restart is not taken twice.
     received: new ReceivedMessages(path.join(dir, 'tasks.db')),
     onCardAction: (a, evt) =>
@@ -934,11 +936,8 @@ function startBusiness() {
   firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
   for (const a of store.data.apps)
     if (a.enabled)
-      platforms
-        .start(a)
-        // Cards of drafts that wait for the owner move to the owner's direct chat once the app can post there.
-        .then(() => messages.moveCards(a))
-        .catch((e) => store.log('平台连接', a.name + '：' + e.message, 'error'));
+      // A failure is logged here; the app goes on trying by itself (see Platforms.failed).
+      platforms.start(a).catch((e) => store.log('平台连接', a.name + '：' + e.message, 'error'));
   // The sessions go on from their records, and then the topics, the runs through the interface, those of the schedules and the background
   // asks read their sessions on from where they read last.
   for (const m of store.data.machines) offline(m.id);

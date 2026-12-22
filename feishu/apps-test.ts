@@ -1,4 +1,5 @@
 import test from 'node:test';
+import type { TestContext } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +21,7 @@ import {
   loose,
   platformFixture,
   type RegisterApp,
+  registered,
   registrationFixture,
   route,
   runtimeOf,
@@ -356,6 +358,184 @@ test('channel startup and shutdown do not revive a cancelled connection', async 
     assert.deepEqual(messages, []);
   } finally {
     fs.rmSync(dir, { recursive: true });
+  }
+});
+// An app whose channels connect with the outcomes given, in turn across all of them: an error fails that attempt, undefined connects, and a
+// promise holds the attempt until it settles. Every runtime of the app gets a channel of its own. connected lists the apps that connected.
+function connectFixture(outcomes: (Error | Promise<void> | undefined)[], { enabled = true } = {}) {
+  const channels: { connects: number; up: boolean }[] = [],
+    connected: App[] = [];
+  const f = platformFixture({
+    channelFactory: () => {
+      const c = { connects: 0, up: false };
+      channels.push(c);
+      return fakeChannel({
+        on() {},
+        onRawEvent() {},
+        connect: async () => {
+          c.connects++;
+          const next = outcomes.shift();
+          if (next instanceof Error) throw next;
+          await next;
+          c.up = true;
+        },
+        disconnect: async () => {
+          c.up = false;
+        },
+        rawWsClient: { close() {} },
+        getConnectionStatus: () => (c.up ? { state: 'connected' } : undefined),
+        rawClient: {
+          request: async (o: ApiRequest) =>
+            o.url === '/open-apis/bot/v3/info'
+              ? { code: 0, bot: { app_name: '机器人', open_id: 'ou_bot' } }
+              : { code: 0, msg: 'success', data: { items: registered } },
+        },
+      });
+    },
+    onConnected: (a) => connected.push(a),
+  });
+  const a = {
+    id: 'app-1',
+    name: '机器人',
+    appId: 'cli_test',
+    appSecret: 'secret',
+    domain: 'feishu',
+    allowedUsers: ['ou_user'],
+    enabled,
+  } as App;
+  f.store.data.apps = [a];
+  f.store.save();
+  return {
+    ...f,
+    a,
+    channels,
+    connected,
+    attempts: () => channels.reduce((n, c) => n + c.connects, 0),
+    connection: () => f.platforms.status(a).connection,
+    logged: (text: string) => f.store.data.logs.filter((l) => l.message.includes(text)).map((l) => l.message),
+  };
+}
+// Lets ms pass on the mocked timers and what they started run to its end. Only setTimeout is mocked and the fake channels answer at once,
+// so an attempt that a timer started has settled by the time the immediates come round.
+async function pass(t: TestContext, ms: number) {
+  t.mock.timers.tick(ms);
+  await new Promise((resolve) => setImmediate(resolve));
+}
+test('an enabled app that fails to connect, as after a restart while Feishu is slow to answer, connects again on its own 5 seconds later; the console shows the failure and that it retries until then', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = connectFixture([Error('timeout of 10000ms exceeded'), undefined]);
+  try {
+    await assert.rejects(f.platforms.start(f.a), /飞书连接失败/);
+    assert.equal(f.connection(), 'error');
+    assert.match(f.platforms.status(f.a).error, /自动重试/);
+    await pass(t, 4999);
+    assert.equal(f.attempts(), 1);
+    await pass(t, 1);
+    assert.equal(f.attempts(), 2);
+    assert.equal(f.connection(), 'connected');
+    assert.equal(f.platforms.status(f.a).error, '');
+    assert.deepEqual(f.logged('已连接'), ['机器人 已连接']);
+    // What a connection does once it stands, such as moving the cards of drafts to the owner's direct chat, follows a retry too.
+    assert.deepEqual(f.connected, [f.a]);
+  } finally {
+    await f.platforms.stop(f.a.id);
+    f.close();
+  }
+});
+test('the wait before each retry doubles from 5 seconds up to 5 minutes; the log has a line when the failures in a row reach 2, 4, 8 and so on, and 已连接 once at the end', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const failures = Array.from({ length: 8 }, () => Error('timeout of 10000ms exceeded'));
+  const f = connectFixture([...failures, undefined]);
+  try {
+    await assert.rejects(f.platforms.start(f.a), /飞书连接失败/);
+    let attempts = 1;
+    for (const seconds of [5, 10, 20, 40, 80, 160, 300, 300]) {
+      await pass(t, seconds * 1000 - 1);
+      assert.equal(f.attempts(), attempts, `no attempt before ${seconds} seconds`);
+      await pass(t, 1);
+      assert.equal(f.attempts(), ++attempts, `an attempt after ${seconds} seconds`);
+    }
+    assert.equal(f.connection(), 'connected');
+    assert.deepEqual(f.logged('连续失败'), [
+      '机器人：飞书连接已连续失败 2 次，10 秒后重试',
+      '机器人：飞书连接已连续失败 4 次，40 秒后重试',
+      '机器人：飞书连接已连续失败 8 次，5 分钟后重试',
+    ]);
+    assert.deepEqual(f.logged('已连接'), ['机器人 已连接']);
+    assert.equal(f.connected.length, 1);
+  } finally {
+    await f.platforms.stop(f.a.id);
+    f.close();
+  }
+});
+test('disabling an app while its retry waits cancels the retry', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = connectFixture([Error('timeout of 10000ms exceeded'), undefined]);
+  try {
+    await assert.rejects(f.platforms.start(f.a), /飞书连接失败/);
+    await f.platforms.setEnabled(f.a, false);
+    await pass(t, 3600_000);
+    assert.equal(f.attempts(), 1);
+    assert.equal(f.connection(), 'disabled');
+    assert.equal(f.platforms.runtime.has(f.a.id), false);
+  } finally {
+    f.close();
+  }
+});
+test('a retry of a connection that was stopped and replaced does nothing, even when its attempt was under way', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const f = connectFixture([Error('timeout of 10000ms exceeded'), held, undefined]);
+  try {
+    await assert.rejects(f.platforms.start(f.a), /飞书连接失败/);
+    await pass(t, 5000);
+    assert.equal(f.attempts(), 2);
+    // The app is stopped while the retry waits for Feishu, and started again with a new channel, which connects.
+    await f.platforms.stop(f.a.id);
+    await f.platforms.start(f.a);
+    release();
+    await pass(t, 3600_000);
+    assert.equal(f.attempts(), 3);
+    assert.deepEqual(
+      f.channels.map((c) => c.up),
+      [false, true],
+    );
+    assert.equal(f.connection(), 'connected');
+    assert.deepEqual(f.logged('已连接'), ['机器人 已连接']);
+    assert.deepEqual(f.logged('连续失败'), []);
+  } finally {
+    await f.platforms.stop(f.a.id);
+    f.close();
+  }
+});
+test('starting an app while its retry waits connects at once, and the retry that waited does not follow', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = connectFixture([Error('timeout of 10000ms exceeded'), undefined]);
+  try {
+    await assert.rejects(f.platforms.start(f.a), /飞书连接失败/);
+    await f.platforms.start(f.a);
+    assert.equal(f.connection(), 'connected');
+    await pass(t, 3600_000);
+    assert.equal(f.attempts(), 2);
+    assert.deepEqual(f.logged('已连接'), ['机器人 已连接']);
+  } finally {
+    await f.platforms.stop(f.a.id);
+    f.close();
+  }
+});
+test('enabling a disabled app in the console reports a failed connect and leaves the app disabled, without retrying', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = connectFixture([Error('timeout of 10000ms exceeded'), undefined], { enabled: false });
+  try {
+    await assert.rejects(f.platforms.setEnabled(f.a, true), /飞书连接失败，请检查应用配置/);
+    assert.equal(f.a.enabled, false);
+    await pass(t, 3600_000);
+    assert.equal(f.attempts(), 1);
+    assert.equal(f.connection(), 'disabled');
+  } finally {
+    await f.platforms.stop(f.a.id);
+    f.close();
   }
 });
 test('an app domain is Feishu, Lark or a custom https address, and anything else is Feishu', () => {
