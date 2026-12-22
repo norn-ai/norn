@@ -235,6 +235,10 @@ function eventOf(row: Row): SessionEvent {
 
 export class SessionStore {
   #db: DatabaseSync;
+  // In memory, since the last call of takeReaders: the sessions that got events and the external consumers that were handed events or
+  // subscribed, which is what can give an external consumer something new to read (see consumerEvents).
+  #eventsAddedTo = new Set<string>();
+  #consumersTouched = new Set<string>();
 
   // Opens the database at path, the one of the state directory (a file of a temporary directory for tests).
   constructor(path: string) {
@@ -328,6 +332,13 @@ export class SessionStore {
   // Every session, the oldest first.
   sessions(): SessionRecord[] {
     return this.#all('select * from sessions order by created_at, rowid').map(sessionOf);
+  }
+
+  // The sessions of the agents of machine, the oldest first: every one, or only those that are open. What is done for one machine reads
+  // these rather than every session, most of which ended and are of other machines.
+  sessionsOn(machine: string, { open = false } = {}): SessionRecord[] {
+    const sql = `select * from sessions where machine = ? ${open ? 'and closed_at is null' : ''} order by created_at, rowid`;
+    return this.#all(sql, machine).map(sessionOf);
   }
 
   // The machines whose runtime has something for the sessions: an open session, or a process that is still to be closed.
@@ -436,6 +447,7 @@ export class SessionStore {
 
   append(session: string, at: number, event: SessionEventBody): number {
     const { type, ...body } = event;
+    this.#eventsAddedTo.add(session);
     const result = this.#run(
       'insert into session_events(session, at, type, body) values(?, ?, ?, ?)',
       session,
@@ -449,6 +461,7 @@ export class SessionStore {
   // Hands the event with seq seq of session to external consumer consumer, as the outcome of its inputs inputs, which named continues for it
   // to continue.
   addReply(consumer: string, seq: number, session: string, inputs: string[], continues?: string[]) {
+    this.#consumersTouched.add(consumer);
     this.#run(
       'insert or ignore into session_replies(consumer, seq, session, inputs, continues) values(?, ?, ?, ?, ?)',
       consumer,
@@ -504,6 +517,19 @@ export class SessionStore {
     return rows.length > 0;
   }
 
+  // The external consumers that the writes since the last call may have given something new to read: those handed an event or subscribed,
+  // and those that subscribed to a session that got an event. A write that rolled back may be among them, which costs a reading that finds
+  // nothing.
+  takeReaders(): string[] {
+    const readers = new Set(this.#consumersTouched);
+    for (const session of this.#eventsAddedTo)
+      for (const row of this.#all('select consumer from session_subscriptions where session = ?', session))
+        readers.add(row.consumer);
+    this.#eventsAddedTo.clear();
+    this.#consumersTouched.clear();
+    return [...readers];
+  }
+
   // The seq of the latest event, or 0 when there is none.
   lastSeq(): number {
     return this.#all('select max(seq) as seq from session_events')[0].seq ?? 0;
@@ -539,6 +565,7 @@ export class SessionStore {
     // A forwarding subscription must wait for attribution. Deliver these through
     // session_replies instead of reading the topic's immediate copy.
     const subscribed = relay ? types.filter((t) => t !== 'reply') : types;
+    this.#consumersTouched.add(consumer);
     this.#run(
       'insert or ignore into session_subscriptions(session, consumer, types, from_seq,relay_replies) values(?, ?, ?, ?,?)',
       session,

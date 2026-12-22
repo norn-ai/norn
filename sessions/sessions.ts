@@ -278,8 +278,10 @@ export class Sessions {
   #heads = new Map<string, { head: string; ready: () => void }>();
   #alarms = new Map<string, NodeJS.Timeout>();
   #opening = new Set<string>();
-  // In memory: the readings for the external consumers (see consume), by consumer, and those of them that wait for the next event.
+  // In memory: the readings for the external consumers (see consume), by consumer, and those of them that wait for something new to read, by
+  // consumer; the other waits for the next change (see changed).
   #readings = new Map<string, AbortController>();
+  #readers = new Map<string, Set<() => void>>();
   #waiters = new Set<() => void>();
   // In memory: the consumer sessions that the change under way handed something to, whose inboxes run once it is on disk (see change).
   #handedTo = new Set<string>();
@@ -297,12 +299,15 @@ export class Sessions {
   }
 
   // Goes on from where the records are: reads the stream of every machine that has sessions from the cursor taken last, and gives the agents
-  // the inputs that wait, among them those whose delivery a stop cut short.
+  // the inputs that wait, among them those whose delivery a stop cut short. The sessions of a machine that is offline are left to its return,
+  // which gives them what waits (see recover); what they wait on was looked at when it went offline (see unavailable) and is at each tick.
+  // Running the inbox of each of them only looked at the waits of the whole machine again, once per session, which held the start up for
+  // seconds on a machine with hundreds of open sessions.
   start() {
     for (const machine of this.#store.machinesInUse()) this.#follow(machine);
     for (const s of this.#store.sessions()) {
       if (s.drainUntil !== undefined) this.#track(this.close(s.id, s.closeReason));
-      else if (s.closedAt === undefined) this.#schedule(s.id);
+      else if (s.closedAt === undefined && !this.#paused.has(s.spec.agent.machine)) this.#schedule(s.id);
     }
   }
 
@@ -765,7 +770,7 @@ export class Sessions {
       try {
         const events = this.#store.consumerEvents(consumer, this.#store.consumerCursor(consumer), readLimit);
         if (events.length === 0) {
-          await this.#changed(controller.signal);
+          await this.#changed(controller.signal, consumer);
           continue;
         }
         for (const event of events) {
@@ -827,8 +832,7 @@ export class Sessions {
     this.#loops.get(machine)?.abort();
     this.#loops.delete(machine);
     this.#change(() => {
-      for (const s of this.#store.sessions()) {
-        if (s.spec.agent.machine !== machine || s.closedAt !== undefined) continue;
+      for (const s of this.#store.sessionsOn(machine, { open: true })) {
         const previous = this.#recentOutage(s);
         s.outage = {
           since: Math.min(
@@ -871,15 +875,8 @@ export class Sessions {
     if (this.#stopped) return;
     clearTimeout(this.#alarms.get(machine));
     let delay = Infinity;
-    for (const s of this.#store.sessions()) {
-      if (
-        s.spec.agent.machine === machine &&
-        s.closedAt === undefined &&
-        s.journal &&
-        s.journalSince !== undefined &&
-        !s.outage &&
-        s.stuck !== s.journal
-      ) {
+    for (const s of this.#store.sessionsOn(machine, { open: true })) {
+      if (s.journal && s.journalSince !== undefined && !s.outage && s.stuck !== s.journal) {
         const left = s.journalSince + 30000 - this.#now();
         if (left > 0) delay = Math.min(delay, left);
         else if (s.inTurn || this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length)
@@ -889,15 +886,7 @@ export class Sessions {
           });
       }
       const wait = s.outage;
-      if (
-        s.spec.agent.machine !== machine ||
-        (s.journal && s.stuck === s.journal) ||
-        s.stuck === 'kind_unavailable' ||
-        !wait ||
-        wait.notified ||
-        s.closedAt !== undefined
-      )
-        continue;
+      if ((s.journal && s.stuck === s.journal) || s.stuck === 'kind_unavailable' || !wait || wait.notified) continue;
       const left = Math.max(wait.since, this.#boot) + 30000 - this.#now();
       if (left > 0) {
         delay = Math.min(delay, left);
@@ -945,8 +934,8 @@ export class Sessions {
       if (this.#stopped || this.#heads.get(machine) !== current) return;
       this.#store.opened(operation);
     }
-    for (const s of this.#store.sessions()) {
-      if (s.spec.agent.machine !== machine || s.closedAt !== undefined || s.drainUntil !== undefined) continue;
+    for (const s of this.#store.sessionsOn(machine, { open: true })) {
+      if (s.drainUntil !== undefined) continue;
       if (this.#stopped || this.#heads.get(machine) !== current) return;
       if (s.operation && !s.process) await this.#startAgain(s);
       if (this.#heads.get(machine) !== current || this.#stopped) return;
@@ -958,19 +947,29 @@ export class Sessions {
     this.#heads.delete(machine);
     clearTimeout(this.#alarms.get(machine));
     this.#paused.delete(machine);
-    for (const s of this.#store.sessions()) {
-      if (s.spec.agent.machine !== machine) continue;
-      if (s.outage) s.lastOutage = { since: s.outage.since, notified: s.outage.notified, recovered: this.#now() };
-      delete s.outage;
-      if (s.stuck === 'machine_offline') delete s.stuck;
-      if (s.journal) {
-        s.retryJournal = { at: 0, delay: 0 };
-        if (s.lastOutage?.notified) s.stuck = s.journal;
+    // The records that the outage left something on are written again, all in one transaction, and the others stay as they are. Each commit
+    // waits for the disk on the only thread of the control plane, and a machine keeps the sessions that ended in the last week: writing every
+    // one of them on its own held the control plane up for seconds whenever the machine's client came back.
+    const open: string[] = [];
+    const closing: string[] = [];
+    this.#store.tx(() => {
+      for (const s of this.#store.sessionsOn(machine)) {
+        if (s.outage || s.stuck === 'machine_offline' || s.journal) {
+          if (s.outage) s.lastOutage = { since: s.outage.since, notified: s.outage.notified, recovered: this.#now() };
+          delete s.outage;
+          if (s.stuck === 'machine_offline') delete s.stuck;
+          if (s.journal) {
+            s.retryJournal = { at: 0, delay: 0 };
+            if (s.lastOutage?.notified) s.stuck = s.journal;
+          }
+          this.#store.saveSession(s);
+        }
+        if (s.closedAt === undefined) open.push(s.id);
+        else if (s.closing && s.process) closing.push(s.id);
       }
-      this.#store.saveSession(s);
-      if (s.closedAt === undefined) this.#schedule(s.id);
-      else if (s.closing && s.process) this.#track(enqueue(this.#queues, s.id, () => this.#closeProcess(s.id)));
-    }
+    });
+    for (const id of open) this.#schedule(id);
+    for (const id of closing) this.#track(enqueue(this.#queues, id, () => this.#closeProcess(id)));
     current.ready();
   }
   // Every 10 seconds (see server.ts): reads again the stream of every machine in use whose reading stopped, as on an error; gives the agents
@@ -1120,7 +1119,7 @@ export class Sessions {
     }
     const handedTo = [...this.#handedTo];
     this.#handedTo.clear();
-    this.#wake();
+    this.#wake(this.#store.takeReaders());
     for (const consumer of handedTo) this.#schedule(consumer);
     return result;
   }
@@ -1305,20 +1304,31 @@ export class Sessions {
     }
   }
 
-  #wake() {
-    for (const wake of [...this.#waiters]) wake();
+  // Wakes what waits for a change: every wait without a consumer, and the readings of readers, the external consumers that the change may
+  // have given something new to read (see SessionStore.takeReaders), or of every consumer when it names none. Each reading that wakes runs
+  // its query; waking all of them after every change cost hundreds of queries for each event of an agent, and a machine that came back with
+  // the events of its time away held the control plane up for seconds.
+  #wake(readers?: string[]) {
+    const woken = [...this.#waiters];
+    for (const consumer of readers ?? [...this.#readers.keys()]) woken.push(...(this.#readers.get(consumer) ?? []));
+    for (const wake of woken) wake();
   }
 
-  // Resolves at the next change, or when signal aborts or the Sessions stop.
-  #changed(signal: AbortSignal | undefined) {
+  // Resolves at the next change, or, for the reading of consumer, at the next change that may give it something new to read (see wake); or
+  // when signal aborts or the Sessions stop.
+  #changed(signal: AbortSignal | undefined, consumer?: string) {
     return new Promise<void>((resolve) => {
       if (signal?.aborted || this.#stopped) return resolve();
+      const waits = consumer === undefined ? this.#waiters : (this.#readers.get(consumer) ?? new Set<() => void>());
+      if (consumer !== undefined) this.#readers.set(consumer, waits);
       const wake = () => {
-        this.#waiters.delete(wake);
+        waits.delete(wake);
+        if (consumer !== undefined && waits.size === 0 && this.#readers.get(consumer) === waits)
+          this.#readers.delete(consumer);
         signal?.removeEventListener('abort', wake);
         resolve();
       };
-      this.#waiters.add(wake);
+      waits.add(wake);
       signal?.addEventListener('abort', wake);
     });
   }
