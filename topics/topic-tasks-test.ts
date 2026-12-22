@@ -127,10 +127,7 @@ test('every new agent reply is an output of the task delivered to the thread sin
     const v = taskView(f);
     assert.deepEqual(
       v.outputs.map((o) => o.body),
-      [
-        { text: '一', label: '最终回复' },
-        { text: '二', label: '最终回复' },
-      ],
+      [{ text: '一' }, { text: '二' }],
     );
     assert.deepEqual(
       v.deliveries.map((d) => [d.state, d.target, d.receipt]),
@@ -176,7 +173,7 @@ test('a report of the agent that the task is done or dropped ends the task at th
     assert.equal(v.state, 'achieved');
     assert.deepEqual(
       v.outputs.map((o) => o.body),
-      [{ text: '最后一句', label: '最终回复' }],
+      [{ text: '最后一句' }],
     );
     assert.deepEqual(
       f.replies.map((r) => r[3]),
@@ -214,7 +211,7 @@ test('a message of a person after the agent reported the end of the task in the 
     assert.equal(v.state, 'open');
     assert.deepEqual(
       v.outputs.map((o) => o.body),
-      [{ text: '好的，我再看看按钮', label: '最终回复' }],
+      [{ text: '好的，我再看看按钮' }],
     );
   } finally {
     f.close();

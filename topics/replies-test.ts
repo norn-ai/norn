@@ -94,11 +94,7 @@ test('a reply too large for one card goes out as several cards in order, each re
       );
       // Every card opens and closes its code blocks.
       assert.equal(parts[i].split('\n').filter((l) => l.startsWith('```')).length % 2, 0, `card ${i}`);
-      assert.deepEqual(
-        card.body.elements.slice(1),
-        [plainText('最终回复'), ...(i === cards.length - 1 ? [truncatedNote] : [])],
-        `card ${i}`,
-      );
+      assert.deepEqual(card.body.elements.slice(1), i === cards.length - 1 ? [truncatedNote] : [], `card ${i}`);
     }
     // Splitting does not waste the room of a card.
     assert.ok(requestBytes(cards[0]) > 20000);
@@ -203,7 +199,7 @@ test('when an agent says its last replies and ends its turn, the replies are sen
   }
 });
 
-test('progress leaves reactions and COT open until the machine confirms its final pointer', async (t) => {
+test('progress leaves reactions and COT open until the machine confirms its final pointer; the progress shows as its text alone and the confirmation posts nothing', async (t) => {
   const f = await readyTopic();
   t.after(f.close);
   const log = f.rt.log(f.m.id);
@@ -214,11 +210,7 @@ test('progress leaves reactions and COT open until the machine confirms its fina
   await f.settle();
   assert.deepEqual(f.unreacted, [['a', 'om_1', 'r_om_1']]);
   assert.ok(f.t.cot);
-  assert.deepEqual(f.replies[0][3].card.body.elements, [
-    { tag: 'markdown', content: 'pending' },
-    plainText('进展 1'),
-    truncatedNote,
-  ]);
+  assert.deepEqual(f.replies[0][3].card.body.elements, [{ tag: 'markdown', content: 'pending' }, truncatedNote]);
   log.emit('a1', {
     type: 'turn.ended',
     reason: 'completed',
@@ -232,6 +224,25 @@ test('progress leaves reactions and COT open until the machine confirms its fina
     ['a', 'om_1', 'r_om_1'],
     ['a', 'om_2', 'r_om_2'],
   ]);
-  assert.equal(f.replies.length, 2);
-  assert.deepEqual(f.replies[1][3].card.body.elements, [plainText('进展 1 是最终回复。')]);
+  assert.equal(f.replies.length, 1);
+});
+
+// The report of background work that the agent finished after its turn ended shows as its text alone, like any other reply: a line that
+// says what it is gives the owner nothing to do.
+test('a report of background work after the turn ended shows as its text alone, and the confirmation of its final segment posts nothing', async (t) => {
+  const f = await readyTopic();
+  t.after(f.close);
+  const log = f.rt.log(f.m.id);
+  const parent = log.log.find((e) => e.process === 'a1' && e.type === 'turn.started')!.turnId!;
+  f.endTurn('a1', '先做到这里，测试在后台跑');
+  await f.commit();
+  const stream = f.rt.stream('a1');
+  stream.emit({ type: 'turn.started', continuesTurnId: parent, deliveries: [] });
+  stream.emit({ type: 'reply', text: '后台测试通过了', phase: 'progress' });
+  await f.commit();
+  const reply = log.log.findLast((e) => e.type === 'reply');
+  if (reply?.type !== 'reply') throw Error('missing reply');
+  stream.emit({ type: 'turn.ended', final: reply.sourceId });
+  await f.commit();
+  assert.deepEqual(repliesOf(f), [replyOf('先做到这里，测试在后台跑'), replyOf('后台测试通过了')]);
 });

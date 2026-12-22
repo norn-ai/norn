@@ -48,7 +48,7 @@ export function threadSink({
       try {
         const t = latestForTask(store.data.topics, store.links, String(to));
         if (!t) throw Error('没有这个任务的话题：' + String(to));
-        const { text, truncated, label } = body as { text: string; truncated?: boolean; label?: string };
+        const { text, truncated } = body as { text: string; truncated?: boolean };
         const binding = store.data.bindings.find((b) => b.id === t.bindingId);
         // Only a reply with an @ in a binding open to its members asks for the members.
         const mentions = Boolean(binding && openToMembers(binding)) && text.includes('@');
@@ -57,7 +57,7 @@ export function threadSink({
           read: (path) => readImage(t, path),
           upload: (content) => uploadImage(app(t.appId), content),
         });
-        for (const card of replyCards({ text: mentionMembers(shown, chatMembers), truncated, label }))
+        for (const card of replyCards({ text: mentionMembers(shown, chatMembers), truncated }))
           ids.push(await post(t, { card }));
         return ids;
       } catch (e) {

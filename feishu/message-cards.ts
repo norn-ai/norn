@@ -32,21 +32,21 @@ const truncated = '（回复过长，已截断，完整内容请到 Agent 所在
 // Replies often hold code and tables: their cards take the full width.
 // A mention in the markdown is not shown in the summary as its tag: it reads as a bare @. Nor does the summary show the backslash of an
 // escaped @ (see card-text.ts), which it cannot render; untitled hides the addresses of the summary in its own way.
-const replyCard = (markdown: string, note: string, label?: string) =>
+const replyCard = (markdown: string, note: string) =>
   untitled(
     markdown.replace(/<at id=[^>]*><\/at>/g, '@').replaceAll(escapedAt, '@'),
-    [{ tag: 'markdown', content: markdown }, ...(label ? [plain(label)] : []), ...(note ? [plain(note)] : [])],
+    [{ tag: 'markdown', content: markdown }, ...(note ? [plain(note)] : [])],
     { width_mode: 'fill' },
   );
 // The cards of reply r of an agent (see AgentReply in runtime.ts), in the order they go out. A part of the text gets what a card with the
 // note and the costliest summary leaves, a summary whose code points all serialize as \u0000.
-export function replyCards(r: { text: string; truncated?: boolean; label?: string }) {
+export function replyCards(r: { text: string; truncated?: boolean }) {
   const note = r.truncated ? truncated : '',
     list = parts(
       hideAddressesInMarkdown(r.text),
-      maxBytes - size(replyCard('', note, r.label)) - cost('\0'.repeat(summaryLength)),
+      maxBytes - size(replyCard('', note)) - cost('\0'.repeat(summaryLength)),
     );
-  return list.map((markdown, i) => replyCard(markdown, i === list.length - 1 ? note : '', r.label));
+  return list.map((markdown, i) => replyCard(markdown, i === list.length - 1 ? note : ''));
 }
 // The pieces that a line may be cut between: its code points, except that an escaped @ is one piece, because a part that ended on the
 // backslash would show it, and the next part would start with a bare @.

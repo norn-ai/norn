@@ -159,9 +159,7 @@ export const untitledOf = (summary: string, elements: object[], config?: object)
   body: { elements },
 });
 export const notice = (text: string, summary = text) => ({ card: untitledOf(summary, [plainText(text)]) });
-export const replyOf = (text: string, summary = text, ...after: object[]) =>
-  unlabelledReply(text, summary, plainText('最终回复'), ...after);
-export const unlabelledReply = (text: string, summary = text, ...after: object[]) => ({
+export const replyOf = (text: string, summary = text, ...after: object[]) => ({
   card: untitledOf(summary, [{ tag: 'markdown', content: text }, ...after], { width_mode: 'fill' }),
 });
 export type RegisterApp = NonNullable<DepsOf<typeof Registrations>['register']>;

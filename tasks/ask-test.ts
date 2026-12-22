@@ -784,7 +784,7 @@ for (const assigned of [true, false])
 
 // A topic that asked another in a chat before this release follows its replies and also the confirmations that a progress segment was
 // the final reply. Its agent gets the segment once, as the final reply, and nothing for the confirmation; the asked topic's own thread
-// still shows the reply as progress and then the confirmation.
+// shows the reply once, as its text, and nothing for the confirmation either.
 test('an asking topic that also follows the confirmations of the asked topic hands its agent each reply once, the final one as the final reply, and no confirmation', async (t) => {
   const f = await askFixture();
   t.after(f.close);
@@ -812,5 +812,8 @@ test('an asking topic that also follows the confirmations of the asked topic han
     inAskingChat(f).map((r) => r[3]),
     [askNotice('评审群', '评审 MR')],
   );
-  assert.ok(JSON.stringify(inReviewChat(f)).includes('进展 1 是最终回复。'));
+  assert.deepEqual(
+    inReviewChat(f).map((r) => r[3]),
+    [replyOf('结论：通过')],
+  );
 });

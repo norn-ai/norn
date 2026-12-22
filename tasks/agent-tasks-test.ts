@@ -85,7 +85,7 @@ test('a reported end is applied only after the turn that reported it has ended, 
     assert.equal(taskView(f).state, 'open');
     assert.deepEqual(
       taskView(f).outputs.map((o) => o.body),
-      [{ text: '已经整理好了', label: '最终回复' }],
+      [{ text: '已经整理好了' }],
     );
     f.endTurn('a1', '最后一句');
     await f.commit();
@@ -94,10 +94,7 @@ test('a reported end is applied only after the turn that reported it has ended, 
     assert.equal(f.t.state, 'open');
     assert.deepEqual(
       v.outputs.map((o) => o.body),
-      [
-        { text: '已经整理好了', label: '最终回复' },
-        { text: '最后一句', label: '最终回复' },
-      ],
+      [{ text: '已经整理好了' }, { text: '最后一句' }],
     );
     assert.deepEqual(
       v.deliveries.map((d) => d.state),
@@ -144,7 +141,7 @@ test('a reported end whose reply could not be fetched waits for the next list in
     await f.commit();
     assert.deepEqual(
       taskView(f).outputs.map((o) => o.body),
-      [{ text: '结果', label: '最终回复' }],
+      [{ text: '结果' }],
     );
     assert.equal(taskView(f).state, 'achieved');
   } finally {

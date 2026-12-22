@@ -1,4 +1,4 @@
-import { failureWords, handoffText, replyLabel } from '../sessions/handoff.ts';
+import { failureWords, handoffText } from '../sessions/handoff.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { agentNameOf } from './agent-name.ts';
@@ -66,9 +66,9 @@ export class TopicEvents {
       case 'turn.started':
         return this.#turnStarted(t, event.inputs);
       case 'reply':
-        return this.#reply(t, event.text, replyLabel(event), event.truncated);
+        return this.#reply(t, event.text, event.truncated);
       case 'reply.confirmed':
-        if (!topics.residentSessions.inHandoff(t)) await topics.notify(t, replyLabel(event));
+        // The segment is in the thread already; that it was the final reply tells the owner nothing to do.
         return;
       case 'tool':
         return topics.cot.tool(t, event);
@@ -240,15 +240,16 @@ export class TopicEvents {
   }
 
   // A reply of the agent of topic t: an output of its task, which the thread sink posts as cards (see threadSink), saying at the end that the
-  // runtime cut it when it did. The replies of the handoff of the resident are its own (see ResidentSessions.inHandoff).
-  async #reply(t: Topic, text: string, label: string, truncated?: true) {
+  // runtime cut it when it did. The cards show the text alone: whether it was progress, the final reply or a report of background work tells
+  // the owner nothing to do. The replies of the handoff of the resident are its own (see ResidentSessions.inHandoff).
+  async #reply(t: Topic, text: string, truncated?: true) {
     if (this.#store.residents.has(t.id) && this.#topics.residentSessions.inHandoff(t)) return;
     const tasks = this.#topics.tasks;
     const task = this.#topics.task(t);
     // What the session hands the agent after its task ended, such as how a topic that it opened went, may have it reply again; the reply
     // goes out all the same, so the task is open again, as a message of the owner opens it (see Topics.record).
     if (tasks.get(task).state !== 'open') tasks.reopen(task, 'the agent replied again');
-    const output = tasks.addOutput(task, { text, label, ...(truncated && { truncated }) });
+    const output = tasks.addOutput(task, { text, ...(truncated && { truncated }) });
     const d = await tasks.deliver(output.id, { sink: threadSinkName, to: task });
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
     if (d.state === 'failed') this.#store.log('回复转发', `${b?.name}：${agentNameOf(t)} 的回复${d.error}`, 'error');
