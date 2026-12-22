@@ -53,10 +53,12 @@
 
 `/api/schedules/save` 的两种用法：
 
-- 新建时不带 `id`，只支持独立运行模式 `run`。带 `bindingId`、`trigger`（`cron` 或 `message`，默认 `cron`）、`task`，以及定时任务的 `cron` + `timeZone`，或消息触发任务的 `senderIds`。回答 `{id}`。
-- 编辑时带 `id`，不能改 `bindingId`、`trigger` 或 `mode`。定时任务可改 `cron`、`timeZone`、`task`，消息触发任务可改 `senderIds`、`task`。回答 `{id}`。
+- 新建时不带 `id`，只支持独立运行模式 `run`。带 `bindingId`、`trigger`（`cron` 或 `message`，默认 `cron`）、`task`，以及定时任务的 `cron` + `timeZone`，或消息触发任务的 `senderIds`；`name`（名称）可以不带。回答 `{id}`。
+- 编辑时带 `id`，不能改 `bindingId`、`trigger` 或 `mode`。定时任务可改 `name`、`cron`、`timeZone`、`task`，消息触发任务可改 `name`、`senderIds`、`task`；不带 `name` 时名称不变。回答 `{id}`。
 
-`GET /api/state` 里的 `schedules` 带 `trigger`、`senderIds`、`phrase`、`next`、`active` 和 `pendingCount`（有攒下的消息时），`bindings` 带 `seenBots`。
+`name` 去掉首尾空白后不能为空，最多 20 个字，只能一行；没有名称的任务在卡片和通知里用任务文字的第一行代替（见 [自动化任务](automation.md) 的「名称」）。
+
+`GET /api/state` 里的 `schedules` 带 `name`（有名称时）、`trigger`、`senderIds`、`phrase`、`next`、`active` 和 `pendingCount`（有攒下的消息时），`bindings` 带 `seenBots`。
 
 ## 管理台话题列表和详情
 
@@ -153,6 +155,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
 | `bindingId` | 是 | 绑定的 ID。 |
+| `name` | 否 | 名称，去掉首尾空白后不能为空，最多 20 个字，只能一行。不给时卡片和通知用任务文字的第一行代替。 |
 | `trigger` | 否 | `cron`（默认）或 `message`。 |
 | `mode` | `cron` 时必填 | `run` 或 `into`。`message` 时默认 `run` 且只支持 `run`。 |
 | `task` | 是 | 去掉首尾空白后不为空，最多 16000 个字符。 |

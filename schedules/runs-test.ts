@@ -20,11 +20,11 @@ import { readScheduleCard } from '../testing/schedule-cards.ts';
 // The schedules in mode into, which give their task to the agent of a Feishu topic. The runs of mode run, each a session of its own, are in
 // schedule-runs-test.ts.
 
-// What the card of run n of schedule s, due at wall time time, shows: which run of which schedule, its time in words and when, and its task
-// folded.
-const runShown = (s: Schedule, n: number, phrase: string, time: string) => ({
-  title: `定时任务 · 第 ${n} 次运行`,
-  subtitle: `${phrase} · ${time} · ${s.id.slice(0, 8)}`,
+// What the card of run n of schedule s, called name, due at wall time time, shows: which run of which schedule by its name and without its
+// id, its time in words and when, and its task folded.
+const runShown = (s: Schedule, name: string, n: number, phrase: string, time: string) => ({
+  title: `${name} · 第 ${n} 次运行`,
+  subtitle: `${phrase} · ${time}`,
   template: 'wathet',
   body: [{ panel: '任务', task: s.task, open: false }],
 });
@@ -47,7 +47,14 @@ test('at its time a schedule in mode into posts the card of the run into the thr
   const f = await freeTopic();
   try {
     f.at('2026-11-06T10:00:00+08:00');
-    const s = f.schedules.add({ ...daily, mode: 'into', topicId: f.t.id, cron: '*/5 * * * *', task: '回复当前时间' });
+    const s = f.schedules.add({
+      ...daily,
+      mode: 'into',
+      topicId: f.t.id,
+      cron: '*/5 * * * *',
+      task: '回复当前时间',
+      name: '报时',
+    });
     f.at('2026-11-06T10:05:00+08:00');
     // A message of a person that came first is typed in at once; the run's task waits until the agent is free.
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '先做这个' });
@@ -56,7 +63,7 @@ test('at its time a schedule in mode into posts the card of the run into the thr
     assert.match(f.prompts(f.ref)[0], /先做这个/);
     assert.deepEqual(
       f.replies.map(([app, chat, root, content]) => [app, chat, root, readScheduleCard(content.card)]),
-      [['a', 'oc_1', 'om_1', runShown(s, 1, '每 5 分钟', '2026-11-06 10:05')]],
+      [['a', 'oc_1', 'om_1', runShown(s, '报时', 1, '每 5 分钟', '2026-11-06 10:05')]],
     );
     f.endTurn(f.ref, '好的');
     await f.commit();
@@ -174,14 +181,14 @@ test('a schedule in mode into skips a time while its agent waits for a confirmat
     f.close();
   }
 });
-test('a schedule in mode into whose topic takes no message any more skips the time and pauses, with a notice in the thread: a topic of before the projects that ended, or one that went with its binding, which leaves no thread to tell', async () => {
+test('a schedule in mode into whose topic takes no message any more skips the time and pauses, with a notice in the thread that calls the schedule by its name: a topic of before the projects that ended, or one that went with its binding, which leaves no thread to tell', async () => {
   const f = scheduleFixture();
   try {
     for (const id of ['om_1', 'om_2']) await f.send({ messageId: id, content: id });
     await f.settle();
     const [closed, unbound] = f.store.data.topics;
     f.at('2026-11-06T10:00:00+08:00');
-    const a = f.schedules.add({ ...daily, mode: 'into', topicId: closed.id, cron: '*/5 * * * *' });
+    const a = f.schedules.add({ ...daily, mode: 'into', topicId: closed.id, cron: '*/5 * * * *', name: '日报' });
     // A topic of before the projects does not start again once it ended (see Lifecycle.restarts); one that does opens again for the run.
     await f.topics.lifecycle.end(closed, undefined, '话题结束了');
     delete closed.routed;
@@ -189,7 +196,7 @@ test('a schedule in mode into whose topic takes no message any more skips the ti
     f.rt.calls.length = 0;
     f.at('2026-11-06T10:05:00+08:00');
     await f.tick();
-    const paused = notice(`定时任务 ${a.id.slice(0, 8)} 已暂停：该话题当前没有运行中的 Agent 会话`);
+    const paused = notice('定时任务「日报」已暂停：该话题当前没有运行中的 Agent 会话');
     assert.deepEqual(
       f.replies.map((r) => [r[2], r[3]]),
       [['om_1', paused]],
@@ -277,7 +284,7 @@ test('a schedule in mode into gives its run to a topic whose agent exited, or sa
       );
       assert.deepEqual(
         f.replies.map(([app, chat, root, content]) => [app, chat, root, readScheduleCard(content.card)]),
-        [['a', 'oc_1', 'om_1', runShown(s, 1, '每天 13:00', '2026-11-06 13:00')]],
+        [['a', 'oc_1', 'om_1', runShown(s, '回复当前时间', 1, '每天 13:00', '2026-11-06 13:00')]],
         how,
       );
     } finally {
@@ -319,7 +326,7 @@ test('a weekly schedule in mode into whose topic aged out meanwhile opens the to
     );
     assert.deepEqual(
       f.replies.map(([app, chat, root, content]) => [app, chat, root, readScheduleCard(content.card)]),
-      [['a', 'oc_1', 'om_1', runShown(s, 1, '每周一 10:00', '2026-11-16 10:00')]],
+      [['a', 'oc_1', 'om_1', runShown(s, '写周报', 1, '每周一 10:00', '2026-11-16 10:00')]],
     );
   } finally {
     f.close();

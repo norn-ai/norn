@@ -260,19 +260,27 @@ test('an agent that waits in its terminal is listed once the notice of that wait
   }
 });
 
-test('a schedule that an agent submitted is listed with when its card went out and when it expires, until it is confirmed or expires', async () => {
+test('a schedule that an agent submitted is listed by its name with when its card went out and when it expires, until it is confirmed or expires', async () => {
   const f = await waitingFixture();
   try {
     const t = await f.start(f.b, 'om_1', '日报');
-    await f.call('add', { cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交', mode: 'run' }, t);
+    await f.call(
+      'add',
+      { name: '每日提交总结', cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交', mode: 'run' },
+      t,
+    );
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 2), [
       '在等所有者处理的事：',
-      `- 话题「日报」（在「个人助手」，话题 ID ${t.id}）提交的定时任务在等所有者点确认：新建，每周一至周五 09:30，「总结昨天的提交」，10:00 发出卡片，10:30 过期。`,
+      `- 话题「日报」（在「个人助手」，话题 ID ${t.id}）提交的定时任务在等所有者点确认：新建「每日提交总结」，每周一至周五 09:30，「总结昨天的提交」，10:00 发出卡片，10:30 过期。`,
     ]);
     f.clock.now = at(10, 30);
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
     f.clock.now = at(10, 31);
-    await f.call('add', { cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: '整理日报', mode: 'run' }, t);
+    await f.call(
+      'add',
+      { name: '日报', cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: '整理日报', mode: 'run' },
+      t,
+    );
     f.click(f.store.schedules.routing.proposal(t.id)!.id, 'confirm');
     await f.drawn();
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);

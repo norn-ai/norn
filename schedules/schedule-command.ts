@@ -2,6 +2,7 @@ import { clientSocket, sender } from '../machines/client.ts';
 import { locate } from '../machines/command-agent.ts';
 import { when } from './cron.ts';
 import { clip } from '../feishu/request-cards.ts';
+import { named, nameLength, short } from './names.ts';
 import type { Output } from '../machines/client.ts';
 import type { ScheduleOps, ScheduleRequest } from './agent-schedules.ts';
 import type { Run } from './contracts.ts';
@@ -14,10 +15,10 @@ const send = sender<ScheduleOps>('schedules');
 // answer.
 // Its help is complete on its own: the skill that tells agents when to use it leaves the details of the command to it.
 export const usage = `用法：
-  norn schedule add --cron <cron 表达式> --mode run|into --task <任务文字> [--tz <IANA 时区>]
+  norn schedule add --name <名称> --cron <cron 表达式> --mode run|into --task <任务文字> [--tz <IANA 时区>]
   norn schedule list
   norn schedule runs <ID>
-  norn schedule update <ID> [--cron <cron 表达式>] [--tz <IANA 时区>] [--task <任务文字>]
+  norn schedule update <ID> [--name <名称>] [--cron <cron 表达式>] [--tz <IANA 时区>] [--task <任务文字>]
   norn schedule pause <ID>
   norn schedule resume <ID>
   norn schedule remove <ID>
@@ -27,11 +28,13 @@ export const usage = `用法：
 
 操作：
   add      提交一个新的定时任务（仅支持定时触发；收到消息时触发的任务由所有者在控制台或接口创建）。不直接生效：Bridge 在这个话题里
-           发一张确认卡片，写明时间、接下来 5 次运行、任务文字和模式，所有者点「确认」才生效，点「取消」或者 30 分钟内没有点就作废。
+           发一张确认卡片，写明名称、时间、接下来 5 次运行、任务文字和模式，所有者点「确认」才生效，点「取消」或者 30 分钟内没有点就作废。
            命令输出卡片已发出和它的过期时间。
-  list     这个绑定上的自动化任务（含定时和收到消息时触发）：ID 的前 8 位、模式、触发方式、是否暂停、下一次运行（定时任务）、任务文字的开头。
+  list     这个绑定上的自动化任务（含定时和收到消息时触发）：名称和括号里 ID 的前 8 位、模式、触发方式、是否暂停、下一次运行（定时任务）、
+           任务文字的开头。没有名称的任务（以前建的，或者所有者在控制台建的）用任务文字的第一行代替名称。
   runs     一个任务最近 20 次运行：计划或触发时间、运行状态与次数（晚了一分钟以上时写补跑时间）、完成结论，以及跳过、错过和失败的原因。
-  update   修改时间、时区或任务文字，至少给一项；收到消息时触发的任务没有定时时间，只能用 --task 修改任务文字。和 add 一样要所有者在确认卡片上点「确认」。模式和触发方式不能改。
+  update   修改名称、时间、时区或任务文字，至少给一项；收到消息时触发的任务没有定时时间，只能用 --name 和 --task 修改名称和任务文字。
+           和 add 一样要所有者在确认卡片上点「确认」。模式和触发方式不能改。
   pause    暂停，立即生效。暂停期间的时间恢复后不补跑。
   resume   恢复，立即生效，下一次运行从恢复的时刻算起。
   remove   删除，立即生效。
@@ -39,6 +42,8 @@ export const usage = `用法：
   一个话题同时只能有一张等待确认的卡片：有卡片在等时，新的 add 和 update 被拒绝，命令写明那张卡片几点过期。
 
 选项：
+  --name <名称>     add 必填：给所有者看的简短名称，从所有者的角度说清这个任务做什么，例如「每日站会提醒」。去掉首尾空白后不能为空，
+                    最多 ${nameLength} 个字，只能一行。确认卡片、运行卡片和失败通知都用名称称呼这个定时任务，不写 ID。update 给出时改名。
   --cron <表达式>   5 个字段：分（0-59） 时（0-23） 日（1-31） 月（1-12） 星期（0-7，0 和 7 都是星期日）。每个字段是逗号分隔的 *、
                     数字或范围 a-b，都可以带步长 /n，n/步长 表示从 n 到这个字段的最大值；月份和星期也可以写英文的三个字母（jan、mon）。
                     日和星期都不以 * 开头时满足其一就运行。不支持秒、@daily 这类写法和 ? L W #。时间是 --tz 时区里的墙上时间：
@@ -56,7 +61,7 @@ export const usage = `用法：
                     EOF
                     )" 传。
   --text <正文>     send 必填：要以机器人身份发到绑定聊天的正文，去掉首尾空白后不能为空，支持 markdown 和 @名字 真实提醒。
-  <ID>              定时任务的 ID，可以只写开头几位，例如卡片和 list 里的 8 位；有几个定时任务以它开头时要写完整。
+  <ID>              定时任务的 ID，可以只写开头几位，例如 list 里名称后面括号中的 8 位；有几个定时任务以它开头时要写完整。
   --json            输出 Bridge 返回的 JSON，而不是给人读的文字。
   --agent <引用>    Agent 的引用，由这台机器的运行时给出；默认由运行时按命令所在的环境找出这个 Agent。
   -h, --help        显示这段说明。
@@ -71,7 +76,7 @@ export const usage = `用法：
   这个 Agent 不属于 Bridge 的任何会话：你不在 Bridge 开的话题或运行里，例如在所有者的终端里。要建或管理定时任务就先用 norn task bind 绑定一个话题
     再试，不需要就告诉所有者。
   当前 Agent 不是正在运行的独立定时任务：send 只能在独立运行（run 模式）中的定时任务 Agent 里调用。
-  其他拒绝（表达式写错、时区不对、定时任务不存在等）：按原因改正后再试。
+  其他拒绝（表达式写错、时区不对、名称为空或太长、定时任务不存在等）：按原因改正后再试。
 `;
 type Op = keyof ScheduleOps;
 type Answer<K extends Op> = ScheduleOps[K]['answer'];
@@ -79,6 +84,7 @@ const ops: Op[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove',
 // Whether v is an operation. The command loads only its own modules and the client's, so it does without oneOf of core.ts.
 const isOp = (v: unknown): v is Op => ops.includes(v);
 const options: { [flag: string]: 'agent' | Exclude<keyof ScheduleRequest, 'id'> } = {
+  '--name': 'name',
   '--cron': 'cron',
   '--tz': 'timeZone',
   '--task': 'task',
@@ -124,7 +130,6 @@ type Proposed = Answer<'add'>['proposal'];
 const at = (ms: number, timeZone: string) => when(ms, timeZone, { weekday: true });
 const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const tzOf = (s: Pick<Entry, 'timeZone'>) => s.timeZone ?? localTimeZone();
-const short = (id: string) => id.slice(0, 8);
 const where = (s: Entry) =>
   s.mode === 'run' ? '独立运行' : s.here ? '发进这个话题' : `发进话题「${s.topicTitle ?? '已删除的话题'}」`;
 const nextRun = (s: Entry) => (s.next == null ? '不会再运行' : at(s.next, tzOf(s)));
@@ -158,12 +163,13 @@ function run(s: Entry, r: Run) {
 }
 // The conclusion of run r on one line, clipped.
 const conclusionOf = (r: Run) => (r.conclusion ? clip(r.conclusion.replace(/\s+/g, ' ').trim(), 300) : '（无回复）');
+// Proposal p as the agent reads it. Its schedule is named as on the card, and a change also by the id that the agent gave.
 function proposed(p: Proposed) {
+  const changed = () => `「${p.name}」（${short({ id: p.scheduleId! })}）`;
   if (p.trigger === 'message') {
-    return `已在这个话题里发了修改自动化任务 ${short(p.scheduleId!)} 的确认卡片（收到消息时 · ${p.phrase}）。所有者在卡片上点「确认」后才生效；到 ${at(p.expiresAt, p.timeZone)} 还没有确认就作废。`;
+    return `已在这个话题里发了修改自动化任务${changed()}的确认卡片：收到消息时 · ${p.phrase}。所有者在卡片上点「确认」后才生效；到 ${at(p.expiresAt, p.timeZone)} 还没有确认就作废。`;
   }
-  // A change names its schedule.
-  const what = p.kind === 'add' ? '确认卡片' : `修改定时任务 ${short(p.scheduleId!)} 的确认卡片`,
+  const what = p.kind === 'add' ? `定时任务「${p.name}」的确认卡片` : `修改定时任务${changed()}的确认卡片`,
     next = p.next.length ? '下次运行 ' + at(p.next[0], p.timeZone) : '之后不会再运行';
   return `已在这个话题里发了${what}：${p.phrase}（${p.timeZone}），${next}。所有者在卡片上点「确认」后才生效；到 ${at(p.expiresAt, p.timeZone)} 还没有确认就作废。`;
 }
@@ -177,11 +183,11 @@ const formats: { [K in Op]: (r: Answer<K>) => string } = {
           ...r.schedules.flatMap((x) =>
             x.trigger === 'message'
               ? [
-                  `${short(x.id)} · ${where(x)} · 收到消息时 · ${x.phrase}${x.paused ? ' · 已暂停' : ''}`,
+                  `${named(x)} · ${where(x)} · 收到消息时 · ${x.phrase}${x.paused ? ' · 已暂停' : ''}`,
                   '  任务：' + clip(x.task.replace(/\s+/g, ' ').trim(), 200),
                 ]
               : [
-                  `${short(x.id)} · ${where(x)} · ${x.phrase}（${x.timeZone}，cron：${x.cron}）${x.paused ? ' · 已暂停' : ''}`,
+                  `${named(x)} · ${where(x)} · ${x.phrase}（${x.timeZone}，cron：${x.cron}）${x.paused ? ' · 已暂停' : ''}`,
                   ...(x.paused ? [] : ['  下次运行：' + nextRun(x)]),
                   '  任务：' + clip(x.task.replace(/\s+/g, ' ').trim(), 200),
                 ],
@@ -189,25 +195,25 @@ const formats: { [K in Op]: (r: Answer<K>) => string } = {
         ].join('\n'),
   runs: ({ schedule: s, runs }) =>
     !runs.length
-      ? `${s.trigger === 'message' ? '自动化任务' : '定时任务'} ${short(s.id)} 还没有运行记录。`
+      ? `${s.trigger === 'message' ? '自动化任务' : '定时任务'}${named(s)}还没有运行记录。`
       : [
           s.trigger === 'message'
-            ? `自动化任务 ${short(s.id)}（收到消息时 · ${s.phrase}）最近 ${runs.length} 次运行：`
-            : `定时任务 ${short(s.id)}（${s.phrase}，${s.timeZone}）最近 ${runs.length} 次运行：`,
+            ? `自动化任务${named(s)}最近 ${runs.length} 次运行（收到消息时 · ${s.phrase}）：`
+            : `定时任务${named(s)}最近 ${runs.length} 次运行（${s.phrase}，${s.timeZone}）：`,
           ...runs.map((x) => run(s, x)),
         ].join('\n'),
   pause: ({ schedule: s }) =>
     s.trigger === 'message'
-      ? `已暂停自动化任务 ${short(s.id)}（收到消息时 · ${s.phrase}）。恢复之前收到消息不会触发。`
-      : `已暂停定时任务 ${short(s.id)}（${s.phrase}）。恢复之前不会运行，暂停期间的时间恢复后也不补跑。`,
+      ? `已暂停自动化任务${named(s)}：收到消息时 · ${s.phrase}。恢复之前收到消息不会触发。`
+      : `已暂停定时任务${named(s)}：${s.phrase}。恢复之前不会运行，暂停期间的时间恢复后也不补跑。`,
   resume: ({ schedule: s }) =>
     s.trigger === 'message'
-      ? `已恢复自动化任务 ${short(s.id)}（收到消息时 · ${s.phrase}）。`
-      : `已恢复定时任务 ${short(s.id)}，下次运行：${nextRun(s)}。`,
+      ? `已恢复自动化任务${named(s)}：收到消息时 · ${s.phrase}。`
+      : `已恢复定时任务${named(s)}，下次运行：${nextRun(s)}。`,
   remove: ({ schedule: s }) =>
     s.trigger === 'message'
-      ? `已删除自动化任务 ${short(s.id)}（收到消息时 · ${s.phrase}）。`
-      : `已删除定时任务 ${short(s.id)}（${s.phrase}）。`,
+      ? `已删除自动化任务${named(s)}：收到消息时 · ${s.phrase}。`
+      : `已删除定时任务${named(s)}：${s.phrase}。`,
   add: (r) => proposed(r.proposal),
   update: (r) => proposed(r.proposal),
   send: (r) => `已以机器人身份发到「${r.chat}」。`,
@@ -232,6 +238,8 @@ export async function main(
     }
     if (!isOp(o.op)) throw usageError(o.op ? '未知的操作：' + o.op : '缺少操作');
     if (o.op === 'send' && (o.text === undefined || !o.text.trim())) throw usageError('send 需要 --text');
+    // A new schedule needs a name, which its cards and notices call it by; whether the name is valid is Bridge's to say (see checkName).
+    if (o.op === 'add' && o.name === undefined) throw usageError('add 需要 --name <名称>');
     const { op, json, help, agent, ...fields } = o;
     const who = await locate(env, agent);
     const body = {

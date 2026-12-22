@@ -1,6 +1,7 @@
 import { uuid, publicText } from '../store/core.ts';
 import { parseCron, upcoming, when, phrase } from './cron.ts';
-import { isMode, isMessageSchedule, short, triggerOf } from './schedules.ts';
+import { isMode, isMessageSchedule, triggerOf } from './schedules.ts';
+import { checkName, scheduleName, short } from './names.ts';
 import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
@@ -39,6 +40,7 @@ const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].sl
 // a proposal as propose returns it.
 export type ScheduleRequest = {
   id?: string;
+  name?: string;
   mode?: string;
   cron?: string;
   timeZone?: string;
@@ -46,9 +48,11 @@ export type ScheduleRequest = {
   text?: string;
 };
 type Entry = Listed & { phrase: string; here?: boolean; topicTitle?: string | null };
+// A proposal as the agent reads it; name is the schedule's name as people read it once the proposal takes effect.
 type Proposed = {
   id: string;
   kind: Proposal['kind'];
+  name: string;
   scheduleId?: string;
   trigger?: TriggerKind;
   expiresAt: number;
@@ -120,8 +124,8 @@ export class AgentSchedules {
         run: (caller, body) => this.call(caller, op, body),
       });
   }
-  // Request op of caller. op is one of ops: id names a schedule for runs, update, pause, resume and remove; add takes mode, cron, timeZone
-  // and task, update any of the last three. Resolves to what the agent reads, and rejects with what to tell it.
+  // Request op of caller. op is one of ops: id names a schedule for runs, update, pause, resume and remove; add takes mode, name, cron,
+  // timeZone and task, update any of the last four. Resolves to what the agent reads, and rejects with what to tell it.
   async call(caller: Caller, op: keyof Answers, request: Received): Promise<Answers[keyof Answers]> {
     if (op === 'send') return this.schedules.sendFromRun(caller, request.text);
     const t = this.topics.callerTopic(caller, 'norn schedule');
@@ -156,7 +160,8 @@ export class AgentSchedules {
     this.schedules.remove(s.id);
     return { schedule };
   }
-  add(t: Topic, { mode, cron, timeZone, task }: Received): Promise<Answers['add']> {
+  // norn schedule add asks the agent for a name; one that is given is checked like the other fields, before the card is posted.
+  add(t: Topic, { mode, name, cron, timeZone, task }: Received): Promise<Answers['add']> {
     if (mode === 'new') {
       throw Error(
         '模式 new 已改为 run（独立运行，不开飞书话题；有需要通知的内容时由 Agent 用 norn schedule send 发消息）。请先运行 norn schedule --help 查看新写法，再改用 --mode run 或 --mode into 重新提交',
@@ -167,36 +172,51 @@ export class AgentSchedules {
     if (mode === 'into') this.schedules.checkInto(t);
     return this.propose(t, {
       kind: 'add',
-      fields: { mode, ...(mode === 'into' && { topicId: t.id }), ...this.schedules.check({ cron, timeZone, task }) },
+      fields: {
+        mode,
+        ...(name != null && { name: checkName(name) }),
+        ...(mode === 'into' && { topicId: t.id }),
+        ...this.schedules.check({ cron, timeZone, task }),
+      },
     });
   }
-  // The mode stays, and so does the topic of mode into. Message-triggered tasks only allow updating task text.
-  update(t: Topic, { id, cron, timeZone, task }: Received): Promise<Answers['update']> {
+  // The mode stays, and so does the topic of mode into. Message-triggered tasks only allow updating the name and the task text. A name
+  // that is not given stays as the schedule has it, or none for one without.
+  update(t: Topic, { id, name, cron, timeZone, task }: Received): Promise<Answers['update']> {
     const s = this.own(t, id);
+    const nextName = name != null ? checkName(name) : s.name;
+    const names = {
+      before: s.name == null ? {} : { name: s.name },
+      after: nextName == null ? {} : { name: nextName },
+    };
     if (isMessageSchedule(s)) {
       if (cron != null || timeZone != null) {
-        throw Error('收到消息时触发的任务没有定时时间，不能修改 cron 或时区；只能用 --task 修改任务文字');
+        throw Error(
+          '收到消息时触发的任务没有定时时间，不能修改 cron 或时区；只能用 --name 修改名称、用 --task 修改任务文字',
+        );
       }
-      if (task == null) throw Error('没有要修改的内容：请用 --task 给出新的任务文字');
-      const checkedTask = this.schedules.checkTask(task);
+      if (name == null && task == null)
+        throw Error('没有要修改的内容：请用 --name 给出新的名称，或用 --task 给出新的任务文字');
+      const checkedTask = task == null ? s.task : this.schedules.checkTask(task);
       return this.propose(t, {
         kind: 'update',
         scheduleId: s.id,
-        before: { task: s.task },
-        fields: { mode: s.mode, trigger: 'message', task: checkedTask },
+        before: { ...names.before, task: s.task },
+        fields: { mode: s.mode, ...names.after, trigger: 'message', task: checkedTask },
       });
     }
-    if (cron == null && timeZone == null && task == null)
-      throw Error('没有要修改的内容：请给出新的 cron、时区或任务文字');
+    if (name == null && cron == null && timeZone == null && task == null)
+      throw Error('没有要修改的内容：请给出新的名称、cron、时区或任务文字');
     const fields = {
       mode: s.mode,
+      ...names.after,
       ...(s.mode === 'into' && { topicId: s.topicId }),
       ...this.schedules.check({ cron: cron ?? s.cron, timeZone: timeZone ?? s.timeZone, task: task ?? s.task }),
     };
     return this.propose(t, {
       kind: 'update',
       scheduleId: s.id,
-      before: { cron: s.cron, timeZone: s.timeZone, task: s.task },
+      before: { ...names.before, cron: s.cron, timeZone: s.timeZone, task: s.task },
       fields,
     });
   }
@@ -268,6 +288,7 @@ export class AgentSchedules {
       proposal: {
         id: proposal.id,
         kind: p.kind,
+        name: v.card.name,
         ...(p.scheduleId && { scheduleId: p.scheduleId }),
         ...(p.fields.trigger && { trigger: p.fields.trigger }),
         expiresAt: proposal.expiresAt,
@@ -317,8 +338,8 @@ export class AgentSchedules {
     return this.schedules.update(s.id, p.fields);
   }
   // The proposals whose card waits for an owner's click: posted, and not expired yet, whether or not the timer drew them as expired (see
-  // expire). Each with its topic, the schedule that it changes (none for a new one), when it runs, its task, when its card went out (it
-  // lives for wait, see propose) and when it expires.
+  // expire). Each with its topic, the schedule that it changes (none for a new one), the schedule's name once it takes effect, when it runs,
+  // its task, when its card went out (it lives for wait, see propose) and when it expires.
   waitingProposals(): ProposalWait[] {
     const now = this.now();
     return this.store.routes().flatMap((t) => {
@@ -329,6 +350,7 @@ export class AgentSchedules {
           kind: 'proposal' as const,
           topic: t,
           ...(p.kind === 'update' && { change: short({ id: p.scheduleId }) }),
+          name: scheduleName(p.fields),
           schedule: this.view(t, p).card.phrase,
           task: clip(p.fields.task, taskShown),
           since: p.expiresAt - wait,
@@ -366,11 +388,12 @@ export class AgentSchedules {
     return done;
   }
   // What the cards of proposal p of topic t show (see schedule-cards.ts) as card, with the runs after from, when given, as next: their
-  // instants, and as wall times in the card.
+  // instants, and as wall times in the card. A change shows the name that the schedule had, which is how people know it.
   view(t: Destination, p: Proposal, from?: number): { next: number[] | undefined; card: View } {
     const f = p.fields,
       b = this.binding(t),
-      messageTriggered = f.trigger === 'message';
+      messageTriggered = f.trigger === 'message',
+      names = { name: scheduleName(f), ...(p.before && { formerName: scheduleName(p.before) }) };
     if (messageTriggered) {
       const existing = p.scheduleId ? this.store.data.schedules.find((x) => x.id === p.scheduleId) : undefined;
       const triggerPhrase = existing
@@ -380,6 +403,7 @@ export class AgentSchedules {
         next: undefined,
         card: {
           kind: p.kind,
+          ...names,
           ...(p.scheduleId && { scheduleId: short({ id: p.scheduleId }) }),
           trigger: 'message',
           phrase: triggerPhrase,
@@ -400,6 +424,7 @@ export class AgentSchedules {
       next,
       card: {
         kind: p.kind,
+        ...names,
         ...(p.scheduleId && { scheduleId: short({ id: p.scheduleId }) }),
         trigger: triggerOf(f),
         phrase: phrase(parseCron(cron)),

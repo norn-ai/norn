@@ -860,6 +860,7 @@ const server = http.createServer(async (req, res) => {
         const added = schedules.add({
           bindingId: target.id,
           mode: 'run',
+          name: b.name,
           trigger: b.trigger,
           cron: b.cron,
           timeZone: b.timeZone,

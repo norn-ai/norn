@@ -29,13 +29,14 @@ import {
 } from '../testing/fixtures.ts';
 import { readScheduleCard } from '../testing/schedule-cards.ts';
 
-// What the card that tells the owners of a failed run of schedule s shows (see notifyFailure): the reason first, then which task, chat and
-// run, and when. The schedules of these tests run every 5 minutes, and their task is that of the daily fixture.
-const failureShown = (s: { id: string }, n: number, time: string, reason: string) => ({
+// What the card that tells the owners of a failed run of a schedule called name shows (see notifyFailure): the schedule by its name and
+// without its id, the reason first, then which task, chat and run, and when. The schedules of these tests run every 5 minutes, and their
+// task is that of the daily fixture.
+const failureShown = (name: string, n: number, time: string, reason: string) => ({
   title: '定时任务运行失败',
-  subtitle: `每 5 分钟 · ${s.id.slice(0, 8)}`,
+  subtitle: `${name} · 每 5 分钟`,
   template: 'red',
-  summary: `定时任务 ${s.id.slice(0, 8)} 运行失败：${reason}`,
+  summary: `${name} 运行失败：${reason}`,
   body: [
     { fields: { 原因: reason } },
     { fields: { 任务: '总结昨天的提交', 聊天: '个人助手' } },
@@ -136,7 +137,7 @@ test('at its time a schedule in mode run starts an agent in a session of its own
   f.b.defaultProjectId = 'g';
   try {
     f.at('2026-11-06T08:58:00+08:00');
-    const s = f.schedules.add(daily);
+    const s = f.schedules.add({ ...daily, name: '每日提交总结' });
     await f.tick();
     assert.deepEqual([f.posted, f.rt.calls, f.store.data.topics], [[], [], []]);
     f.at('2026-11-06T09:00:05+08:00');
@@ -150,6 +151,11 @@ test('at its time a schedule in mode run starts an agent in a session of its own
       ['start', 'claim', 'prompt'],
     );
     const [promptText] = prompts(f);
+    // The agent reads which schedule it runs by its name and its id, which norn schedule takes.
+    assert.ok(
+      promptText.startsWith(`[定时任务「每日提交总结」（${s.id.slice(0, 8)}） · 第 1 次运行 · 2026-11-06 09:00]\n`),
+      promptText.split('\n')[0],
+    );
     assert.match(promptText, /不会发到飞书群里/);
     assert.match(promptText, /norn schedule send --text/);
     assert.match(promptText, /norn task bind/);
@@ -160,7 +166,7 @@ test('at its time a schedule in mode run starts an agent in a session of its own
     const agent = session.spec.agent;
     assert.deepEqual(
       [session.spec.title, session.spec.labels, 'start' in agent && agent.start.group],
-      [`定时任务 ${s.id.slice(0, 8)} · 第 1 次`, { plugin: 'schedule', schedule: s.id, run: '1' }, '飞书 · 个人助手'],
+      ['定时任务「每日提交总结」 · 第 1 次', { plugin: 'schedule', schedule: s.id, run: '1' }, '飞书 · 个人助手'],
     );
     assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
     await endAs(f, 'a1', 'achieved', '检查过了，一切正常');
@@ -205,7 +211,7 @@ test('a run whose agent reported with norn task end that the job cannot be done 
   const f = scheduleFixture();
   try {
     f.at('2026-11-06T09:00:00+08:00');
-    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+    const s = f.schedules.add({ ...daily, cron: '*/5 * * * *', name: '周报' });
     f.at('2026-11-06T09:05:00+08:00');
     await f.tick();
     // The latest report of the agent counts.
@@ -231,7 +237,7 @@ test('a run whose agent reported with norn task end that the job cannot be done 
     );
     assert.deepEqual(
       readScheduleCard(f.posted[0][2].card),
-      failureShown(s, 1, '2026-11-06 09:05', 'Agent 放弃了：周报目录没有写权限'),
+      failureShown('周报', 1, '2026-11-06 09:05', 'Agent 放弃了：周报目录没有写权限'),
     );
   } finally {
     f.close();
@@ -259,7 +265,8 @@ test('a run whose agent ends its turn without reporting the outcome with norn ta
     );
     assert.deepEqual(
       readScheduleCard(f.posted[0][2].card),
-      failureShown(s, 1, '2026-11-06 09:05', 'Agent 没有说明结果就结束了'),
+      // A schedule without a name is called by the first line of its task.
+      failureShown('总结昨天的提交', 1, '2026-11-06 09:05', 'Agent 没有说明结果就结束了'),
     );
   } finally {
     f.close();

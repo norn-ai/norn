@@ -174,6 +174,7 @@ test('a schedule is added on a binding and is active at once, as the confirm car
       cron: ' 0  * * * * ',
       timeZone: 'asia/shanghai',
       task: ' 巡检告警\n',
+      name: ' 告警巡检 ',
     });
     const [s] = f.store.data.schedules;
     assert.deepEqual(r, { status: 200, body: { scheduleId: s.id } });
@@ -181,6 +182,7 @@ test('a schedule is added on a binding and is active at once, as the confirm car
       id: s.id,
       bindingId: 'b',
       mode: 'run',
+      name: '告警巡检',
       cron: '0 * * * *',
       timeZone: 'Asia/Shanghai',
       task: '巡检告警',
@@ -227,7 +229,7 @@ test('a schedule of mode into needs a topic of the binding that takes messages, 
     f.close();
   }
 });
-test('a schedule that is refused is not stored: the mode, cron expression, time zone and task are checked as norn schedule add checks them, and a binding that is unknown or off is 404 unknown_binding or 409 binding_disabled', async () => {
+test('a schedule that is refused is not stored: the mode, cron expression, time zone, task and name are checked as norn schedule add checks them, and a binding that is unknown or off is 404 unknown_binding or 409 binding_disabled', async () => {
   const f = setupFixture();
   try {
     const good = { bindingId: 'b', mode: 'run', cron: '0 9 * * *', timeZone: 'UTC', task: '巡检' };
@@ -247,6 +249,8 @@ test('a schedule that is refused is not stored: the mode, cron expression, time 
     await refuse({ task: '  ' }, 400, 'invalid_request', '任务文字为空或超过 16000 字');
     await refuse({ task: 'x'.repeat(16001) }, 400, 'invalid_request', '任务文字为空或超过 16000 字');
     await refuse({ cron: '0 0 30 2 *' }, 400, 'invalid_request', '这个时间表达式不会再运行');
+    await refuse({ name: ' ' }, 400, 'invalid_request', '名称不能为空');
+    await refuse({ name: '长'.repeat(21) }, 400, 'invalid_request', '名称最多 20 个字');
     f.store.data.bindings[0].enabled = false;
     await refuse({}, 409, 'binding_disabled', '会话绑定已停用');
     assert.deepEqual(f.store.data.schedules, []);

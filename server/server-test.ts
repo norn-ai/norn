@@ -577,7 +577,7 @@ test("the server lists the agents of each machine through the runtime of its cli
       });
     assert.deepEqual(await cli(own, 'list'), { status: 0, stdout: '绑定「助手」上没有定时任务。\n', stderr: '' });
     // The app is not connected, so the card cannot be posted; no session holds another pane, nor the same pane on another machine.
-    assert.deepEqual(await cli(own, 'add', '--cron', '0 9 * * *', '--mode', 'run', '--task', 'x'), {
+    assert.deepEqual(await cli(own, 'add', '--name', '报时', '--cron', '0 9 * * *', '--mode', 'run', '--task', 'x'), {
       status: 1,
       stdout: '',
       stderr: 'norn schedule: 确认卡片没有发出去，请稍后重试\n',

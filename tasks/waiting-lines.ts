@@ -22,7 +22,7 @@ export function waitingLines(view: WaitingView, now: number) {
         return `${topic}起草的消息在等所有者确认：${to}，「${item.text}」，${time(item.since)} 起草。${failure}`;
       }
       case 'proposal': {
-        const what = item.change ? `修改定时任务 ${item.change}` : '新建';
+        const what = item.change ? `修改定时任务「${item.name}」（${item.change}）` : `新建「${item.name}」`;
         return `${topic}提交的定时任务在等所有者点确认：${what}，${item.schedule}，「${item.task}」，${time(item.since)} 发出卡片，${time(item.expiresAt)} 过期。`;
       }
     }

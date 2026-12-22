@@ -7,6 +7,7 @@ import type { View } from './schedule-cards.ts';
 
 const weekdays: View = {
   kind: 'add',
+  name: '每日提交总结',
   trigger: 'cron',
   phrase: '每周一至周五 09:30',
   cron: '30 9 * * 1-5',
@@ -66,13 +67,13 @@ const field = (name: string, value: string) => ({
   elements: [label(name), plain(value)],
 });
 
-test('the card that asks to confirm a schedule with a long task: a header that says what it asks and when the schedule runs, the facts as fields two to a row, the task folded in a panel as plain text, the details as grey notes, and the two buttons', () => {
+test('the card that asks to confirm a schedule with a long task: a header that says what it asks, which schedule by its name and when it runs, the facts as fields two to a row, the task folded in a panel as plain text, the details as grey notes, and the two buttons', () => {
   assert.deepEqual(pendingCard({ ...weekdays, task: longTask }, 'p1', '2026-11-06 周五 10:30'), {
     schema: '2.0',
     config: { update_multi: true },
     header: {
       title: { tag: 'plain_text', content: '确认定时任务' },
-      subtitle: { tag: 'plain_text', content: '每周一至周五 09:30' },
+      subtitle: { tag: 'plain_text', content: '每日提交总结 · 每周一至周五 09:30' },
       template: 'blue',
     },
     body: {
@@ -81,12 +82,17 @@ test('the card that asks to confirm a schedule with a long task: a header that s
         {
           tag: 'column_set',
           horizontal_spacing: '16px',
+          columns: [field('名称', '每日提交总结'), field('聊天', '个人助手')],
+        },
+        {
+          tag: 'column_set',
+          horizontal_spacing: '16px',
           columns: [field('时间', '每周一至周五 09:30'), field('下次运行', '2026-11-09 周一 09:30')],
         },
         {
           tag: 'column_set',
           horizontal_spacing: '16px',
-          columns: [field('模式', '独立运行'), field('聊天', '个人助手')],
+          columns: [field('模式', '独立运行')],
         },
         {
           tag: 'collapsible_panel',
@@ -112,7 +118,7 @@ test('the card that asks to confirm a schedule with a long task: a header that s
 });
 
 test('the task panel is open for a short task and folded for one of more than 4 lines or 200 characters; the task is plain text and never markdown, whatever it holds', () => {
-  const panel = (task: string) => readScheduleCard(pendingCard({ ...weekdays, task }, 'p1', '到期')).body[3];
+  const panel = (task: string) => readScheduleCard(pendingCard({ ...weekdays, task }, 'p1', '到期')).body[4];
   assert.deepEqual(panel('总结昨天的提交'), { panel: '任务', task: '总结昨天的提交', open: true });
   assert.deepEqual(panel('一\n二\n三\n四'), { panel: '任务', task: '一\n二\n三\n四', open: true });
   assert.deepEqual(panel('一\n二\n三\n四\n五'), { panel: '任务', task: '一\n二\n三\n四\n五', open: false });
@@ -127,53 +133,60 @@ test('the task panel is open for a short task and folded for one of more than 4 
   );
 });
 
-test('a change shows 已修改 beside the time and the task that changed, and keeps the old time in view; the subtitle names the schedule by its short id', () => {
+test('a change names the schedule by the name it had, shows 已修改 beside the name, the time and the task that changed, and keeps the old name and time in view; the id is only in the grey notes', () => {
   const change: View = {
     ...weekdays,
     kind: 'update',
     scheduleId: 'a1b2c3d4',
+    name: '工作日提交总结',
+    formerName: '每日提交总结',
     taskChanged: true,
     task: '新的任务',
     before: { phrase: '每天 09:00', cron: '0 9 * * *', timeZone: 'Asia/Shanghai' },
   };
   assert.deepEqual(readScheduleCard(pendingCard(change, 'p2', '2026-11-06 周五 10:30')), {
     title: '确认修改定时任务',
-    subtitle: '每周一至周五 09:30 · a1b2c3d4',
+    subtitle: '工作日提交总结 · 每周一至周五 09:30',
     template: 'blue',
     body: [
-      '这个话题里的 Agent 提交了对定时任务 a1b2c3d4 的修改，核对无误后点「确认」才会生效。',
+      '这个话题里的 Agent 提交了对定时任务「每日提交总结」的修改，核对无误后点「确认」才会生效。',
+      { fields: { '名称（已修改）': '工作日提交总结\n原来：每日提交总结', 聊天: '个人助手' } },
       { fields: { '时间（已修改）': '每周一至周五 09:30\n原来：每天 09:00', 下次运行: '2026-11-09 周一 09:30' } },
-      { fields: { 模式: '独立运行', 聊天: '个人助手' } },
+      { fields: { 模式: '独立运行' } },
       { panel: '任务（已修改）', task: '新的任务', open: true },
       {
-        note: `时区 Asia/Shanghai，cron：30 9 * * 1-5\n原来：时区 Asia/Shanghai，cron：0 9 * * *\n之后：2026-11-10 周二 09:30、2026-11-11 周三 09:30\n${runModeNote}`,
+        note: `时区 Asia/Shanghai，cron：30 9 * * 1-5\n原来：时区 Asia/Shanghai，cron：0 9 * * *\n之后：2026-11-10 周二 09:30、2026-11-11 周三 09:30\n${runModeNote}\nID：a1b2c3d4`,
       },
       { note: '到 2026-11-06 周五 10:30 前有效，过期没有确认就不会生效' },
       buttons('p2'),
     ],
   });
-  // A task alone: the time is not marked.
-  const body = readScheduleCard(pendingCard({ ...change, before: undefined }, 'p3', '到期')).body;
-  assert.deepEqual(body[1], { fields: { 时间: '每周一至周五 09:30', 下次运行: '2026-11-09 周一 09:30' } });
-  assert.deepEqual(body[3], { panel: '任务（已修改）', task: '新的任务', open: true });
+  // A task alone: neither the name nor the time is marked.
+  const body = readScheduleCard(pendingCard({ ...change, name: '每日提交总结', before: undefined }, 'p3', '到期')).body;
+  assert.equal(body[0], '这个话题里的 Agent 提交了对定时任务「每日提交总结」的修改，核对无误后点「确认」才会生效。');
+  assert.deepEqual(body[1], { fields: { 名称: '每日提交总结', 聊天: '个人助手' } });
+  assert.deepEqual(body[2], { fields: { 时间: '每周一至周五 09:30', 下次运行: '2026-11-09 周一 09:30' } });
+  assert.deepEqual(body[4], { panel: '任务（已修改）', task: '新的任务', open: true });
 });
 
 test('the mode reads as a short label with its meaning in the notes, and a schedule triggered by messages shows what triggers it instead of a time', () => {
   const into = readScheduleCard(pendingCard({ ...weekdays, mode: 'into', here: true, next: [] }, 'p1', '到期'));
-  assert.deepEqual(into.body.slice(1, 3), [
+  assert.deepEqual(into.body.slice(1, 4), [
+    { fields: { 名称: '每日提交总结', 聊天: '个人助手' } },
     { fields: { 时间: '每周一至周五 09:30', 下次运行: '不会再运行' } },
-    { fields: { 模式: '发进这个话题', 聊天: '个人助手' } },
+    { fields: { 模式: '发进这个话题' } },
   ]);
-  assert.deepEqual(into.body[4], {
+  assert.deepEqual(into.body[5], {
     note: '时区 Asia/Shanghai，cron：30 9 * * 1-5\n每次运行把任务发给这个话题里的 Agent。',
   });
   const there = readScheduleCard(pendingCard({ ...weekdays, mode: 'into', topicTitle: '周报' }, 'p1', '到期'));
-  assert.deepEqual(there.body[2], { fields: { 模式: '发进话题「周报」', 聊天: '个人助手' } });
-  assert.match((there.body[4] as { note: string }).note, /每次运行把任务发给那个话题里的 Agent。$/);
+  assert.deepEqual(there.body[3], { fields: { 模式: '发进话题「周报」' } });
+  assert.match((there.body[5] as { note: string }).note, /每次运行把任务发给那个话题里的 Agent。$/);
   const gone = readScheduleCard(pendingCard({ ...weekdays, mode: 'into', topicTitle: null }, 'p1', '到期'));
-  assert.deepEqual(gone.body[2], { fields: { 模式: '发进话题「已删除的话题」', 聊天: '个人助手' } });
+  assert.deepEqual(gone.body[3], { fields: { 模式: '发进话题「已删除的话题」' } });
   const message: View = {
     kind: 'add',
+    name: '告警处理',
     trigger: 'message',
     phrase: '群里其他机器人',
     task: '看一下告警',
@@ -184,12 +197,12 @@ test('the mode reads as a short label with its meaning in the notes, and a sched
   };
   assert.deepEqual(readScheduleCard(pendingCard(message, 'p4', '2026-11-06 周五 10:30')), {
     title: '确认定时任务',
-    subtitle: '收到消息时（群里其他机器人）',
+    subtitle: '告警处理 · 收到消息时（群里其他机器人）',
     template: 'blue',
     body: [
       '这个话题里的 Agent 提交了一个定时任务，核对无误后点「确认」才会生效。',
+      { fields: { 名称: '告警处理', 聊天: '告警群' } },
       { fields: { 触发: '收到消息时（群里其他机器人）', 模式: '独立运行' } },
-      { fields: { 聊天: '告警群' } },
       { panel: '任务', task: '看一下告警', open: true },
       { note: runModeNote },
       { note: '到 2026-11-06 周五 10:30 前有效，过期没有确认就不会生效' },
@@ -198,18 +211,19 @@ test('the mode reads as a short label with its meaning in the notes, and a sched
   });
 });
 
-test('a settled card keeps what the schedule is, drops the buttons, colours its header by the outcome and ends with how it ended', () => {
+test('a settled card keeps what the schedule is, drops the buttons, colours its header by the outcome and ends with how it ended; the id of a schedule that exists is in the grey notes', () => {
   const confirmed = { ...weekdays, scheduleId: 'a1b2c3d4' };
   assert.deepEqual(readScheduleCard(settledCard(confirmed, { result: 'confirmed', openId: 'ou_user' })), {
     title: '定时任务已生效',
-    subtitle: '每周一至周五 09:30 · a1b2c3d4',
+    subtitle: '每日提交总结 · 每周一至周五 09:30',
     template: 'green',
     body: [
+      { fields: { 名称: '每日提交总结', 聊天: '个人助手' } },
       { fields: { 时间: '每周一至周五 09:30', 下次运行: '2026-11-09 周一 09:30' } },
-      { fields: { 模式: '独立运行', 聊天: '个人助手' } },
+      { fields: { 模式: '独立运行' } },
       { panel: '任务', task: '总结昨天的提交', open: true },
       {
-        note: `时区 Asia/Shanghai，cron：30 9 * * 1-5\n之后：2026-11-10 周二 09:30、2026-11-11 周三 09:30\n${runModeNote}`,
+        note: `时区 Asia/Shanghai，cron：30 9 * * 1-5\n之后：2026-11-10 周二 09:30、2026-11-11 周三 09:30\n${runModeNote}\nID：a1b2c3d4`,
       },
       { tag: 'markdown', content: '已确认 · <at id=ou_user></at>' },
     ],
@@ -228,11 +242,11 @@ test('a settled card keeps what the schedule is, drops the buttons, colours its 
   ] as const)
     assert.deepEqual(readScheduleCard(settledCard(unscheduled, outcome)), {
       title,
-      subtitle: '每周一至周五 09:30',
+      subtitle: '每日提交总结 · 每周一至周五 09:30',
       template,
       body: [
+        { fields: { 名称: '每日提交总结', 聊天: '个人助手' } },
         { fields: { 时间: '每周一至周五 09:30', 模式: '独立运行' } },
-        { fields: { 聊天: '个人助手' } },
         { panel: '任务', task: '总结昨天的提交', open: true },
         { note: `时区 Asia/Shanghai，cron：30 9 * * 1-5\n${runModeNote}` },
         end,
@@ -247,10 +261,10 @@ test('a settled card keeps what the schedule is, drops the buttons, colours its 
       settledCard(update, { result: 'failed', reason: '定时任务不存在' }),
     ].map((c) => [c.header.title.content, c.header.subtitle.content]),
     [
-      ['定时任务已修改', '每周一至周五 09:30 · a1b2c3d4'],
-      ['修改已取消', '每周一至周五 09:30 · a1b2c3d4'],
-      ['修改的确认已过期', '每周一至周五 09:30 · a1b2c3d4'],
-      ['修改没有生效', '每周一至周五 09:30 · a1b2c3d4'],
+      ['定时任务已修改', '每日提交总结 · 每周一至周五 09:30'],
+      ['修改已取消', '每日提交总结 · 每周一至周五 09:30'],
+      ['修改的确认已过期', '每日提交总结 · 每周一至周五 09:30'],
+      ['修改没有生效', '每日提交总结 · 每周一至周五 09:30'],
     ],
   );
 });
@@ -259,16 +273,16 @@ test('a confirmation card holds the whole task: one that Feishu takes fits with 
   const long = '检查提交并汇总。'.repeat(400);
   const card = pendingCard({ ...weekdays, task: long }, 'p1', '到期');
   assert.equal(fits(card), true);
-  assert.deepEqual(readScheduleCard(card).body[3], { panel: '任务', task: long, open: false });
+  assert.deepEqual(readScheduleCard(card).body[4], { panel: '任务', task: long, open: false });
   // Serialized twice a quote takes 4 bytes: 8000 of them in the panel make the card too large.
   assert.equal(fits(pendingCard({ ...weekdays, task: '"'.repeat(8000) }, 'p1', '到期')), false);
 });
 
-test('the card of a run in its topic says which run of which schedule and when, and folds the task, cut to fit any task Bridge takes', () => {
-  const run = { scheduleId: 'a1b2c3d4', n: 3, phrase: '每 5 分钟', time: '2026-11-06 10:05', task: '回复当前时间' };
+test('the card of a run in its topic says which run of which schedule by its name and when, without the id, and folds the task, cut to fit any task Bridge takes', () => {
+  const run = { name: '报时', n: 3, phrase: '每 5 分钟', time: '2026-11-06 10:05', task: '回复当前时间' };
   assert.deepEqual(readScheduleCard(runCard(run)), {
-    title: '定时任务 · 第 3 次运行',
-    subtitle: '每 5 分钟 · 2026-11-06 10:05 · a1b2c3d4',
+    title: '报时 · 第 3 次运行',
+    subtitle: '每 5 分钟 · 2026-11-06 10:05',
     template: 'wathet',
     body: [{ panel: '任务', task: '回复当前时间', open: false }],
   });
@@ -280,9 +294,9 @@ test('the card of a run in its topic says which run of which schedule and when, 
   assert.ok(shown.endsWith('…'));
 });
 
-test("the failure of a run, told in the owner's direct chat: a red header, the reason first, then the task in one line, the chat, which run and when", () => {
+test("the failure of a run, told in the owner's direct chat: a red header that names the schedule by its name, without the id, the reason first, then the task in one line, the chat, which run and when", () => {
   const failure = {
-    scheduleId: 'a1b2c3d4',
+    name: '每日提交总结',
     trigger: 'cron' as const,
     phrase: '每天 09:00',
     task: '总结昨天的提交\n按仓库分组',
@@ -293,9 +307,9 @@ test("the failure of a run, told in the owner's direct chat: a red header, the r
   };
   assert.deepEqual(readScheduleCard(failureCard(failure)), {
     title: '定时任务运行失败',
-    subtitle: '每天 09:00 · a1b2c3d4',
+    subtitle: '每日提交总结 · 每天 09:00',
     template: 'red',
-    summary: '定时任务 a1b2c3d4 运行失败：Agent 放弃了：周报目录没有写权限',
+    summary: '每日提交总结 运行失败：Agent 放弃了：周报目录没有写权限',
     body: [
       { fields: { 原因: 'Agent 放弃了：周报目录没有写权限' } },
       { fields: { 任务: '总结昨天的提交…', 聊天: '个人助手' } },
@@ -307,6 +321,7 @@ test("the failure of a run, told in the owner's direct chat: a red header, the r
     readScheduleCard(
       failureCard({
         ...failure,
+        name: '告警处理',
         trigger: 'message',
         phrase: '群里其他机器人',
         task: '长'.repeat(60),
@@ -316,9 +331,9 @@ test("the failure of a run, told in the owner's direct chat: a red header, the r
     ),
     {
       title: '自动化任务运行失败',
-      subtitle: '收到消息时（群里其他机器人） · a1b2c3d4',
+      subtitle: '告警处理 · 收到消息时（群里其他机器人）',
       template: 'red',
-      summary: '自动化任务 a1b2c3d4 运行失败：运行出错，详见连接日志',
+      summary: '告警处理 运行失败：运行出错，详见连接日志',
       body: [
         { fields: { 原因: '运行出错，详见连接日志' } },
         { fields: { 任务: '长'.repeat(39) + '…', 聊天: '个人助手' } },

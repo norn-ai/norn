@@ -1,17 +1,18 @@
 import type { Outcome } from '../tasks/task-types.ts';
-// A schedule that the agent of a topic submitted, or a change to schedule scheduleId, which had the time and the task of before, waiting for
-// its card to be clicked (see AgentSchedules.propose).
+// A schedule that the agent of a topic submitted, or a change to schedule scheduleId, which had the name, the time and the task of before,
+// waiting for its card to be clicked (see AgentSchedules.propose).
 export type Proposal = { id: string; messageId: string; expiresAt: number } & Submission;
 export type Submission =
   | { kind: 'add'; fields: ScheduleFields; scheduleId?: undefined; before?: undefined }
   | {
       kind: 'update';
       scheduleId: string;
-      before: { cron?: string; timeZone?: string; task: string };
+      before: { name?: string; cron?: string; timeZone?: string; task: string };
       fields: ScheduleFields;
     };
 export type ScheduleFields = {
   mode: Mode;
+  name?: string;
   topicId?: string;
   trigger?: TriggerKind;
   cron?: string;
@@ -79,6 +80,9 @@ export type Schedule = {
   id: string;
   bindingId: string;
   mode: Mode;
+  // The short name that whoever made the schedule gave it, which the cards and notices call it by (see names.ts). A schedule made before
+  // names, or in the console or through the interface without one, has none.
+  name?: string;
   topicId?: string;
   trigger?: TriggerKind;
   cron?: string;

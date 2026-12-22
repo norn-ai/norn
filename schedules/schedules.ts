@@ -3,6 +3,7 @@ import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
 import { replyCards } from '../feishu/message-cards.ts';
 import { runCard, failureCard } from '../feishu/schedule-cards.ts';
+import { checkName, named, scheduleName, short } from './names.ts';
 import { backgroundFallback, runResult, type Conclusion } from '../sessions/run-result.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
@@ -90,9 +91,6 @@ const sentHistoryLimit = 50;
 const seenMessageLimit = 200;
 const triggerMessageContentLimit = 4000;
 
-// What cards and logs call schedule s: the first 8 characters of its id, which norn schedule also takes.
-export const short = (s: { id: string }) => s.id.slice(0, 8);
-
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
 
 const busyReason = '上一次运行还没有结束';
@@ -167,13 +165,13 @@ function formatTriggerMessages(b: Binding, messages: TriggerMessage[]): string[]
   return lines;
 }
 
-// The prompt given to the agent of a topic-less run (mode run).
+// The prompt given to the agent of a topic-less run (mode run), which names the schedule as agents read it, by its name and its id.
 function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: RunOptions = {}): string {
   const header = options.manual
-    ? `[${isMessageSchedule(s) ? '自动化任务' : '定时任务'} ${short(s)} · 第 ${n} 次运行 · 手动立即运行]`
+    ? `[${isMessageSchedule(s) ? '自动化任务' : '定时任务'}${named(s)} · 第 ${n} 次运行 · 手动立即运行]`
     : options.messages?.length
-      ? `[自动化任务 ${short(s)} · 第 ${n} 次运行 · 收到 ${options.messages.length} 条消息]`
-      : `[定时任务 ${short(s)} · 第 ${n} 次运行 · ${runTimeText(s, due)}]`;
+      ? `[自动化任务${named(s)} · 第 ${n} 次运行 · 收到 ${options.messages.length} 条消息]`
+      : `[定时任务${named(s)} · 第 ${n} 次运行 · ${runTimeText(s, due)}]`;
   return [
     header,
     '你在自动化任务的一次独立运行中，没有飞书话题，你的最终回复不会发到飞书群里，只会被 Bridge 记为这次运行的结论；本轮结束后你的会话会被关闭。',
@@ -214,10 +212,12 @@ export type Listed = Omit<Schedule, 'runs' | 'active' | 'releasing' | 'sent' | '
   next: number | null;
 };
 
-// A schedule as add takes it, every field still to be checked.
+// A schedule as add takes it, every field still to be checked. A name is optional: the agents' command asks for one, the console and the
+// interface may leave it out (see scheduleName).
 type Asked = {
   bindingId: unknown;
   mode: unknown;
+  name?: unknown;
   topicId?: unknown;
   trigger?: unknown;
   cron?: unknown;
@@ -349,7 +349,7 @@ export class Schedules {
     }
   }
 
-  add({ bindingId, mode, topicId, trigger, cron, timeZone, senderIds, task, createdBy }: Asked) {
+  add({ bindingId, mode, name, topicId, trigger, cron, timeZone, senderIds, task, createdBy }: Asked) {
     const b = this.binding(bindingId);
     if (!b) throw Error('会话绑定不存在');
     if (trigger != null && !isTriggerKind(trigger)) {
@@ -357,6 +357,7 @@ export class Schedules {
     }
     const resolvedTrigger: TriggerKind = trigger ?? 'cron';
     if (!isMode(mode)) throw Error('模式无效，应为 run 或 into');
+    const nameField = name == null ? {} : { name: checkName(name) };
 
     const now = this.now();
     const author: Schedule['createdBy'] = {
@@ -376,6 +377,7 @@ export class Schedules {
         id: uuid(),
         bindingId: b.id,
         mode: 'run',
+        ...nameField,
         trigger: 'message',
         ...(senders && { senderIds: senders }),
         task: checkedTask,
@@ -401,6 +403,7 @@ export class Schedules {
       id: uuid(),
       bindingId: b.id,
       mode,
+      ...nameField,
       ...(topic && { topicId: topic.id }),
       ...this.check({ cron, timeZone, task }),
       paused: false,
@@ -440,9 +443,12 @@ export class Schedules {
     return { cron: String(cron).trim().split(/\s+/).join(' '), timeZone: tz, task: checkedTask };
   }
 
+  // Changes the fields of schedule id that are given; a name that is not given stays as it is. Everything is checked before anything
+  // changes, so that a refused update leaves the schedule as it was.
   update(
     id: string,
     fields: {
+      name?: unknown;
       trigger?: unknown;
       cron?: unknown;
       timeZone?: unknown;
@@ -452,10 +458,11 @@ export class Schedules {
     } = {},
   ) {
     const s = this.get(id);
-    const { trigger, cron, timeZone, senderIds, task } = fields;
+    const { name, trigger, cron, timeZone, senderIds, task } = fields;
     if (trigger != null && trigger !== triggerOf(s)) {
       throw Error('触发方式创建后不能修改');
     }
+    const nextName = name != null ? checkName(name) : s.name;
     if (isMessageSchedule(s)) {
       if (cron != null || timeZone != null) {
         throw Error('收到消息时触发的任务没有定时时间，不能修改 cron 或时区');
@@ -464,6 +471,7 @@ export class Schedules {
       const hasSenders = Object.hasOwn(fields, 'senderIds');
       const nextSenders = hasSenders ? normalizeSenderIds(senderIds) : s.senderIds;
       s.task = nextTask;
+      if (nextName) s.name = nextName;
       if (nextSenders) s.senderIds = nextSenders;
       else delete s.senderIds;
       this.store.save();
@@ -474,6 +482,7 @@ export class Schedules {
     Object.assign(s, this.check({ cron: cron ?? s.cron, timeZone: timeZone ?? s.timeZone, task: task ?? s.task }), {
       handledUntil: this.now(),
     });
+    if (nextName) s.name = nextName;
     this.store.save();
     this.log(s, `定时任务 ${short(s)} 已修改（${s.cron}，${s.timeZone}）`);
     return structuredClone(s);
@@ -933,7 +942,8 @@ export class Schedules {
     }
     const { project, branch, config } = routed;
     const runId = runIdOf(s, n);
-    const title = `定时任务 ${short(s)} · 第 ${n} 次`;
+    // The session's title is what the console lists the run by, so it names the schedule as people read it.
+    const title = `定时任务「${scheduleName(s)}」 · 第 ${n} 次`;
 
     s.count = n;
     this.record(s, {
@@ -1256,7 +1266,7 @@ export class Schedules {
   async notifyFailure(s: Schedule, b: Binding | undefined, n: number | undefined, due: number, reason: string) {
     if (!b) return;
     const card = failureCard({
-      scheduleId: short(s),
+      name: scheduleName(s),
       trigger: triggerOf(s),
       phrase: this.describeSchedule(s, due).cronPhrase,
       task: s.task,
@@ -1301,7 +1311,7 @@ export class Schedules {
       return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
     const n = s.count + 1;
     const shown = {
-      scheduleId: short(s),
+      name: scheduleName(s),
       n,
       phrase: this.describeSchedule(s, due).cronPhrase,
       time: runTimeText(s, due),
@@ -1329,7 +1339,7 @@ export class Schedules {
     s.paused = true;
     this.record(s, { ...run, outcome: 'skipped', reason: endedReason });
     this.log(s, `定时任务 ${short(s)} 所在的话题没有运行中的 Agent 会话，已暂停`);
-    if (t) await this.topics.notify(t, `定时任务 ${short(s)} 已暂停：该话题当前没有运行中的 Agent 会话`);
+    if (t) await this.topics.notify(t, `定时任务「${scheduleName(s)}」已暂停：该话题当前没有运行中的 Agent 会话`);
   }
 
   // Pauses schedule s, which goes into a session of the resident agent (see residentIntoReason), and records run as skipped with the reason.

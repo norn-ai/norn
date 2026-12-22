@@ -863,15 +863,23 @@ test('console schedule management HTTP endpoints accept console sessions and bea
     assert.equal(createdMsg.status, 200);
     assert.ok(createdMsg.body.id);
 
-    // Create cron task via bearer key.
+    // Create cron task via bearer key, with a name, which is checked like the other fields.
     const createdCron = await post('schedules/save', bearer, {
       bindingId: 'b1',
       trigger: 'cron',
       cron: '0 9 * * *',
       timeZone: 'Asia/Shanghai',
       task: '每日汇总',
+      name: '每日汇总',
     });
     assert.equal(createdCron.status, 200);
+    const tooLong = await post('schedules/save', session, {
+      bindingId: 'b1',
+      trigger: 'message',
+      task: 'x',
+      name: '长'.repeat(21),
+    });
+    assert.deepEqual([tooLong.status, tooLong.body.error], [400, '名称最多 20 个字，现在有 21 个字，请改短']);
 
     // Reject mode: 'into' on console create, and disabled binding.
     assert.equal(
@@ -896,6 +904,7 @@ test('console schedule management HTTP endpoints accept console sessions and bea
       id: createdMsg.body.id,
       task: '检查告警卡片（更新）',
       senderIds: [],
+      name: '告警卡片检查',
     });
     assert.equal(edited.status, 200);
     assert.equal(
@@ -925,6 +934,9 @@ test('console schedule management HTTP endpoints accept console sessions and bea
     assert.equal(msgEntry.trigger, 'message');
     assert.equal(msgEntry.phrase, '群里其他机器人');
     assert.equal(msgEntry.task, '检查告警卡片（更新）');
+    // The state gives the name that a schedule was given, and none for one without.
+    assert.equal(msgEntry.name, '告警卡片检查');
+    assert.equal(stateRes.schedules.find((s) => s.id === createdCron.body.id)!.name, '每日汇总');
 
     // Remove.
     assert.equal((await post('schedules/remove', session, { id: createdMsg.body.id })).status, 200);

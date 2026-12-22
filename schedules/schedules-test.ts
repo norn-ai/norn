@@ -155,6 +155,56 @@ test('a schedule is added on a binding with a cron expression, a time zone and a
     f.close();
   }
 });
+test('a schedule keeps the name that it was given, checked like its other fields, and an update can change it; one made without a name, or stored before names, has none and is not given one', () => {
+  const f = scheduleFixture();
+  try {
+    f.at('2026-11-06T10:00:00+08:00');
+    const named = f.schedules.add({ ...daily, name: ' 每日提交总结 ' });
+    assert.equal(named.name, '每日提交总结');
+    const message = f.schedules.add({
+      bindingId: 'b',
+      mode: 'run',
+      trigger: 'message',
+      task: '看一下告警',
+      name: '告警处理',
+    });
+    assert.equal(message.name, '告警处理');
+    for (const [name, error] of [
+      ['', /名称不能为空/],
+      ['长'.repeat(21), /名称最多 20 个字/],
+      ['站会\n提醒', /名称只能写一行/],
+    ] satisfies [string, RegExp][]) {
+      assert.throws(() => f.schedules.add({ ...daily, name }), error, name);
+      assert.throws(() => f.schedules.update(named.id, { name, task: '不会改' }), error, name);
+      assert.throws(() => f.schedules.update(message.id, { name, task: '不会改' }), error, name);
+    }
+    assert.deepEqual(
+      f.store.data.schedules.map((s) => [s.name, s.task]),
+      [
+        ['每日提交总结', '总结昨天的提交'],
+        ['告警处理', '看一下告警'],
+      ],
+    );
+    assert.equal(f.schedules.update(named.id, { name: '工作日提交总结' }).name, '工作日提交总结');
+    assert.equal(f.schedules.update(message.id, { name: '告警分诊' }).name, '告警分诊');
+    // An update without a name keeps the one the schedule has.
+    assert.equal(f.schedules.update(named.id, { task: '新的任务' }).name, '工作日提交总结');
+    const unnamed = f.schedules.add(daily);
+    assert.equal(Object.hasOwn(unnamed, 'name'), false);
+    // A record without a name, like those stored before names, reads as it is, with no name made up for it.
+    const stored = new Store(f.dir).data.schedules;
+    assert.deepEqual(
+      stored.map((s) => s.name),
+      ['工作日提交总结', '告警分诊', undefined],
+    );
+    assert.deepEqual(
+      f.schedules.consoleList().map((s) => s.name),
+      ['工作日提交总结', '告警分诊', undefined],
+    );
+  } finally {
+    f.close();
+  }
+});
 test('Schedules.consoleList maps schedules for the console and yields next null when a stored schedule has an invalid time zone', () => {
   const f = scheduleFixture();
   try {

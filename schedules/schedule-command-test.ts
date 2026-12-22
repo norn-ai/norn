@@ -7,8 +7,27 @@ import { assert, at, fakeClient, schedule } from '../testing/fixtures.ts';
 const sid = (n: number) => `${n}0000000-0000-4000-8000-00000000000${n}`.slice(0, 36);
 test('norn schedule reads its operation, the id and options in any order, with a value after the option or after =; anything else is a usage error', () => {
   assert.deepEqual(
-    parseCommand(['add', '--cron', '30 9 * * 1-5', '--mode=run', '--task', '--看起来像选项', '--tz', 'UTC', '--json']),
-    { op: 'add', json: true, cron: '30 9 * * 1-5', mode: 'run', task: '--看起来像选项', timeZone: 'UTC' },
+    parseCommand([
+      'add',
+      '--name=每日提交总结',
+      '--cron',
+      '30 9 * * 1-5',
+      '--mode=run',
+      '--task',
+      '--看起来像选项',
+      '--tz',
+      'UTC',
+      '--json',
+    ]),
+    {
+      op: 'add',
+      json: true,
+      name: '每日提交总结',
+      cron: '30 9 * * 1-5',
+      mode: 'run',
+      task: '--看起来像选项',
+      timeZone: 'UTC',
+    },
   );
   assert.deepEqual(parseCommand(['send', '--text', '告警：错误率升高']), {
     op: 'send',
@@ -42,6 +61,7 @@ test('norn schedule sends its request to the Bridge client of its machine with t
         id: sid(1),
         bindingId: 'b',
         mode: 'run',
+        name: '每日提交总结',
         cron: '30 9 * * 1-5',
         timeZone: 'Asia/Shanghai',
         task: '总结昨天的提交\n第二行',
@@ -76,6 +96,17 @@ test('norn schedule sends its request to the Bridge client of its machine with t
         paused: false,
         next: null,
         phrase: '每天 08:00',
+      },
+      {
+        id: sid(4),
+        bindingId: 'b',
+        mode: 'run',
+        trigger: 'message',
+        name: '告警处理',
+        task: '看一下告警',
+        paused: false,
+        next: null,
+        phrase: '群里其他机器人',
       },
     ],
   };
@@ -159,26 +190,29 @@ test('norn schedule sends its request to the Bridge client of its machine with t
     pause: { schedule: { ...first, paused: true, next: null } },
     resume: { schedule: first },
     remove: { schedule: first },
-    add: proposal('add'),
-    update: proposal('update', { scheduleId: sid(1) }),
+    add: proposal('add', { name: '每日提交总结' }),
+    update: proposal('update', { scheduleId: sid(1), name: '工作日提交总结' }),
     send: { chat: '个人助手', messageIds: ['om_1'] },
   };
   const client = await fakeClient((op) => [200, answers[op]]);
   try {
     const text: Record<string, string[]> = {
+      // A schedule without a name, made before names or in the console, is named by the start of its task.
       list: [
-        '绑定「个人助手」上有 3 个定时任务：',
-        `${sid(1).slice(0, 8)} · 独立运行 · 每周一至周五 09:30（Asia/Shanghai，cron：30 9 * * 1-5）`,
+        '绑定「个人助手」上有 4 个定时任务：',
+        `「每日提交总结」（${sid(1).slice(0, 8)}） · 独立运行 · 每周一至周五 09:30（Asia/Shanghai，cron：30 9 * * 1-5）`,
         '  下次运行：2026-11-09 周一 09:30',
         '  任务：总结昨天的提交 第二行',
-        `${sid(2).slice(0, 8)} · 发进这个话题 · 每天 18:00（Asia/Shanghai，cron：0 18 * * *） · 已暂停`,
+        `「看一下」（${sid(2).slice(0, 8)}） · 发进这个话题 · 每天 18:00（Asia/Shanghai，cron：0 18 * * *） · 已暂停`,
         '  任务：看一下',
-        `${sid(3).slice(0, 8)} · 发进话题「另一个话题」 · 每天 08:00（UTC，cron：0 8 * * *）`,
+        `「${'x'.repeat(19)}…」（${sid(3).slice(0, 8)}） · 发进话题「另一个话题」 · 每天 08:00（UTC，cron：0 8 * * *）`,
         '  下次运行：不会再运行',
         `  任务：${'x'.repeat(199)}…`,
+        `「告警处理」（${sid(4).slice(0, 8)}） · 独立运行 · 收到消息时 · 群里其他机器人`,
+        '  任务：看一下告警',
       ],
       runs: [
-        `定时任务 ${sid(1).slice(0, 8)}（每周一至周五 09:30，Asia/Shanghai）最近 8 次运行：`,
+        `定时任务「每日提交总结」（${sid(1).slice(0, 8)}）最近 8 次运行（每周一至周五 09:30，Asia/Shanghai）：`,
         '2026-11-06 周五 09:30 · 已运行 · 第 1 次',
         '2026-11-09 周一 09:30 · 已运行 · 第 2 次 · 补跑于 2026-11-09 周一 10:15',
         '2026-11-10 周二 09:30 · 跳过：上一次运行还没有结束',
@@ -189,15 +223,15 @@ test('norn schedule sends its request to the Bridge client of its machine with t
         '2026-11-16 周一 09:30 · 运行中 · 第 6 次',
       ],
       pause: [
-        `已暂停定时任务 ${sid(1).slice(0, 8)}（每周一至周五 09:30）。恢复之前不会运行，暂停期间的时间恢复后也不补跑。`,
+        `已暂停定时任务「每日提交总结」（${sid(1).slice(0, 8)}）：每周一至周五 09:30。恢复之前不会运行，暂停期间的时间恢复后也不补跑。`,
       ],
-      resume: [`已恢复定时任务 ${sid(1).slice(0, 8)}，下次运行：2026-11-09 周一 09:30。`],
-      remove: [`已删除定时任务 ${sid(1).slice(0, 8)}（每周一至周五 09:30）。`],
+      resume: [`已恢复定时任务「每日提交总结」（${sid(1).slice(0, 8)}），下次运行：2026-11-09 周一 09:30。`],
+      remove: [`已删除定时任务「每日提交总结」（${sid(1).slice(0, 8)}）：每周一至周五 09:30。`],
       add: [
-        '已在这个话题里发了确认卡片：每周一至周五 09:30（Asia/Shanghai），下次运行 2026-11-09 周一 09:30。所有者在卡片上点「确认」后才生效；到 2026-11-06 周五 10:30 还没有确认就作废。',
+        '已在这个话题里发了定时任务「每日提交总结」的确认卡片：每周一至周五 09:30（Asia/Shanghai），下次运行 2026-11-09 周一 09:30。所有者在卡片上点「确认」后才生效；到 2026-11-06 周五 10:30 还没有确认就作废。',
       ],
       update: [
-        `已在这个话题里发了修改定时任务 ${sid(1).slice(0, 8)} 的确认卡片：每周一至周五 09:30（Asia/Shanghai），下次运行 2026-11-09 周一 09:30。所有者在卡片上点「确认」后才生效；到 2026-11-06 周五 10:30 还没有确认就作废。`,
+        `已在这个话题里发了修改定时任务「工作日提交总结」（${sid(1).slice(0, 8)}）的确认卡片：每周一至周五 09:30（Asia/Shanghai），下次运行 2026-11-09 周一 09:30。所有者在卡片上点「确认」后才生效；到 2026-11-06 周五 10:30 还没有确认就作废。`,
       ],
       send: ['已以机器人身份发到「个人助手」。'],
     };
@@ -207,8 +241,8 @@ test('norn schedule sends its request to the Bridge client of its machine with t
       pause: ['pause', '1a2b'],
       resume: ['resume', '1a2b'],
       remove: ['remove', '1a2b'],
-      add: ['add', '--cron', '30 9 * * 1-5', '--mode', 'run', '--task', '总结'],
-      update: ['update', '1a2b', '--task', '新的'],
+      add: ['add', '--name', '每日提交总结', '--cron', '30 9 * * 1-5', '--mode', 'run', '--task', '总结'],
+      update: ['update', '1a2b', '--task', '新的', '--name', '工作日提交总结'],
       send: ['send', '--text', '有告警'],
     };
     for (const op of Object.keys(text)) {
@@ -232,17 +266,39 @@ test('norn schedule sends its request to the Bridge client of its machine with t
         { agent: 'w1:p1', id: '1a2b' },
         { agent: 'w1:p1', id: '1a2b' },
         { agent: 'w1:p1', id: '1a2b' },
-        { agent: 'w1:p1', cron: '30 9 * * 1-5', mode: 'run', task: '总结', timeZone: 'Asia/Shanghai' },
-        { agent: 'w1:p1', id: '1a2b', task: '新的' },
+        {
+          agent: 'w1:p1',
+          name: '每日提交总结',
+          cron: '30 9 * * 1-5',
+          mode: 'run',
+          task: '总结',
+          timeZone: 'Asia/Shanghai',
+        },
+        { agent: 'w1:p1', id: '1a2b', task: '新的', name: '工作日提交总结' },
         { agent: 'w1:p1', text: '有告警' },
       ],
     );
     client.requests.length = 0;
     await schedule(client, ['list', '--agent', 'w2:p3']);
-    await schedule(client, ['add', '--tz', 'UTC', '--cron', '0 9 * * *', '--mode', 'into', '--task', 't']);
+    await schedule(client, [
+      'add',
+      '--tz',
+      'UTC',
+      '--cron',
+      '0 9 * * *',
+      '--mode',
+      'into',
+      '--task',
+      't',
+      '--name',
+      '报时',
+    ]);
     assert.deepEqual(
       client.requests.map((r) => r[3]),
-      [{ agent: 'w2:p3' }, { agent: 'w1:p1', timeZone: 'UTC', cron: '0 9 * * *', mode: 'into', task: 't' }],
+      [
+        { agent: 'w2:p3' },
+        { agent: 'w1:p1', timeZone: 'UTC', cron: '0 9 * * *', mode: 'into', task: 't', name: '报时' },
+      ],
     );
   } finally {
     await client.close();
@@ -269,11 +325,14 @@ test('norn schedule prints what was refused and exits 1, a usage error with the 
       out: '',
       err: 'norn schedule: 定时任务不存在\n',
     });
-    for (const args of [[], ['loop'], ['list', '--loop'], ['send'], ['send', '--text', '  ']]) {
+    // A new schedule needs a name, which the cards and notices call it by.
+    const unnamed = ['add', '--cron', '0 9 * * *', '--mode', 'run', '--task', '总结'];
+    for (const args of [[], ['loop'], ['list', '--loop'], ['send'], ['send', '--text', '  '], unnamed]) {
       const r = await schedule(client, args);
       assert.equal(r.code, 2, args.join(' '));
-      assert.match(r.err, /用法：\n  norn schedule add --cron/);
+      assert.match(r.err, /用法：\n  norn schedule add --name <名称> --cron/);
     }
+    assert.match((await schedule(client, unnamed)).err, /^norn schedule: add 需要 --name <名称>/);
     const help = await schedule(client, ['--help']);
     assert.equal(help.code, 0);
     assert.match(help.out, /^用法：/);
@@ -322,7 +381,7 @@ test('norn schedule --help is complete on its own, since the skill that tells ag
       assert.ok(out.includes('  norn schedule ' + op), op);
       assert.match(out, new RegExp(`^  ${op} +\\S`, 'm'), op);
     }
-    for (const option of ['--cron', '--tz', '--mode', '--task', '--json', '--agent', '--help'])
+    for (const option of ['--name', '--cron', '--tz', '--mode', '--task', '--json', '--agent', '--help'])
       assert.ok(out.includes(option), option);
     const agentOption = out.split('\n').find((line) => line.includes('--agent'))!;
     assert.ok(!/herdr|pane|session/i.test(agentOption), agentOption);
@@ -335,6 +394,7 @@ test('norn schedule --help is complete on its own, since the skill that tells ag
       '确认卡片',
       '30 分钟',
       '开头几位',
+      '最多 20 个字',
       '连不上本机的 Bridge 客户端',
       '本机的 Bridge 客户端没有连上控制面',
       '没有权限连接本机的 Bridge 客户端',

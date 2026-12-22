@@ -108,10 +108,11 @@ export class ApiSetup {
 
   // Adds an automation task (cron or message-triggered) on a binding that is on, active from now on, and resolves to {scheduleId}.
   // Cron tasks require mode, cron, timeZone and task (and topicId for mode into); message-triggered tasks (trigger: 'message') run in
-  // mode run on a group binding with optional senderIds. The record says that the API made it (see createdBy in schedules/contracts.ts). Nothing is
-  // posted and no confirm card is made. Rejects with the code invalid_request, unknown_binding or binding_disabled.
+  // mode run on a group binding with optional senderIds. A name is optional, as for the console (see Schedules.add). The record says that
+  // the API made it (see createdBy in schedules/contracts.ts). Nothing is posted and no confirm card is made. Rejects with the code
+  // invalid_request, unknown_binding or binding_disabled.
   createSchedule(request: Record<string, unknown>) {
-    const { bindingId, trigger, cron, timeZone, senderIds, task } = request,
+    const { bindingId, name, trigger, cron, timeZone, senderIds, task } = request,
       mode = trigger === 'message' && request.mode == null ? 'run' : request.mode,
       topicId = optional('topicId', request.topicId);
     const binding = this.store.data.bindings.find((b) => b.id === bindingId);
@@ -121,6 +122,7 @@ export class ApiSetup {
       this.schedules.add({
         bindingId,
         mode,
+        name,
         topicId,
         trigger,
         cron,

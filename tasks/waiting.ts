@@ -27,8 +27,9 @@ import type { Asks } from '../asks/asks.ts';
 // - a permission or question card of its agent that nobody answered yet, by its title; Bridge does not record when the card went out;
 // - its agent, which waits in its terminal for something that only the owner can do there, since a notice in the topic said so; Bridge
 //   does not record when the agent began to wait;
-// - a schedule that its agent submitted, whose card waits for a click: the id of the schedule that it changes (none for a new one), when it
-//   runs, its task, when its card went out (since) and when the card expires.
+// - a schedule that its agent submitted, whose card waits for a click: the id of the schedule that it changes (none for a new one), the
+//   schedule's name as people read it (see schedules/names.ts), when it runs, its task, when its card went out (since) and when the card
+//   expires.
 export type DraftWait = {
   kind: 'draft';
   topic: Pick<Topic, 'id' | 'bindingId' | 'title'>;
@@ -45,6 +46,7 @@ export type ProposalWait = {
   kind: 'proposal';
   topic: DraftWait['topic'];
   change?: string;
+  name: string;
   schedule: string;
   task: string;
   since: number;
