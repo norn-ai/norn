@@ -63,6 +63,8 @@ export type SessionRecord = {
   turnInterrupted?: true;
   requests: AgentRequest[];
   stuck?: StuckReason;
+  // When the inputs began to wait on stuck, for the machine waits (see Sessions.machineWaits).
+  stuckSince?: number;
   startRetryAt?: number;
   conversation?: string;
   resuming?: string;

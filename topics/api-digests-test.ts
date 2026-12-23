@@ -480,7 +480,7 @@ test('a digest for a session of the resident agent reaches the resident even whe
   }
 });
 
-test('a digest for a topic whose machine is offline waits and is given once the machine is back, and the thread is told once that it waits', async () => {
+test('a digest for a topic whose machine is offline waits and is given once the machine is back, and the thread hears nothing of the machine', async () => {
   const f = await digestFixture();
   try {
     const offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
@@ -489,7 +489,7 @@ test('a digest for a topic whose machine is offline waits and is given once the 
     await f.give({ topicId: f.t.id, key: 'b', text: '二' });
     await f.commit();
     await f.waitForNotice();
-    assert.equal(f.replies.length, 1, 'the thread hears of the offline machine once');
+    assert.deepEqual(f.replies, [], 'the owner hears of the machine in person (see OutageNotices)');
     delete f.rt.down;
     await f.tick();
     await f.commit();

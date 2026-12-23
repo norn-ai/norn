@@ -6,11 +6,13 @@ import { messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
 import { brief } from './notices.ts';
 import type { Store } from './storage.ts';
 import type { Topic } from './contracts.ts';
-import type { SessionEvent, SessionState, StuckReason } from '../sessions/session-types.ts';
+import type { SessionEvent, SessionState } from '../sessions/session-types.ts';
 import type { Topics } from './topics.ts';
 
 // What a thread hears when the agent of its topic waits in its terminal, which Feishu cannot answer.
 const stuckLine = (t: Topic) => `Agent ${agentNameOf(t)} 正在终端里等待操作，请到终端里打开它处理`;
+// What the thread hears when herdr refuses to type into the terminal of its agent, whose composer may hold a draft.
+const draftLine = '终端拒绝输入：输入框里可能有一段没发出的草稿。请到终端里发出或清空它，消息在排队，之后投递。';
 // What a thread hears when a message of a person could not reach the agent: that it never started on it, or why.
 export const failedLine = (t: Topic, reason: keyof typeof failureWords) =>
   reason === 'not_delivered'
@@ -75,12 +77,7 @@ export class TopicEvents {
         await topics.requestCards.closed(t, event.request);
         return topics.cot.waiting(t, t.cards.length > 0);
       case 'stuck':
-        await this.#replies.stopped(t);
-        if (event.reason === 'journal_paused' && event.journalReason === 'agent_busy')
-          return topics.notify(t, '终端暂时无法接收输入，norn 会继续尝试。如果终端里有未发出的草稿，请先发出或清空。');
-        if (event.reason === 'journal_paused' && event.journalReason)
-          return topics.notify(t, '事件流已暂停（' + event.journalReason + '），输入已保留，恢复后继续处理。');
-        return this.#stuck(t, event.reason);
+        return this.#stuck(t, event);
       case 'turn.ended': {
         await this.#replies.ended(t, event);
         await topics.cot.done(t);
@@ -208,29 +205,22 @@ export class TopicEvents {
     await this.#topics.giveCarried(t);
   }
 
-  // The agent of topic t waits in its terminal, its machine is offline and what was given to it waits, or it could not start again and what
-  // was given to it waits for the next start: the thread hears it once. Only the resident opens a session that waits on a start that failed
-  // (see SessionSpec.startRetryAfter), which it tells in its own way.
-  async #stuck(t: Topic, reason: StuckReason) {
-    if (reason === 'journal_gap' || reason === 'journal_paused' || reason === 'kind_unavailable') {
-      const message = {
-        journal_gap: '事件流有缺口',
-        journal_paused: '事件流已暂停',
-        kind_unavailable: 'Agent 集成暂时不可用',
-      }[reason];
-      return this.#topics.notify(t, message + '，输入已保留，恢复后继续处理。');
+  // The agent of topic t waits in its terminal, its terminal refuses what is typed into it, or it could not start again and what was given
+  // to it waits for the next start: the thread hears it once. Only the resident opens a session that waits on a start that failed (see
+  // SessionSpec.startRetryAfter), which it tells in its own way. What the agent waits on of its machine is no event of the session: the
+  // owner hears of it in person, by the machine (see OutageNotices), and the thread hears nothing. A pause of the journal for another reason
+  // than a refused input is the machine's too, which a session from before may still have among its events.
+  async #stuck(t: Topic, event: Extract<SessionEvent, { type: 'stuck' }>) {
+    if (event.reason === 'journal_paused') {
+      if (event.journalReason !== 'agent_busy') return;
+      await this.#replies.stopped(t);
+      return this.#topics.notify(t, draftLine);
     }
-    if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.stuck(t, reason);
-    if (reason === 'start_failed') return;
-    if (reason === 'terminal') {
-      await this.#topics.notify(t, stuckLine(t));
-      return this.#topics.cot.waiting(t, true);
-    }
-    const name = t.machineId ? this.#store.data.machines.find((m) => m.id === t.machineId)?.name : undefined;
-    await this.#topics.notify(
-      t,
-      `机器 ${name ?? t.machineId} ${reason === 'machine_offline' ? '暂时无法连接' : '的运行时暂时不可用'}，恢复后会继续跟进，无需重发。`,
-    );
+    await this.#replies.stopped(t);
+    if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.stuck(t, event.reason);
+    if (event.reason === 'start_failed') return;
+    await this.#topics.notify(t, stuckLine(t));
+    return this.#topics.cot.waiting(t, true);
   }
 
   // Inputs of topic t that will not be answered: their digest marks go, what the topic handed the session that never

@@ -1,0 +1,194 @@
+import test from 'node:test';
+import { allowed, assert, coded, fixtureApp, notice, readyTopic } from '../testing/fixtures.ts';
+import { wallTime } from '../feishu/outbound-cards.ts';
+import { OutageNotices, type OutageNotice } from './outage-notices.ts';
+import type { MachineWait } from '../sessions/session-types.ts';
+import type { Machine } from '../capabilities/contracts.ts';
+
+// On 2026-12-23 a disk that a test run saturated made the runtime of a machine look unreachable, and every topic of the machine, every agent
+// that asked one of them and the resident heard of it. The owner decided that what the machine does is told to the owner in person, once
+// for a machine until it is back, and never in the threads; the messages wait as before and go to the agents once the machine is back.
+
+const start = Date.parse('2026-12-23T11:31:00+08:00');
+
+// An open topic whose agent a1 works on the first message, and a second topic whose agent a2 works on its first message, both on machine
+// machine-b, on a clock that the test moves; what went to Feishu until then is cleared.
+async function twoTopics() {
+  const clock = { now: start };
+  const f = await readyTopic({ now: () => clock.now });
+  await f.send({ messageId: 'om_9', content: 'two' });
+  await f.settle();
+  f.replies.length = 0;
+  f.posted.length = 0;
+  f.updated.length = 0;
+  // The ids of the messages that the bot posted outside the threads from now on, in order.
+  const sent: string[] = [];
+  const send = f.deps.send;
+  f.deps.send = async (...args) => {
+    const id = await send(...args);
+    sent.push(id);
+    return id;
+  };
+  return Object.assign(f, { clock, sent });
+}
+
+const lost = (since: number, now: number) =>
+  `machine-b 的 norn 客户端 ${wallTime(since, now)} 起与 herdr 断开连接。发往 machine-b 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
+const back = (since: number, now: number) =>
+  `machine-b 的 norn 客户端与 herdr 的连接 ${wallTime(since, now)} 断开、${wallTime(now, now)} 恢复，排队的消息已开始投递。`;
+
+test('an agent in a turn whose runtime stays unreachable for 30 seconds: the thread hears nothing, the owner gets one message for the machine, and it says when the machine is back', async () => {
+  const f = await twoTopics();
+  try {
+    f.rt.down = coded('runtime_unreachable', 'norn 客户端与 herdr 断开连接');
+    f.sessions.unavailable('m', 'runtime_unreachable', 'norn 客户端与 herdr 断开连接');
+    f.clock.now += 29000;
+    await f.tick();
+    assert.deepEqual(f.posted, []);
+    f.clock.now += 1000;
+    await f.tick();
+    await f.tick();
+    assert.deepEqual(f.replies, [], 'no thread hears of it');
+    assert.deepEqual(f.posted, [['a', 'ou_user', notice(lost(start, f.clock.now))]]);
+
+    // A message that comes meanwhile waits, and says nothing either.
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '还有一件事' });
+    f.clock.now += 60000;
+    await f.tick();
+    assert.deepEqual(f.replies, []);
+    assert.equal(f.posted.length, 1, 'one message for the machine, whatever waits on it');
+
+    delete f.rt.down;
+    await f.tick();
+    await f.tick();
+    assert.deepEqual(f.updated, [['a', f.sent[0], notice(back(start, f.clock.now)).card]]);
+    assert.equal(f.posted.length, 1, 'the message changes in place');
+    assert.deepEqual(f.prompts('a1'), ['还有一件事']);
+  } finally {
+    f.close();
+  }
+});
+
+test('an outage that ends within 30 seconds, as while the clients restart for an update, tells nobody', async () => {
+  const f = await twoTopics();
+  try {
+    f.rt.down = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+    f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    f.clock.now += 20000;
+    await f.tick();
+    delete f.rt.down;
+    await f.tick();
+    f.clock.now += 60000;
+    await f.tick();
+    assert.deepEqual([f.replies, f.posted, f.updated], [[], [], []]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a restart of the control plane during an outage sends no second message, and the first one says when the machine is back', async () => {
+  const f = await twoTopics();
+  try {
+    f.rt.down = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+    f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    f.clock.now += 30000;
+    await f.tick();
+    await f.tick();
+    const offline = `machine-b 的 norn 客户端 ${wallTime(start, f.clock.now)} 起与控制面断开连接。发往 machine-b 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
+    assert.deepEqual(f.posted, [['a', 'ou_user', notice(offline)]]);
+    await f.restart();
+    // The control plane counts every machine offline as it starts, until its client connects again.
+    f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    f.clock.now += 60000;
+    await f.tick();
+    assert.equal(f.posted.length, 1);
+    delete f.rt.down;
+    await f.tick();
+    await f.tick();
+    const recovered = `machine-b 的 norn 客户端与控制面的连接 ${wallTime(start, f.clock.now)} 断开、${wallTime(f.clock.now, f.clock.now)} 恢复，排队的消息已开始投递。`;
+    assert.deepEqual(f.updated, [['a', f.sent[0], notice(recovered).card]]);
+    assert.deepEqual(f.replies, []);
+  } finally {
+    f.close();
+  }
+});
+
+// The owner messages over the machine waits that a test sets, which name sessions of app a, on a clock that the test moves; what went to
+// Feishu is in posted and updated.
+function overWaits() {
+  const clock = { now: start };
+  const waits: MachineWait[] = [];
+  const posted: [string, string, object][] = [];
+  const updated: [string, string, object][] = [];
+  const store = {
+    dir: '',
+    data: { outageNotices: [] as OutageNotice[], machines: [{ id: 'm', name: 'machine-b', enabled: true } as Machine] },
+    save() {},
+    log() {},
+    ownerChats: () => [...allowed.allowedUsers],
+  };
+  const notices = new OutageNotices(store, {
+    sessions: { machineWaits: () => structuredClone(waits) },
+    appOf: () => 'a',
+    app: fixtureApp,
+    send: async (a, chatId, content) => {
+      posted.push([a.id, chatId, content]);
+      return 'om_dm_' + posted.length;
+    },
+    updateCard: async (a, id, card) => {
+      updated.push([a.id, id, card]);
+    },
+    now: () => clock.now,
+  });
+  return { clock, waits, posted, updated, notices };
+}
+
+test('a paused journal and an integration that is unavailable on one machine are each told once and apart, each says when it is over, and the connection of the machine gets a message of its own', async () => {
+  const f = overWaits();
+  const session = (id: string, kind: string) => ({ session: id, labels: { plugin: 'topic', topic: id }, kind });
+  f.waits.push(
+    { machine: 'm', reason: 'journal_paused', since: start, sessions: [session('s1', 'claude')] },
+    {
+      machine: 'm',
+      reason: 'kind_unavailable',
+      since: start,
+      sessions: [session('s2', 'codex'), session('s3', 'codex')],
+    },
+  );
+  f.clock.now += 30000;
+  await f.notices.tick();
+  await f.notices.tick();
+  const at = wallTime(start, f.clock.now);
+  assert.deepEqual(f.posted, [
+    [
+      'a',
+      'ou_user',
+      notice(`machine-b 上 herdr 的事件流 ${at} 起暂停。发往受影响 Agent 的消息在排队，事件流恢复后投递，不用重发。`),
+    ],
+    [
+      'a',
+      'ou_user',
+      notice(
+        `machine-b 上 codex 的 Agent 集成 ${at} 起不可用。发往 machine-b 上 codex Agent 的消息在排队，集成恢复后投递，不用重发。`,
+      ),
+    ],
+  ]);
+
+  f.waits.splice(0, 1);
+  f.clock.now += 60000;
+  await f.notices.tick();
+  const over = wallTime(f.clock.now, f.clock.now);
+  assert.deepEqual(f.updated, [
+    ['a', 'om_dm_1', notice(`machine-b 上 herdr 的事件流 ${at} 暂停、${over} 恢复，排队的消息已开始投递。`).card],
+  ]);
+
+  f.waits.push({
+    machine: 'm',
+    reason: 'runtime_unreachable',
+    since: f.clock.now,
+    sessions: [session('s4', 'claude')],
+  });
+  await f.notices.tick();
+  assert.equal(f.posted.length, 3);
+  assert.equal(f.updated.length, 1, 'the message of the integration that still waits stays as it is');
+});

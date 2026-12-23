@@ -91,8 +91,12 @@ export class Store extends JsonStore<State> {
       this.residents.forgetTopic(id);
       this.schedules.routing.forgetTopic(id);
     },
-    ...this.view(['topics'], ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId', 'apps', 'bindings']),
+    ...this.view(
+      ['topics', 'outageNotices'],
+      ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId', 'apps', 'bindings'],
+    ),
     addBinding: (fields, chat) => addBinding(this.feishu, fields, chat),
+    ownerChats: (app) => ownerChats(this.feishu.data.bindings, app),
   };
   private ordered = () => routes(this.data.topics, this.residents);
   private binding = (id: string) => this.feishu.data.bindings.find((b) => b.id === id);

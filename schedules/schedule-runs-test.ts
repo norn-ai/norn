@@ -207,6 +207,37 @@ test('at its time a schedule in mode run starts an agent in a session of its own
   }
 });
 
+test('a run whose machine stays cut off from herdr for 30 seconds is told once to the owners of the app of its schedule, in their direct chat, and the run goes on', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  // The apps and chats that the topics posted to outside a thread, as the owners' direct chats.
+  const told: string[][] = [];
+  const send = f.deps.send;
+  f.deps.send = async (...args) => {
+    told.push([args[0].id, args[1]]);
+    return send(...args);
+  };
+  try {
+    f.at('2026-11-06T08:58:00+08:00');
+    const s = f.schedules.add({ ...daily, name: '每日提交总结' });
+    f.at('2026-11-06T09:00:05+08:00');
+    await f.schedules.tick();
+    await f.tick();
+    assert.deepEqual(prompts(f).length, 1);
+    f.rt.down = coded('runtime_unreachable', 'norn 客户端与 herdr 断开连接');
+    f.sessions.unavailable('m', 'runtime_unreachable', 'norn 客户端与 herdr 断开连接');
+    f.at('2026-11-06T09:00:40+08:00');
+    await f.tick();
+    await f.tick();
+    assert.deepEqual(told, [['a', 'ou_user']]);
+    assert.deepEqual(f.posted, []);
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+  } finally {
+    f.close();
+  }
+});
+
 test('a run whose agent reported with norn task end that the job cannot be done fails with its reason once its turn ends, keeps its final reply, and its owner is told, never the group', async () => {
   const f = scheduleFixture();
   try {

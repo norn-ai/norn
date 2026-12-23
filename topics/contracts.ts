@@ -65,7 +65,7 @@ export type Topic = {
   going?: true;
   rootWithdrawn?: true;
   pending?: Pending[];
-  startWait?: { since: number; runtime: boolean; notified?: true };
+  startWait?: { since: number; runtime: boolean; integration?: true; notified?: true };
   session?: string;
   conversation?: string;
   machineId?: string;

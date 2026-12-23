@@ -57,7 +57,7 @@ const opening = '[Bridge] 这是今天新的会话。\n\n在等所有者处理�
 const residentIntoText = '常驻 Agent 每天换新会话，不能把定时任务投进它的会话；请用独立运行（run）模式';
 const residentInto = new RegExp(residentIntoText);
 // What the direct chat hears when the resident cannot start.
-const down = (reason: string) => notice(`管家暂时起不来：${reason}。你的消息先留着，它起来后会自动交给它，不用重发。`);
+const down = (reason: string) => notice(`管家没能启动：${reason}。你的消息在排队，管家启动后投递，不用重发。`);
 const startFailure = '启动失败，请在 Bridge 管理台查看原因';
 
 // The record of the resident of fixture f.

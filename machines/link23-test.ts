@@ -56,6 +56,9 @@ import type { Runtime } from './runtime.ts';
 import type { LocalRuntime } from './agent-runtime.ts';
 
 const machine = { id: 'm', name: 'test', enabled: true };
+// The waits of sessions s on their machines as the owner hears of them (see Sessions.machineWaits and OutageNotices), by reason and start;
+// no consumer of a session hears of them.
+const waits = (s: Sessions) => s.machineWaits().map((w) => [w.reason, w.since]);
 const spec = { title: 'task', agent: { machine: 'm', start: { kind: 'codex' as const, cwd: '/tmp', title: 'task' } } };
 function temporary(t: test.TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'link23-'));
@@ -147,7 +150,7 @@ test('a wrong batch predecessor is never committed', async () => {
   })) as unknown as Call).of(machine);
   await assert.rejects(runtime.events('s:0')[Symbol.asyncIterator]().next(), /predecessor/);
 });
-test('outage clock and one notification survive restart, recovery drains the offline journal before dispatch', async (t) => {
+test('outage clock and the machine wait survive restart without a word to a consumer, recovery drains the offline journal before dispatch', async (t) => {
   const database = temporary(t);
   const source = new FakeAgentRuntime();
   let now = 0;
@@ -173,11 +176,13 @@ test('outage clock and one notification survive restart, recovery drains the off
   now += 16000;
   await s.tick();
   assert.equal((await s.get(session)).stuck, 'runtime_unreachable');
+  assert.deepEqual(waits(s), [['runtime_unreachable', 0]]);
   await s.stop();
   s = make();
   s.unavailable('m', 'machine_offline', 'offline');
   now += 60000;
   await s.tick();
+  assert.deepEqual(waits(s), [['machine_offline', 0]]);
   const notices: string[] = [];
   s.consume('notices', (e) => {
     if (e.type === 'stuck') notices.push(e.reason);
@@ -192,7 +197,8 @@ test('outage clock and one notification survive restart, recovery drains the off
   assert.equal(source.typed.length, 1);
   await s.settled();
   assert.equal(ready, head);
-  assert.deepEqual(notices, ['runtime_unreachable']);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(waits(s), []);
   assert.deepEqual(
     source.typed.map((x) => x[1].text),
     ['one', 'two'],
@@ -339,7 +345,7 @@ test('checked names each missing local operation', () => {
   assert.throws(() => checked(local), /缺少 retry/);
 });
 
-test('a blocked kind preserves inputs and one notice while other processes can run', async () => {
+test('a blocked kind preserves inputs and lists one machine wait, of which no consumer hears, while other processes can run', async () => {
   const source = new FakeAgentRuntime();
   const s = new Sessions({ database: ':memory:', runtime: () => source });
   const { session } = await s.open(spec);
@@ -357,11 +363,16 @@ test('a blocked kind preserves inputs and one notice while other processes can r
   await s.tick();
   await s.settled();
   assert.deepEqual((await s.get(session)).queued, ['i']);
-  assert.deepEqual(notices, ['stuck']);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(
+    s.machineWaits().map((w) => [w.reason, w.sessions.map((x) => x.kind)]),
+    [['kind_unavailable', ['codex']]],
+  );
   assert.equal(s.paused('m'), false);
   await s.tick();
   await s.settled();
   assert.equal(source.typed[0][1].text, 'kept');
+  assert.deepEqual(s.machineWaits(), []);
   await s.stop();
 });
 test('an operation timeout never pauses a machine and idle sessions never notify', async () => {
@@ -380,7 +391,7 @@ test('an operation timeout never pauses a machine and idle sessions never notify
   await assert.rejects(s.open({ ...spec, agent: { ...spec.agent, machine: 'other' } }), /exact reason/);
   await s.stop();
 });
-test('journal waits survive retry failures and resume in order without duplicate outage notices', async (t) => {
+test('journal waits survive retry failures and resume in order, listed as one machine wait of which no consumer hears', async (t) => {
   const { source, runtime } = endpoint();
   let now = 0;
   const s = new Sessions({ database: ':memory:', runtime: () => runtime, now: () => now });
@@ -408,11 +419,13 @@ test('journal waits survive retry failures and resume in order without duplicate
   await s.send(session, { id: 'b', text: 'two' });
   await s.settled();
   assert.deepEqual(source.retries, ['p1', 'p1', 'p1']);
-  assert.deepEqual(notices, ['journal_gap']);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(waits(s), [['journal_gap', 0]]);
   source.emit('p1', { type: 'journal', status: 'resumed', reason: 'ok' });
   await s.settled();
   assert.equal(source.typed.length, 1);
   assert.equal((await s.get(session)).stuck, undefined);
+  assert.deepEqual(waits(s), []);
 });
 test('aborted readers cannot report errors on the replacement generation', async () => {
   const source = new FakeAgentRuntime();
@@ -856,7 +869,7 @@ test('terminal cancellation does not imply an interrupt by the session', async (
   assert.deepEqual(ended, [false]);
 });
 
-test('machine recovery checks a newly paused journal and backs off while work is waiting', async (t) => {
+test('machine recovery checks a newly paused journal and backs off while work is waiting, with one machine wait of which no consumer hears', async (t) => {
   let now = 0;
   const r = new FakeAgentRuntime(),
     s = new Sessions({ runtime: () => r, database: ':memory:', now: () => now });
@@ -869,7 +882,7 @@ test('machine recovery checks a newly paused journal and backs off while work is
   });
   r.emit('p1', { type: 'journal', status: 'gap', reason: 'idle' });
   await s.settled();
-  assert.deepEqual(notices, []);
+  assert.deepEqual([notices, waits(s)], [[], []]);
   r.emit('p1', { type: 'journal', status: 'resumed', reason: 'ok' });
   await s.settled();
   s.unavailable('m', 'machine_offline', 'offline');
@@ -877,7 +890,7 @@ test('machine recovery checks a newly paused journal and backs off while work is
   now = 31000;
   await s.tick();
   await s.settled();
-  assert.deepEqual(notices, ['machine_offline']);
+  assert.deepEqual(waits(s), [['machine_offline', 0]]);
   for (let i = 0; i < 3; i++) r.retryFailures.push(Error('still paused'));
   r.emit('p1', { type: 'journal', status: 'paused', reason: 'invalid_record' });
   s.reconnect('m', r.head(), () => {});
@@ -890,16 +903,17 @@ test('machine recovery checks a newly paused journal and backs off while work is
   await s.tick();
   await s.settled();
   assert.equal(r.retries.length, 2);
-  assert.deepEqual(notices, ['machine_offline']);
+  // The journal that pauses as the machine comes back belongs to the outage that the owner was told of, not a wait of its own.
+  assert.deepEqual([notices, waits(s)], [[], []]);
   r.emit('p1', { type: 'journal', status: 'paused', reason: 'session_mismatch' });
   await s.settled();
   assert.equal(r.retries.length, 3);
   r.emit('p1', { type: 'journal', status: 'resumed', reason: 'ok' });
   await s.settled();
-  assert.deepEqual(notices, ['machine_offline']);
+  assert.deepEqual([notices, waits(s)], [[], []]);
   assert.equal(r.typed.length, 1);
 });
-test('a restarting agent or delivery notifies once after grace and resumes on success', async (t) => {
+test('a restarting agent or delivery is listed as a machine wait after grace, of which no consumer hears, and resumes on success', async (t) => {
   for (const start of [true, false]) {
     let now = 0;
     const r = new FakeAgentRuntime(),
@@ -921,10 +935,12 @@ test('a restarting agent or delivery notifies once after grace and resumes on su
       now = ms;
       await s.tick();
       await s.settled();
-      assert.deepEqual(notices, ms < 30000 ? [] : ['runtime_unreachable']);
+      assert.deepEqual(notices, []);
+      if (ms < 90000) assert.deepEqual(waits(s), ms < 30000 ? [] : [['runtime_unreachable', 0]], String(ms));
     }
     assert.equal(r.typed.length, 1);
     assert.equal((await s.get(session)).stuck, undefined);
+    assert.deepEqual(waits(s), []);
   }
 });
 test('an ambiguous open is cancelled before another intent can start a second process', async (t) => {
@@ -1100,7 +1116,7 @@ test('only an initial missing process permits requeue', async (t) => {
     [['p2', 'one']],
   );
 });
-test('integration and transport outages do not repeat a persistent kind notice', async (t) => {
+test('a transport outage under a persistent kind wait lists only the kind wait, of which no consumer hears', async (t) => {
   let now = 0;
   const r = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
@@ -1116,16 +1132,20 @@ test('integration and transport outages do not repeat a persistent kind notice',
   for (let i = 0; i < 2; i++) r.startFailures.push(Object.assign(Error('kind'), { code: 'kind_unavailable' }));
   await s.send(session, { id: 'one', text: 'one' });
   await s.settled();
+  assert.deepEqual(waits(s), [['kind_unavailable', 0]]);
   s.unavailable('m', 'runtime_unreachable', 'down');
   now += 31000;
   await s.tick();
   await s.settled();
+  assert.deepEqual(waits(s), [['kind_unavailable', 0]]);
   s.reconnect('m', r.head(), () => {});
   await s.settled();
-  assert.deepEqual(notices, ['kind_unavailable']);
+  assert.deepEqual(waits(s), [['kind_unavailable', 0]]);
+  assert.deepEqual(notices, []);
   await s.tick();
   await s.settled();
   assert.equal(r.typed.length, 1);
+  assert.deepEqual(waits(s), []);
 });
 
 test('a timed out resume cannot launch a fresh process before cancellation', async (t) => {
@@ -1171,7 +1191,7 @@ test('a successful retry waits for the delayed resumed event without telling the
   assert.deepEqual(notices, []);
   assert.equal(r.typed.length, 1);
 });
-test('a paused idle stream and a pending retry cannot hide a machine outage', async (t) => {
+test('a paused idle stream and a pending retry cannot hide a machine outage from the machine waits, and no consumer hears of it', async (t) => {
   for (const pending of [false, true]) {
     let now = 0;
     const r = new FakeAgentRuntime(),
@@ -1203,11 +1223,11 @@ test('a paused idle stream and a pending retry cannot hide a machine outage', as
     now = 29999;
     await s.tick();
     await s.settled();
-    assert.deepEqual(notices, []);
+    assert.deepEqual(waits(s), []);
     now++;
     await s.tick();
     await s.settled();
-    assert.deepEqual(notices, ['machine_offline']);
+    assert.deepEqual(waits(s), [['machine_offline', 0]]);
     assert.equal((await s.get(session)).stuck, 'machine_offline');
     now += 3600000;
     await s.tick();
@@ -1215,11 +1235,11 @@ test('a paused idle stream and a pending retry cannot hide a machine outage', as
     r.retry = retry;
     s.reconnect('m', r.head(), () => {});
     await s.settled();
-    assert.deepEqual(notices, ['machine_offline']);
+    assert.deepEqual([notices, waits(s)], [[], []]);
     assert.equal(r.typed.length, 1);
   }
 });
-test('brief reconnects preserve the original outage clock and notice', async (t) => {
+test('brief reconnects preserve the original outage clock and machine wait', async (t) => {
   let now = 0;
   const r = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
@@ -1243,13 +1263,13 @@ test('brief reconnects preserve the original outage clock and notice', async (t)
       now = 30000;
       await s.tick();
       await s.settled();
-      assert.deepEqual(notices, ['machine_offline']);
+      assert.deepEqual(waits(s), [['machine_offline', 0]]);
     }
   }
   now = 70000;
   await s.tick();
   await s.settled();
-  assert.deepEqual(notices, ['machine_offline']);
+  assert.deepEqual([notices, waits(s)], [[], [['machine_offline', 0]]]);
 });
 
 test('reconnect retries a paused stream immediately even during backoff', async (t) => {
@@ -1408,7 +1428,7 @@ for (const continuation of [false, true])
     },
   );
 
-test('reconciliation still waiting for herdr inherits the offline grace period', async (t) => {
+test('reconciliation still waiting for herdr inherits the offline grace period and start of its machine wait', async (t) => {
   let now = 0;
   const r = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
@@ -1431,7 +1451,7 @@ test('reconciliation still waiting for herdr inherits the offline grace period',
   now = 30000;
   await s.tick();
   await s.settled();
-  assert.deepEqual(notices, ['runtime_unreachable']);
+  assert.deepEqual(waits(s), [['runtime_unreachable', 0]]);
   now = 31000;
   s.unavailable('m', 'machine_offline', 'offline');
   s.reconnect('m', r.head(), () => {});
@@ -1439,14 +1459,14 @@ test('reconciliation still waiting for herdr inherits the offline grace period',
   now = 70000;
   await s.tick();
   await s.settled();
-  assert.deepEqual(notices, ['runtime_unreachable']);
+  assert.deepEqual([notices, waits(s)], [[], [['runtime_unreachable', 0]]]);
   r.deliver = send;
   await s.tick();
   await s.settled();
   assert.equal(r.typed.length, 1);
 });
 
-test('journal retry grace is continuous across reason changes and clears on resume', async (t) => {
+test('journal retry grace is continuous across reason changes and clears on resume, and its machine wait starts with the pause', async (t) => {
   let now = 10;
   const r = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
@@ -1480,14 +1500,15 @@ test('journal retry grace is continuous across reason changes and clears on resu
   await s.tick();
   await s.settled();
   assert.deepEqual(notices, []);
+  assert.deepEqual(waits(s), []);
   now++;
   await s.tick();
   await s.settled();
-  assert.deepEqual(notices, ['journal_paused']);
+  assert.deepEqual(waits(s), [['journal_paused', 48810]]);
   now += 60000;
   await s.tick();
   await s.settled();
-  assert.deepEqual(notices, ['journal_paused']);
+  assert.deepEqual([notices, waits(s)], [[], [['journal_paused', 48810]]]);
 });
 test('herdr outage includes time already spent waiting for a response', async (t) => {
   let now = 1;

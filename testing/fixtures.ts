@@ -1298,6 +1298,7 @@ export function scheduleFixture(options: TopicOptions = {}) {
   let schedules = build();
   schedules.start();
   f.deps.findScheduleMessage = (bindingId, ids) => schedules.findSentMessage(bindingId, ids);
+  f.deps.appOfSession = (session) => schedules.appOf(session.labels);
   const settle = async () => {
     await f.topics.settled();
     await schedules.settled();
@@ -1738,6 +1739,7 @@ export async function askFixture() {
     });
   let asks = buildAsks();
   asks.start();
+  f.deps.appOfSession = (session) => asks.appOf(session);
   const withAsks = Object.defineProperties(f, { asks: { get: () => asks } }) as typeof f & { asks: Asks };
   const send: DepsOf<typeof AgentTasks>['send'] = async (a, chatId, content) => {
     if (post.failing) throw post.failing;

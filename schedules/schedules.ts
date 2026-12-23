@@ -733,6 +733,14 @@ export class Schedules {
     return { scheduleId: labels.schedule, run: Number(labels.run) };
   }
 
+  // The app of the binding of the schedule whose run a session with labels is, whose owners hear what the machine of the run does (see
+  // OutageNotices); nothing for another session, or once the schedule or its binding is gone.
+  appOf(labels: Caller['labels']): string | undefined {
+    const run = this.runOf({ labels });
+    const s = run && this.store.data.schedules.find((x) => x.id === run.scheduleId);
+    return s ? this.binding(s.bindingId)?.appId : undefined;
+  }
+
   // norn task bind from the agent of run (see AgentTasks.bind): link hands the run's session and its workspace to a
   // topic (see Topics.takeOver) and resolves to it. All of it runs in the schedule's queue, so that nothing ends the run in between, such as
   // its timeout: while the run is active, link runs, and the run is then done in that topic, which owns the session and the workspace from

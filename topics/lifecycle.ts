@@ -348,7 +348,9 @@ export class Lifecycle {
     this.#store.log('Agent 会话', `${b.name}：启动失败，${brief(e)}`, 'error');
     const runtime = e.code === 'runtime_unreachable' || e.code === 'kind_unavailable';
     if (offlineCodes.includes(e.code!) && (t.machineId || runtime)) {
-      const startWait = { since: this.#topics.now(), ...t.startWait, runtime };
+      const startWait: NonNullable<Topic['startWait']> = { since: this.#topics.now(), ...t.startWait, runtime };
+      if (e.code === 'kind_unavailable') startWait.integration = true;
+      else delete startWait.integration;
       this.#topics.update(t, { error: brief(e), startWait });
       return this.#tellWaiting(t);
     }
@@ -371,16 +373,23 @@ export class Lifecycle {
     const wait = t.startWait;
     if (t.state !== 'starting' || !wait || wait.notified || this.#topics.now() - wait.since < 30_000) return;
     this.#topics.update(t, { startWait: { ...wait, notified: true } });
-    await this.#topics.notify(
-      t,
-      wait.runtime ? '运行时暂时不可用，这条消息先留着，恢复后自动交给 Agent，不用重发。' : this.#offlineNotice(t),
-    );
+    await this.#topics.notify(t, this.#waitingNotice(t, wait));
   }
 
-  // What the thread hears when the start of topic t meets its machine offline.
-  #offlineNotice(t: Topic) {
+  // What the person who wrote hears when the start of topic t waits for its machine: what is disconnected from what, or which integration
+  // the machine cannot run, and that the message is queued. A topic that is not routed yet waits for the machines of the configurations
+  // that could run it, which have no one name.
+  #waitingNotice(t: Topic, wait: NonNullable<Topic['startWait']>) {
     const name = this.#store.data.machines.find((m) => m.id === t.machineId)?.name ?? t.machineId;
-    return `机器 ${name} 暂时不在线，这条消息先留着，机器连上后会自动交给 Agent，不用重发。`;
+    const queued = '这条消息在排队，连接恢复后投递，不用重发。';
+    if (wait.integration) {
+      const kind = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId)?.kind ?? 'Agent';
+      const where = name ? `${name} 上 ${kind}` : kind;
+      return `${where} 的 Agent 集成不可用，这条消息在排队，集成恢复后投递，不用重发。`;
+    }
+    if (!wait.runtime) return `${name} 的 norn 客户端与控制面断开连接，${queued}`;
+    if (!name) return `能用的 Agent 配置所在机器的 norn 客户端与 herdr 断开连接，${queued}`;
+    return `${name} 的 norn 客户端与 herdr 断开连接，${queued}`;
   }
 
   // Tells those that wait for topic t, whose start failed with the notice text, that it could not start, as the session layer tells the
@@ -437,7 +446,9 @@ export class Lifecycle {
       } catch {
         throw e;
       }
-      throw Object.assign(Error('运行时暂时不可用'), { code: 'runtime_unreachable' });
+      throw Object.assign(Error('能用的 Agent 配置所在机器的 norn 客户端与 herdr 断开连接'), {
+        code: 'runtime_unreachable',
+      });
     }
     return routeTask({
       store: this.#store,

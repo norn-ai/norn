@@ -33,9 +33,11 @@ type Fixture = ReturnType<typeof residentFixture>;
 
 // What the agent of a context reads first when nothing waits on the owner and the owner waits on nothing.
 const opening = '[Bridge] 这是今天新的会话。\n\n在等所有者处理的事：没有。\n\n所有者在等的事：没有。';
-const down = (reason: string) => notice(`管家暂时起不来：${reason}。你的消息先留着，它起来后会自动交给它，不用重发。`);
+const down = (reason: string) => notice(`管家没能启动：${reason}。你的消息在排队，管家启动后投递，不用重发。`);
 const startFailure = '启动失败，请在 Bridge 管理台查看原因';
-const offline = '它所在的机器不在线';
+// What the owner hears in person of the machine of the resident, which says that it lost the control plane (see OutageNotices).
+const machineNoticesOf = (f: Fixture) =>
+  f.posted.map((p) => p[2]).filter((content) => JSON.stringify(content).includes('machine-b 的 norn 客户端'));
 
 // The record of the resident of fixture f.
 const residentOf = (f: Fixture) => f.store.data.topics.find((t) => f.store.residents.has(t.id))!;
@@ -57,7 +59,7 @@ async function talk(f: Fixture, messageId: string, text: string, reply: string) 
 
 // The notices that the direct chat got in the main flow because the resident cannot take what waits for it.
 const downNoticesOf = (f: Fixture) =>
-  f.posted.map((p) => p[2]).filter((content) => JSON.stringify(content).includes('管家暂时起不来'));
+  f.posted.map((p) => p[2]).filter((content) => JSON.stringify(content).includes('管家没能启动'));
 
 test('a digest for the resident reaches its agent at once, with the frame of digests, or once the agent no longer waits on a request; the same key again changes nothing', async () => {
   const f = residentFixture();
@@ -98,7 +100,7 @@ test('a digest for the resident reaches its agent at once, with the frame of dig
     f.close();
   }
 });
-test('when the resident cannot start or its machine goes offline, the direct chat hears once per run of failures that the messages stay and need not be sent again; a restart does not repeat it', async () => {
+test('when the resident cannot start, the direct chat hears once per run of failures that the messages are queued and need not be sent again, and once of a machine that goes offline under it; a restart repeats neither', async () => {
   const f = residentFixture();
   try {
     f.fake.fail.launch = Error('启动参数错误');
@@ -114,19 +116,26 @@ test('when the resident cannot start or its machine goes offline, the direct cha
     const ref = refOf(f, residentOf(f));
     assert.equal(promptsTo(f, ref).join('\n\n'), [opening, '早', '在吗'].join('\n\n'));
     await finishTurn(f, ref, '在');
-    // The session runs, and then the client of its machine goes offline: the chat hears that once more, and not again for the next message.
+    // The session runs, and then the client of its machine goes offline: the chat hears that once, from the machine and not from the
+    // resident, and not again for the next message.
     f.rt.down = Object.assign(Error('机器 machine-b 离线：它的 Bridge 客户端没有连上'), { code: 'client_offline' });
     await f.send({ messageId: 'om_4', content: '今天有什么安排' });
     await f.send({ messageId: 'om_5', content: '还有呢' });
     await f.settle();
     await f.waitForNotice();
-    assert.deepEqual(downNoticesOf(f), [down(startFailure), down(offline)]);
-    const told = downNoticesOf(f).length;
+    await f.tick();
+    assert.deepEqual(downNoticesOf(f), [down(startFailure)]);
+    assert.equal(machineNoticesOf(f).length, 1);
     const restarted = await f.restart();
     await f.send({ messageId: 'om_6', content: '在线了吗' });
     await f.settle();
+    await f.tick();
     assert.equal(restarted.store.data.topics.length, 1);
-    assert.equal(downNoticesOf(f).length, told, 'Bridge told the owner before it restarted');
+    assert.deepEqual(
+      [downNoticesOf(f).length, machineNoticesOf(f).length],
+      [1, 1],
+      'Bridge told the owner before it restarted',
+    );
   } finally {
     f.close();
   }
@@ -148,27 +157,27 @@ test('when Feishu refuses the message that tells the direct chat that the reside
     f.clock.now += 10 * 60 * 1000;
     await f.tick();
     assert.deepEqual(downNoticesOf(f), [down(startFailure)]);
-    // The start works, and then the machine goes offline; the message that says so times out.
-    delete f.fake.fail.launch;
-    f.clock.now += 10 * 60 * 1000;
-    await f.tick();
-    f.rt.down = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+  } finally {
+    f.close();
+  }
+  // The message that says that the resident cannot start times out, and the next try fails too: the same run of failures, whose notice may
+  // have gone out.
+  const g = residentFixture();
+  try {
+    const deps = g.topics.deps;
+    const send = deps.send;
+    g.fake.fail.launch = Error('启动参数错误');
     deps.send = async () => {
       throw coded('send_timeout', '发送消息超时');
     };
-    await f.send({ messageId: 'om_2', content: '今天有什么安排' });
-    await f.settle();
-    await f.waitForNotice();
+    await g.send({ messageId: 'om_1', content: '早' });
+    await g.settle();
     deps.send = send;
-    // The machine comes back, but the agent is gone and cannot start: the same run of failures, whose notice may have gone out.
-    delete f.rt.down;
-    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
-    f.fake.fail.launch = Error('启动参数错误');
-    await f.commit();
-    await f.tick();
-    assert.equal(downNoticesOf(f).length, 1, 'a message that may have gone out is not sent again');
+    g.clock.now += 10 * 60 * 1000;
+    await g.tick();
+    assert.deepEqual(downNoticesOf(g), [], 'a message that may have gone out is not sent again');
   } finally {
-    f.close();
+    g.close();
   }
 });
 test('a restart while the resident writes its handoff does not lose it: the turn that ends after the restart renews the context, whose agent reads the handoff', async () => {
@@ -263,19 +272,21 @@ test('a renew whose new agent cannot start keeps everything that waits for it: o
     f.close();
   }
 });
-test('two outages of one resident session are each told once: a start that works again lets the next outage be told', async () => {
+test('two runs of failures of one resident session are each told once: a start that works again lets the next run be told', async () => {
   const f = residentFixture();
   try {
     await talk(f, 'om_1', '早', '早上好');
-    // The machine of the agent goes offline, and the owner writes twice.
-    f.rt.down = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+    // The agent exits and cannot start again, and the owner writes twice.
+    for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
+    await f.commit();
+    f.fake.fail.launch = Error('启动参数错误');
     await f.send({ messageId: 'om_2', content: '今天有什么安排' });
     await f.send({ messageId: 'om_3', content: '还有呢' });
     await f.settle();
-    await f.waitForNotice();
-    assert.deepEqual(downNoticesOf(f), [down(offline)]);
-    // It comes back, and the agent answers.
-    delete f.rt.down;
+    assert.deepEqual(downNoticesOf(f), [down(startFailure)]);
+    // Ten minutes later the start works, and the agent answers.
+    delete f.fake.fail.launch;
+    f.clock.now += 10 * 60 * 1000;
     await f.tick();
     await finishTurn(f, refOf(f, residentOf(f)), '下午有会');
     // Later the agent exits and cannot start again; the owner writes twice.
@@ -285,7 +296,7 @@ test('two outages of one resident session are each told once: a start that works
     await f.send({ messageId: 'om_4', content: '在吗' });
     await f.send({ messageId: 'om_5', content: '还在吗' });
     await f.settle();
-    assert.deepEqual(downNoticesOf(f), [down(offline), down(startFailure)]);
+    assert.deepEqual(downNoticesOf(f), [down(startFailure), down(startFailure)]);
   } finally {
     f.close();
   }

@@ -2,7 +2,6 @@ import test from 'node:test';
 import { assert, coded, notice, readyTopic, replyOf, topicFixture } from '../testing/fixtures.ts';
 
 const offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
-const waitNotice = notice('机器 machine-b 暂时无法连接，恢复后会继续跟进，无需重发。');
 const noMachineNotice = notice('能用的 Agent 配置所在的机器都不在线，话题没有启动，请稍后重发消息。');
 
 type ReadyTopic = Awaited<ReturnType<typeof readyTopic>>;
@@ -49,23 +48,30 @@ test('a message of a person while the agent works is typed into the running turn
   }
 });
 
-test('messages of a person for an idle agent whose machine just went offline are kept in order and the thread is told once; they go to the agent once the machine is back, without another word in the thread', async () => {
+test('messages of a person for an idle agent whose machine just went offline are kept in order without a word in the thread, the owner is told once in person, and they go to the agent once the machine is back', async () => {
   const f = await idleTopic();
   try {
+    f.posted.length = 0;
+    f.updated.length = 0;
     f.rt.down = offline;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
     await f.settle();
     await f.waitForNotice();
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [waitNotice],
-    );
     await f.tick();
-    assert.equal(f.replies.length, 1, 'still offline: told once');
+    await f.tick();
+    assert.deepEqual(f.replies, []);
+    // The owner's direct chat says which machine lost which connection (see OutageNotices for the words).
+    assert.deepEqual(
+      f.posted.map(([app, chat, content]) => [app, chat, JSON.stringify(content).includes('machine-b 的 norn 客户端')]),
+      [['a', 'ou_user', true]],
+    );
     await machineBack(f);
+    await f.tick();
     assert.deepEqual(textsIn(f.prompts('a1').at(-1)!), ['two', 'three']);
-    assert.equal(f.replies.length, 1, 'nothing more was said');
+    assert.deepEqual(f.replies, [], 'nothing was said in the thread');
+    assert.equal(f.posted.length, 1);
+    assert.equal(f.updated.length, 1, 'the message to the owner says that the machine is back');
   } finally {
     f.close();
   }
@@ -100,7 +106,7 @@ test('messages that wait for an offline machine survive a restart of the control
   }
 });
 
-test('the first message of a new topic, whose machine drops while the topic starts, is kept, the thread is told once, and the topic starts once the machine is back', async () => {
+test('the first message of a new topic, whose machine drops while the topic starts, is kept, the person who wrote it is told once in the thread, and the topic starts once the machine is back', async () => {
   const f = topicFixture();
   try {
     // A machine that is reachable for the choice of an agent configuration, and gone when the workspace is prepared.
@@ -114,7 +120,7 @@ test('the first message of a new topic, whose machine drops while the topic star
     await f.tick();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('机器 machine-b 暂时不在线，这条消息先留着，机器连上后会自动交给 Agent，不用重发。')],
+      [notice('machine-b 的 norn 客户端与控制面断开连接，这条消息在排队，连接恢复后投递，不用重发。')],
     );
     await f.tick();
     assert.equal(t.state, 'starting', 'a tick does not start it while the machine is away');

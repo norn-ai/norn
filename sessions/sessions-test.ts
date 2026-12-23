@@ -301,7 +301,8 @@ test('an exit of the process does not end the session: the next input starts the
     endTurn(f, 'p3');
     await f.settle();
 
-    // A machine that is offline keeps the inputs waiting, says so once, and gets them when a tick finds it back.
+    // A machine that is offline keeps the inputs waiting, without a word to their consumers: the machine waits list the session once the
+    // inputs waited for 30 seconds, and the inputs go to the agent when a tick finds the machine back.
     f.runtime.exit('p3');
     await f.settle();
     f.runtime.startFailures.push(offline());
@@ -316,9 +317,17 @@ test('an exit of the process does not end the session: the next input starts the
     await f.sessions().tick();
     await f.settle();
     assert.equal((await f.sessions().get(session)).status, 'stuck');
+    assert.deepEqual(
+      f
+        .sessions()
+        .machineWaits()
+        .map((w) => [w.machine, w.reason, w.sessions.map((x) => x.session)]),
+      [['m', 'machine_offline', [session]]],
+    );
     await back(f);
     await f.sessions().tick();
     await f.settle();
+    assert.deepEqual(f.sessions().machineWaits(), []);
     endTurn(f, 'p4', '四和五');
     await f.settle();
 
@@ -334,9 +343,7 @@ test('an exit of the process does not end the session: the next input starts the
       [undefined, 'conv-1', 'conv-1', undefined, 'conv-3', 'conv-3', 'conv-3', 'conv-3', undefined],
     );
     const events = await f.events('run');
-    assert.deepEqual(events.filter((e) => e.type === 'stuck').map(body), [
-      { type: 'stuck', reason: 'machine_offline' },
-    ]);
+    assert.deepEqual(events.filter((e) => e.type === 'stuck').map(body), []);
     assert.deepEqual(outcomes(events), [
       ['i1', 'failed: exited'],
       ['i2', 'ended with a reply'],
@@ -763,7 +770,7 @@ test('the sessions are found by their labels and by whether they are open', asyn
   }
 });
 
-test('an input that meets an offline machine waits, the session says so once, and a later tick gives it', async () => {
+test('an input that meets an offline machine waits, the machine waits list it once it waited for 30 seconds without a word in the session, and a later tick gives it', async () => {
   const f = sessionFixture();
   try {
     const session = await opened(f);
@@ -776,11 +783,17 @@ test('an input that meets an offline machine waits, the session says so once, an
     assert.deepEqual((await f.sessions().get(session)).queued, ['i1', 'i2']);
     f.clock.now += 30000;
     await f.sessions().tick();
+    assert.deepEqual(
+      f
+        .sessions()
+        .machineWaits()
+        .map((w) => [w.reason, w.sessions.map((x) => x.session)]),
+      [['machine_offline', [session]]],
+    );
     await back(f);
     await f.sessions().tick();
     await f.settle();
     assert.deepEqual((await f.events('run')).map(body), [
-      { type: 'stuck', reason: 'machine_offline' },
       { type: 'turn.started', turnId: 'turn-1', inputs: ['i1', 'i2'] },
     ]);
   } finally {
@@ -935,7 +948,7 @@ test('every outcome of an input reaches the session that it names as its consume
       ['在等一个权限请求的回答：Bash。', '在等一个提问的回答：用哪个分支？。', '最终回复：\n好了'],
     ],
     [
-      'a machine that is offline when the input is delivered',
+      'a machine that is offline when the input is delivered, which the consumer does not hear of, as the owner does in person',
       async (f) => {
         f.runtime.deliverAnswers.push(offline());
         await toConsumer(f, '看一下');
@@ -947,7 +960,7 @@ test('every outcome of an input reaches the session that it names as its consume
         await f.settle();
         endTurn(f, 'p1');
       },
-      ['所在的机器暂时无法连接，恢复后会继续跟进，无需重发。', '这一轮没有最终回复。'],
+      ['这一轮没有最终回复。'],
     ],
     [
       'a terminal that refuses the input for half a minute, as herdr does while a draft is left in it',
@@ -969,7 +982,7 @@ test('every outcome of an input reaches the session that it names as its consume
         await f.settle();
         endTurn(f, 'p1');
       },
-      ['的终端暂时不接收输入，可能留着没有发出的草稿，在等人到终端里发出或清空。', '这一轮没有最终回复。'],
+      ['的终端拒绝输入，输入框里可能有一段没发出的草稿，在等人到终端里发出或清空。', '这一轮没有最终回复。'],
     ],
   ];
   for (const [what, happens, words] of cases) {
@@ -1337,7 +1350,7 @@ test('an agent is not closed for sitting idle while it works, waits on a request
   }
 });
 
-test('an input that comes while its session is stuck in the terminal, waits on a request or waits for an offline machine tells its consumer of that once, in the same words as the inputs already there, and nobody else hears it again', async () => {
+test('an input that comes while its session is stuck in the terminal or waits on a request tells its consumer of that once, in the same words as the inputs already there, and nobody else hears it again', async () => {
   // What each external consumer read of what keeps the session waiting, with the inputs that it answers.
   const blocks = async (f: Fixture, consumer: string) =>
     (await f.events(consumer))
@@ -1360,17 +1373,6 @@ test('an input that comes while its session is stuck in the terminal, waits on a
       'q1',
       '在等一个权限请求的回答：Bash。',
     ],
-    [
-      'its machine is offline',
-      async (f) => {
-        endTurn(f, 'p1');
-        await f.settle();
-        f.runtime.deliverAnswers.push(offline(), offline(), offline(), offline());
-        await f.sessions().send(f.source, { id: 'i0', text: '再看看' }, { replyTo: { external: 'first' } });
-      },
-      'machine_offline',
-      '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。',
-    ],
   ];
   for (const [name, block, what, words] of cases) {
     const f = await consumerFixture();
@@ -1379,11 +1381,6 @@ test('an input that comes while its session is stuck in the terminal, waits on a
       await f.settle();
       await block(f);
       await f.settle();
-      if (what === 'machine_offline') {
-        f.clock.now += 30000;
-        await f.sessions().tick();
-        await f.settle();
-      }
       await f.sessions().send(f.source, { id: 'i2', text: '还有这个' }, { replyTo: { external: 'late' } });
       await f.sessions().send(f.source, { id: 'i3', text: '再补一句' }, { replyTo: { external: 'late' } });
       await f.sessions().send(f.source, { id: 'i4', text: '你也看看' }, { replyTo: { session: f.consumer } });
@@ -1391,9 +1388,6 @@ test('an input that comes while its session is stuck in the terminal, waits on a
       assert.deepEqual(await blocks(f, 'late'), [[what, ['i2']]], name);
       assert.equal((await blocks(f, 'first')).length, 1, name);
       assert.equal((await blocks(f, 'run')).length, 1, name);
-      // The consumer session runs on the same machine, which has to be back for its agent to read what it was handed.
-
-      if (what === 'machine_offline') await back(f);
       await f.sessions().tick();
       assert.deepEqual(await f.handed(), [fact(f.source, words)], name);
     } finally {
@@ -2414,7 +2408,7 @@ test('a renew is refused for an adopted session, a closed one, one that is not t
   }
 });
 
-test('inputs that wait for a renew whose replacement meets an offline machine say once that the machine is offline, and go to the new agent once it is back', async () => {
+test('inputs that wait for a renew whose replacement meets an offline machine are listed in the machine waits without a word to their consumers, and go to the new agent once it is back', async () => {
   const f = sessionFixture();
   try {
     const session = await opened(f);
@@ -2427,12 +2421,16 @@ test('inputs that wait for a renew whose replacement meets an offline machine sa
     await f.sessions().tick();
     await f.settle();
     const stuck = (await f.events('run')).filter((e) => e.type === 'stuck');
-    assert.deepEqual(stuck.map(body), [{ type: 'stuck', reason: 'machine_offline' }]);
-    assert.deepEqual(
-      (await f.events('asker')).map((e) => [e.type, e.for]),
-      [['stuck', ['i1']]],
-    );
+    assert.deepEqual(stuck.map(body), []);
+    assert.deepEqual(await f.events('asker'), []);
     assert.equal((await f.sessions().get(session)).status, 'stuck');
+    assert.deepEqual(
+      f
+        .sessions()
+        .machineWaits()
+        .map((w) => [w.reason, w.sessions.map((x) => x.session)]),
+      [['machine_offline', [session]]],
+    );
 
     await back(f);
     await f.sessions().tick();
@@ -3295,7 +3293,7 @@ test('an asker gets the end of a turn once and nothing of what the agent said on
       ['没能处理交给它的输入：会话已经结束。'],
     ],
     [
-      'a machine that goes offline in the turn, which then names the segment its final reply',
+      'a machine that goes offline in the turn, which the asker does not hear of, and the turn then names the segment its final reply',
       async (f) => {
         const final = say(f);
         await f.settle();
@@ -3305,7 +3303,7 @@ test('an asker gets the end of a turn once and nothing of what the agent said on
         await back(f);
         endTurnNaming(f, final);
       },
-      ['所在的机器暂时无法连接，恢复后会继续跟进，无需重发。', '最终回复：\nchecking'],
+      ['最终回复：\nchecking'],
     ],
     [
       'a restart, then the turn names the segment its final reply',
@@ -3351,5 +3349,131 @@ test('an asker gets the end of a turn once and nothing of what the agent said on
       await f.sessions().stop();
       f.close();
     }
+  }
+});
+
+// The owner decided on 2026-12-23 that what the machine or its runtime does is told to the owner in person, never to the sessions or to
+// the consumers of their inputs: on that day a disk that a test run saturated made a machine's runtime look unreachable, and every topic of
+// it, every asker and the resident heard of it. The inputs wait as before and go to the agents once the machine is back.
+test('a machine or runtime that is unavailable tells none of the consumers of a session, and the machine waits list it once work waited on it for 30 seconds, until it is back', async () => {
+  const f = sessionFixture();
+  try {
+    const elsewhere = (title: string): SessionSpec => ({
+      title,
+      labels: { plugin: 'ask', ask: title },
+      agent: { machine: 'n', start: { kind: 'claude', cwd: '/w/' + title, title } },
+    });
+    const { session: asker } = await f.sessions().open(elsewhere('asker'));
+    const { session: delegator } = await f.sessions().open(elsewhere('delegator'));
+    const { session: owner } = await f.sessions().open(elsewhere('owner'));
+    const { session } = await f.sessions().open(spec, { defaultConsumer: { session: owner } });
+    await f.sessions().subscribe(session, { external: 'topic' }, allTypes);
+    await f.sessions().subscribe(session, { session: delegator }, ['ended', 'stuck', 'failed', 'closed']);
+    const { session: second } = await f.sessions().open({ ...spec, title: '第二个' });
+    await f.sessions().send(session, { id: 'i1', text: '看一下' }, { replyTo: { session: asker } });
+    await f.sessions().send(session, { id: 'i2', text: '顺便看看这个' });
+    await f.sessions().send(session, { id: 'i3', text: '还有这个' }, { replyTo: { external: 'caller' } });
+    await f.sessions().send(second, { id: 'j1', text: '另一件事' });
+    await f.settle();
+    const since = f.clock.now;
+
+    f.sessions().unavailable('m', 'runtime_unreachable', 'norn 客户端与 herdr 断开连接');
+    f.clock.now += 29000;
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(f.sessions().machineWaits(), []);
+    f.clock.now += 1000;
+    await f.sessions().tick();
+    await f.settle();
+    const waiting = (id: string) => ({ session: id, labels: spec.labels, kind: 'claude' });
+    assert.deepEqual(f.sessions().machineWaits(), [
+      { machine: 'm', reason: 'runtime_unreachable', since, sessions: [waiting(session), waiting(second)] },
+    ]);
+    await f.sessions().send(session, { id: 'i4', text: '再补一句' }, { replyTo: { external: 'late' } });
+    await f.settle();
+    // The console still shows what the session waits on.
+    assert.deepEqual(
+      [(await f.sessions().get(session)).status, (await f.sessions().get(session)).stuck],
+      ['stuck', 'runtime_unreachable'],
+    );
+
+    const told = async () =>
+      [...(await f.events('topic')), ...(await f.events('caller')), ...(await f.events('late'))].filter(
+        (e) => e.type === 'stuck',
+      );
+    assert.deepEqual(await told(), []);
+    const handed = () => f.other.typed.map(([, input]) => input.text).filter((text) => text.startsWith('[Bridge]'));
+    assert.deepEqual(handed(), []);
+
+    await back(f);
+    assert.deepEqual(f.sessions().machineWaits(), []);
+    assert.deepEqual(
+      f.runtime.typed.flatMap(([, input]) => input.text.split('\n\n')),
+      ['看一下', '顺便看看这个', '还有这个', '另一件事', '再补一句'],
+    );
+    endTurn(f, 'p1', '看完了');
+    await f.settle();
+    assert.deepEqual(await told(), []);
+    assert.deepEqual(handed(), [
+      `[Bridge] 会话「修复登录」（ID ${session}）最终回复：\n看完了`,
+      `[Bridge] 会话「修复登录」（ID ${session}）最终回复：\n看完了`,
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an outage that ends within 30 seconds never lists a machine wait', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '看一下' });
+    await f.settle();
+    f.sessions().unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    f.clock.now += 20000;
+    await f.sessions().tick();
+    await back(f);
+    f.clock.now += 20000;
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(f.sessions().machineWaits(), []);
+    assert.deepEqual(
+      (await f.events('run')).filter((e) => e.type === 'stuck'),
+      [],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('a session that closes while its machine is offline stays in the machine waits until the machine is back, so that the wait ends when the machine does', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '看一下' });
+    await f.settle();
+    f.sessions().unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    f.clock.now += 30000;
+    await f.sessions().tick();
+    await f.settle();
+    const listed = [['m', 'machine_offline', [session]]];
+    const waits = () =>
+      f
+        .sessions()
+        .machineWaits()
+        .map((w) => [w.machine, w.reason, w.sessions.map((x) => x.session)]);
+    assert.deepEqual(waits(), listed);
+    // A run of a schedule that times out closes its session; the client cannot close the agent while it is away.
+    f.runtime.closeFailures.push(offline());
+    await f.sessions().close(session);
+    await f.settle();
+    await f.sessions().tick();
+    assert.deepEqual(waits(), listed);
+    await back(f);
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(waits(), []);
+  } finally {
+    f.close();
   }
 });

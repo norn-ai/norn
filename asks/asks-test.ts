@@ -98,7 +98,33 @@ test('norn task ask without a chat answers before the agent is ready, with the i
   }
 });
 
-test('every outcome of what the asking topic asked in the background reaches it once, with the line of its thread: a reply, a turn without one (as when a Codex fails on the request at once), an exit, a wait in the terminal, a request, a machine that is offline; it reaches the asking agent at once, also while that agent works on a turn', async () => {
+test('a background ask whose machine stays cut off from herdr for 30 seconds is told once to the owners of its app, in their direct chat, and its asker hears nothing of it', async () => {
+  const f = await askFixture();
+  // The apps and chats that the topics posted to outside a thread, as the owners' direct chats.
+  const told: string[][] = [];
+  const send = f.deps.send;
+  f.deps.send = async (...args) => {
+    told.push([args[0].id, args[1]]);
+    return send(...args);
+  };
+  try {
+    const id = await askAway(f);
+    await free(f);
+    const before = handedOver(f);
+    f.rt.down = coded('runtime_unreachable', 'norn 客户端与 herdr 断开连接');
+    f.sessions.unavailable('m', 'runtime_unreachable', 'norn 客户端与 herdr 断开连接');
+    f.later(30000);
+    await f.tick();
+    await f.tick();
+    // The fixture binds the direct chat oc_dm of the owner with that app.
+    assert.deepEqual(told, [[askOf(f, id).appId, 'oc_dm']]);
+    assert.deepEqual(handedOver(f), before);
+  } finally {
+    f.close();
+  }
+});
+
+test('every outcome of what the asking topic asked in the background reaches it once, with the line of its thread: a reply, a turn without one (as when a Codex fails on the request at once), an exit, a wait in the terminal, a request; it reaches the asking agent at once, also while that agent works on a turn, and a machine that is offline meanwhile is not one of them', async () => {
   const cases: [string, (f: Fixture, id: string) => Promise<void>, string][] = [
     [
       'a reply',
@@ -166,15 +192,13 @@ test('every outcome of what the asking topic asked in the background reaches it 
     await f.waitForNotice();
     f.sessions.reconnect(f.m.id, f.rt.log(f.m.id).head(), () => {});
     await free(f);
-    assert.deepEqual(handedOver(f), [fact(id, '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。')]);
+    // The owner hears of the machine in person (see OutageNotices); the asking agent only gets what the ask comes to.
+    assert.deepEqual(handedOver(f), []);
     await f.tick();
     f.endTurn('a2', '好了');
     await f.commit();
     await free(f);
-    assert.deepEqual(handedOver(f), [
-      fact(id, '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。'),
-      fact(id, '最终回复：\n好了'),
-    ]);
+    assert.deepEqual(handedOver(f), [fact(id, '最终回复：\n好了')]);
   } finally {
     f.close();
   }

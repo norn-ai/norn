@@ -40,16 +40,28 @@ export type SessionReport = { achieved: boolean; summary: string };
 // How a session ends: close closes its agent, release lets the agent go on in its terminal.
 export type CloseHow = 'close' | 'release';
 
-// What keeps the inputs of a session waiting while it is stuck: a confirmation in the agent's terminal (terminal), the machine, which is
-// offline (machine_offline), or a start of the agent that failed and is tried again (start_failed, see SessionSpec.startRetryAfter).
-export type StuckReason =
-  | 'journal_gap'
-  | 'journal_paused'
-  | 'kind_unavailable'
-  | 'terminal'
-  | 'runtime_unreachable'
-  | 'machine_offline'
-  | 'start_failed';
+// What keeps the inputs of a session waiting while it is stuck. Either the session's own agent: a confirmation in its terminal (terminal), a
+// start that failed and is tried again (start_failed, see SessionSpec.startRetryAfter), or a terminal that refuses what is typed into it, as
+// one whose composer holds a draft (journal_paused with journalReason agent_busy); or the machine under it (see MachineWaitReason).
+export type StuckReason = 'terminal' | 'start_failed' | MachineWaitReason;
+// What keeps the inputs of the sessions of a machine waiting when the fault is the machine's, not any one agent's: its client is not
+// connected (machine_offline), its runtime cannot reach the agents (runtime_unreachable), the journal of an agent paused or has a gap
+// (journal_paused, journal_gap), or the runtime cannot run a kind of agent for now (kind_unavailable). The owner decided on 2026-12-23 that
+// these are told to the owner in person, by the machine (see Sessions.machineWaits), never to the consumers of the sessions.
+export type MachineWaitReason =
+  'machine_offline' | 'runtime_unreachable' | 'journal_gap' | 'journal_paused' | 'kind_unavailable';
+// The waits that a stuck event tells (see StuckReason): those of the session's own agent. journal_paused is one only with journalReason
+// agent_busy.
+export type AgentWaitReason = 'terminal' | 'start_failed' | 'journal_paused';
+// A wait of the sessions of a machine on reason (see MachineWaitReason) that went on long enough to be told: since when it holds them, and
+// the sessions whose work waited on it, the oldest first, each with its labels and the kind of its agent (none for an adopted one), by
+// which the layers above know whose work it is (see Sessions.machineWaits).
+export type MachineWait = {
+  machine: string;
+  reason: MachineWaitReason;
+  since: number;
+  sessions: { session: SessionId; labels: Record<string, string>; kind?: string }[];
+};
 
 // Why inputs will not be answered: the process exited in their turn (exited), the session closed before their answer (closed), the agent
 // could not be started for them (start_failed), it is not known whether they reached the agent, which never gets them twice
@@ -65,7 +77,7 @@ export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_fa
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call.
 // - request.opened / request.closed: a request that the agent waits on, and its end. A request closes as withdrawn when the process of the
 //   agent goes, before anything else that its going brings.
-// - stuck: the inputs wait (see StuckReason).
+// - stuck: the inputs wait on the session's own agent (see AgentWaitReason); what they wait on of the machine is no event of the session.
 // - turn.ended: the turn of inputs ended; replied and interrupted tell whether the turn had a final reply, final its seq, and whether the turn
 //   was interrupted. Its inputs are those that the machine counted with the turn (see AgentRuntime.deliver); a turn that has a final reply
 //   wrote it after each of them was typed. The consumers of the inputs get the end with the text of the final reply (see handoffText); a
@@ -94,7 +106,7 @@ export type SessionEventBody =
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
   | { type: 'journal.rebound'; reason: string }
-  | { type: 'stuck'; reason: StuckReason; journalReason?: string }
+  | { type: 'stuck'; reason: AgentWaitReason; journalReason?: string }
   | {
       type: 'turn.ended';
       inputs: string[];

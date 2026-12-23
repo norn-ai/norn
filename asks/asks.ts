@@ -373,6 +373,12 @@ export class Asks {
     return this.holds(caller) ? this.find(caller.session!) : undefined;
   }
 
+  // The app of the ask of a session (the app of the binding that it routes on), whose owners hear what the machine of the ask does (see
+  // OutageNotices); nothing for another session, or once the record of the ask is gone.
+  appOf(session: Pick<Caller, 'session' | 'labels'>) {
+    return this.askOf(session)?.appId;
+  }
+
   // Where the agent of caller works while the session of an ask holds it, as AgentKnowledge notes who wrote: the ask, its title and the
   // project of the ask. It has no chat whose messages it could name.
   placeOf(caller: Pick<Caller, 'session' | 'labels'>): AskPlace | undefined {
@@ -769,8 +775,10 @@ export class Asks {
   //   turn; a turn that ends as the agent exits, or as the session closes, takes the report along without a reply. A report always goes,
   //   since only the agent knows that the work is done.
   // - What the agent cannot report itself goes while a report is owed: an input that failed for a reason the agent could not help (see
-  //   toldFailures), a wait in the terminal, on the machine or on the runtime, a request, the end of the session. A reminder that may not
-  //   have reached the agent is no news for the delegator. Nothing else goes: the replies of the agent and the ends of its turns are its own.
+  //   toldFailures), a wait of the agent (in the terminal, on a start or on a draft in its composer), a request, the end of the session. A
+  //   reminder that may not have reached the agent is no news for the delegator. What the agent waits on of its machine is no event of the
+  //   session: the owner hears of it in person (see Sessions.machineWaits). Nothing else goes: the replies of the agent and the ends of its
+  //   turns are its own.
   // - The end of a turn starts the idle time that a reminder waits on, unless the turn only answered a reminder, and says whether work runs
   //   in the background; an exit ends the idle time, since the delegator heard of it (see remindIfIdle).
   #delegationTold(ask: Ask, d: Delegation, event: SessionEvent): Input | undefined {
@@ -792,8 +800,11 @@ export class Asks {
         if (event.reason === 'not_delivered' && event.inputs.every(isReminder)) return undefined;
         return told(handoffText(source, event)!);
       case 'stuck':
-      case 'request.opened':
-        return d.owed ? told(handoffText(source, event)!) : undefined;
+      case 'request.opened': {
+        // A paused journal that a session from before the owner's decision holds among its events says nothing (see handoffText).
+        const text = handoffText(source, event);
+        return d.owed && text ? told(text) : undefined;
+      }
       case 'closed':
         if (d.report) return told(takeReport(d, source));
         if (!d.owed) return undefined;

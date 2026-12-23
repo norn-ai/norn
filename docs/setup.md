@@ -377,6 +377,8 @@ Bridge 在飞书里发的消息都是卡片：
 
 常驻 Agent 模块按话题在 `residentSessions` 保存发出的消息 ID、引用的消息、交接进度、换新时间和启动失败时间。绑定仍保存项目和 Agent 配置，见[常驻 Agent](resident.md)。
 
+话题插件在 `outageNotices` 中保存告诉所有者机器断开连接的私聊消息：哪台机器、哪件事、从什么时候开始、告诉过哪些应用、消息的 ID 和现在的文字，恢复后再留 60 秒，见[话题](topics.md)的「告诉所有者」。
+
 话题只保存（字段见 `topics/contracts.ts` 的 `Topic`）：
 
 - 首条消息的前 24 个字符作为标题；

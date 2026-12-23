@@ -1,4 +1,4 @@
-import type { AgentRequest, FailureReason, FinalReply, SessionEventBody, StuckReason } from './session-types.ts';
+import type { AgentRequest, FailureReason, FinalReply, SessionEventBody } from './session-types.ts';
 
 // The text that a session reads when something of another session is handed to it: an outcome of an input that it named as its consumer
 // (see Sessions.send), or an event of a session that it subscribed to (see Sessions.subscribe). It says which session it comes from and what
@@ -17,17 +17,14 @@ export const failureWords: Record<FailureReason, string> = {
   withdrawn: '还没交给 Agent 就被收回了',
 };
 
-// What a session that is stuck says of what its inputs wait on, by the reason (see StuckReason).
-const stuckWords: Record<StuckReason, string> = {
-  journal_gap: '的事件流有缺口，输入等待恢复。',
-  journal_paused: '的事件流已暂停，输入等待恢复。',
-  kind_unavailable: '的 Agent 集成暂时不可用，输入等待恢复。',
+// What a session that is stuck says of what its inputs wait on of its own agent (see AgentWaitReason). What they wait on of the machine is
+// handed to no session (see MachineWaitReason).
+const stuckWords = {
   terminal: '停在终端里的确认上，在等人到终端里处理。',
-  runtime_unreachable: '所在机器的运行时暂时不可用，恢复后会继续跟进，无需重发。',
-  machine_offline: '所在的机器暂时无法连接，恢复后会继续跟进，无需重发。',
   start_failed: '的 Agent 没能启动，交给它的输入在等它下一次启动。',
 };
-const draftWords = '的终端暂时不接收输入，可能留着没有发出的草稿，在等人到终端里发出或清空。';
+// herdr refuses to type into a terminal whose composer holds a draft (journal_paused with journalReason agent_busy).
+const draftWords = '的终端拒绝输入，输入框里可能有一段没发出的草稿，在等人到终端里发出或清空。';
 
 // How a hand-off is written. detail says why the agent could not start, when the caller knows it. final is the final reply of a turn.ended
 // that has one (see Sessions.finalReply), which the event names by its seq only. brief leaves out everything that the source
@@ -69,8 +66,9 @@ function happened(event: SessionEventBody, { detail, final, brief = false }: Han
     }
     case 'stuck':
       // herdr refuses to type into a terminal whose composer holds a draft, such as a prompt whose Enter never took effect. Only
-      // someone at the terminal can send or clear it, so the consumer reads that rather than a paused stream.
-      if (event.reason === 'journal_paused' && event.journalReason === 'agent_busy') return draftWords;
+      // someone at the terminal can send or clear it, so the consumer reads that rather than a paused stream. A pause for another reason
+      // is the machine's, which a session that waited before the owner decided so may still have among its events: it is handed to nobody.
+      if (event.reason === 'journal_paused') return event.journalReason === 'agent_busy' ? draftWords : undefined;
       return stuckWords[event.reason];
     case 'request.opened':
       return requestText(event.request, brief);

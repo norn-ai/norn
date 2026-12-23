@@ -288,6 +288,7 @@ const topics = new Topics(store.topics, {
     members: (...args) => platforms.members(...args),
     waiting: () => waiting.view(),
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
+    appOfSession: (session) => schedules.appOf(session.labels) ?? asks.appOf(session),
   }),
   chatBindings = new ChatBindings(store.feishu, {
     reply: (...args) => platforms.reply(...args),

@@ -775,10 +775,10 @@ test('a topic whose only configuration is on a disconnected machine fails withou
     f.close();
   }
 });
-test('while the client of its machine is offline, a new topic that no configuration can run fails and says so; a topic whose start meets the offline client keeps its message and starts by itself once the machine is back; a message to an open topic waits for the machine, the thread says so once, and it goes to the agent when the machine is back', async () => {
+test('while the client of its machine is offline, a new topic that no configuration can run fails and says so; a topic whose start meets the offline client keeps its message and starts by itself once the machine is back; a message to an open topic waits for the machine without a word in the thread, and it goes to the agent when the machine is back', async () => {
   const f = topicFixture(),
     offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上'),
-    waiting = notice('机器 machine-b 暂时不在线，这条消息先留着，机器连上后会自动交给 Agent，不用重发。');
+    waiting = notice('machine-b 的 norn 客户端与控制面断开连接，这条消息在排队，连接恢复后投递，不用重发。');
   try {
     f.rt.down = offline;
     await f.send({ messageId: 'om_1', content: 'one' });
@@ -817,17 +817,14 @@ test('while the client of its machine is offline, a new topic that no configurat
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
     await f.settle();
     await f.waitForNotice();
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice('机器 machine-b 暂时无法连接，恢复后会继续跟进，无需重发。')],
-    );
+    assert.deepEqual(f.replies, []);
     assert.equal(t.state, 'open');
     assert.deepEqual((await f.sessions.get(t.session!)).queued, ['msg:om_3']);
     delete f.rt.down;
     await f.tick();
     assert.deepEqual((await f.sessions.get(t.session!)).queued, []);
     assert.equal(f.prompts('a1').at(-1), 'three');
-    assert.equal(f.replies.length, 1);
+    assert.deepEqual(f.replies, []);
   } finally {
     f.close();
   }
@@ -915,7 +912,30 @@ test('runtime failure during workspace preparation keeps the message and names t
     await f.tick();
     assert.deepEqual(
       f.replies.map((r) => r[3]),
-      [notice('运行时暂时不可用，这条消息先留着，恢复后自动交给 Agent，不用重发。')],
+      [notice('machine-b 的 norn 客户端与 herdr 断开连接，这条消息在排队，连接恢复后投递，不用重发。')],
+    );
+    delete f.fake.fail.prepare;
+    await f.tick();
+    assert.deepEqual(f.prompts('a1'), ['one']);
+  } finally {
+    f.close();
+  }
+});
+
+test('an integration that the machine cannot run during workspace preparation keeps the message and names the integration once', async () => {
+  const f = topicFixture();
+  try {
+    f.fake.fail.prepare = coded('kind_unavailable', 'claude is not available');
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
+    await f.tick();
+    assert.equal(f.store.data.topics[0].state, 'starting');
+    await f.waitForNotice();
+    await f.tick();
+    await f.tick();
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice('machine-b 上 claude 的 Agent 集成不可用，这条消息在排队，集成恢复后投递，不用重发。')],
     );
     delete f.fake.fail.prepare;
     await f.tick();
@@ -950,7 +970,12 @@ for (const fixed of [true, false])
       await f.tick();
       assert.equal(f.replies.length, duration === 30000 ? 1 : 0);
       if (duration === 30000)
-        assert.deepEqual(f.replies[0][3], notice('运行时暂时不可用，这条消息先留着，恢复后自动交给 Agent，不用重发。'));
+        assert.deepEqual(
+          f.replies[0][3],
+          notice(
+            '能用的 Agent 配置所在机器的 norn 客户端与 herdr 断开连接，这条消息在排队，连接恢复后投递，不用重发。',
+          ),
+        );
       await f.restart();
       delete f.rt.down;
       await f.tick();

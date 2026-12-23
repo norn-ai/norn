@@ -23,6 +23,9 @@ import type {
   SessionStatus,
   StartSpec,
   StuckReason,
+  AgentWaitReason,
+  MachineWait,
+  MachineWaitReason,
 } from './session-types.ts';
 
 // The session layer of the layered design (section 二): lasting agent sessions on top of the runtime layer (see machines/agent-runtime.ts),
@@ -99,6 +102,13 @@ function sleep(ms: number, signal: AbortSignal) {
     timer.unref();
     signal.addEventListener('abort', done, { once: true });
   });
+}
+
+// Whether the inputs of a session that wait on reason, with journalReason for a paused journal, wait on the session's own agent, which its
+// consumers hear of, rather than on its machine, which they do not (see AgentWaitReason and MachineWaitReason).
+function ownWait(reason: StuckReason, journalReason?: string): reason is AgentWaitReason {
+  if (reason === 'journal_paused') return journalReason === 'agent_busy';
+  return reason === 'terminal' || reason === 'start_failed';
 }
 
 // The status of session s, for showing; what happens in it is told by its events.
@@ -794,6 +804,45 @@ export class Sessions {
   paused(machine: string) {
     return this.#paused.has(machine);
   }
+
+  // What the sessions wait on of their machines, by machine and reason (see MachineWait): an outage of the machine or its runtime once a
+  // session in a turn or with inputs waited on it for 30 seconds (see notify), and a journal or a kind of agent that holds the inputs of an
+  // open session once it was told so. The consumers of the sessions hear none of it; the plugins tell the owner from this, and take a wait
+  // that is no longer listed for one that ended. So an outage of the whole machine stays listed until the machine is back, also when the
+  // sessions that waited on it closed meanwhile, as a run of a schedule does when it times out. A journal that stayed paused after an
+  // outage that was told is not listed again, as before the owner decided this.
+  machineWaits(): MachineWait[] {
+    const waits: MachineWait[] = [];
+    const add = (s: SessionRecord, reason: MachineWaitReason, since: number) => {
+      const machine = s.spec.agent.machine;
+      const agent = s.spec.agent;
+      const session = {
+        session: s.id,
+        labels: s.spec.labels ?? {},
+        ...('start' in agent && { kind: agent.start.kind }),
+      };
+      const wait = waits.find((w) => w.machine === machine && w.reason === reason);
+      if (!wait) waits.push({ machine, reason, since, sessions: [session] });
+      else {
+        wait.since = Math.min(wait.since, since);
+        wait.sessions.push(session);
+      }
+    };
+    for (const machine of new Set([...this.#store.machinesInUse(), ...this.#paused.keys()])) {
+      // Only a machine that is out of reach has sessions that closed and still count; those of the others are left unread.
+      const paused = this.#paused.has(machine);
+      for (const s of this.#store.sessionsOn(machine, { open: !paused })) {
+        const open = s.closedAt === undefined;
+        if (s.outage?.notified && (open || !s.outage.local)) add(s, s.outage.reason, s.outage.since);
+        else if (open && s.stuck && !ownWait(s.stuck, s.journalReason) && !s.lastOutage?.notified) {
+          // A journal that pauses for a while waits from the pause; the other waits from when they were told.
+          const since = (s.stuck === s.journal ? s.journalSince : undefined) ?? s.stuckSince ?? s.lastActiveAt;
+          add(s, s.stuck, since);
+        }
+      }
+    }
+    return waits;
+  }
   unavailable(machine: string, reason: 'machine_offline' | 'runtime_unreachable', message: string, unavailableMs = 0) {
     if (this.#stopped) return;
     this.#paused.set(machine, { reason, message });
@@ -835,7 +884,7 @@ export class Sessions {
       since: prior?.since ?? this.#now(),
       notified: prior?.notified,
       reason: 'runtime_unreachable',
-      message: '运行时暂时不可用',
+      message: 'norn 客户端与 herdr 断开连接',
     };
     this.#store.saveSession(x);
     this.#notify(x.spec.agent.machine);
@@ -862,9 +911,9 @@ export class Sessions {
         continue;
       }
       if (!s.inTurn && !this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length) continue;
+      // The wait is the machine's: no consumer of the session hears of it, and the machine waits list it from now on (see machineWaits).
       this.#change(() => {
         wait.notified = wait.reason;
-        this.#emit(s, { type: 'stuck', reason: wait.reason });
         this.#store.saveSession(s);
       });
     }
@@ -1199,11 +1248,11 @@ export class Sessions {
     if (s.journal) s.retryJournal = { at: 0, delay: 0 };
     delete s.startRetryAt;
     const waits: { seq: number; event: SessionEventBody }[] = [];
-    for (const reason of [s.stuck, s.outage?.notified]) {
-      if (!reason) continue;
+    // Only a wait of the session's own agent was told; what the session waits on of its machine is told to nobody here.
+    if (s.stuck && ownWait(s.stuck, s.journalReason)) {
       const stuck = this.#store
         .latestOfType(s.id, 'stuck')
-        .find(({ event }) => 'reason' in event && event.reason === reason);
+        .find(({ event }) => event.type === 'stuck' && event.reason === s.stuck);
       if (stuck) waits.push(stuck);
     }
     if (s.requests.length) {
@@ -1880,10 +1929,13 @@ export class Sessions {
     }
   }
 
-  // The inputs of session s wait on reason, within a change: the consumers hear it once, until the wait ends or its reason changes.
+  // The inputs of session s wait on reason, within a change. A wait of the session's own agent tells its consumers once, until the wait ends
+  // or its reason changes; a wait on its machine tells none of them, and the machine waits list it (see machineWaits).
   #stuckOn(s: SessionRecord, reason: StuckReason) {
     if (s.stuck === reason) return;
     s.stuck = reason;
+    s.stuckSince = this.#now();
+    if (!ownWait(reason, s.journalReason)) return;
     this.#emit(s, {
       type: 'stuck',
       reason,

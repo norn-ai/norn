@@ -4,8 +4,9 @@ import type { Topic } from './contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
 import type { Project, AgentConfig } from '../capabilities/contracts.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
+import { outageNoticesState } from './outage-notices.ts';
 export function topicsState() {
-  return { topics: [] as Topic[] };
+  return { topics: [] as Topic[], ...outageNoticesState() };
 }
 export type Store = View<
   ReturnType<typeof topicsState>,
@@ -23,6 +24,8 @@ export type Store = View<
   noticeTopic(appId: string, ids: string[]): string | undefined;
   draftTopic(appId: string, ids: string[]): string | undefined;
   forgetTopic(id: string): void;
+  // The direct chats of the owners of an app (see feishu/owner-chat.ts), where they hear what a machine does (see OutageNotices).
+  ownerChats(app: App): string[];
   addBinding(
     fields: import('../feishu/platform.ts').BindingFields,
     chat: Pick<Binding, 'appId' | 'chatId' | 'chatType'>,

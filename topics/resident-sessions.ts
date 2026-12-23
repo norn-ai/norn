@@ -28,7 +28,6 @@ import type { Store } from './storage.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
 import type { Resident } from './resident-types.ts';
 import type { Topic } from './contracts.ts';
-import type { StuckReason } from '../sessions/session-types.ts';
 import type { Inbound, Message } from './inbound.ts';
 import type { Topics } from './topics.ts';
 
@@ -631,25 +630,16 @@ export class ResidentSessions {
     }
   }
 
-  // The resident of topic t waits in its terminal, its machine is offline, or its agent could not start again, which the session tries again
-  // after restartAfterMs with what waits kept (see SessionSpec.startRetryAfter): the chat hears it once, a start that failed in the words of
-  // a first start that failed.
-  async stuck(t: Topic, reason: Exclude<StuckReason, 'journal_gap' | 'journal_paused' | 'kind_unavailable'>) {
+  // The resident of topic t waits in its terminal, or its agent could not start again, which the session tries again after restartAfterMs
+  // with what waits kept (see SessionSpec.startRetryAfter): the chat hears it once, a start that failed in the words of a first start that
+  // failed. What it waits on of its machine the owner hears of by the machine (see OutageNotices), not from the resident.
+  async stuck(t: Topic, reason: 'terminal' | 'start_failed') {
     if (reason === 'terminal') {
       await this.#topics.notify(t, `Agent ${agentNameOf(t)} 正在终端里等待操作，请到终端里打开它处理`);
       return this.#topics.cot.waiting(t, true);
     }
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
-    if (b)
-      await this.#tellDown(
-        b,
-        t,
-        reason === 'start_failed'
-          ? residentStartFailed
-          : reason === 'runtime_unreachable'
-            ? '它所在机器的运行时暂时不可用'
-            : residentOffline,
-      );
+    if (b) await this.#tellDown(b, t, residentStartFailed);
   }
 
   // The session of the resident of topic t closed: the topic ends, and the next content opens a new one.

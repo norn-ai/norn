@@ -19,6 +19,7 @@ import { Chats } from './chats.ts';
 import { ResidentSessions } from './resident-sessions.ts';
 import { Lifecycle, idleExitMs, pendingOf, sameConsumer } from './lifecycle.ts';
 import { TopicEvents, failedLine } from './topic-events.ts';
+import { OutageNotices } from './outage-notices.ts';
 import { sessionOf } from './topic-detail.ts';
 import { taskWords } from './opened-topics.ts';
 import type { Message, Inbound, TopicFields } from './inbound.ts';
@@ -132,6 +133,7 @@ export type TopicSessions = Pick<
   | 'withdraw'
   | 'settled'
   | 'finalReply'
+  | 'machineWaits'
 >;
 
 // What a delivery of a message carries besides the message: the reaction that marks it, added outside the queue (see Reactions.add), and the
@@ -190,6 +192,9 @@ export type TopicsDeps = Pick<
     bindingId: string,
     messageIds: string[],
   ) => { scheduleId: string; messageId: string; text: string } | undefined;
+  // The app whose owners hear of the work of a session that no topic holds, by its labels and id: a run of a schedule, or an ask (see
+  // OutageNotices); none for one whose work is nobody's in Feishu.
+  appOfSession?: (session: { session: string; labels: Record<string, string> }) => string | undefined;
   now?: () => number;
   threadTimeoutMs?: number;
   // Waits ms milliseconds before a notice is tried again (see notify); tests end it at once.
@@ -211,6 +216,7 @@ export class Topics {
   readonly residentSessions: ResidentSessions;
   readonly lifecycle: Lifecycle;
   readonly events: TopicEvents;
+  readonly outageNotices: OutageNotices;
   // In memory: the queue of each topic, so that what is done for one topic never overlaps, and the readings of the topics' sessions, by
   // topic id (see follow).
   #queues = new Map<string, Promise<unknown>>();
@@ -272,6 +278,14 @@ export class Topics {
     this.chats = new Chats(store);
     this.residentSessions = new ResidentSessions({ store, topics: this });
     this.events = new TopicEvents({ store, topics: this });
+    this.outageNotices = new OutageNotices(store, {
+      sessions: { machineWaits: () => this.deps.sessions.machineWaits() },
+      appOf: (session) => this.appOf(session.labels) ?? this.deps.appOfSession?.(session),
+      app: (id) => this.deps.app(id),
+      send: (...args) => this.deps.send(...args),
+      updateCard: (...args) => this.deps.updateCard(...args),
+      now: () => this.now(),
+    });
   }
 
   get tasks() {
@@ -304,11 +318,13 @@ export class Topics {
   }
 
   // Every 10 seconds (see server.ts): starts again the topics whose start waits for a machine, posts again the request cards that Feishu
-  // refused, and renews the residents whose time came (see ResidentSessions.tick). Never rejects.
+  // refused, renews the residents whose time came (see ResidentSessions.tick), and tells the owners what the machines do (see
+  // OutageNotices). Never rejects.
   async tick() {
     await this.lifecycle.tick();
     await this.requestCards.postAgain();
     await this.residentSessions.tick();
+    await this.outageNotices.tick();
   }
 
   // Reads the sessions of topic t under its consumer, unless it does already; each event is handled in the topic's queue (see TopicEvents).
@@ -937,6 +953,13 @@ export class Topics {
   // Whether caller, the agent of a command (see capabilities/commands.ts), is held by the session of a topic, by the session's labels.
   holds(caller: Pick<Caller, 'labels'>) {
     return caller.labels?.plugin === pluginLabel && Boolean(caller.labels.topic);
+  }
+
+  // The app of the topic whose session has labels, whose owners hear what its machine does to it (see OutageNotices); also of a topic that
+  // ended, as a session can close while it waits on its machine.
+  appOf(labels: Record<string, string>) {
+    if (!this.holds({ labels })) return undefined;
+    return this.store.data.topics.find((x) => x.id === labels.topic)?.appId;
   }
 
   // The open topic whose session holds caller's agent, or nothing: the caller is held by no session of a topic, or that topic has ended.
