@@ -1,0 +1,280 @@
+import { scheduleName } from '../schedules/names.ts';
+import type { Ask } from '../asks/contracts.ts';
+import type { ConsoleSchedule } from '../schedules/schedules.ts';
+import type { SessionReport, SessionStatus } from '../sessions/session-types.ts';
+import type { ConsoleTopicState } from '../topics/console-topics.ts';
+import type { TaskState } from './task-types.ts';
+import type {
+  GraphEdgeKind,
+  GraphNode,
+  GraphNodeKey,
+  GraphRoot,
+  GraphTopicOrigin,
+  GraphTreeResponse,
+} from './graph-types.ts';
+
+// Which session is there because of which, as the console's session page shows it: the root sessions, and the tree under one of them. This is
+// the one place that says which record hangs a session under which. It computes from plain data and reads no store, so that the rules can be
+// tested on data alone; whoever calls it collects the data from the plugins that hold the records.
+//
+// A node is a topic, a background ask or an automation task. Its upstream is the one that it is there because of: who opened it, who asked
+// it, who delegated it, or what it goes on from. A node without an upstream is a root. An automation task is always a root, since it goes
+// on whatever becomes of the topic that it was made in, and so is the topic of the resident agent, which nothing hangs under either: the
+// resident hands out the owner's work, and as an upstream it would hide most of that work under one row.
+
+// A topic or a background ask, as the records of what it opened and asked name it.
+export type SessionRef = { topic: string } | { ask: string };
+
+// What the graph needs of a topic that is there, which one of a removed binding is not.
+// - openedBy: who opened it with norn task open, or the automation task whose run opened it or bound itself to it.
+// - tookOverRun: the topic took over the session of that run, so it is the same agent that goes on, and not a new one.
+// - askers: who follows its final replies since they asked it in its chat (see Topics.replyFollowers).
+// - openedBy and askers say what the records say, also when the one that they name is gone: the origin of the topic stays what it was.
+// - taskId: the task that it holds, which several topics can hold one after the other (see TopicTasks).
+// - viaApi: a caller of the API opened it. activeAt: when it last did something, by its task log.
+export type TopicFacts = {
+  id: string;
+  title: string;
+  bindingId: string;
+  state: ConsoleTopicState;
+  status?: SessionStatus;
+  taskState: TaskState;
+  createdAt: number;
+  activeAt: number;
+  resident: boolean;
+  adopted: boolean;
+  viaApi: boolean;
+  openedBy?: SessionRef | { schedule: string };
+  tookOverRun: boolean;
+  askers: SessionRef[];
+  taskId?: string;
+};
+
+// What the graph needs of a background ask, by the names under which the console lists it (see Asks.view). asker is who asked or delegated
+// it; delegated tells which of the two.
+export type AskFacts = {
+  id: string;
+  title: string;
+  bindingId: string;
+  state: Ask['state'];
+  status?: SessionStatus;
+  report?: SessionReport;
+  createdAt: number;
+  lastActiveAt: number;
+  asker?: SessionRef;
+  delegated?: true;
+};
+
+// What the graph needs of an automation task that is there, as Schedules.consoleList gives it.
+export type ScheduleFacts = Pick<
+  ConsoleSchedule,
+  'id' | 'bindingId' | 'name' | 'task' | 'phrase' | 'paused' | 'active' | 'runs' | 'createdAt'
+>;
+
+export type GraphFacts = { topics: TopicFacts[]; asks: AskFacts[]; schedules: ScheduleFacts[] };
+
+// The most nodes that the answer for one tree holds, against an agent that opens thousands of sessions.
+const treeLimit = 400;
+
+// The kinds of relations, those that say more about why a session is there first: a node with several upstreams hangs under the first.
+const kindOrder: GraphEdgeKind[] = ['opened', 'asked', 'delegated', 'continued'];
+
+// What a record says of why a node is there: from whom, and how.
+type Relation = { from: GraphNodeKey; kind: GraphEdgeKind };
+// A node with what its records say. taskId is the task that makes it go on from the topic that held it before.
+type Recorded = { node: GraphNode; relations: Relation[]; taskId?: string };
+// A node in its tree: root is the key of the root of the tree. upstreams are those of its relations that count, each other node once; the
+// first is the one that it hangs under in the tree, and there is none for a root.
+type Placed = { node: GraphNode; upstreams: Relation[]; root: GraphNodeKey };
+
+// GET /api/graph/roots: every root with what its whole tree adds up to, the one with the latest activity in its tree first.
+export function graphRoots(facts: GraphFacts, now: number): GraphRoot[] {
+  const trees = Map.groupBy(placedNodes(facts, now), (placed) => placed.root);
+  return [...trees.values()]
+    .map((tree) => summed(tree.map((placed) => placed.node)))
+    .sort((a, b) => b.lastActiveAt - a.lastActiveAt || compareKeys(a.node, b.node));
+}
+
+// GET /api/graph/tree: the tree under root, or nothing when there is no such node or it is not a root.
+export function graphTree(facts: GraphFacts, root: GraphNodeKey, now: number): GraphTreeResponse | undefined {
+  const tree = placedNodes(facts, now).filter((placed) => placed.root === root);
+  if (!tree.length) return undefined;
+  const kept = mostRecent(tree);
+  const keys = new Set(kept.map(({ node }) => node.key));
+  return {
+    nodes: kept.map(({ node }) => node),
+    edges: kept.flatMap(({ node, upstreams }) =>
+      upstreams
+        .map(({ from, kind }, i) => ({ from, to: node.key, kind, tree: i === 0 }))
+        .filter((edge) => keys.has(edge.from)),
+    ),
+    omitted: tree.length - kept.length,
+  };
+}
+
+// The nodes of facts, each placed in its tree, in the order of their creation. Only a node created before can be an upstream, so every
+// upstream is placed before what hangs under it, a root before all of its tree, and records that name each other make no loop.
+function placedNodes(facts: GraphFacts, now: number): Placed[] {
+  const recorded: Recorded[] = [
+    ...facts.topics.map(recordedTopic),
+    ...facts.asks.map(recordedAsk),
+    ...facts.schedules.map((s) => ({ node: scheduleNode(s, now), relations: [] })),
+  ].sort((a, b) => compareCreation(a.node, b.node));
+
+  const placed = new Map<GraphNodeKey, Placed>();
+  // By task, the latest of the topics placed so far that hold it: the next one that holds it goes on from that one, and not from the first,
+  // since each adoption goes on with the conversation of the one before.
+  const holders = new Map<string, GraphNodeKey>();
+  for (const { node, relations, taskId } of recorded) {
+    const holder = taskId && holders.get(taskId);
+    const upstreams = countedUpstreams(
+      holder ? [...relations, { from: holder, kind: 'continued' }] : relations,
+      placed,
+    );
+    const root = upstreams.length ? placed.get(upstreams[0].from)!.root : node.key;
+    placed.set(node.key, { node, upstreams, root });
+    if (taskId) holders.set(taskId, node.key);
+  }
+  return [...placed.values()];
+}
+
+// Of relations, those whose upstream counts, the one to hang under first (see kindOrder), and among those of one kind the one created
+// first. An upstream counts when it is among placed, the nodes created before, and is not the resident agent; one that is gone does not,
+// which makes a node that has no other a root. An upstream that several relations name counts once, by the first of them.
+function countedUpstreams(relations: Relation[], placed: Map<GraphNodeKey, Placed>): Relation[] {
+  const nodeOf = (relation: Relation) => placed.get(relation.from)?.node;
+  return relations
+    .filter((relation) => {
+      const upstream = nodeOf(relation);
+      return upstream && !upstream.resident;
+    })
+    .sort((a, b) => kindOrder.indexOf(a.kind) - kindOrder.indexOf(b.kind) || compareCreation(nodeOf(a)!, nodeOf(b)!))
+    .filter((relation, i, all) => all.findIndex((other) => other.from === relation.from) === i);
+}
+
+// What a tree adds up to, from its nodes with the root first. The binding of a background ask under the root does not count: it is only the
+// direct chat that the ask was routed by, where nothing of it can be seen.
+function summed([root, ...below]: GraphNode[]): GraphRoot {
+  const inChats = [root, ...below.filter((node) => node.kind === 'topic')];
+  return {
+    node: root,
+    descendants: below.length,
+    running: below.filter((node) => node.live).length,
+    lastActiveAt: below.reduce((latest, node) => Math.max(latest, node.activeAt), root.activeAt),
+    bindingIds: [...new Set(inChats.map((node) => node.bindingId))],
+  };
+}
+
+// Of tree, in the order of creation, the treeLimit nodes with the latest activity in them or anywhere below them, in the same order. A node
+// is never less recent by that measure than what hangs under it, and the sort leaves equals in the order of creation, so the upstream of
+// every node that is kept is kept too.
+function mostRecent(tree: Placed[]): Placed[] {
+  if (tree.length <= treeLimit) return tree;
+  const latest = new Map(tree.map(({ node }) => [node.key, node.activeAt]));
+  for (const { node, upstreams } of tree.toReversed()) {
+    if (!upstreams.length) continue;
+    const { from } = upstreams[0];
+    latest.set(from, Math.max(latest.get(from)!, latest.get(node.key)!));
+  }
+  const byRecency = tree.toSorted((a, b) => latest.get(b.node.key)! - latest.get(a.node.key)!);
+  const kept = new Set(byRecency.slice(0, treeLimit));
+  return tree.filter((placed) => kept.has(placed));
+}
+
+// The order of creation, by the key within the same millisecond, so that of any two nodes one comes first.
+function compareCreation(a: GraphNode, b: GraphNode) {
+  return a.createdAt - b.createdAt || compareKeys(a, b);
+}
+
+function compareKeys(a: GraphNode, b: GraphNode) {
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+}
+
+function keyOf(ref: SessionRef | { schedule: string }): GraphNodeKey {
+  if ('topic' in ref) return `topic:${ref.topic}`;
+  return 'ask' in ref ? `ask:${ref.ask}` : `schedule:${ref.schedule}`;
+}
+
+// Topic t with its relations. Those of the resident agent are left out, its task too, so that it neither goes on from a topic nor stands
+// between two that hold the same task.
+function recordedTopic(t: TopicFacts): Recorded {
+  const node = topicNode(t);
+  if (t.resident) return { node, relations: [] };
+  const relations: Relation[] = t.askers.map((asker) => ({ from: keyOf(asker), kind: 'asked' }));
+  if (t.openedBy) relations.push({ from: keyOf(t.openedBy), kind: t.tookOverRun ? 'continued' : 'opened' });
+  return { node, relations, taskId: t.taskId };
+}
+
+function recordedAsk(ask: AskFacts): Recorded {
+  const relations: Relation[] = ask.asker
+    ? [{ from: keyOf(ask.asker), kind: ask.delegated ? 'delegated' : 'asked' }]
+    : [];
+  return { node: askNode(ask), relations };
+}
+
+// A topic is live until it is closed, also while it waits for the choice of an agent and after its start failed.
+function topicNode(t: TopicFacts): GraphNode {
+  return {
+    key: `topic:${t.id}`,
+    kind: 'topic',
+    id: t.id,
+    title: t.title,
+    bindingId: t.bindingId,
+    state: t.state,
+    ...(t.status && { status: t.status }),
+    outcome: t.taskState,
+    ...(t.resident ? { resident: true as const } : { origin: originOf(t) }),
+    createdAt: t.createdAt,
+    activeAt: t.activeAt,
+    ...(t.state !== 'closed' && { live: true as const }),
+  };
+}
+
+function originOf(t: TopicFacts): GraphTopicOrigin {
+  if (t.openedBy && 'schedule' in t.openedBy) return 'schedule';
+  if (t.openedBy || t.askers.length) return 'agent';
+  if (t.viaApi) return 'api';
+  return t.adopted ? 'adopted' : 'message';
+}
+
+function askNode(ask: AskFacts): GraphNode {
+  return {
+    key: `ask:${ask.id}`,
+    kind: 'ask',
+    id: ask.id,
+    title: ask.title,
+    bindingId: ask.bindingId,
+    state: ask.state,
+    ...(ask.status && { status: ask.status }),
+    ...(ask.report && { outcome: ask.report.achieved ? ('achieved' as const) : ('dropped' as const) }),
+    ...(ask.delegated && { delegated: true as const }),
+    createdAt: ask.createdAt,
+    activeAt: ask.lastActiveAt,
+    ...((ask.state === 'starting' || ask.state === 'open') && { live: true as const }),
+  };
+}
+
+// An automation task is live only while a run of it is under way: between two runs it has no session, and one that is merely enabled would
+// always count as unfinished.
+function scheduleNode(s: ScheduleFacts, now: number): GraphNode {
+  const lastRun = s.runs.at(-1);
+  return {
+    key: `schedule:${s.id}`,
+    kind: 'schedule',
+    id: s.id,
+    title: scheduleName(s),
+    bindingId: s.bindingId,
+    state: s.paused ? 'paused' : 'active',
+    ...(lastRun && { outcome: lastRun.outcome }),
+    phrase: s.phrase,
+    createdAt: s.createdAt,
+    activeAt: s.active ? now : lastRunAt(s),
+    ...(s.active && { live: true as const }),
+  };
+}
+
+// When a run of s last ended, or was handled for one that has no end, such as a missed one; the creation of s when it never ran. The last
+// record is not always the latest: a run that was skipped is recorded while the one before it may still be under way.
+function lastRunAt(s: ScheduleFacts) {
+  return s.runs.reduce((latest, run) => Math.max(latest, run.endedAt ?? run.at), s.createdAt);
+}
