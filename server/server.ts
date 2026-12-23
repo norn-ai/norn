@@ -830,10 +830,10 @@ const server = http.createServer(async (req, res) => {
       const { status, body: answer } = await topicDetail.get(url.searchParams.get('id'));
       return json(res, status, answer);
     }
-    // The root sessions for the console, and the tree under one of them.
+    // The root sessions for the console, and the tree that a session is in.
     if (p === '/api/graph/roots' && req.method === 'GET') return json(res, 200, await sessionGraph.roots());
     if (p === '/api/graph/tree' && req.method === 'GET') {
-      const { status, body: answer } = await sessionGraph.tree(url.searchParams.get('root'));
+      const { status, body: answer } = await sessionGraph.tree(url.searchParams.get('node'));
       return json(res, status, answer);
     }
     // Full detail of a background ask for the console: what the list shows of it, its session, and, once that is gone, the latest of its

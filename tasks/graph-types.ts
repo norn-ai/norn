@@ -5,7 +5,7 @@ import type { ConsoleTopicState } from '../topics/console-topics.ts';
 import type { Outcome, TaskState } from './task-types.ts';
 
 // Shared contract for the console's session root list and tree relation graph
-// (GET /api/graph/roots and GET /api/graph/tree?root=<key>).
+// (GET /api/graph/roots and GET /api/graph/tree?node=<key>).
 // Pure types only: tasks/ derives the graph, server/ exposes it, and web/ renders it.
 
 export type GraphNodeKind = 'topic' | 'ask' | 'schedule';
@@ -67,7 +67,7 @@ export type GraphRootsResponse = {
   roots: GraphRoot[];
 };
 
-// Response of GET /api/graph/tree?root=<key>.
+// Response of GET /api/graph/tree?node=<key>: the whole tree that the node is in, its root first.
 export type GraphTreeResponse = {
   nodes: GraphNode[];
   edges: GraphEdge[];

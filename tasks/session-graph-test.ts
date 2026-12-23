@@ -38,9 +38,9 @@ const rootsOf = async (f: Fixture) => {
   return Object.fromEntries(roots.map((root) => [root.node.key, root.descendants]));
 };
 
-// The tree under root: its nodes by key, and its edges as [from, kind, to].
-async function treeOf(f: Fixture, root: string) {
-  const { status, body } = await graphOf(f).tree(root);
+// The tree of the session whose key is node: its nodes by key, and its edges as [from, kind, to].
+async function treeOf(f: Fixture, node: string) {
+  const { status, body } = await graphOf(f).tree(node);
   assert.equal(status, 200);
   const { nodes, edges, omitted } = body as GraphTreeResponse;
   assert.equal(omitted, 0);
@@ -78,6 +78,8 @@ test('what the agent of a topic opened, asked and delegated hangs under the topi
         [root, 'delegated', `ask:${delegated}`],
       ].toSorted(),
     );
+    // A link to any session of the tree finds the same tree.
+    for (const key of tree.nodes) assert.deepEqual(await treeOf(f, key), tree);
   } finally {
     f.close();
   }
@@ -161,19 +163,19 @@ test('the topic of the resident agent is a root with nothing under it, and what 
   }
 });
 
-test('the tree of no key or of one of no kind is refused, and that of a session that is not there or is not a root is not found', async () => {
+test('the tree of no key or of one of no kind is refused, and that of a session that is not there is not found', async () => {
   const f = await askFixture();
   try {
     f.later(1000);
     const { topicId: ask } = await f.ask({ chat: undefined });
     await f.settle();
-    const statusOf = async (root: string | null) => (await graphOf(f).tree(root)).status;
-    for (const root of [null, '', f.t.id, `run:${f.t.id}`]) assert.equal(await statusOf(root), 400);
+    const statusOf = async (node: string | null) => (await graphOf(f).tree(node)).status;
+    for (const node of [null, '', f.t.id, `run:${f.t.id}`]) assert.equal(await statusOf(node), 400);
     const missing = { status: 404, body: { error: '没有这个会话' } };
-    for (const root of ['topic:gone', `ask:${f.t.id}`, `ask:${ask}`]) {
-      assert.deepEqual(await graphOf(f).tree(root), missing);
+    for (const node of ['topic:gone', `ask:${f.t.id}`, `topic:${ask}`]) {
+      assert.deepEqual(await graphOf(f).tree(node), missing);
     }
-    assert.equal(await statusOf(`topic:${f.t.id}`), 200);
+    assert.equal(await statusOf(`ask:${ask}`), 200);
   } finally {
     f.close();
   }

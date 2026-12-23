@@ -425,9 +425,23 @@ test('a tree begins with its root and has every node after its upstream, those o
   assert.equal(omitted, 0);
 });
 
-test('there is no tree for a session that is not there or that is not a root', () => {
-  const given = facts({ topics: [topic('a', 1), topic('b', 2, { openedBy: { topic: 'a' } })] });
-  assert.equal(graphTree(given, 'topic:b', now), undefined);
+test('every session of a tree is answered with the whole tree, the root first, and one that is not there with nothing', () => {
+  const given = facts({
+    topics: [
+      topic('a', 1),
+      topic('b', 2, { openedBy: { topic: 'a' } }),
+      topic('c', 3, { openedBy: { topic: 'b' } }),
+      topic('beside', 4, { openedBy: { topic: 'a' } }),
+      topic('other', 5),
+    ],
+  });
+  const whole = graphTree(given, 'topic:a', now)!;
+  assert.deepEqual(
+    whole.nodes.map((node) => node.key),
+    ['topic:a', 'topic:b', 'topic:c', 'topic:beside'],
+  );
+  for (const key of ['topic:b', 'topic:c', 'topic:beside'] as const)
+    assert.deepEqual(graphTree(given, key, now), whole);
   assert.equal(graphTree(given, 'topic:gone', now), undefined);
   assert.equal(graphTree(given, 'ask:a', now), undefined);
 });
@@ -468,6 +482,38 @@ test('a tree of more than 400 nodes keeps the 400 with the latest activity in th
   // The counts of the root are those of the whole tree all the same.
   const root = rootAt(given, 'topic:root');
   assert.deepEqual([root.descendants, root.running, root.lastActiveAt], [504, 4, 9_000]);
+});
+
+test('a tree of more than 400 nodes keeps the session that was asked for and all that it hangs under, however old', () => {
+  // Among 500 more recent topics right under the root, an old chain, whose middle also opened an old topic.
+  const old = [
+    topic('up', 2, { openedBy: { topic: 'root' } }),
+    topic('middle', 3, { openedBy: { topic: 'up' } }),
+    topic('asked for', 4, { openedBy: { topic: 'middle' } }),
+    topic('below', 5, { openedBy: { topic: 'asked for' } }),
+  ];
+  const many = Array.from({ length: 500 }, (_, i) =>
+    topic(`many ${i}`, 10 + i, { openedBy: { topic: 'root' }, activeAt: 1_000 + i }),
+  );
+  const { nodes, edges, omitted } = treeOf({ topics: [topic('root', 1), ...old, ...many] }, 'topic:asked for');
+  assert.deepEqual(
+    nodes.map((node) => node.key),
+    ['topic:root', 'topic:up', 'topic:middle', 'topic:asked for', ...many.slice(104).map((t) => `topic:${t.id}`)],
+  );
+  assert.deepEqual([edges.length, omitted], [399, 105]);
+});
+
+test('the way from a session up to the root stays whole when it alone is longer than 400 nodes', () => {
+  const chain = Array.from({ length: 450 }, (_, i) =>
+    topic(`${i}`, i + 1, i > 0 ? { openedBy: { topic: `${i - 1}` } } : {}),
+  );
+  const beside = topic('beside', 600, { openedBy: { topic: '0' }, activeAt: 9_000 });
+  const { nodes, edges, omitted } = treeOf({ topics: [...chain, beside] }, 'topic:419');
+  assert.deepEqual(
+    nodes.map((node) => node.key),
+    chain.slice(0, 420).map((t) => `topic:${t.id}`),
+  );
+  assert.deepEqual([edges.length, omitted], [419, 31]);
 });
 
 test('a chain of equally recent nodes that is cut keeps its upper part, and a tree of exactly 400 is whole', () => {

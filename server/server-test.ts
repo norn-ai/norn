@@ -1981,7 +1981,7 @@ test('the console reads the events of sessions a page at a time, with the full t
   }
 });
 
-test('the console reads the root sessions and the tree under one with the access key: what one topic opened and what that asked in the background is under it, and a tree is only that of a root', async () => {
+test('the console reads the root sessions and the tree under one with the access key: what one topic opened and what that asked in the background is under it, and any session of a tree finds it', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),
     port = await freePort();
@@ -2032,7 +2032,7 @@ test('the console reads the root sessions and the tree under one with the access
     };
     const unauthorized = { status: 401, body: { error: '请先登录' } };
     assert.deepEqual(await get('roots', ''), unauthorized);
-    assert.deepEqual(await get('tree?root=topic:root', ''), unauthorized);
+    assert.deepEqual(await get('tree?node=topic:root', ''), unauthorized);
     const { status, body } = await get('roots');
     assert.equal(status, 200);
     assert.deepEqual(
@@ -2042,7 +2042,7 @@ test('the console reads the root sessions and the tree under one with the access
         ['topic:alone', 0, 4],
       ],
     );
-    const tree = await get(`tree?root=${encodeURIComponent('topic:root')}`);
+    const tree = await get(`tree?node=${encodeURIComponent('topic:root')}`);
     assert.equal(tree.status, 200);
     assert.deepEqual(
       [tree.body.nodes.map((node: Json) => node.key), tree.body.edges, tree.body.omitted],
@@ -2056,7 +2056,8 @@ test('the console reads the root sessions and the tree under one with the access
       ],
     );
     assert.equal((await get('tree')).status, 400);
-    assert.deepEqual(await get('tree?root=topic:opened'), { status: 404, body: { error: '没有这个会话' } });
+    assert.deepEqual(await get('tree?node=ask:asked'), tree);
+    assert.deepEqual(await get('tree?node=topic:gone'), { status: 404, body: { error: '没有这个会话' } });
   } finally {
     await server.stop();
     removeDir(dir);

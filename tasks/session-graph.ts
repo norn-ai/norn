@@ -25,11 +25,12 @@ export class SessionGraph {
     return { roots: graphRoots(await this.#facts(), this.#deps.now()) };
   }
 
-  // The tree under the root session whose key is root, with the status of the answer.
-  async tree(root: string | null): Promise<{ status: number; body: GraphTreeResponse | { error: string } }> {
-    if (!root || !isKey(root))
-      return { status: 400, body: { error: '需要 root：根会话的键，topic:<ID>、ask:<ID> 或 schedule:<ID>' } };
-    const tree = graphTree(await this.#facts(), root, this.#deps.now());
+  // The whole tree that the session whose key is node is in, with the status of the answer: a link may name a session that is no root, and
+  // whoever follows it does not know the root.
+  async tree(node: string | null): Promise<{ status: number; body: GraphTreeResponse | { error: string } }> {
+    if (!node || !isKey(node))
+      return { status: 400, body: { error: '需要 node：会话的键，topic:<ID>、ask:<ID> 或 schedule:<ID>' } };
+    const tree = graphTree(await this.#facts(), node, this.#deps.now());
     return tree ? { status: 200, body: tree } : { status: 404, body: { error: '没有这个会话' } };
   }
 

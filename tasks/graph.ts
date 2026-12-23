@@ -71,7 +71,7 @@ export type ScheduleFacts = Pick<
 
 export type GraphFacts = { topics: TopicFacts[]; asks: AskFacts[]; schedules: ScheduleFacts[] };
 
-// The most nodes that the answer for one tree holds, against an agent that opens thousands of sessions.
+// The most nodes that the answer for one tree holds, against an agent that opens thousands of sessions (see kept).
 const treeLimit = 400;
 
 // The kinds of relations, those that say more about why a session is there first: a node with several upstreams hangs under the first.
@@ -93,20 +93,22 @@ export function graphRoots(facts: GraphFacts, now: number): GraphRoot[] {
     .sort((a, b) => b.lastActiveAt - a.lastActiveAt || compareKeys(a.node, b.node));
 }
 
-// GET /api/graph/tree: the tree under root, or nothing when there is no such node or it is not a root.
-export function graphTree(facts: GraphFacts, root: GraphNodeKey, now: number): GraphTreeResponse | undefined {
-  const tree = placedNodes(facts, now).filter((placed) => placed.root === root);
-  if (!tree.length) return undefined;
-  const kept = mostRecent(tree);
-  const keys = new Set(kept.map(({ node }) => node.key));
+// GET /api/graph/tree: the whole tree that the node with key is in, its root first, or nothing when there is no such node.
+export function graphTree(facts: GraphFacts, key: GraphNodeKey, now: number): GraphTreeResponse | undefined {
+  const placed = placedNodes(facts, now);
+  const asked = placed.find(({ node }) => node.key === key);
+  if (!asked) return undefined;
+  const tree = placed.filter(({ root }) => root === asked.root);
+  const shown = kept(tree, asked);
+  const keys = new Set(shown.map(({ node }) => node.key));
   return {
-    nodes: kept.map(({ node }) => node),
-    edges: kept.flatMap(({ node, upstreams }) =>
+    nodes: shown.map(({ node }) => node),
+    edges: shown.flatMap(({ node, upstreams }) =>
       upstreams
         .map(({ from, kind }, i) => ({ from, to: node.key, kind, tree: i === 0 }))
         .filter((edge) => keys.has(edge.from)),
     ),
-    omitted: tree.length - kept.length,
+    omitted: tree.length - shown.length,
   };
 }
 
@@ -163,20 +165,28 @@ function summed([root, ...below]: GraphNode[]): GraphRoot {
   };
 }
 
-// Of tree, in the order of creation, the treeLimit nodes with the latest activity in them or anywhere below them, in the same order. A node
-// is never less recent by that measure than what hangs under it, and the sort leaves equals in the order of creation, so the upstream of
-// every node that is kept is kept too.
-function mostRecent(tree: Placed[]): Placed[] {
+// The nodes of tree, in the order of creation, that its answer holds: all of them up to treeLimit. Of a larger tree, first asked and all
+// that it hangs under up to the root, even when these alone are more than the limit, since whoever asked for it is to find it there; and up
+// to the limit those with the latest activity in them or anywhere below them. A node is never less recent by that measure than what hangs
+// under it, and the sort leaves equals in the order of creation, so the upstream of every node that is kept is kept too.
+function kept(tree: Placed[], asked: Placed): Placed[] {
   if (tree.length <= treeLimit) return tree;
-  const latest = new Map(tree.map(({ node }) => [node.key, node.activeAt]));
-  for (const { node, upstreams } of tree.toReversed()) {
-    if (!upstreams.length) continue;
-    const { from } = upstreams[0];
-    latest.set(from, Math.max(latest.get(from)!, latest.get(node.key)!));
+  const byKey = new Map(tree.map((placed) => [placed.node.key, placed]));
+  const upstreamOf = ({ upstreams }: Placed) => (upstreams.length ? byKey.get(upstreams[0].from) : undefined);
+
+  const latest = new Map(tree.map((placed) => [placed, placed.node.activeAt]));
+  for (const placed of tree.toReversed()) {
+    const upstream = upstreamOf(placed);
+    if (upstream) latest.set(upstream, Math.max(latest.get(upstream)!, latest.get(placed)!));
   }
-  const byRecency = tree.toSorted((a, b) => latest.get(b.node.key)! - latest.get(a.node.key)!);
-  const kept = new Set(byRecency.slice(0, treeLimit));
-  return tree.filter((placed) => kept.has(placed));
+
+  const chosen = new Set<Placed>();
+  for (let placed: Placed | undefined = asked; placed; placed = upstreamOf(placed)) chosen.add(placed);
+  for (const placed of tree.toSorted((a, b) => latest.get(b)! - latest.get(a)!)) {
+    if (chosen.size >= treeLimit) break;
+    chosen.add(placed);
+  }
+  return tree.filter((placed) => chosen.has(placed));
 }
 
 // The order of creation, by the key within the same millisecond, so that of any two nodes one comes first.
