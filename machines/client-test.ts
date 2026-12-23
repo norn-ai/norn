@@ -25,6 +25,7 @@ import {
   configFile,
   dial,
   type Json,
+  later,
   loose,
   schedule,
   spawned,
@@ -1212,6 +1213,69 @@ test('every new connection tells the control plane that the runtime is out of re
     await ask(third.c, 7, 'back');
     const back = await third.c.frames.wait((x) => x.method === 'runtimeStatus' && 'head' in x.params);
     assert.equal(back.params.head, 's:0');
+  } finally {
+    client.kill();
+    await client.exited;
+    wss.close();
+    removeDir(dir);
+  }
+});
+
+// A runtime whose database broke says so at the end of every operation, also of the listing with which the client asks it whether its
+// agents are back. The client said each of these at once, as a new fault with a new start: some two thousand reports in two seconds, each of
+// which made the control plane write every open session of the machine again.
+test('a fault that the runtime says again and again is told to the control plane once, with the start it had first', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
+    wss = new WebSocketServer({ port: 0, host: '127.0.0.1' }),
+    connections: { ws: WsSocket; frames: Frames }[] = [];
+  await new Promise((r) => wss.once('listening', r));
+  wss.on('connection', (ws) => connections.push({ ws, frames: framesOf(ws) }));
+  const module = path.join(dir, 'runtime.mjs');
+  fs.writeFileSync(
+    module,
+    `const refuse = async () => { throw Object.assign(Error('no such agent'), { code: 'agent_not_found' }); };
+    export default () => ({
+      name: 'fake-runtime',
+      fields: [],
+      open: async ({ changed }) => {
+        let broken = false;
+        return {
+          retry: refuse, cancel: refuse, start: refuse, attach: refuse, events: refuse, latestReply: refuse, caller: refuse,
+          answer: refuse, deliver: refuse, close: refuse, detach: refuse, stop: refuse, acknowledge() {},
+          head: () => 's:0',
+          processes: async () => {
+            if (!broken) return [];
+            changed('runtime.db unavailable');
+            throw Object.assign(Error('runtime.db unavailable'), { code: 'runtime_unreachable' });
+          },
+          interrupt: async () => {
+            broken = true;
+            changed('runtime.db unavailable');
+          },
+        };
+      },
+    });\n`,
+  );
+  const url = `ws://127.0.0.1:${(wss.address() as AddressInfo).port}/api/client`;
+  const client = bridgeClient(
+    configFile(dir, 'client.json', JSON.stringify({ url, token: 't', runtime: { module, settings: {} } })),
+    { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
+  );
+  try {
+    const c = await until(() => connections[0], 'connection');
+    const h = await c.frames.wait((x) => x.method === 'hello');
+    c.ws.send(JSON.stringify({ id: h.id, result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 60000 } }));
+    // The control plane answers every status at once, as it does.
+    c.ws.on('message', (data) => {
+      const frame = JSON.parse(String(data));
+      if (frame.method === 'runtimeStatus') c.ws.send(JSON.stringify({ id: frame.id, result: {} }));
+    });
+    await c.frames.wait((x) => x.method === 'runtimeStatus');
+    c.ws.send(JSON.stringify({ id: 5, method: 'interrupt', params: { process: 'p' } }));
+    await c.frames.wait((x) => x.method === 'runtimeStatus' && 'error' in x.params);
+    await later(2000);
+    const faults = c.frames.filter((x) => x.method === 'runtimeStatus' && 'error' in x.params);
+    assert.equal(faults.length, 1);
   } finally {
     client.kill();
     await client.exited;

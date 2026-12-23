@@ -523,6 +523,9 @@ export async function main(argv: string[], env = process.env) {
       let revision = 0;
       let retry: NodeJS.Timeout | undefined;
       let last = '';
+      // When this connection last told the control plane of a fault: a fault whose words change is told again no sooner than 5 seconds
+      // after, so that a runtime whose state flaps cannot flood the control plane, which writes every open session of the machine for each.
+      let faultSentAt = -Infinity;
       const again = (id: number) => {
         if (!signal.aborted && id === revision) retry = setTimeout(() => void report(), 5000);
       };
@@ -544,6 +547,9 @@ export async function main(argv: string[], env = process.env) {
                 address: config.url,
                 create,
                 changed: (error, unavailableMs, journal) => {
+                  // A fault that the runtime says again, as a broken database does at the end of every operation, is the same fault: it
+                  // keeps its start, and the control plane has heard of it.
+                  if (error && fault?.error === error && fault.journal === journal) return;
                   fault = error
                     ? { error, since: Date.now() - (unavailableMs ?? 0), ...(journal && { journal }) }
                     : undefined;
@@ -565,7 +571,8 @@ export async function main(argv: string[], env = process.env) {
         if (fault) {
           const told = fault;
           const key = JSON.stringify(told);
-          if (key !== last) {
+          if (key !== last && Date.now() - faultSentAt >= 5000) {
+            faultSentAt = Date.now();
             try {
               await center.call('runtimeStatus', {
                 generation,
