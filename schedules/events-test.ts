@@ -300,15 +300,12 @@ function setup(name: string) {
       });
       return { s, ...built.events.issue(s.id) };
     },
-    // Posts payload (JSON, unless it is a Buffer) to the address of schedule id with secret, as the entry layer passes a request on.
+    // Posts payload (JSON, unless it is a Buffer) to the address of schedule id with secret, as the entry layer passes a request on: its
+    // head first, and its body only once the head passed.
     post(id: string, secret: string | undefined, payload: unknown, from = '192.0.2.7') {
       const body = Buffer.isBuffer(payload) ? payload : Buffer.from(JSON.stringify(payload));
-      return built.events.receive({
-        id,
-        ...(secret !== undefined && { authorization: 'Bearer ' + secret }),
-        body,
-        from,
-      });
+      const head = built.events.authorize(id, secret === undefined ? undefined : 'Bearer ' + secret, from);
+      return 'answer' in head ? head.answer : built.events.receive(head.schedule, body);
     },
   };
   return f;
@@ -364,6 +361,19 @@ test('a body that is not a JSON object or array is refused with 400 and one over
     f.schedules.eventsOf(s.id).map((e) => e.result),
     ['recorded'],
   );
+});
+
+test('a request whose secret passed is refused with 401 when its schedule is deleted while its body is read, and takes nothing', async () => {
+  const f = setup('deleted-while-read');
+  const { s, secret } = f.add();
+  const head = f.events.authorize(s.id, 'Bearer ' + secret);
+  assert.ok('schedule' in head);
+  f.schedules.remove(s.id);
+  assert.deepEqual(f.events.receive(head.schedule, Buffer.from(JSON.stringify({ id: 'evt-1' }))), {
+    status: 401,
+    body: { error: '未授权' },
+  });
+  assert.equal(head.schedule.seenEventIds, undefined);
 });
 
 test('a paused event schedule answers 202 without taking the event: nothing is recorded or remembered, and nothing comes late once it resumes', async () => {

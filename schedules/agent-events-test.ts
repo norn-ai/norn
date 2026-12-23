@@ -88,8 +88,9 @@ test("the agent of the owner's direct chat submits an event schedule through a c
     assert.equal(f.replies.length, before.replies);
     assert.equal(f.updated.length, before.updated);
     // The secret works, and it is given only once.
-    const answer = await f.events.receive({ id: s.id, authorization: 'Bearer ' + secret, body: Buffer.from('{}') });
-    assert.equal(answer.status, 202);
+    const head = f.events.authorize(s.id, 'Bearer ' + secret);
+    if ('answer' in head) assert.fail(`the secret was refused: ${head.answer.status}`);
+    assert.equal(f.events.receive(head.schedule, Buffer.from('{}')).status, 202);
     await f.events.tick();
     await f.settle();
     assert.equal(prompts(f).length, before.prompts + 1);

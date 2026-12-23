@@ -22,7 +22,8 @@ import type { Topics } from '../topics/topics.ts';
 // holders of an event have still to answer and the recent events are on the record of the schedule, so that a restart loses none of them,
 // and an input keeps its id across a restart, which the session and the topic take only once.
 
-// The longest body of an event, in bytes. The entry layer reads at most one byte more, which makes the answer 413.
+// The longest body of an event, in bytes. The entry layer answers tooLarge without reading the body when its head says it is longer, and
+// otherwise reads at most one byte more, which makes the answer the same.
 export const eventBodyLimit = 1024 * 1024;
 // How many event ids a schedule remembers to take each event once, and how many recent events it lists.
 const seenEventLimit = 500;
@@ -51,12 +52,13 @@ export type LinkHolders = {
   holdersOf(links: readonly string[]): readonly HolderMatch[];
   deliver(holder: string, urls: readonly string[], input: { id: string; text: string }): Promise<boolean>;
 };
-// A request to the address of a schedule as the entry layer passes it on: the id in its path, its Authorization header, its body as it came,
-// and the address that it came from, for the log. The answer is the status and the JSON body of the response.
-export type HookRequest = { id: string; authorization?: string; body: Buffer; from?: string };
+// The answer to a request to the address of a schedule: the status and the JSON body of the response. What authorize makes of the head of
+// such a request: the schedule that it may post an event to, or the answer that refuses it.
 export type HookAnswer = { status: number; body: Record<string, unknown> };
+export type HookHead = { schedule: Schedule } | { answer: HookAnswer };
 
 const unauthorized: HookAnswer = { status: 401, body: { error: '未授权' } };
+export const tooLarge: HookAnswer = { status: 413, body: { error: '请求体超过 1 MB' } };
 const badRequest = (error: string): HookAnswer => ({ status: 400, body: { error } });
 
 const digest = (data: string | Buffer) => crypto.createHash('sha256').update(data).digest('hex');
@@ -225,18 +227,25 @@ export class ScheduleEvents {
     return { secret, row };
   }
 
-  // A request to the address of schedule request.id (see HookRequest). Answers 401 alike for a schedule that does not exist, was deleted or
-  // is not triggered by events, and for a secret that is missing or wrong, so that the answer tells nothing of which ids exist; 413 for a
-  // body over eventBodyLimit; 400 for one that is not a JSON object or array; and then 202 without taking the event while the schedule is
+  // The head of a request to the address of schedule id, whose Authorization header is authorization and which came from the address from:
+  // the schedule, when the header holds its secret; else the answer 401, alike for a schedule that does not exist, was deleted or is not
+  // triggered by events, and for a secret that is missing or wrong, so that the answer tells nothing of which ids exist, and the failure
+  // goes to the log (see refused). The entry layer reads the body of a request only once its head passed, so that a sender without the
+  // secret cannot make it read one.
+  authorize(id: string, authorization: string | undefined, from?: string): HookHead {
+    const s = this.#authorized(id, authorization);
+    if (s) return { schedule: s };
+    this.#refused(id, from);
+    return { answer: unauthorized };
+  }
+
+  // The body of a request whose head passed for schedule s (see authorize). Answers 401 when s was deleted while the body was read; 413 for
+  // a body over eventBodyLimit; 400 for one that is not a JSON object or array; and then 202 without taking the event while the schedule is
   // paused, 202 for an event it took before, 429 over its limits, and 202 with the number of holders it went to, 0 for the fallback, once
   // it is on disk.
-  async receive({ id, authorization, body, from }: HookRequest): Promise<HookAnswer> {
-    const s = this.#authorized(id, authorization);
-    if (!s) {
-      this.#refused(id, from);
-      return unauthorized;
-    }
-    if (body.length > eventBodyLimit) return { status: 413, body: { error: '请求体超过 1 MB' } };
+  receive(s: Schedule, body: Buffer): HookAnswer {
+    if (!this.#live(s)) return unauthorized;
+    if (body.length > eventBodyLimit) return tooLarge;
     let payload: unknown;
     try {
       payload = JSON.parse(body.toString('utf8'));
@@ -254,8 +263,8 @@ export class ScheduleEvents {
     return this.#take(s, eventId, payload, content);
   }
 
-  // Takes the event eventId of schedule s, whose JSON is payload and whose content is content (see receive). Nothing in it waits, so that
-  // the schedule cannot change between what it checks and what it records.
+  // Takes the event eventId of schedule s, whose JSON is payload and whose content is content (see receive). Nothing in it or in receive
+  // waits, so that the schedule cannot change between what they check and what this records.
   #take(s: Schedule, eventId: string, payload: unknown, content: ReturnType<typeof eventContent>): HookAnswer {
     // Nothing is recorded while paused: an event that came then is not given later, as a message that comes then is not.
     if (s.paused) return { status: 202, body: { accepted: false, paused: true } };

@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import net from 'node:net';
+import crypto from 'node:crypto';
 import {
   adoptedSession,
   type Answer,
@@ -27,8 +29,9 @@ import type { Log } from '../store/core.ts';
 const mr = 'https://code.example/group/app/merge_requests/12';
 
 // The state of a control plane whose app is disabled, so that nothing of these tests reaches Feishu: machine m, project p, which adopted a
-// directory there, configuration c and group binding b of chat oc_1, which only the owners may @ the bot in; and topics, when given.
-function stateFile(state: string, topics: object[] = []) {
+// directory there, configuration c and group binding b of chat oc_1, which only the owners may @ the bot in; and the topics and the
+// schedules given.
+function stateFile(state: string, { topics = [], schedules = [] }: { topics?: object[]; schedules?: object[] } = {}) {
   fs.mkdirSync(state, { recursive: true });
   fs.writeFileSync(
     path.join(state, 'state.json'),
@@ -71,13 +74,20 @@ function stateFile(state: string, topics: object[] = []) {
         },
       ],
       topics,
+      schedules,
     }),
   );
 }
 
 // Posts body to url with headers and nothing else that the test chose: no Origin, no Content-Type and no cookie, as a sender that is not a
-// browser does. Resolves to the status and the JSON of the answer.
-function rawPost(url: string, headers: Record<string, string>, body: string | Buffer): Promise<Answer> {
+// browser does. The head declares the length of the body, unless chunked is set: then the body comes in chunks, and no head tells its
+// length. Resolves to the status and the JSON of the answer.
+function rawPost(
+  url: string,
+  headers: Record<string, string>,
+  body: string | Buffer,
+  { chunked = false } = {},
+): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const req = http.request(url, { method: 'POST', headers }, (res) => {
       let text = '';
@@ -86,8 +96,55 @@ function rawPost(url: string, headers: Record<string, string>, body: string | Bu
       res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(text) }));
     });
     req.on('error', reject);
-    req.end(body);
+    // A body written before the request ends goes in chunks; one given to end goes with its length in the head.
+    if (chunked) {
+      req.write(body);
+      req.end();
+    } else req.end(body);
   });
+}
+
+// The answer to a POST to path of the control plane at port whose head declares headers and of whose body only the bytes sent come: the
+// rest never does. Resolves to the status and the head and body of the answer as they came once the control plane closes the connection,
+// which it must do without waiting for the rest of the body; fails when it has not within five seconds.
+function partialPost(port: number, path: string, headers: Record<string, string | number>, sent: Buffer) {
+  return new Promise<{ status: number; head: string; body: string }>((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1');
+    const pieces: Buffer[] = [];
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(Error('the control plane neither answered nor closed the connection within 5 seconds'));
+    }, 5000);
+    socket.on('data', (piece) => pieces.push(piece));
+    // The control plane may close the connection while what was sent is still unread, which resets it: the answer came before that.
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      clearTimeout(timer);
+      const answer = Buffer.concat(pieces);
+      const headEnd = answer.indexOf('\r\n\r\n');
+      const head = answer.subarray(0, headEnd).toString('latin1');
+      let body = answer.subarray(headEnd + 4);
+      if (/^transfer-encoding: chunked$/im.test(head)) body = unchunked(body);
+      resolve({ status: Number(head.split(' ')[1]), head, body: body.toString('utf8') });
+    });
+    const lines = [`POST ${path} HTTP/1.1`, `Host: 127.0.0.1:${port}`];
+    for (const [name, value] of Object.entries(headers)) lines.push(`${name}: ${value}`);
+    socket.write(lines.join('\r\n') + '\r\n\r\n');
+    socket.write(sent);
+  });
+}
+
+// The body of an answer that came in chunks, without the framing of the chunks: their sizes and the line ends around them.
+function unchunked(framed: Buffer) {
+  const pieces: Buffer[] = [];
+  let at = 0;
+  for (;;) {
+    const lineEnd = framed.indexOf('\r\n', at);
+    const size = parseInt(framed.subarray(at, lineEnd).toString('latin1'), 16);
+    if (!size) return Buffer.concat(pieces);
+    pieces.push(framed.subarray(lineEnd + 2, lineEnd + 2 + size));
+    at = lineEnd + 2 + size + 2;
+  }
 }
 
 // The access key of the control plane of state, and the requests of the owner's scripts with it: api reads, post writes.
@@ -105,7 +162,7 @@ function owner(state: string, origin: string) {
   };
 }
 
-test('the address of an event schedule takes a POST that carries only its secret, before the checks of the console; a wrong secret, an unknown task and a body over 1 MB are refused; the console may not make one, only the access key may renew its secret, and neither the state nor any answer holds a secret', async () => {
+test('the address of an event schedule takes a POST that carries only its secret, before the checks of the console, also with a slash after it; a wrong secret, an unknown task and a body over 1 MB are refused, before any of the body is read when the head tells; the console may not make one, only the access key may renew its secret, and neither the state nor any answer holds a secret', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-events-'))),
     state = path.join(dir, 'state'),
     port = await freePort(),
@@ -130,6 +187,11 @@ test('the address of an event schedule takes a POST that carries only its secret
       status: 202,
       body: { accepted: true, duplicate: false, matched: 0 },
     });
+    // An address with a slash after it is the same address.
+    assert.deepEqual(await rawPost(url + '/', { authorization: 'Bearer ' + secret }, event), {
+      status: 202,
+      body: { accepted: true, duplicate: true },
+    });
     const unauthorized = { status: 401, body: { error: '未授权' } };
     assert.deepEqual(await rawPost(url, { authorization: 'Bearer ' + 'f'.repeat(64) }, event), unauthorized);
     assert.deepEqual(await rawPost(url, {}, event), unauthorized);
@@ -139,12 +201,28 @@ test('the address of an event schedule takes a POST that carries only its secret
       await rawPost(`${origin}/hooks/nothing`, { authorization: 'Bearer ' + secret }, event),
       unauthorized,
     );
+    // A body over 1 MB whose length no head told is read, and refused too.
     const big = Buffer.from(JSON.stringify({ text: 'x'.repeat(1024 * 1024) }));
-    assert.deepEqual(await rawPost(url, { authorization: 'Bearer ' + secret }, big), {
+    assert.deepEqual(await rawPost(url, { authorization: 'Bearer ' + secret }, big, { chunked: true }), {
       status: 413,
       body: { error: '请求体超过 1 MB' },
     });
     assert.equal((await fetch(url, { headers: { authorization: 'Bearer ' + secret } })).status, 404);
+    // A sender holds no connection with a body that the control plane will not take: without the secret, and with the secret and a body
+    // that its head says is over 1 MB, the answer comes before the body is read, and the connection closes, so that the rest of the body is
+    // not read either.
+    const hookPath = `/hooks/${scheduleId}`;
+    const withoutSecret = await partialPost(port, hookPath, { 'Content-Length': 1000000 }, crypto.randomBytes(1000));
+    assert.deepEqual([withoutSecret.status, JSON.parse(withoutSecret.body)], [401, { error: '未授权' }]);
+    assert.match(withoutSecret.head, /^connection: close$/im);
+    const overLimit = await partialPost(
+      port,
+      hookPath,
+      { authorization: 'Bearer ' + secret, 'Content-Length': 1024 * 1024 + 1 },
+      crypto.randomBytes(1000),
+    );
+    assert.deepEqual([overLimit.status, JSON.parse(overLimit.body)], [413, { error: '请求体超过 1 MB' }]);
+    assert.match(overLimit.head, /^connection: close$/im);
 
     // The console makes no event schedule and renews no secret: its session is not the owner's key.
     const login = await fetch(`${origin}/api/login`, {
@@ -192,6 +270,7 @@ test('the address of an event schedule takes a POST that carries only its secret
         [
           ['evt-1', 'recorded'],
           ['evt-1', 'duplicate'],
+          ['evt-1', 'duplicate'],
         ],
       ],
     );
@@ -205,7 +284,7 @@ test('the address of an event schedule takes a POST that carries only its secret
   }
 });
 
-test('an event reaches the session of the topic whose agent attached one of its links with norn task ref, over a real request to the control plane; the link stays across a restart of the control plane, and goes with the record of the topic', async () => {
+test('the agent that submitted an event schedule is handed its address and secret by the control plane; an event reaches the session of the topic whose agent attached one of its links with norn task ref, over a real request to the control plane; the link stays across a restart of the control plane, and goes with the record of the topic', async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-events-'))),
     state = path.join(dir, 'state'),
     events = path.join(dir, 'events'),
@@ -222,7 +301,27 @@ test('an event reaches the session of the topic whose agent attached one of its 
     topic: 't',
     agent: { ref: 'w1:p1', kind: 'claude', status: 'idle', claimed: true, requestIds: [], replySeq: 1, stateSeq: 2 },
   });
-  stateFile(state, [
+  // The agent of topic t submitted an event schedule without a cooldown, which the owner confirmed, and has still to be handed its address
+  // and secret.
+  const scheduleId = crypto.randomUUID();
+  const schedule = {
+    id: scheduleId,
+    bindingId: 'b',
+    mode: 'none',
+    name: 'CI 通知',
+    trigger: 'event',
+    task: '',
+    idField: 'id',
+    cooldown: 0,
+    paused: false,
+    createdBy: { topicId: 't', openId: 'ou_owner' },
+    createdAt: 1,
+    handledUntil: 1,
+    count: 0,
+    runs: [],
+    secretFor: 't',
+  };
+  const topics = [
     {
       id: 't',
       bindingId: 'b',
@@ -240,7 +339,8 @@ test('an event reaches the session of the topic whose agent attached one of its 
       cards: [],
       createdAt: 1,
     },
-  ]);
+  ];
+  stateFile(state, { topics, schedules: [schedule] });
   const env = { BRIDGE_URL: origin };
   let server = await bridgeServer(state, port, env);
   let client: ClientProcess | undefined;
@@ -295,43 +395,42 @@ test('an event reaches the session of the topic whose agent attached one of its 
 
     // The agent ends the turn that it was in, and is free for what is given to it.
     fs.appendFileSync(events, 'turn ended');
-    const added = await post('schedules/add', {
-      bindingId: 'b',
-      trigger: 'event',
-      name: 'CI 通知',
-      mode: 'none',
-      idField: 'id',
-    });
-    const { url, secret } = added.body as { url: string; secret: string };
+    // What the agent was given of the input whose text has what, once it was given.
+    const given = (what: string) =>
+      until<string | undefined>(
+        () =>
+          fs
+            .readFileSync(calls, 'utf8')
+            .split('\n')
+            .find((line) => line.startsWith('deliver w1:p1 ') && line.includes(what)),
+        `the agent is given ${what}`,
+        20000,
+      );
+
+    // The control plane hands the address and the secret to the agent that submitted the schedule, which then posts with them.
+    const handed = (await given('已生效'))!;
+    const url = `${origin}/hooks/${scheduleId}`;
+    assert.ok(handed.includes(`接收地址 ${url}`), handed);
+    const [, secret] = handed.match(/密钥 ([0-9a-f]{64})/)!;
     const send = (id: string) =>
       rawPost(
         url,
         { authorization: 'Bearer ' + secret },
         JSON.stringify({ id, title: '流水线失败', mr: mr + '/pipelines' }),
       );
-    // What the agent was given of event id, once it was given.
-    const given = (id: string) =>
-      until<string | undefined>(
-        () =>
-          fs
-            .readFileSync(calls, 'utf8')
-            .split('\n')
-            .find((line) => line.startsWith('deliver w1:p1 ') && line.includes('事件 ID ' + id)),
-        `the agent is given ${id}`,
-        20000,
-      );
 
     assert.deepEqual((await send('evt-1')).body, { accepted: true, duplicate: false, matched: 1 });
-    const first = (await given('evt-1'))!;
+    const first = (await given('事件 ID evt-1'))!;
     assert.ok(first.includes('[Bridge] 外部事件：自动化任务「CI 通知」'), first);
     assert.ok(first.includes(`登录修复 MR ${mr}`), first);
 
-    // A restart of the control plane keeps the link: the task still lists it, and the next event still finds the topic.
+    // A restart of the control plane keeps the link: the task still lists it, and the next event still reaches the agent.
     await server.stop();
     server = await bridgeServer(state, port, env);
     const listed = (await accepted('refs'))!;
     assert.ok(listed.includes(mr) && listed.includes('登录修复 MR'), listed);
     assert.deepEqual((await send('evt-2')).body, { accepted: true, duplicate: false, matched: 1 });
+    assert.ok((await given('事件 ID evt-2'))!.includes(`登录修复 MR ${mr}`));
 
     // Removing the binding removes the record of the topic once it is cleaned up, and its link goes with it, in the same save. The topic
     // finds no event from the removal on, as it is going.

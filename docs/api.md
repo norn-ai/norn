@@ -62,7 +62,7 @@
 
 `GET /api/state` 里的 `schedules` 带 `name`（有名称时）、`trigger`、`senderIds`、`phrase`、`next`、`active` 和 `pendingCount`（有攒下的消息或排着的事件时），`bindings` 带 `seenBots`。收到外部事件时触发的任务另带 `address`（接收地址）、`idField`、`cooldown` 和 `recentEvents`（最近 50 个事件：时间、事件 ID、链接和结果，见 [自动化任务](automation.md) 的「最近的事件」）。`/api/state` 和别的接口都不带密钥、密钥的集合 `scheduleSecrets` 和任务挂的链接 `taskRefs`。
 
-管理台的「自动化任务」页对收到外部事件时触发的任务显示触发方式「收到外部事件时」、接收地址、冷却时间和最近的事件，可以改名称和任务文字，没有「立即运行」，也不提供新建和重置密钥。
+管理台的「自动化任务」页对收到外部事件时触发的任务显示触发方式「收到外部事件时」、接收地址、冷却时间、排着的事件数和最近的事件，可以改名称和任务文字（模式 `none` 的没有任务文字，不显示这一栏），没有「立即运行」，也不提供新建和重置密钥。
 
 ## 管理台话题列表和详情
 
@@ -200,7 +200,9 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 - 只认这个任务的密钥：`Authorization: Bearer <密钥>`。不认访问密钥和管理台的登录，访问密钥带在这里也是 401。
 - 控制面在检查 Host 之后、检查跨站请求和登录之前处理它：发送方不是浏览器，不带本站的 `Origin`，也没有管理台的会话。除了密钥不需要别的请求头。Host 照样检查，发送方用的主机要在允许的范围内（见 [部署和配置](setup.md) 的 `BRIDGE_HOSTS`）。
-- 请求体是 JSON 对象或数组，最多 1 MB，控制面最多读 1 MB 加 1 个字节，超出的部分读完丢掉。
+- 控制面先看请求头，后读请求体。密钥不对，或者请求头的 `Content-Length` 已经超过 1 MB，不读请求体就回答 401 或 413，并带 `Connection: close` 关掉连接：不这样的话 Node 会为了保持连接把剩下的请求体读完再丢掉，没有密钥的人也能慢慢发一个大请求体，一直占着连接。
+- 请求体是 JSON 对象或数组，最多 1 MB。请求头通过以后，控制面最多读 1 MB 加 1 个字节（没有 `Content-Length` 的分块请求体也是这样），超出的部分读完丢掉，回答 413，同样关掉连接。
+- 地址末尾多一个斜杠（`/hooks/<任务 ID>/`）也认。
 - 只接受 POST，别的方法是 404。
 
 | 状态 | 回答 | 原因 |
@@ -209,8 +211,8 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | 202 | `{accepted: true, duplicate: true}` | 这个事件 ID 收过了。 |
 | 202 | `{accepted: false, paused: true}` | 任务暂停着，事件不收也不记。 |
 | 400 | `{error}` | 请求体不是 JSON 对象或数组。 |
-| 401 | `{error: "未授权"}` | 密钥不对或者没带，任务不存在、已删除或者不是这种任务，都是同一个回答。 |
-| 413 | `{error}` | 请求体超过 1 MB。 |
+| 401 | `{error: "未授权"}` | 密钥不对或者没带，任务不存在、已删除或者不是这种任务，都是同一个回答。读请求体的时候任务被删除了，也是这个回答。回答后关掉连接。 |
+| 413 | `{error}` | 请求体超过 1 MB，或者请求头声明的长度超过 1 MB。回答后关掉连接。 |
 | 429 | `{error}` | 一小时内收了 200 个，或者排着的事件已经有 100 个，稍后再发。 |
 | 503 | `{error}` | 一时查不到挂着链接的任务，稍后再发。 |
 
@@ -490,7 +492,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | --- | --- |
 | `POST /api/topics/open` | `topics/api-topics.ts` 的 `ApiTopics`，经 `Platforms.send`、`addBinding`、`Topics.begin`；`prompt` 的长度上限是 `feishu/platform.ts` 的 `promptLimit`。 |
 | `POST /api/bindings/add`、`POST /api/schedules/add`、`POST /api/schedules/secret` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`；事件任务的密钥由 `schedules/events.ts` 的 `ScheduleEvents.issue` 给。 |
-| `POST /hooks/<任务 ID>` | `server/server.ts` 在跨站检查之前读请求体（`rawBody`，最多 `eventBodyLimit` 加 1 个字节），交给 `schedules/events.ts` 的 `ScheduleEvents.receive`；挂着链接的任务由 `tasks/agent-refs.ts` 的 `AgentRefs`（`holdersOf`、`deliver`）找出和交付。 |
+| `POST /hooks/<任务 ID>` | `server/server.ts` 的 `answerHook` 在跨站检查之前处理：先用 `schedules/events.ts` 的 `ScheduleEvents.authorize` 检查密钥，再看 `Content-Length`，都通过了才读请求体（`rawBody`，最多 `eventBodyLimit` 加 1 个字节），交给 `ScheduleEvents.receive`；回答 401 和 413 时设 `Connection: close`。挂着链接的任务由 `tasks/agent-refs.ts` 的 `AgentRefs`（`holdersOf`、`deliver`）找出和交付。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `Topics.tell`（常驻 Agent 用 `ResidentSessions.tell`）。 |
 | `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，会话层通过 `machines/machine-runtime.ts` 的代理按游标读取机器事件流（见 [会话层](sessions.md)）。 |
 | `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`（`sessions` 用 `Sessions.get` 看会话还在不在）；会话不在了才读对话，用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |

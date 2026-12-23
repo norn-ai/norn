@@ -133,10 +133,10 @@ Bridge 在任务文字前附加说明，告诉 Agent：
 
 ### 处理一个请求
 
-接收由 `schedules/events.ts` 的 `ScheduleEvents.receive` 处理，入口层把 `POST /hooks/<ID>` 的请求原样交给它（任务 ID、`Authorization` 头、原始请求体和来源地址），读请求体时最多读 1 MB 加 1 个字节。
+接收分两步，都在 `schedules/events.ts` 的 `ScheduleEvents` 里。入口层先把任务 ID（地址末尾多一个斜杠时去掉它）、`Authorization` 头和来源地址交给 `authorize`，通过了而且请求头的 `Content-Length` 不超过 1 MB，才读请求体，最多读 1 MB 加 1 个字节，连同 `authorize` 给的任务交给 `receive`。先看请求头是为了不让没有密钥的人占着连接：不检查就读的话，谁都能声明一个 1 MB 的请求体再慢慢发。回答 401 和 413 时入口层关掉连接（`Connection: close`），因为 Node 在回答之后会为了保持连接把剩下的请求体读完。
 
-1. 鉴权（见上）。
-2. 请求体超过 1 MB 回答 413；不是 JSON 对象或数组回答 400。
+1. 鉴权（见上），在 `authorize` 里。读请求体的时候任务被删除了，`receive` 也回答 401。
+2. 请求头声明的长度或者读到的请求体超过 1 MB 回答 413；不是 JSON 对象或数组回答 400。
 3. 后面的步骤一次做完，中间不等任何东西（找持有者是在内存里查），所以同一个事件同时来两次也只收一次，任务也不会在检查和记下之间被暂停或删除。任务暂停时回答 202 和 `{accepted: false, paused: true}`，什么都不记、不去重：暂停期间来的恢复后也不补，和消息触发一样。用 2xx 是为了不让发送方把这个地址当成坏掉的。
 4. 取事件 ID。最近 500 个事件 ID 里有它时回答 202 和 `{accepted: true, duplicate: true}`，只在最近的事件里记一条「重复」。
 5. 每个任务滚动一小时最多收 200 个事件（只记在内存里，控制面重启后从头算），排着的（兜底运行在等的、冷却中攒着的、定下了还没交出去的）合计最多 100 个；超出回答 429，让发送方之后再发。
@@ -427,9 +427,9 @@ Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见
 
 - `server/storage.ts` 把密钥的集合（`scheduleSecretsState`）作为 `Store.scheduleSecrets`，把 `tasks/` 的链接集合（`taskRefsState`）作为 `Store.taskRefs`，都是状态文件里单独的集合。`server/server.ts` 用 `Store.taskRefs` 建 `tasks/agent-refs.ts` 的 `AgentRefs`（同时登记 `norn task ref|unref|refs`），再用 `Store.scheduleSecrets`、`Schedules`、作为 `LinkHolders` 的 `AgentRefs`（`holdersOf` 和 `deliver`）和 `Topics.handOff` 建 `ScheduleEvents`，在 `Schedules` 启动之后 `start`，收到 SIGTERM 时 `stop`。`start` 接着交重启前定下的输入、交还没交出去的密钥，然后每 10 秒检查一次冷却。
 - `Schedules` 的依赖 `url` 是 `BRIDGE_URL`，接收地址用它开头（`Schedules.address`，路径前缀是 `hookPrefix`）。
-- `POST /hooks/<ID>` 在 Host 检查之后、跨站 POST 检查和登录检查之前交给 `ScheduleEvents.receive`，最多读 `eventBodyLimit` 加 1 个字节；回答的状态码和 JSON 原样写回。
+- `POST /hooks/<ID>` 在 Host 检查之后、跨站 POST 检查和登录检查之前由 `server/server.ts` 的 `answerHook` 处理：先 `ScheduleEvents.authorize`，再看 `Content-Length`（超过 `eventBodyLimit` 时回答 `tooLarge`），最后读请求体（最多 `eventBodyLimit` 加 1 个字节）交给 `ScheduleEvents.receive`；回答的状态码和 JSON 原样写回，401 和 413 带 `Connection: close`。
 - `POST /api/schedules/add` 建了事件触发任务以后、`POST /api/schedules/secret` 重置时，`server/api-setup.ts` 的 `ApiSetup` 调用 `ScheduleEvents.issue(ID)`，回答它给的 `{url, secret}`（见 [HTTP 接口](api.md)）。`POST /api/schedules/save` 拒绝新建事件触发任务。
-- 管理台的「自动化任务」页（`web/src/pages/SchedulesPage.tsx`）对事件触发任务显示触发方式、接收地址、冷却时间和最近的事件，可以改名称和任务文字，没有「立即运行」，也没有新建和重置密钥的按钮。
+- 管理台的「自动化任务」页（`web/src/pages/SchedulesPage.tsx`）对事件触发任务显示触发方式、接收地址、冷却时间、排着的事件数（「待处理」）和最近的事件，可以改名称和任务文字；模式 `none` 的没有任务文字，不显示「说明」这一栏。没有「立即运行」，也没有新建和重置密钥的按钮。
 
 ### 收到其他机器人的消息
 

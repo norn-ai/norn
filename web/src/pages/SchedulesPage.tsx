@@ -531,24 +531,23 @@ export function SchedulesPage({
         />
         <div className="md-detail-split">
           <div className="md-detail-main">
-            <MarkdownSection
-              title="说明"
-              fieldKey={`schedule-task-${selected.id}`}
-              ariaLabel="任务文字"
-              value={selected.task}
-              minRows={4}
-              onSave={(task) => saveField(selected, { task })}
-              onDirtyChange={onDirtyChange}
-              after={
-                selected.pendingCount ? (
-                  <p className="prop-hint schedule-pending">
-                    {isEvent
-                      ? `还有 ${selected.pendingCount} 个事件在排队`
-                      : `还有 ${selected.pendingCount} 条消息等这次运行结束`}
-                  </p>
-                ) : undefined
-              }
-            />
+            {/* An event schedule of mode none only records its events: it has no task to show or edit. */}
+            {!(isEvent && selected.mode === 'none') && (
+              <MarkdownSection
+                title="说明"
+                fieldKey={`schedule-task-${selected.id}`}
+                ariaLabel="任务文字"
+                value={selected.task}
+                minRows={4}
+                onSave={(task) => saveField(selected, { task })}
+                onDirtyChange={onDirtyChange}
+                after={
+                  isMessage && selected.pendingCount ? (
+                    <p className="prop-hint schedule-pending">{`还有 ${selected.pendingCount} 条消息等这次运行结束`}</p>
+                  ) : undefined
+                }
+              />
+            )}
 
             {isEvent && (
               <PropSection title="最近的事件" action={<span className="run-count-pill">{events.length}</span>}>
@@ -636,6 +635,11 @@ export function SchedulesPage({
                   <PropRow label="冷却">
                     <span className="prop-static">{scheduleCooldownLabel(selected.cooldown ?? 2)}</span>
                   </PropRow>
+                  {selected.pendingCount ? (
+                    <PropRow label="待处理">
+                      <span className="prop-static schedule-pending">{`${selected.pendingCount} 个事件`}</span>
+                    </PropRow>
+                  ) : null}
                 </>
               ) : isMessage ? (
                 <>

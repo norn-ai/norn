@@ -212,9 +212,12 @@ test('a schedule is added on a binding and is active at once, as the confirm car
 });
 // What POST /api/schedules/add and POST /api/schedules/secret answer for an event schedule.
 type Issued = { scheduleId?: string; url: string; secret: string };
-// Posts an event to the address of event schedule id with secret, as the entry layer passes the request on.
-const postEvent = (f: ReturnType<typeof setupFixture>, id: string, secret: string) =>
-  f.events.receive({ id, authorization: 'Bearer ' + secret, body: Buffer.from('{"id":"evt-1"}') });
+// Posts an event to the address of event schedule id with secret, as the entry layer passes the request on: its head first, and its body
+// only once the head passed.
+function postEvent(f: ReturnType<typeof setupFixture>, id: string, secret: string) {
+  const head = f.events.authorize(id, 'Bearer ' + secret);
+  return 'answer' in head ? head.answer : f.events.receive(head.schedule, Buffer.from('{"id":"evt-1"}'));
+}
 
 test('an event schedule is added through the API on a group binding too, active at once, and the answer holds its address and its secret, which posts events at once and which the record does not keep', async () => {
   const f = setupFixture();

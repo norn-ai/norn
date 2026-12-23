@@ -218,7 +218,7 @@ test('expanded run renders conclusion and reason as Markdown while keeping colla
   expect(link?.getAttribute('target')).toBe('_blank');
 });
 
-test('an event schedule shows that external events trigger it, its address, cooldown and recent events, and what happens to an event that no task holds a link of; it has no 立即运行 and shows no secret', () => {
+test('an event schedule shows that external events trigger it, its address, cooldown, the events that wait and the recent events, and what happens to an event that no task holds a link of; it has no 立即运行 and shows no secret, and one of mode none has no task to show or edit', () => {
   const address = 'http://bridge.example:8080/hooks/33333333-0000-4000-8000-000000000003';
   renderSchedules([
     makeSchedule({
@@ -234,6 +234,7 @@ test('an event schedule shows that external events trigger it, its address, cool
       phrase: '收到外部事件时',
       next: null,
       address,
+      pendingCount: 3,
       recentEvents: [
         {
           at: Date.UTC(2026, 11, 23, 2, 5),
@@ -254,6 +255,9 @@ test('an event schedule shows that external events trigger it, its address, cool
   expect(screen.getByText(/evt-1 · 交给了 1 个任务/)).toBeTruthy();
   expect(screen.getByText(/evt-2 · 没有对上的任务，只记下/)).toBeTruthy();
   expect(document.body.textContent).not.toMatch(/密钥|secret/i);
+  expect(screen.getByText('3 个事件')).toBeTruthy();
+  expect(screen.queryByRole('heading', { name: '说明' })).toBeNull();
+  expect(screen.queryByRole('textbox', { name: '任务文字' })).toBeNull();
 });
 
 test('editing the task of an event schedule saves only its task', async () => {

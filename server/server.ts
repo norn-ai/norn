@@ -25,7 +25,7 @@ import { consoleTopics } from '../topics/console-topics.ts';
 import { MachineAgents } from '../capabilities/machine-agents.ts';
 import { Skills, requestLimit } from '../skill-platform/skills.ts';
 import { Schedules, hookPrefix } from '../schedules/schedules.ts';
-import { ScheduleEvents, eventBodyLimit } from '../schedules/events.ts';
+import { ScheduleEvents, eventBodyLimit, tooLarge, type HookAnswer } from '../schedules/events.ts';
 import { ApiTopics } from '../topics/api-topics.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { ApiRuns } from '../topics/api-runs.ts';
@@ -658,6 +658,23 @@ async function rawBody(req: http.IncomingMessage, limit: number) {
   }
   return Buffer.concat(pieces);
 }
+// A request to the address of an automation task triggered by external events, at path p (see ScheduleEvents). Its head is checked before
+// its body is read: a sender without the secret of the task, or whose head says that the body is over the limit, is answered at once, and
+// the connection closes. Node would otherwise read the rest of the body to keep the connection alive, and anyone could hold a connection
+// with a body that it sends slowly. Once the head passed, the body is read, one byte more than an event may have at most, which makes the
+// answer 413 too.
+async function answerHook(req: http.IncomingMessage, res: http.ServerResponse, p: string) {
+  if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
+  // An address with a slash after it is the same address.
+  const id = p.slice(hookPrefix.length).replace(/\/$/, '');
+  const head = scheduleEvents.authorize(id, req.headers.authorization, req.socket.remoteAddress);
+  let answer: HookAnswer;
+  if ('answer' in head) answer = head.answer;
+  else if (Number(req.headers['content-length']) > eventBodyLimit) answer = tooLarge;
+  else answer = scheduleEvents.receive(head.schedule, await rawBody(req, eventBodyLimit + 1));
+  if (answer.status === 401 || answer.status === 413) res.setHeader('Connection', 'close');
+  return json(res, answer.status, answer.body);
+}
 // The JSON object that is the body of a request of at most limit characters, read as UTF-8 also when a piece ends inside a character. It is the
 // console's, as it arrives: what reads it checks what it needs.
 async function body(req: http.IncomingMessage, limit = 100000): Promise<any> {
@@ -697,19 +714,10 @@ const server = http.createServer(async (req, res) => {
         return json(res, 401, { error: 'token 无效' });
       return updates.answerRelease(p, res);
     }
-    // An event for an automation task triggered by external events (see ScheduleEvents.receive). The secret of the task is all that lets it
-    // in, so it comes before the check of cross-site requests and the login: a sender is no browser, and has neither an Origin of this
-    // site nor a session of the console. One byte more than an event may have is read, which makes the answer 413.
-    if (p.startsWith(hookPrefix)) {
-      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
-      const { status, body: answer } = await scheduleEvents.receive({
-        id: p.slice(hookPrefix.length),
-        authorization: req.headers.authorization,
-        body: await rawBody(req, eventBodyLimit + 1),
-        from: req.socket.remoteAddress,
-      });
-      return json(res, status, answer);
-    }
+    // An event for an automation task triggered by external events. The secret of the task is all that lets it in, so it comes before the
+    // check of cross-site requests and the login: a sender is no browser, and has neither an Origin of this site nor a session of the
+    // console.
+    if (p.startsWith(hookPrefix)) return await answerHook(req, res, p);
     if (
       req.method === 'POST' &&
       !req.headers.authorization &&
