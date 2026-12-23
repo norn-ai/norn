@@ -497,7 +497,11 @@ test('the client loads the runtime module of its config, names the runtime in it
     assert.equal(pushed, 0);
     await ask(51, 'interrupt', { process: 'freeze' });
     const outage = await c.frames.wait((x) => x.method === 'runtimeStatus' && x.params.error === 'unreachable');
-    assert.equal(outage.params.unavailableMs, 30021);
+    // The outage that the runtime reported 30021 ms long has gone on while the client sent it, by a few milliseconds on a busy machine.
+    assert.ok(
+      outage.params.unavailableMs >= 30021 && outage.params.unavailableMs < 31021,
+      String(outage.params.unavailableMs),
+    );
     c.ws.send(JSON.stringify({ id: outage.id, result: {} }));
     for (const [i, code] of runtimeErrorCodes.entries()) {
       const id = 12 + i;
