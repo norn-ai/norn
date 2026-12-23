@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { wallTime } from '../feishu/outbound-cards.ts';
 import { assert, coded, notice, readyTopic, replyOf, topicFixture } from '../testing/fixtures.ts';
 
 const offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
@@ -137,10 +138,90 @@ test('the first message of a new topic, whose machine drops while the topic star
   }
 });
 
-test('the first message of a new topic that no agent configuration can run, as no machine is online, fails the topic with a notice, and a later message in the thread starts it once a machine is back', async () => {
-  const f = topicFixture();
-  try {
+// A new topic whose every agent configuration is on a machine whose client is offline, as while the clients restart for an update: in a
+// chat whose binding fixes the configuration, and in one that leaves the choice to routing. Before 2026-12-23 such a topic failed at once,
+// and the person who wrote had to send the message again.
+for (const fixed of [true, false]) {
+  test(`the first message of a new topic whose machine's client is offline waits without a word in the thread and keeps its reaction, the owner hears of the machine once in person after 30 seconds, and the topic starts by itself once the machine is back, with fixed=${fixed}`, async (t) => {
+    let now = Date.parse('2026-12-23T15:52:00+08:00');
+    const f = topicFixture({ now: () => now, binding: fixed ? { agentConfigId: 'c' } : {} });
+    t.after(f.close);
+    // The control plane has run for a while when the client of the machine drops (see offline in server.ts).
+    now += 60000;
+    const since = now;
     f.rt.down = offline;
+    f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    await f.settle();
+    const topic = f.store.data.topics[0];
+    assert.deepEqual([topic.state, f.store.data.topics.length], ['starting', 1]);
+    now += 29999;
+    await f.tick();
+    assert.deepEqual([f.replies, f.posted, f.unreacted], [[], [], []], 'nothing is told within 30 seconds');
+    assert.deepEqual(
+      f.reacted.map((r) => r[1]),
+      ['om_1', 'om_2'],
+    );
+    now += 1;
+    await f.tick();
+    assert.equal(topic.state, 'starting');
+    assert.deepEqual(f.posted, [
+      [
+        'a',
+        'ou_user',
+        notice(
+          `machine-b 的 norn 客户端 ${wallTime(since, now)} 起与控制面断开连接。发往 machine-b 上 Agent 的消息在排队，连接恢复后投递，不用重发。`,
+        ),
+      ],
+    ]);
+    assert.deepEqual([f.replies, f.unreacted], [[], []]);
+    delete f.rt.down;
+    now += 10000;
+    await f.tick();
+    await f.tick();
+    assert.equal(topic.state, 'open');
+    assert.deepEqual(f.prompts('a1').flatMap(textsIn), ['one', 'two']);
+    assert.deepEqual([f.replies, f.posted.length], [[], 1], 'the thread hears nothing of the machine');
+    assert.deepEqual(
+      f.updated.map((u) => u[2]),
+      [
+        notice(
+          `machine-b 的 norn 客户端与控制面的连接 ${wallTime(since, now)} 断开、${wallTime(now, now)} 恢复，排队的消息已开始投递。`,
+        ).card,
+      ],
+    );
+  });
+
+  test(`the first message of a new topic that comes right after a restart of the control plane, while the client of its machine reconnects, starts the topic within seconds and nobody hears of the machine, with fixed=${fixed}`, async (t) => {
+    let now = Date.parse('2026-12-23T15:52:00+08:00');
+    const f = topicFixture({ now: () => now, binding: fixed ? { agentConfigId: 'c' } : {} });
+    t.after(f.close);
+    now += 60000;
+    // The control plane counts every machine offline as it starts, until its client connects again (see offline in server.ts).
+    await f.restart();
+    f.rt.down = offline;
+    f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    now += 2000;
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
+    assert.equal(f.store.data.topics[0].state, 'starting');
+    now += 7000;
+    delete f.rt.down;
+    await f.tick();
+    assert.equal(f.store.data.topics[0].state, 'open');
+    assert.deepEqual(f.prompts('a1'), ['one']);
+    for (let i = 0; i < 4; i++) {
+      now += 10000;
+      await f.tick();
+    }
+    assert.deepEqual([f.replies, f.posted, f.updated], [[], [], []]);
+  });
+}
+
+test('the first message of a new topic whose only agent configuration is on a disabled machine fails the topic with a notice, and a later message in the thread starts it once the machine is enabled', async () => {
+  const f = topicFixture({ machine: { enabled: false } });
+  try {
     await f.send({ messageId: 'om_1', content: 'one' });
     await f.settle();
     const t = f.store.data.topics[0];
@@ -149,7 +230,7 @@ test('the first message of a new topic that no agent configuration can run, as n
       f.replies.map((r) => r[3]),
       [noMachineNotice],
     );
-    delete f.rt.down;
+    f.store.data.machines[0].enabled = true;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.settle();
     assert.equal(t.state, 'open');

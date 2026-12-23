@@ -367,11 +367,30 @@ test('a binding that fixes an agent configuration starts every new topic of its 
     f.close();
   }
 });
-test('a topic of a binding that fixes an agent configuration fails, naming it, when its machine is disabled or offline, and never runs as another configuration; the next message starts it once the machine is back', async () => {
+test('a topic of a binding that fixes an agent configuration waits without a word in the thread while the client of its machine is offline, and never runs as another configuration; it starts by itself once the machine is back', async () => {
+  const f = configsFixture({ binding: { agentConfigId: 'c2' } });
+  try {
+    f.offline('n');
+    await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    await f.settle();
+    await f.tick();
+    const [t] = f.store.data.topics;
+    assert.deepEqual(
+      [t.state, t.routed, t.startWait?.machines, f.naming.length, f.rt.calls, f.prepared, f.replies],
+      ['starting', undefined, ['n'], 0, [], [], []],
+    );
+    delete f.rt.hosts.n;
+    await f.tick();
+    assert.deepEqual([t.state, t.agentConfigId, f.naming.length, f.replies], ['open', 'c2', 0, []]);
+  } finally {
+    f.close();
+  }
+});
+test('a topic of a binding that fixes an agent configuration fails, naming it, when its machine is disabled, and never runs as another configuration; the next message starts it once the machine is enabled', async () => {
   const f = configsFixture({ binding: { agentConfigId: 'c2' } });
   const named = '这个群固定的 Agent 配置「machine-c · Codex」所在的机器不在线';
   try {
-    f.offline('n');
+    f.store.data.machines.find((m) => m.id === 'n')!.enabled = false;
     await f.send({ messageId: 'om_1', content: '修一下登录页' });
     await f.settle();
     const [t] = f.store.data.topics;
@@ -383,13 +402,8 @@ test('a topic of a binding that fixes an agent configuration fails, naming it, w
       f.replies.map((r) => r[3]),
       [notice(`Agent 启动失败：${named}`)],
     );
-    delete f.rt.hosts.n;
-    f.store.data.machines.find((m) => m.id === 'n')!.enabled = false;
-    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再试一次' });
-    await f.settle();
-    assert.deepEqual([t.state, t.error], ['failed', named]);
     f.store.data.machines.find((m) => m.id === 'n')!.enabled = true;
-    await f.send({ messageId: 'om_3', rootId: 'om_1', content: '再试一次' });
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再试一次' });
     await f.settle();
     assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['open', 'c2', 0]);
   } finally {
@@ -776,7 +790,7 @@ test('a topic whose only configuration is on a disconnected machine fails withou
     f.close();
   }
 });
-test('while the client of its machine is offline, a new topic that no configuration can run fails and says so; a topic whose start meets the offline client keeps its message without a word in the thread and starts by itself once the machine is back; a message to an open topic waits for the machine without a word in the thread, and it goes to the agent when the machine is back', async () => {
+test('while the client of its machine is offline, a new topic that only that machine can run keeps its message without a word in the thread and starts by itself once the machine is back, as does a topic whose start meets the offline client; a message to an open topic waits for the machine without a word in the thread, and it goes to the agent when the machine is back', async () => {
   const f = topicFixture(),
     offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
   try {
@@ -784,17 +798,11 @@ test('while the client of its machine is offline, a new topic that no configurat
     await f.send({ messageId: 'om_1', content: 'one' });
     await f.settle();
     const t = f.store.data.topics[0];
-    assert.deepEqual([t.state, t.error], ['failed', '能用的 Agent 配置所在的机器都不在线']);
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice('能用的 Agent 配置所在的机器都不在线，话题没有启动，请稍后重发消息。')],
-    );
+    assert.deepEqual([t.state, t.routed, t.startWait?.machines, f.replies], ['starting', undefined, ['m'], []]);
     delete f.rt.down;
     f.fake.fail.prepare = offline;
-    f.replies.length = 0;
-    await f.send({ messageId: 'om_1b', rootId: 'om_1', content: 'one again' });
-    await f.settle();
-    assert.deepEqual([t.state, t.error, t.startWait?.machines], ['starting', offline.message, ['m']]);
+    await f.tick();
+    assert.deepEqual([t.state, t.routed, t.error, t.startWait?.machines], ['starting', true, offline.message, ['m']]);
     await f.waitForNotice();
     await f.tick();
     await f.tick();
@@ -802,10 +810,10 @@ test('while the client of its machine is offline, a new topic that no configurat
     delete f.fake.fail.prepare;
     await f.tick();
     assert.equal(t.state, 'open');
-    assert.deepEqual(f.prompts('a1'), ['one again']);
+    assert.deepEqual(f.prompts('a1'), ['one']);
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
     await f.settle();
-    assert.deepEqual(f.prompts('a1'), ['one again', 'two']);
+    assert.deepEqual(f.prompts('a1'), ['one', 'two']);
     f.rt.down = offline;
     f.replies.length = 0;
     await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });

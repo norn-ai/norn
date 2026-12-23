@@ -191,7 +191,6 @@ export type TopicsDeps = Pick<
   askModel: AskModel;
   machine: (id: string) => Machine;
   online: (m: Machine, kind?: string) => boolean;
-  clientOnline: (m: Machine) => boolean;
   app: (id: string) => App;
   waiting: () => Promise<WaitingView>;
   findScheduleMessage?: (

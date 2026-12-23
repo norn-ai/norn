@@ -537,14 +537,11 @@ export function topicFixture({
     files,
     agents: new MachineAgents(runtime, (m) => m.enabled),
     machine: ops.machine,
-    // A machine whose runtime is down with the error of a client that is offline has no client connected (see Clients.online).
+    // A machine whose runtime is down with the error of a client that is offline, or of herdr out of reach, is not ready (see ready in
+    // server.ts).
     online: (m) => {
       const { down } = rt.hosts[m.id] ?? rt;
       return !(down instanceof Error && ['client_offline', 'runtime_unreachable'].includes((down as Thrown).code!));
-    },
-    clientOnline: (m) => {
-      const { down } = rt.hosts[m.id] ?? rt;
-      return !(down instanceof Error && (down as Thrown).code === 'client_offline');
     },
     app: fixtureApp,
     download: async (a, messageId, r, limit) => {

@@ -264,9 +264,29 @@ test('when the model picks no configuration, the topic runs as the default one, 
     }
   }
 });
-test('when no configuration can run a topic, since the machines of all of them are disconnected or their clients offline, the topic does not start and says so, without asking the model; the next message tries again', async () => {
+test('when no configuration can run a topic since the clients of the enabled machines of all of them are offline, the topic waits for those machines without a word in the thread and without asking the model, and is routed once one of them is back', async () => {
   const f = configsFixture();
   for (const id of ['m', 'n']) f.offline(id);
+  try {
+    await f.send({ messageId: 'om_1', content: '修一下登录页' });
+    await f.settle();
+    await f.tick();
+    const [t] = f.store.data.topics;
+    assert.deepEqual(
+      [t.state, t.routed, t.startWait?.machines, f.naming.length, f.rt.calls, f.prepared, f.replies],
+      ['starting', undefined, ['m', 'n', 'q'], 0, [], [], []],
+    );
+    // Back online, its two configurations are asked about; the model names neither, and the default is still offline: the first one runs it.
+    delete f.rt.hosts.n;
+    await f.tick();
+    assert.deepEqual([t.state, t.agentConfigId, f.naming.length, f.replies], ['open', 'c2', 1, []]);
+  } finally {
+    f.close();
+  }
+});
+test('when no configuration can run a topic since the machines of all of them are disabled, the topic does not start and says so, without asking the model; the next message tries again', async () => {
+  const f = configsFixture();
+  for (const m of f.store.data.machines) m.enabled = false;
   try {
     await f.send({ messageId: 'om_1', content: '修一下登录页' });
     await f.settle();
@@ -279,8 +299,7 @@ test('when no configuration can run a topic, since the machines of all of them a
       f.replies.map((r) => r[3]),
       [notice('能用的 Agent 配置所在的机器都不在线，话题没有启动，请稍后重发消息。')],
     );
-    // Back online, its two configurations are asked about; the model names neither, and the default is still offline: the first one runs it.
-    delete f.rt.hosts.n;
+    f.store.data.machines.find((m) => m.id === 'n')!.enabled = true;
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再试一次' });
     await f.settle();
     assert.deepEqual([t.state, t.agentConfigId, f.naming.length], ['open', 'c2', 1]);

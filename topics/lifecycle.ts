@@ -33,8 +33,8 @@ const unstartedNotices: Record<string, string> = {
 };
 
 // The codes of a start that met the machine of its agent configuration offline or not ready, or the configurations that could run a topic
-// that is not routed yet on machines that are not ready (configs_not_ready): the topic waits for them, and starts once they are back. The
-// resident waits on them too (see ResidentSessions).
+// that is not routed yet on enabled machines that are offline or not ready (configs_not_ready): the topic waits for them, and starts once
+// they are back. The resident waits on them too (see ResidentSessions).
 export const machineWaitCodes = [
   'client_offline',
   'machine_offline',
@@ -355,15 +355,17 @@ export class Lifecycle {
   // says why, the messages that waited lose their reactions, and the agents that wait for the topic hear that it could not start (see
   // tellUnstarted); the next message starts it again.
   async #failed(b: Binding, t: Topic, e: Error & { code?: string; machines?: string[] }) {
-    this.#store.log('Agent 会话', `${b.name}：启动失败，${brief(e)}`, 'error');
     const machines = t.machineId ? [t.machineId] : e.machines;
     if (machineWaitCodes.includes(e.code!) && machines?.length) {
+      // A wait is logged as it begins, not at every tick that tries again: a machine can stay away for days.
+      if (!t.startWait) this.#store.log('Agent 会话', `${b.name}：${agentNameOf(t)} 在等机器，${brief(e)}`);
       const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
       const kind = e.code === 'kind_unavailable' ? config?.kind : undefined;
       const startWait = { since: t.startWait?.since ?? this.#topics.now(), machines, ...(kind && { kind }) };
       this.#topics.update(t, { error: brief(e), startWait });
       return;
     }
+    this.#store.log('Agent 会话', `${b.name}：启动失败，${brief(e)}`, 'error');
     delete t.startWait;
     const pending = t.pending ?? [];
     this.#topics.update(t, { state: 'failed', error: brief(e), endedAt: this.#topics.now() });
@@ -411,7 +413,8 @@ export class Lifecycle {
   // fixes is the only one there is); the topic is routed then, and keeps them: a start that failed later, and the start of a topic that
   // ended, do not decide again. A topic that has a configuration before it is routed got it from the agent that opened it, which is then the
   // only candidate (see chosenConfig). Resolves to what it decided, or to nothing for a topic that was decided before. Fails when the project
-  // of the topic is gone or no configuration can run it.
+  // of the topic is gone or no configuration can run it, with configs_not_ready when one could once its machine is back, which the topic
+  // waits for (see failed).
   async route(b: Binding, t: Topic) {
     if (t.projectId && !this.#store.data.projects.some((p) => p.id === t.projectId)) throw Error('项目不存在');
     if (t.routed) return;
@@ -426,9 +429,11 @@ export class Lifecycle {
       candidates = choose(this.#deps.online);
     } catch (e) {
       if (e.code !== 'fixed_config_offline' && e.code !== 'configs_offline') throw e;
-      // Repeat the same eligibility check with connected clients whose machine is not ready yet, as while herdr is out of reach or the
-      // control plane catches up with its events. Never route to them until readiness is confirmed: the topic waits on those machines.
-      const notReady = (m: Machine) => !this.#deps.online(m) && this.#deps.clientOnline(m);
+      // Repeat the same eligibility check with the enabled machines that are not ready: those whose client is offline, as while it
+      // restarts for an update, and those whose client is connected while herdr is out of reach or the control plane catches up with its
+      // events. Never route to them until readiness is confirmed: the topic waits on those machines, as any input waits on a machine that
+      // is away. A disabled machine stays out, and so does a configuration that the rules leave out for any other reason, which fails.
+      const notReady = (m: Machine) => m.enabled && !this.#deps.online(m);
       let waiting;
       try {
         waiting = choose((m, kind) => this.#deps.online(m, kind) || notReady(m));
@@ -436,7 +441,7 @@ export class Lifecycle {
         throw e;
       }
       const machines = data.machines.filter((m) => notReady(m) && waiting.some((c) => c.machineId === m.id));
-      throw Object.assign(Error('能用的 Agent 配置所在的机器已连上控制面，还不能启动 Agent'), {
+      throw Object.assign(Error('能用的 Agent 配置所在的机器不在线或者还不能启动 Agent'), {
         code: 'configs_not_ready',
         machines: machines.map((m) => m.id),
       });
