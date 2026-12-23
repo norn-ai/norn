@@ -57,6 +57,9 @@ export type SessionRecord = {
   journal?: 'journal_gap' | 'journal_paused';
   journalReason?: string;
   journalSince?: number;
+  // Since when the deliveries or the starts of the session have failed on the machine with a failure of its own (detail), which the session
+  // layer tries again at every tick; recorded as they begin to fail and as the failure changes, and gone once one goes through.
+  deliveryFailure?: { since: number; detail: string };
   retryJournal?: { at: number; delay: number };
   parent?: string;
   replies?: { source?: string; seq: number; progress?: number }[];

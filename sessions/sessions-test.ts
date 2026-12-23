@@ -3385,9 +3385,14 @@ test('a machine or runtime that is unavailable tells none of the consumers of a 
     f.clock.now += 1000;
     await f.sessions().tick();
     await f.settle();
-    const waiting = (id: string) => ({ session: id, labels: spec.labels, kind: 'claude' });
+    const waiting = (id: string, title: string) => ({ session: id, labels: spec.labels, title, kind: 'claude' });
     assert.deepEqual(f.sessions().machineWaits(), [
-      { machine: 'm', reason: 'runtime_unreachable', since, sessions: [waiting(session), waiting(second)] },
+      {
+        machine: 'm',
+        reason: 'runtime_unreachable',
+        since,
+        sessions: [waiting(session, spec.title), waiting(second, '第二个')],
+      },
     ]);
     await f.sessions().send(session, { id: 'i4', text: '再补一句' }, { replyTo: { external: 'late' } });
     await f.settle();
@@ -3639,17 +3644,14 @@ test('an outage of one session that an older release recorded when a delivery fo
   }
 });
 
-test('a paused machine is given with its reason, its start and the failure of herdr once the pause lasted 30 seconds, counted at the earliest from the start of the control plane, and no longer once it is back', async () => {
+test('a paused machine is given with its reason, its start and the failure of herdr, and no longer once it is back', async () => {
   const f = sessionFixture();
   try {
     const boot = f.clock.now;
     // A client that says as the control plane starts that herdr was out of reach for a minute already.
     f.sessions().unavailable('m', 'runtime_unreachable', 'norn 客户端与 herdr 断开连接', 60000);
-    assert.equal(f.sessions().pause('m'), undefined);
-    f.clock.now += 29999;
-    assert.equal(f.sessions().pause('m'), undefined);
-    f.clock.now += 1;
     assert.deepEqual(f.sessions().pause('m'), { reason: 'runtime_unreachable', since: boot - 30000 });
+    f.clock.now += 30000;
     // Another cause of the same pause keeps its start.
     f.sessions().unavailable(
       'm',
@@ -3668,7 +3670,6 @@ test('a paused machine is given with its reason, its start and the failure of he
     assert.equal(f.sessions().pause('m'), undefined);
     const again = f.clock.now;
     f.sessions().unavailable('m', 'machine_offline', '客户端离线或机器已停用');
-    f.clock.now += 30000;
     assert.deepEqual(f.sessions().pause('m'), { reason: 'machine_offline', since: again });
   } finally {
     await f.sessions().stop();

@@ -150,12 +150,17 @@ function overWaits() {
     },
     now: () => clock.now,
   });
-  return { clock, waits, starts, pauses, posted, updated, notices, sending };
+  return { clock, store, waits, starts, pauses, posted, updated, notices, sending };
 }
 
 test('a paused journal and an integration that is unavailable on one machine are each told once and apart, each says when it is over, and the connection of the machine gets a message of its own', async () => {
   const f = overWaits();
-  const session = (id: string, kind: string) => ({ session: id, labels: { plugin: 'topic', topic: id }, kind });
+  const session = (id: string, kind: string) => ({
+    session: id,
+    labels: { plugin: 'topic', topic: id },
+    title: id,
+    kind,
+  });
   f.waits.push(
     { machine: 'm', reason: 'journal_paused', since: start, sessions: [session('s1', 'claude')] },
     {
@@ -207,7 +212,7 @@ const runtimeWait = (since: number): MachineWait => ({
   machine: 'm',
   reason: 'runtime_unreachable',
   since,
-  sessions: [{ session: 's1', labels: { plugin: 'topic', topic: 's1' }, kind: 'claude' }],
+  sessions: [{ session: 's1', labels: { plugin: 'topic', topic: 's1' }, title: '修登录', kind: 'claude' }],
 });
 
 test('a message that Feishu refused to send goes out at the next tick, and says when the machine is back', async () => {
@@ -245,7 +250,7 @@ test('a tick that comes while a send still waits for Feishu does nothing, so tha
 
 test('a journal of herdr that does not advance is told with the failure of herdr, and once the machine loses herdr after it, the same message says that instead', async () => {
   const f = overWaits();
-  const session = { session: 's1', labels: { plugin: 'topic', topic: 's1' }, kind: 'claude' };
+  const session = { session: 's1', labels: { plugin: 'topic', topic: 's1' }, title: '修登录', kind: 'claude' };
   f.waits.push({
     machine: 'm',
     reason: 'journal_stalled',
@@ -352,4 +357,78 @@ test('a topic whose start waits on a machine that is not paused tells nothing, u
       ).card,
     ],
   ]);
+});
+
+test('an input whose delivery keeps failing is told with the agents and the failure, and that it goes once it does', async () => {
+  const f = overWaits();
+  f.waits.push({
+    machine: 'm',
+    reason: 'delivery_failed',
+    since: start,
+    detail: 'server_unavailable',
+    sessions: [
+      { session: 's1', labels: { plugin: 'topic', topic: 's1' }, kind: 'claude', title: '修登录' },
+      { session: 's2', labels: { plugin: 'topic', topic: 's2' }, kind: 'codex', title: '评审改动' },
+    ],
+  });
+  f.clock.now += 30000;
+  await f.notices.tick();
+  const at = wallTime(start, f.clock.now);
+  assert.deepEqual(f.posted, [
+    [
+      'a',
+      'ou_user',
+      notice(
+        `machine-b 上 Agent「修登录」「评审改动」的输入 ${at} 起投递失败（server_unavailable），控制面在重试。输入在排队，投递成功后不用重发。`,
+      ),
+    ],
+  ]);
+  f.waits.length = 0;
+  await f.notices.tick();
+  assert.deepEqual(f.updated, [
+    [
+      'a',
+      'om_dm_1',
+      notice(
+        `machine-b 上 Agent「修登录」「评审改动」的输入 ${at} 起投递失败、${wallTime(f.clock.now, f.clock.now)} 恢复，排队的输入已开始投递。`,
+      ).card,
+    ],
+  ]);
+});
+
+test('nothing is told and nothing said to be over in the first 30 seconds after the control plane starts, while the clients connect again', async () => {
+  const f = overWaits();
+  // A message that a control plane before this one sent, of a wait that has not ended.
+  const told = {
+    machine: 'm',
+    subject: 'machine' as const,
+    reason: 'runtime_unreachable' as const,
+    since: start - 600000,
+  };
+  f.store.data.outageNotices.push({
+    ...told,
+    apps: ['a'],
+    messages: [{ appId: 'a', chat: 'ou_user', id: 'om_old' }],
+    text: 'x',
+  });
+  f.waits.push({ ...runtimeWait(start), reason: 'journal_paused' });
+  f.clock.now += 29999;
+  await f.notices.tick();
+  assert.deepEqual([f.posted, f.updated, f.store.data.outageNotices.length], [[], [], 1]);
+  f.clock.now += 1;
+  await f.notices.tick();
+  assert.equal(f.posted.length, 1);
+  assert.equal(f.updated.length, 1, 'the wait that is no longer listed is over once the 30 seconds are');
+});
+
+test('a start that waits on a machine whose pause is not 30 seconds old tells nothing, not even of the kind of its agent', async () => {
+  const f = overWaits();
+  f.clock.now += 60000;
+  f.starts.push({ since: start, machines: ['m'], kind: 'codex' });
+  f.pauses.m = { reason: 'runtime_unreachable', since: f.clock.now - 10000 };
+  await f.notices.tick();
+  assert.deepEqual(f.posted, []);
+  f.clock.now += 20000;
+  await f.notices.tick();
+  assert.deepEqual(f.posted, [['a', 'ou_user', notice(lost(f.clock.now - 30000, f.clock.now))]]);
 });

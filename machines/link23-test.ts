@@ -911,7 +911,7 @@ test('machine recovery checks a newly paused journal and backs off while work is
   assert.deepEqual([notices, waits(s)], [[], []]);
   assert.equal(r.typed.length, 1);
 });
-test('a start or a delivery that finds the runtime unreachable is tried again at each tick and never taken for an outage of the machine, and resumes on success', async (t) => {
+test('a start or a delivery that finds the runtime unreachable is tried again at each tick, never taken for an outage of the machine, listed as a failed delivery once it failed for 30 seconds, and resumes on success', async (t) => {
   for (const start of [true, false]) {
     let now = 0;
     const r = new FakeAgentRuntime(),
@@ -933,7 +933,8 @@ test('a start or a delivery that finds the runtime unreachable is tried again at
       now = ms;
       await s.tick();
       await s.settled();
-      assert.deepEqual([notices, waits(s)], [[], []], String(ms));
+      const listed = ms === 31000 || ms === 60000 ? [['delivery_failed', 0]] : [];
+      assert.deepEqual([notices, waits(s)], [[], listed], String(ms));
       assert.notEqual((await s.get(session)).stuck, 'runtime_unreachable');
     }
     assert.equal(r.typed.length, 1);
@@ -1426,7 +1427,7 @@ for (const continuation of [false, true])
     },
   );
 
-test('deliveries that still find the runtime unreachable once the machine is back are no outage of the machine, and go once the runtime takes them', async (t) => {
+test('deliveries that still find the runtime unreachable once the machine is back are no outage of the machine but failed deliveries, listed once they failed for 30 seconds, and go once the runtime takes them', async (t) => {
   let now = 0;
   const r = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
@@ -1457,11 +1458,12 @@ test('deliveries that still find the runtime unreachable once the machine is bac
   now = 70000;
   await s.tick();
   await s.settled();
-  assert.deepEqual([notices, waits(s)], [[], []]);
+  assert.deepEqual([notices, waits(s)], [[], [['delivery_failed', 11000]]]);
   r.deliver = send;
   await s.tick();
   await s.settled();
   assert.equal(r.typed.length, 1);
+  assert.deepEqual(waits(s), []);
 });
 
 test('journal retry grace is continuous across reason changes and clears on resume, and its machine wait starts with the pause', async (t) => {
@@ -1659,4 +1661,75 @@ test('a fault that the client reports stays the cause of the pause when the cont
     [s.pause('m')?.reason, s.pause('n')?.reason, failures],
     ['journal_stalled', 'runtime_unreachable', []],
   );
+});
+
+// A delivery that the runtime keeps refusing with a failure of its own, as a pane whose herdr answers server_unavailable, is tried again
+// at every tick with its ID and never twice: but nobody heard of it, and every try wrote a line to the log and with it the state file.
+test('an input whose delivery keeps failing is listed as a wait of its machine with the failure once it failed for 30 seconds, logged as it begins, and no longer once it goes', async (t) => {
+  let now = 0;
+  const source = new FakeAgentRuntime();
+  const logs: string[] = [];
+  const s = new Sessions({
+    database: ':memory:',
+    runtime: () => source,
+    now: () => now,
+    log: (line) => logs.push(line),
+  });
+  t.after(() => s.stop());
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  now = 60000;
+  const { session } = await s.open(spec);
+  for (let i = 0; i < 10; i++)
+    source.deliverAnswers.push(Object.assign(Error('server_unavailable'), { code: 'runtime_unreachable' }));
+  await s.send(session, { id: 'i', text: 'work' });
+  await s.settled();
+  const since = now;
+  now += 29000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(waits(s), []);
+  now += 1000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(
+    s.machineWaits().map((w) => [w.reason, w.since, w.detail, w.sessions.map((x) => x.title)]),
+    [['delivery_failed', since, 'server_unavailable', ['task']]],
+  );
+  assert.equal(logs.filter((line) => line.includes('没能把输入交给 Agent')).length, 1);
+  source.deliverAnswers.length = 0;
+  now += 10000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(waits(s), []);
+  assert.equal(source.typed.length, 1);
+});
+
+// The first 30 seconds after the control plane starts give the clients the time to connect again, as after an update; what the sessions
+// waited on before is listed only once that time is over, also when it began long before.
+test('a journal that held the inputs of a session before the control plane started is listed only 30 seconds after the start', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'link23-boot-'));
+  const database = path.join(dir, 'tasks.db');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let now = 0;
+  const source = new FakeAgentRuntime();
+  let s = new Sessions({ database, runtime: () => source, now: () => now });
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  const { session } = await s.open(spec);
+  source.retryFailures.push(Error('still paused'), Error('still paused'), Error('still paused'));
+  source.emit('p1', { type: 'journal', status: 'paused', reason: 'invalid_record' });
+  await s.settled();
+  await s.send(session, { id: 'i', text: 'work' });
+  await s.settled();
+  now = 60000;
+  assert.deepEqual(waits(s), [['journal_paused', 0]]);
+  await s.stop();
+  now = 600000;
+  s = new Sessions({ database, runtime: () => source, now: () => now });
+  t.after(() => s.stop());
+  now += 29999;
+  assert.deepEqual(waits(s), []);
+  now += 1;
+  assert.deepEqual(waits(s), [['journal_paused', 0]]);
 });

@@ -247,8 +247,8 @@ const rows = [
   [
     8,
     sessions,
-    "if (e.code === 'runtime_unreachable') {\n        this.#log(",
-    "if(e.code==='runtime_unreachable'){if(!s.process){this.#store.tx(()=>this.#queueAgain(s.id,delivery));return 'on';}this.#log(",
+    "if (e.code === 'runtime_unreachable') {\n        this.#deliveryFailed(",
+    "if(e.code==='runtime_unreachable'){if(!s.process){this.#store.tx(()=>this.#queueAgain(s.id,delivery));return 'on';}this.#deliveryFailed(",
     'exit reconciliation waits',
   ],
   runtime(8, "instance(a) + ':' + (a.reply_seq ?? 0)", "instance(a) + ':0'", adopt),

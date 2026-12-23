@@ -823,12 +823,11 @@ export class Sessions {
   paused(machine: string) {
     return this.#paused.has(machine);
   }
-  // How machine is paused (see unavailable) once the pause lasted 30 seconds, counted at the earliest from the start of the control plane as
-  // for the sessions (see notify): why, since when, and the failure of herdr for journal_stalled. The plugins tell the owner from it of work
-  // that waits on the machine without a session yet, as a topic that starts (see OutageNotices).
+  // How machine is paused (see unavailable): why, since when, and the failure of herdr for journal_stalled. The plugins tell the owner from
+  // it of work that waits on the machine without a session yet, as a topic that starts (see OutageNotices), once it went on for 30 seconds.
   pause(machine: string): { reason: PauseReason; since: number; detail?: string } | undefined {
     const pause = this.#paused.get(machine);
-    if (!pause || this.#now() - Math.max(pause.since, this.#boot) < graceMs) return undefined;
+    if (!pause) return undefined;
     return { reason: pause.reason, since: pause.since, ...(pause.detail && { detail: pause.detail }) };
   }
 
@@ -846,6 +845,7 @@ export class Sessions {
       const session = {
         session: s.id,
         labels: s.spec.labels ?? {},
+        title: s.spec.title,
         ...('start' in agent && { kind: agent.start.kind }),
       };
       const wait = waits.find((w) => w.machine === machine && w.reason === reason);
@@ -864,11 +864,17 @@ export class Sessions {
         else if (open && s.stuck && !ownWait(s.stuck, s.journalReason)) {
           // A journal that pauses for a while waits from the pause; the other waits from when they held the inputs.
           const since = (s.stuck === s.journal ? s.journalSince : undefined) ?? s.stuckSince ?? s.lastActiveAt;
-          if (this.#now() - since >= graceMs) add(s, s.stuck, since);
-        }
+          if (this.#waited(since)) add(s, s.stuck, since);
+        } else if (open && s.deliveryFailure && this.#waited(s.deliveryFailure.since))
+          add(s, 'delivery_failed', s.deliveryFailure.since, s.deliveryFailure.detail);
       }
     }
     return waits;
+  }
+  // Whether a wait since then went on for the grace of 30 seconds, counted at the earliest from the start of the control plane, which gives
+  // the clients the time to connect again, as after an update.
+  #waited(since: number) {
+    return this.#now() - Math.max(since, this.#boot) >= graceMs;
   }
   // The machine is paused for reason (see PauseReason): nothing is given to its agents until its client reports it back (see reconnect).
   // message is what the console shows and what an open on the machine rejects with, unavailableMs how long the machine had waited already,
@@ -1892,7 +1898,7 @@ export class Sessions {
       // The control plane did not reach the runtime this time, which says nothing of the machine: only its client says that the runtime is
       // out of reach. The inputs wait in delivery, and the next tick delivers them again with the same ID.
       if (e.code === 'runtime_unreachable') {
-        this.#log(`会话 ${s.id.slice(0, 8)} 没能把输入交给 Agent，下一次 tick 再试，${e.message}`);
+        this.#deliveryFailed(s.id, e, '没能把输入交给 Agent');
         return 'stop';
       }
       if (e.code === 'timed_out' && this.#session(s.id).exitedProcess === target) {
@@ -1929,6 +1935,7 @@ export class Sessions {
         return failed.renew?.now === true ? 'on' : 'stop';
       });
     }
+    this.#deliveredAgain(s.id);
     if (!result.delivered) {
       // The machine may have typed the inputs: their events settle them, and the inputs after them do not wait for those.
       if (result.reason === 'uncertain') return 'on';
@@ -2015,6 +2022,8 @@ export class Sessions {
         // A start that did not reach the runtime or timed out is tried again at the next tick with the same operation, which starts at most
         // one agent; it says nothing of the machine, whose client alone says that the runtime is out of reach.
         if (!e.superseded && e.code === 'machine_offline') this.unavailable(agent.machine, e.code, e.message);
+        if (!e.superseded && (e.code === 'runtime_unreachable' || e.code === 'timed_out'))
+          this.#deliveryFailed(s.id, e, '没能启动 Agent');
         return 'waiting';
       }
       this.#update(s.id, (x) => {
@@ -2037,7 +2046,31 @@ export class Sessions {
       this.#store.saveSession(x);
       this.#applyKept(x);
     });
+    this.#deliveredAgain(s.id);
     return 'started';
+  }
+
+  // A delivery or a start of session id failed on the machine with a failure of its own (e), as a pane whose herdr answers
+  // server_unavailable, and the next tick tries it again with the same ID. The session records since when and with what failure (see
+  // SessionRecord.deliveryFailure) as it begins to fail and as the failure changes, which is when it is logged; a try that fails the same
+  // way again writes nothing, neither the record nor the log, whose every line writes the state file. The owner hears of it once it went on
+  // for 30 seconds (see machineWaits).
+  #deliveryFailed(id: string, e: Error & { code?: string }, what: string) {
+    const detail = /^[\w.]+$/.test(e.message) ? e.message : (e.code ?? 'runtime_unreachable');
+    const s = this.#store.session(id);
+    if (!s || s.closedAt !== undefined || s.deliveryFailure?.detail === detail) return;
+    this.#log(`会话 ${id.slice(0, 8)} ${what}，每次调度再试，${e.message}`);
+    this.#update(id, (x) => {
+      x.deliveryFailure = { since: x.deliveryFailure?.since ?? this.#now(), detail };
+    });
+  }
+  // The machine answered a delivery or a start of session id: one that failed before goes again.
+  #deliveredAgain(id: string) {
+    if (!this.#store.session(id)?.deliveryFailure) return;
+    this.#log(`会话 ${id.slice(0, 8)} 的输入又能交给 Agent 了`);
+    this.#update(id, (x) => {
+      delete x.deliveryFailure;
+    });
   }
 
   // The agent that configure gave becomes the agent of session s, which has no process, within a transaction (see configure). A conversation

@@ -23,7 +23,7 @@ import type { Topic } from './contracts.ts';
 type Subject = 'machine' | Exclude<MachineWaitReason, PauseReason>;
 
 // A message for a wait of machine on subject: the reason that it says now, since when, the failure of herdr for a journal that does not
-// advance, the kinds of agents for an integration, when the wait ended, the apps whose owners are to hear of it, the messages that went to their direct chats, by app and chat, to say when it ended
+// advance or of the machine for a delivery, the kinds of agents for an integration, the titles of the agents whose deliveries fail, when the wait ended, the apps whose owners are to hear of it, the messages that went to their direct chats, by app and chat, to say when it ended
 // (one without an id may have gone out and cannot be changed, see send), what they say now, and whether Feishu refused to change one of
 // them to it, which is tried again.
 export type OutageNotice = {
@@ -33,6 +33,7 @@ export type OutageNotice = {
   since: number;
   detail?: string;
   kinds?: string[];
+  agents?: string[];
   endedAt?: number;
   apps: string[];
   messages: { appId: string; chat: string; id?: string }[];
@@ -81,6 +82,7 @@ type Current = {
   detail?: string;
   apps: Set<string>;
   kinds: Set<string>;
+  agents: Set<string>;
 };
 
 export class OutageNotices {
@@ -91,9 +93,13 @@ export class OutageNotices {
   #ticking = false;
   // The chats that Feishu refused a message to, by message and chat, which are logged once and tried again at each tick.
   #refused = new Set<string>();
+  // When the control plane started: for 30 seconds from then nothing is told and nothing said to be over, as the clients connect again and
+  // the session layer lists none of their waits yet (see Sessions.machineWaits).
+  #started: number;
   constructor(store: Store, deps: Deps) {
     this.#store = store;
     this.#deps = deps;
+    this.#started = deps.now();
   }
 
   // Every 10 seconds (see Topics.tick): tells the owners of each app of a wait that came, changes the message when what it says changed,
@@ -111,6 +117,7 @@ export class OutageNotices {
 
   async #tick() {
     const now = this.#deps.now();
+    if (now - this.#started < graceMs) return;
     const before = JSON.stringify(this.#store.data.outageNotices);
     const current = this.#current();
     for (const c of current) await this.#told(c, now);
@@ -133,7 +140,12 @@ export class OutageNotices {
   // that waits on a machine that is neither is under way again and tells nothing.
   #current(): Current[] {
     const current: Current[] = [];
-    const add = (wait: Omit<MachineWait, 'sessions'>, apps: (string | undefined)[], kinds: (string | undefined)[]) => {
+    const add = (
+      wait: Omit<MachineWait, 'sessions'>,
+      apps: (string | undefined)[],
+      kinds: (string | undefined)[],
+      agents: string[] = [],
+    ) => {
       const subject = subjectOf(wait.reason);
       let c = current.find((x) => x.machine === wait.machine && x.subject === subject);
       if (!c) {
@@ -144,6 +156,7 @@ export class OutageNotices {
           since: wait.since,
           apps: new Set(),
           kinds: new Set(),
+          agents: new Set(),
         };
         current.push(c);
       }
@@ -154,21 +167,26 @@ export class OutageNotices {
       if (wait.reason === c.reason && wait.detail) c.detail = wait.detail;
       for (const app of apps) if (app) c.apps.add(app);
       for (const kind of kinds) if (kind) c.kinds.add(kind);
+      for (const agent of agents) c.agents.add(agent);
     };
     for (const wait of this.#deps.sessions.machineWaits()) {
       add(
         wait,
         wait.sessions.map((session) => this.#deps.appOf(session)),
         wait.sessions.map((session) => session.kind),
+        wait.sessions.map((session) => session.title),
       );
     }
     const now = this.#deps.now();
     for (const { appId, wait } of this.#deps.starts()) {
       if (now - wait.since < graceMs) continue;
       for (const machine of wait.machines) {
+        // A machine that is paused is the cause, told once it was paused for 30 seconds: a pause that is younger is no reason to name the
+        // integration instead, which may only fail because the machine is away.
         const pause = this.#deps.sessions.pause(machine);
-        if (pause) add({ machine, ...pause }, [appId], [wait.kind]);
-        else if (wait.kind) add({ machine, reason: 'kind_unavailable', since: wait.since }, [appId], [wait.kind]);
+        if (pause) {
+          if (now - Math.max(pause.since, this.#started) >= graceMs) add({ machine, ...pause }, [appId], [wait.kind]);
+        } else if (wait.kind) add({ machine, reason: 'kind_unavailable', since: wait.since }, [appId], [wait.kind]);
       }
     }
     return current;
@@ -198,6 +216,7 @@ export class OutageNotices {
     if (c.detail) n.detail = c.detail;
     else delete n.detail;
     if (c.subject === 'kind_unavailable') n.kinds = [...new Set([...(n.kinds ?? []), ...c.kinds])].sort();
+    if (c.subject === 'delivery_failed') n.agents = [...new Set([...(n.agents ?? []), ...c.agents])];
     const text = waitingText(this.#name(n.machine), n, now);
     if (text !== n.text) {
       n.text = text;
@@ -286,6 +305,8 @@ function waitingText(name: string, n: OutageNotice, now: number) {
       return `${name} 的 norn 客户端 ${since} 起与 herdr 断开连接。发往 ${name} 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
     case 'journal_stalled':
       return `${name} 上 herdr 的事件流 ${since} 起没有推进（${n.detail ?? 'herdr'}）。发往 ${name} 上 Agent 的消息在排队，事件流恢复后投递，不用重发。`;
+    case 'delivery_failed':
+      return `${name} 上 Agent${agentsOf(n)}的输入 ${since} 起投递失败（${n.detail ?? 'runtime_unreachable'}），控制面在重试。输入在排队，投递成功后不用重发。`;
     case 'sync_failed':
       return `控制面 ${since} 起没能同步 ${name} 上 Agent 的事件，在重试。发往 ${name} 上 Agent 的消息在排队，同步恢复后投递，不用重发。`;
     case 'journal_paused':
@@ -308,6 +329,8 @@ function endedText(name: string, n: OutageNotice, now: number) {
       return `${name} 的 norn 客户端与 herdr 的连接 ${span('断开')}`;
     case 'journal_stalled':
       return `${name} 上 herdr 的事件流 ${span('停止推进')}`;
+    case 'delivery_failed':
+      return `${name} 上 Agent${agentsOf(n)}的输入 ${wallTime(n.since, now)} 起投递失败、${wallTime(now, now)} 恢复，排队的输入已开始投递。`;
     case 'sync_failed':
       return `控制面同步 ${name} 上 Agent 的事件 ${span('失败')}`;
     case 'journal_paused':
@@ -319,4 +342,5 @@ function endedText(name: string, n: OutageNotice, now: number) {
   }
 }
 
+const agentsOf = (n: OutageNotice) => (n.agents ?? []).map((title) => `「${title}」`).join('');
 const kindsOf = (n: OutageNotice) => (n.kinds?.length ? n.kinds.join('、') : 'Agent');
