@@ -120,6 +120,16 @@ const diagnostic = (value: unknown) =>
 const launchTimeout = 90000;
 const backoff = 5000;
 const exitWait = 25000;
+// How long herdr may answer the runtime with its own failures, or not in time, before the runtime asks whether its server is there at all.
+// herdr gives its app 5 seconds for each answer and answers server_unavailable after that, and a long journal read takes up to 25 seconds
+// and then that much again, so a busy machine can fail one read or two in a row; herdr itself calls a writer stalled after 10 seconds, and a
+// live handoff takes a few. A minute is twice the longest read, so a single slow read never starts a probe, and a server that hangs is
+// still found within about a minute and a half.
+const troubleWindowMs = 60000;
+// How long the probe waits for herdr's answer to a ping. The socket thread of herdr's server answers a ping itself, without the app or
+// the journal (see handle_request in src/api/server.rs), so a server that is there answers it at once even while its journal reads time
+// out; 5 seconds is herdr's own limit for reading a request.
+const probeTimeoutMs = 5000;
 type Health = {
   server: string;
   report: ReturnType<typeof assess>;
@@ -151,11 +161,42 @@ export class DurableRuntime implements AgentRuntime {
   #disconnected = false;
   #reportedFailure = false;
   #lastContact = Date.now();
+  // Since when herdr has answered the runtime only with its own failures, or not in time; undefined once it answers a request.
+  #troubleSince?: number;
+  // The ping to herdr under way, which every request that fails meanwhile waits for (see troubled).
+  #probing?: Promise<void>;
+  // herdr is out of reach: nothing listens on its socket, it closed a connection without an answer as a live handoff does, its journal is
+  // being handed over, or it went on failing and did not answer a ping either (see troubled). The machine reports it once, until herdr
+  // answers again.
   #lostConnection() {
     this.#disconnected = true;
     if (this.#reportedFailure || this.#stopped || !this.#published) return;
     this.#reportedFailure = true;
-    this.#options.changed?.('Herdr 暂时无法连接', Date.now() - this.#lastContact);
+    this.#options.changed?.('norn 客户端与 herdr 断开连接', Date.now() - this.#lastContact);
+  }
+  // herdr answered a request with a failure of its own, such as a journal read that took longer than it gives its app, or did not answer in
+  // time. Its server answers that, so it is no outage by itself: on 2026-12-23 a saturated disk made herdr's journal reads time out for
+  // minutes while prompts went through and the agents worked on. The runtime goes on retrying, and only once herdr has failed this way for
+  // troubleWindowMs does it ping the server: an answer starts the window again, and no answer means that herdr is out of reach. Resolves
+  // once the ping, when there is one, is answered or not.
+  #troubled(since = Date.now()) {
+    this.#troubleSince ??= since;
+    if (this.#probing) return this.#probing;
+    if (this.#stopped || Date.now() - this.#troubleSince < troubleWindowMs) return Promise.resolve();
+    this.#probing = this.#probe().finally(() => {
+      this.#probing = undefined;
+    });
+    return this.#probing;
+  }
+  async #probe() {
+    const { env, session } = this.#options;
+    const id = randomUUID();
+    const answer = await askHerdr(herdrSocket(session, env), { id, method: 'ping', params: {} }, probeTimeoutMs).catch(
+      () => undefined,
+    );
+    const pong = isRecord(answer) && answer.id === id && isRecord(answer.result) && answer.result.type === 'pong';
+    if (!pong) return this.#lostConnection();
+    if (this.#troubleSince !== undefined) this.#troubleSince = Date.now();
   }
   #transferring = false;
   #stopped = false;
@@ -346,12 +387,12 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #call(method: string, params: object = {}, signal?: AbortSignal, id: string = randomUUID()) {
     const { env, session } = this.#options;
-    // Long reads normally renew at 25 seconds. Report silence while the socket
-    // is still open so its transport timeout cannot start a second grace period.
+    // Long reads normally renew at 25 seconds. Silence while the socket is still open counts from the start of
+    // the read, so that its transport timeout does not start the window of troubled again.
     const started = Date.now();
     const watchdog = signal
       ? setTimeout(() => {
-          if (!signal.aborted && this.#lastContact <= started) this.#lostConnection();
+          if (!signal.aborted && this.#lastContact <= started) void this.#troubled(started);
         }, 30000).unref()
       : undefined;
     const response = await askHerdr(
@@ -360,8 +401,11 @@ export class DurableRuntime implements AgentRuntime {
       method === 'agent.start_in_new_workspace' ? launchTimeout : signal ? 37000 : 12000,
       signal,
     )
-      .catch((error) => {
-        if (!signal?.aborted) this.#lostConnection();
+      .catch(async (error) => {
+        if (!signal?.aborted) {
+          if (error.code === 'herdr_unreachable') this.#lostConnection();
+          else await this.#troubled(started);
+        }
         throw Object.assign(unreachable(method), { notSent: error.notSent === true });
       })
       .finally(() => clearTimeout(watchdog));
@@ -373,7 +417,7 @@ export class DurableRuntime implements AgentRuntime {
       if (code === 'journal_failed' && 'log_id' in params)
         throw Object.assign(unreachable(code), { journalFault: code });
       if (['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking'].includes(String(code)))
-        this.#lostConnection();
+        await this.#troubled();
       if (
         code === 'server_unavailable' &&
         method === 'agent.control' &&
@@ -387,6 +431,7 @@ export class DurableRuntime implements AgentRuntime {
     }
     if (!isRecord(response.result)) throw unreachable(method);
     this.#lastContact = Date.now();
+    this.#troubleSince = undefined;
     return response.result;
   }
   async #stream(method: string, params: object, signal?: AbortSignal) {

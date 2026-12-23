@@ -401,7 +401,7 @@ const rows = [
   ],
   runtime(
     4,
-    "this.#options.changed?.('Herdr 暂时无法连接', Date.now() - this.#lastContact);",
+    "this.#options.changed?.('norn 客户端与 herdr 断开连接', Date.now() - this.#lastContact);",
     '',
     'a transport loss during',
   ),

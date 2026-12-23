@@ -3576,26 +3576,86 @@ test('fixed integration limitations reject starts before launching', async (t) =
   }
 });
 
-for (const code of ['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking', 'handoff']) {
-  test('global failures suspend head publication until recovery ' + code, async (t) => {
-    const status: (string | undefined)[] = [];
-    const f = await setup(t, false, (e) => status.push(e));
-    await f.runtime.start(f.spec, 'first');
-    status.length = 0;
-    if (code === 'handoff') Object.assign(f.state.info.journal, { transfer: 'in_progress' });
-    else f.state.before = (m) => (m === 'agent.events.info' ? { error: { code, message: 'unavailable' } } : undefined);
-    await assert.rejects(f.runtime.processes());
-    assert.deepEqual(status, ['Herdr 暂时无法连接']);
-    const p = f.runtime.store.get('operation', 'first')!;
-    f.runtime.store.tx(() => f.runtime.store.append(p, { type: 'reply', text: 'new' }));
-    await assert.rejects(f.runtime.processes());
-    assert.equal(status.length, 1);
-    f.state.before = () => undefined;
-    Object.assign(f.state.info.journal, { transfer: 'verified' });
-    await f.runtime.processes();
-    assert.deepEqual(status, ['Herdr 暂时无法连接', undefined]);
-  });
+const lostHerdr = 'norn 客户端与 herdr 断开连接';
+// herdr answers each of these itself, so its server is there: one of them is not an outage. Only when they go on for a minute and the server
+// does not answer a ping either is the runtime out of reach, and the head waits until it answers again.
+for (const code of ['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking']) {
+  test(
+    'global failures report the runtime unavailable only once they last and herdr stops answering ' + code,
+    async (t) => {
+      const status: (string | undefined)[] = [];
+      const f = await setup(t, false, (e) => status.push(e));
+      await f.runtime.start(f.spec, 'first');
+      status.length = 0;
+      let now = Date.now();
+      t.mock.method(Date, 'now', () => now);
+      f.state.before = (m) =>
+        m === 'agent.events.info' ? { error: { code, message: 'unavailable' } } : m === 'ping' ? null : undefined;
+      await assert.rejects(f.runtime.processes());
+      assert.deepEqual(status, []);
+      now += 61000;
+      await assert.rejects(f.runtime.processes());
+      assert.deepEqual(status, [lostHerdr]);
+      const p = f.runtime.store.get('operation', 'first')!;
+      f.runtime.store.tx(() => f.runtime.store.append(p, { type: 'reply', text: 'new' }));
+      await assert.rejects(f.runtime.processes());
+      assert.equal(status.length, 1);
+      f.state.before = () => undefined;
+      await f.runtime.processes();
+      assert.deepEqual(status, [lostHerdr, undefined]);
+    },
+  );
 }
+test('a journal handoff of herdr suspends head publication at once until it is done', async (t) => {
+  const status: (string | undefined)[] = [];
+  const f = await setup(t, false, (e) => status.push(e));
+  await f.runtime.start(f.spec, 'first');
+  status.length = 0;
+  Object.assign(f.state.info.journal, { transfer: 'in_progress' });
+  await assert.rejects(f.runtime.processes());
+  assert.deepEqual(status, [lostHerdr]);
+  const p = f.runtime.store.get('operation', 'first')!;
+  f.runtime.store.tx(() => f.runtime.store.append(p, { type: 'reply', text: 'new' }));
+  await assert.rejects(f.runtime.processes());
+  assert.equal(status.length, 1);
+  Object.assign(f.state.info.journal, { transfer: 'verified' });
+  await f.runtime.processes();
+  assert.deepEqual(status, [lostHerdr, undefined]);
+});
+// 2026-12-23 a test run saturated the disk of a machine: herdr's journal reads took longer than the 5 seconds that herdr gives its own
+// answers, and it answered them server_unavailable, while its server answered and the agents worked on. The runtime took each such answer
+// for a lost connection, and the control plane told every topic of the machine that its runtime was unavailable.
+test('journal reads that herdr answers too late for minutes report nothing unavailable while its server answers, and lose no events', async (t) => {
+  const status: (string | undefined)[] = [];
+  const f = await setup(t, false, (e) => status.push(e));
+  await f.runtime.start(f.spec, 'op');
+  status.length = 0;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  f.state.pages.set(log, [reply(1)]);
+  // The app of herdr answers nothing in time; its server answers each request with server_unavailable after 5 seconds.
+  f.state.before = (m) =>
+    m === 'ping' ? undefined : { error: { code: 'server_unavailable', message: 'journal read unavailable' } };
+  for (let minute = 0; minute < 5; minute++) {
+    await assert.rejects(f.runtime.collect());
+    now += 60000;
+  }
+  assert.ok(f.api.requests.some((r) => r.method === 'ping'));
+  assert.deepEqual(status, []);
+  f.state.before = () => undefined;
+  await f.runtime.collect();
+  assert.ok(f.runtime.store.read().some((e) => e.type === 'reply' && e.text === 'hello'));
+  assert.ok(!status.some(Boolean));
+});
+test('herdr that stops answering at all is reported unavailable at once', async (t) => {
+  const status: (string | undefined)[] = [];
+  const f = await setup(t, false, (e) => status.push(e));
+  await f.runtime.start(f.spec, 'op');
+  status.length = 0;
+  await f.api.close();
+  await assert.rejects(f.runtime.processes());
+  assert.deepEqual(status, [lostHerdr]);
+});
 test('one failed journal cannot take a healthy stream offline', async (t) => {
   const status: (string | undefined)[] = [];
   const f = await setup(t, true, (e) => status.push(e));
@@ -4151,7 +4211,9 @@ test('a temporary stream retry is not a permanent failure or a fabricated resume
   );
 });
 
-test('silent herdr notifies during a long read before its transport timeout', async (t) => {
+// Silence during a long read counts from the start of the read, before its transport timeout: a server that hangs is found once it has been
+// silent for a minute and does not answer a ping, and silence for less is no outage.
+test('herdr that goes silent during a long read is reported once it stayed silent for a minute and does not answer a ping', async (t) => {
   const alerts: string[] = [];
   const f = await setup(t, true, (error) => {
     if (error) alerts.push(error);
@@ -4166,10 +4228,15 @@ test('silent herdr notifies during a long read before its transport timeout', as
   });
   f.state.waits.get(log)!();
   await eventually(() => f.state.waits.has(log));
-  assert.deepEqual(alerts, []);
   assert.ok(fire);
   fire();
-  assert.equal(alerts.length, 1);
+  assert.deepEqual(alerts, []);
+  const now = Date.now() + 61000;
+  t.mock.method(Date, 'now', () => now);
+  f.state.before = (m) => (m === 'ping' ? null : undefined);
+  fire();
+  await eventually(() => alerts.length > 0);
+  assert.deepEqual(alerts, ['norn 客户端与 herdr 断开连接']);
 });
 
 for (const gap of [false, true])

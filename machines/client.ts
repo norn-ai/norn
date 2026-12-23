@@ -519,6 +519,13 @@ export async function main(argv: string[], env = process.env) {
       let revision = 0;
       let retry: NodeJS.Timeout | undefined;
       let last = '';
+      const again = (id: number) => {
+        if (!signal.aborted && id === revision) retry = setTimeout(() => void report(), 5000);
+      };
+      // Tells the control plane how the runtime is: unavailable, when the runtime says so (error, see RuntimeContext.changed) or cannot be
+      // opened; else a snapshot of its agents and the head of its events. A snapshot that cannot be taken or sent now waits and is tried
+      // again: the runtime alone decides whether its agents are out of reach, and a listing fails while herdr only answers slowly, as on
+      // 2026-12-23, when every such failure told the control plane that the runtime was unavailable.
       const report = async (error?: string, unavailableMs?: number) => {
         const id = ++revision;
         clearTimeout(retry);
@@ -543,6 +550,13 @@ export async function main(argv: string[], env = process.env) {
             active = await opening;
           }
           if (error) throw Error(error);
+        } catch (e) {
+          if (signal.aborted || id !== revision) return;
+          last = '';
+          await center.call('runtimeStatus', { generation, error: e.message, unavailableMs }).catch(() => {});
+          return again(id);
+        }
+        try {
           const snapshot = {
             agents: await active.processes(),
             head: active.head(),
@@ -555,9 +569,8 @@ export async function main(argv: string[], env = process.env) {
           last = key;
         } catch (e) {
           if (signal.aborted || id !== revision) return;
-          last = '';
-          await center.call('runtimeStatus', { generation, error: e.message, unavailableMs }).catch(() => {});
-          if (!signal.aborted && id === revision) retry = setTimeout(() => void report(), 5000);
+          log(`本机运行时的快照没能交给控制面，5 秒后再试：${e.message}`);
+          again(id);
         }
       };
       publish = (error, elapsed) => void report(error, elapsed);

@@ -80,6 +80,10 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // only from its deliveries. Every machine runs a client from after the line above, whose events are the same as those of a client from
 // now on, so a control plane of 23 from before reads them as before. A client from before the line above would still connect: its
 // reply.attributed would change nothing, and the input that starts one of its turns would count as taken only when the turn ends.
+// Still 23: a client sends runtimeStatus with error only when its runtime says that its agents are out of reach or cannot be opened, no
+// longer when a listing of the agents fails, and the herdr runtime no longer takes herdr's own failures, such as journal reads that time
+// out, for an outage (see docs/machines.md). The message is the same: a client of 23 from before sends such errors more often, which a
+// control plane from now on handles as before.
 export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.

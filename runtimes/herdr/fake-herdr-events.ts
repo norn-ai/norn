@@ -309,6 +309,9 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     if ((method === 'agent.events' || method === 'agent.ack') && !reader)
       return { error: { code: 'unknown_reader', message: 'rejected' } };
     switch (method) {
+      // herdr's server answers a ping itself, without its app or the journal (see handle_request in src/api/server.rs).
+      case 'ping':
+        return { result: { type: 'pong', version: 'test', protocol: 1 } };
       case 'agent.events.info':
         return { result: { type: 'agent_events_info', info: health() } };
       case 'session.snapshot':

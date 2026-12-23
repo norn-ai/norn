@@ -305,7 +305,7 @@ Claude 和 agy 的日志还可以按需带两种记录：一轮的根 `turn.star
 
 权限请求详情和接管时的保留回复分别通过 `agent.requests` 和 `agent.replies` 读取。这两个方法的 `target` 使用当前窗格 ID。收到结果后再核对终端和会话身份，避免窗格复用时读取其他进程的内容。回答仍通过 `agent.control` 限定终端。
 
-日志状态通过机器事件流中的 `journal` 事件传递，`reason` 为诊断码，`recovery` 表示恢复方式。健康进程重试不会虚构恢复事件。长等待没有响应时，机器通过 `runtimeStatus.unavailableMs` 报告从上次成功联系 Herdr 起已经等待的毫秒数，客户端在当前 WebSocket 连接上原样转发这个时长，控制面将其计入 30 秒宽限。
+日志状态通过机器事件流中的 `journal` 事件传递，`reason` 为诊断码，`recovery` 表示恢复方式。健康进程重试不会虚构恢复事件。机器报告 Herdr 断开连接时（见本节最后「Herdr 断开连接」），通过 `runtimeStatus.unavailableMs` 带上从上次成功联系 Herdr 起已经过去的毫秒数，客户端在当前 WebSocket 连接上原样转发这个时长，控制面将其计入 30 秒宽限。
 
 - `paused` 表示需要核对的故障。读取页报告的 `invalid_record`、`oversized_record`、`session_mismatch` 等故障仅阻止对应进程的投递，读者继续从已提交位置等待，来源恢复时自动解除。身份或连续性核验失败时，修复后调用本机 `DurableRuntime.retry(process)`。即使缺口只出现在链路上，本机也会核验日志和实例，恢复后报告 `resumed`。暂停期间仍可关闭或解除认领。
 - `gap` 表示来源可能有缺失。已知起点时携带 `gapFromByte`，上界未知。
@@ -351,7 +351,19 @@ Node 内置 SQLite 独占写入，使用回滚日志和 `synchronous=EXTRA`。�
 
 缺少集成、只有进展事件、平台无法验证文件归属或缺少所需版本能力时，启动返回 `kind_unsupported` 并说明缺项。只有可恢复的集成故障返回 `kind_unavailable`。
 
-长等待或其他真实请求遇到 Herdr 断线、热交接或全局日志服务故障时，机器通过状态回调报告一次。客户端在故障期间每 5 秒重试状态上报，核实运行时已恢复后继续读事件。单个流的暂停留在该进程，健康时不定时查询。
+#### Herdr 断开连接
+
+只有 Herdr 确实连不上时，机器才报告运行时不可用（`runtimeStatus` 带 `error`，文字是「norn 客户端与 herdr 断开连接」），控制面因此暂停这台机器的调度（见 [会话层](sessions.md) 的「机器和运行时不可用」）。确实连不上是指下面几种情况：
+
+- Herdr 的 socket 上没有人在听，或者 Herdr 没有回答就关掉了连接（热交接就是这样关掉还没回答的请求的）；
+- Herdr 的日志正在热交接（`agent.events.info` 的 `journal.transfer` 是 `in_progress`）；
+- Herdr 连续一分钟只回答自己的失败或者没有按时回答，而且回答不了一次 `ping`。
+
+Herdr 自己回答的失败不算连不上，包括 `server_unavailable`（Herdr 给自己的应用 5 秒回答一个请求，超过就这样回答）、全局的 `journal_failed`、`writer_lock_stalled`、`journal_checking`，以及请求超时、回答不是 JSON 对象。2026-12-23 一台机器上一次很大的测试跑满了磁盘，Herdr 读日志超过了 5 秒，对长等待回答 `server_unavailable`；那时机器把每个这样的回答都当成断线，控制面把那台机器上 214 个会话都记成运行时不可用，告诉了每个话题和提请求的 Agent，而实际上投递一直成功，Agent 一直在工作，事件只是晚到一两分钟。
+
+所以现在遇到这些失败时，读者照常退避重试，前台操作照常报 `runtime_unreachable` 给调用方，机器只记下从什么时候起 Herdr 一直没有成功回答。满一分钟（`troubleWindowMs`）时，下一个失败的请求先向 Herdr 发一次 `ping`，等最多 5 秒（`probeTimeoutMs`）：Herdr 的 socket 线程自己回答 `ping`，不经过应用，也不读磁盘，所以服务器还在时，即使读日志在超时，它也马上回答，这时重新计一分钟；没有回答才报告断开连接。Herdr 任何一次成功回答都清掉这个计时。一分钟是一次最长的正常读取（长等待 25 秒，加上应用回答的 5 秒）的两倍，一次慢的读取不会引出 `ping`；Herdr 自己认定写入卡住要 10 秒，热交接几秒就完成。真的挂住的服务器大约一分钟后发现，报告时带的 `unavailableMs` 已经超过 30 秒，控制面马上按宽限已满处理。长等待开始 30 秒还没有任何回答时，机器从这次读取开始时算起，不等它 37 秒的传输超时。
+
+报告之后，到 Herdr 再成功回答一次为止，机器不再报告，也不发布事件流的新位置；回答以后报告一次恢复。客户端只在运行时这样报告，或者运行时打不开时，才告诉控制面运行时不可用。列出 Agent（`processes`）失败时，快照等 5 秒再试，控制面不会因此认为运行时不可用：以前这里失败也报不可用，而 Herdr 回答慢时，每次事件流前进都要列一次 Agent。单个流的暂停留在该进程，健康时不定时查询。
 
 批次为 RPC 信封保留 1024 字节。超过帧预算的事件在原位置报告 `event_too_large`，保留能安全传送的 `turnId` 和 `deliveries`。会话状态的 `journalReason` 提供缺口或暂停的具体原因。
 

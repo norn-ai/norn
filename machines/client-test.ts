@@ -1064,3 +1064,75 @@ test('client rejects an incomplete runtime at open before publishing a snapshot'
     removeDir(dir);
   }
 });
+// The runtime itself decides whether its agents are out of reach and says so through changed (see DurableRuntime.troubled): a listing of
+// the agents that fails, as one does while herdr answers slowly, only makes the snapshot wait, and the control plane hears no outage.
+test('a failed listing of the agents makes the snapshot wait and reports no outage', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
+    wss = new WebSocketServer({ port: 0, host: '127.0.0.1' }),
+    connections: { ws: WsSocket; frames: Frames }[] = [];
+  await new Promise((r) => wss.once('listening', r));
+  wss.on('connection', (ws) => connections.push({ ws, frames: framesOf(ws) }));
+  const failing = path.join(dir, 'failing');
+  const head = path.join(dir, 'head');
+  fs.writeFileSync(head, 's:0');
+  const module = path.join(dir, 'runtime.mjs');
+  fs.writeFileSync(
+    module,
+    `import fs from 'node:fs';
+    const refuse = async () => { throw Object.assign(Error('no such agent'), { code: 'agent_not_found' }); };
+    export default (settings) => ({
+      name: 'fake-runtime',
+      fields: [],
+      open: async ({ changed }) => ({
+        retry: refuse, cancel: refuse, start: refuse, attach: refuse, events: refuse, latestReply: refuse, caller: refuse,
+        answer: refuse, deliver: refuse, close: refuse, detach: refuse, stop: refuse, acknowledge() {},
+        head: () => fs.readFileSync(settings.head, 'utf8'),
+        processes: async () => {
+          if (fs.existsSync(settings.failing))
+            throw Object.assign(Error('server_unavailable'), { code: 'runtime_unreachable' });
+          return [];
+        },
+        interrupt: async () => changed(),
+      }),
+    });\n`,
+  );
+  const url = `ws://127.0.0.1:${(wss.address() as AddressInfo).port}/api/client`;
+  const client = bridgeClient(
+    configFile(
+      dir,
+      'client.json',
+      JSON.stringify({ url, token: 't', runtime: { module, settings: { failing, head } } }),
+    ),
+    { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
+  );
+  try {
+    const c = await until(() => connections[0], 'a connection'),
+      h = await c.frames.wait((x) => x.method === 'hello');
+    c.ws.send(JSON.stringify({ id: h.id, result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 60000 } }));
+    const first = await c.frames.wait((x) => x.method === 'runtimeStatus');
+    assert.equal(first.params.head, 's:0');
+    c.ws.send(JSON.stringify({ id: first.id, result: {} }));
+    const ask = async (id: number, method: string, params: object) => {
+      c.ws.send(JSON.stringify({ id, method, params }));
+      return c.frames.wait((x) => x.id === id && !x.method);
+    };
+    fs.writeFileSync(failing, '');
+    fs.writeFileSync(head, 's:1');
+    await ask(5, 'interrupt', { process: 'p' });
+    fs.rmSync(failing);
+    fs.writeFileSync(head, 's:2');
+    await ask(6, 'interrupt', { process: 'p' });
+    const next = await c.frames.wait((x) => x.method === 'runtimeStatus' && x.params.head === 's:2');
+    c.ws.send(JSON.stringify({ id: next.id, result: {} }));
+    const statuses = c.frames.filter((x) => x.method === 'runtimeStatus');
+    assert.deepEqual(
+      statuses.filter((x) => 'error' in x.params),
+      [],
+    );
+  } finally {
+    client.kill();
+    await client.exited;
+    wss.close();
+    removeDir(dir);
+  }
+});
