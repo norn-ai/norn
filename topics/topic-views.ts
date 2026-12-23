@@ -1,7 +1,7 @@
 import { sessionWords, statusWords, taskWords } from './opened-topics.ts';
 import type { Store } from './storage.ts';
 import type { Ask } from '../asks/contracts.ts';
-import type { Topic } from './contracts.ts';
+import type { OpenedBy, SessionRef, Topic } from './contracts.ts';
 import type { Consumer, SessionState } from '../sessions/session-types.ts';
 import type { Asks } from '../asks/asks.ts';
 import type { BlockedWait, OpenTopic, UnansweredAsk } from '../tasks/waiting.ts';
@@ -111,7 +111,7 @@ export class TopicViews {
   // The topics that opener, a topic or a background ask, opened with norn task open, as norn task list shows them: those whose task is open,
   // and those whose task ended within listedAfterEndMs; earlier counts the others, which the list leaves out so that it stays short for an
   // agent that has opened topics for months.
-  async openedBy(opener: { topic: string } | { ask: string }): Promise<{ topics: OpenedTopic[]; earlier: number }> {
+  async openedBy(opener: SessionRef): Promise<{ topics: OpenedTopic[]; earlier: number }> {
     const opened = this.#store.data.topics.filter((t) => !t.going && t.openedBy && sameOpener(t.openedBy, opener));
     const listed = opened.filter((t) => this.#topics.taskState(t) === 'open' || this.#endedRecently(t));
     const topics: OpenedTopic[] = [];
@@ -138,5 +138,8 @@ export class TopicViews {
   }
 }
 
-const sameOpener = (a: { topic: string } | { ask: string }, b: { topic: string } | { ask: string }) =>
-  'topic' in a ? 'topic' in b && a.topic === b.topic : 'ask' in b && a.ask === b.ask;
+// Whether opened, who opened a topic, is the topic or the background ask opener; the run of a schedule is neither.
+function sameOpener(opened: OpenedBy, opener: SessionRef) {
+  if ('topic' in opener) return 'topic' in opened && opened.topic === opener.topic;
+  return 'ask' in opened && opened.ask === opener.ask;
+}

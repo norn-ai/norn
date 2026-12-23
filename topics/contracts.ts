@@ -34,8 +34,9 @@ import type { Kind } from '../capabilities/contracts.ts';
 // removed. workspace is the id of the workspace when it is not the topic's own id: that of the run of a schedule whose session the topic took
 // over (see Topics.takeOver).
 //
-// openedBy names who opened the topic with norn task open: the topic or the background ask whose agent did, which norn task list shows it
-// to. openKey is the idempotency key of a caller of the API that opened it (see ApiTopics).
+// openedBy names who opened the topic for an agent: the topic or the background ask whose agent did with norn task open, which norn task
+// list shows it to, or the run of a schedule, whose agent opened it the same way or bound itself to it (see Topics.takeOver). It is on the
+// topic because the schedule forgets its older runs. openKey is the idempotency key of a caller of the API that opened it (see ApiTopics).
 //
 // subscribers are who follow the topic, whom every session of the topic has as a consumer from its first event (see Lifecycle.start): the
 // topic or the background ask whose agent opened it with norn task open, for how it goes, and the one whose agent asked it with norn task
@@ -92,7 +93,7 @@ export type Topic = {
   cot?: TopicCot;
   attachmentDir?: string;
   openKey?: string;
-  openedBy?: { topic: string } | { ask: string };
+  openedBy?: OpenedBy;
 
   subscribers?: Subscriber[];
   carry?: Input[];
@@ -101,6 +102,10 @@ export type Topic = {
   // The progress segments of the turn under way of the agent, which the thread does not show as they come (see TurnReplies).
   segments?: Segment[];
 };
+// A topic or a background ask, by its id, as the other party of a relation between sessions.
+export type SessionRef = { topic: string } | { ask: string };
+// Who opened a topic for an agent (see Topic.openedBy): a session, or the run with number run of a schedule.
+export type OpenedBy = SessionRef | { schedule: string; run: number };
 // A progress segment of a turn of the agent of a topic (see TurnReplies): the cursor of its session event, which tells the same event read
 // again after a restart, the task output that keeps its text, and where it went. A segment that went nowhere yet is the newest of the
 // turn, held until the topic knows what it is; then it goes into the COT of the turn (cot) or into the thread (thread).

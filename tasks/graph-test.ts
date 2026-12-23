@@ -128,8 +128,8 @@ test('topics that hold the same task form a chain, each going on from the one ju
 test('a topic that a run of an automation task opened hangs under the task, and one that took over the session of the run goes on from it', () => {
   const given = {
     topics: [
-      topic('opened', 2, { openedBy: { schedule: 's' } }),
-      topic('bound', 3, { openedBy: { schedule: 's' }, tookOverRun: true }),
+      topic('opened', 2, { openedBy: { schedule: 's', run: 1 } }),
+      topic('bound', 3, { openedBy: { schedule: 's', run: 1 }, tookOverRun: true }),
     ],
     schedules: [schedule('s', 1)],
   };
@@ -181,7 +181,7 @@ test('a session whose upstream is gone is a root, and keeps what is under it', (
     topics: [
       topic('of topic', 1, { openedBy: { topic: 'gone' } }),
       topic('of ask', 2, { askers: [{ ask: 'gone' }] }),
-      topic('of schedule', 3, { openedBy: { schedule: 'gone' } }),
+      topic('of schedule', 3, { openedBy: { schedule: 'gone', run: 1 } }),
       topic('below', 4, { openedBy: { topic: 'of topic' } }),
     ],
     asks: [ask('x', 5)],
@@ -274,7 +274,7 @@ test('a root counts all that is under it, at any depth, and those of it that are
 });
 
 test('running leaves out the root itself, and an automation task is live only while a run of it is under way', () => {
-  const under = [topic('t', 2, { openedBy: { schedule: 's' }, state: 'closed' })];
+  const under = [topic('t', 2, { openedBy: { schedule: 's', run: 1 }, state: 'closed' })];
   const idle = rootAt({ topics: under, schedules: [schedule('s', 1)] }, 'schedule:s');
   assert.deepEqual([idle.node.live, idle.descendants, idle.running], [undefined, 1, 0]);
   const active = rootAt({ topics: under, schedules: [schedule('s', 1, { active: true })] }, 'schedule:s');
@@ -394,8 +394,8 @@ test('the origin of a topic follows its records, also when the session that open
   assert.equal(originOf({ viaApi: true }), 'api');
   assert.equal(originOf({ openedBy: { topic: 'gone' } }), 'agent');
   assert.equal(originOf({ askers: [{ ask: 'gone' }] }), 'agent');
-  assert.equal(originOf({ openedBy: { schedule: 'gone' } }), 'schedule');
-  assert.equal(originOf({ openedBy: { schedule: 'gone' }, tookOverRun: true }), 'schedule');
+  assert.equal(originOf({ openedBy: { schedule: 'gone', run: 1 } }), 'schedule');
+  assert.equal(originOf({ openedBy: { schedule: 'gone', run: 1 }, tookOverRun: true }), 'schedule');
 });
 
 test('a tree begins with its root and has every node after its upstream, those of one upstream by when they were created', () => {

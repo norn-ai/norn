@@ -3,6 +3,7 @@ import type { Ask } from '../asks/contracts.ts';
 import type { ConsoleSchedule } from '../schedules/schedules.ts';
 import type { SessionReport, SessionStatus } from '../sessions/session-types.ts';
 import type { ConsoleTopicState } from '../topics/console-topics.ts';
+import type { OpenedBy, SessionRef } from '../topics/contracts.ts';
 import type { TaskState } from './task-types.ts';
 import type {
   GraphEdgeKind,
@@ -22,11 +23,8 @@ import type {
 // on whatever becomes of the topic that it was made in, and so is the topic of the resident agent, which nothing hangs under either: the
 // resident hands out the owner's work, and as an upstream it would hide most of that work under one row.
 
-// A topic or a background ask, as the records of what it opened and asked name it.
-export type SessionRef = { topic: string } | { ask: string };
-
 // What the graph needs of a topic that is there, which one of a removed binding is not.
-// - openedBy: who opened it with norn task open, or the automation task whose run opened it or bound itself to it.
+// - openedBy: who opened it for an agent (see Topic.openedBy).
 // - tookOverRun: the topic took over the session of that run, so it is the same agent that goes on, and not a new one.
 // - askers: who follows its final replies since they asked it in its chat (see Topics.replyFollowers).
 // - openedBy and askers say what the records say, also when the one that they name is gone: the origin of the topic stays what it was.
@@ -44,7 +42,7 @@ export type TopicFacts = {
   resident: boolean;
   adopted: boolean;
   viaApi: boolean;
-  openedBy?: SessionRef | { schedule: string };
+  openedBy?: OpenedBy;
   tookOverRun: boolean;
   askers: SessionRef[];
   taskId?: string;
@@ -190,7 +188,7 @@ function compareKeys(a: GraphNode, b: GraphNode) {
   return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 
-function keyOf(ref: SessionRef | { schedule: string }): GraphNodeKey {
+function keyOf(ref: OpenedBy): GraphNodeKey {
   if ('topic' in ref) return `topic:${ref.topic}`;
   return 'ask' in ref ? `ask:${ref.ask}` : `schedule:${ref.schedule}`;
 }

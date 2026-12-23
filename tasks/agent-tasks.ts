@@ -12,7 +12,7 @@ import type { Store } from './storage.ts';
 import type { App, Binding, Person } from '../feishu/contracts.ts';
 import type { Ask } from '../asks/contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
-import type { Subscriber, Topic } from '../topics/contracts.ts';
+import type { OpenedBy, SessionRef, Subscriber, Topic } from '../topics/contracts.ts';
 import type { ChatEntry } from '../topics/chats.ts';
 import type { Commands, CallerOf } from '../capabilities/commands.ts';
 import type { Consumer } from '../sessions/session-types.ts';
@@ -294,7 +294,7 @@ export class AgentTasks {
     if (!run && !caller.agent) throw Error('这个 Agent 已经由会话接管');
     const t = run
       ? await this.deps.runs.handOver(run, async (handed) =>
-          this.deps.topics.takeOver(a, b, await post(), { title, ...handed }),
+          this.deps.topics.takeOver(a, b, await post(), { title, openedBy: openedByRun(run), ...handed }),
         )
       : await this.deps.adoption.bind(a, b, caller.machine, caller.agent!, { title, post });
     return { topicId: t.id, chat: b.name, title, rootMessageId: t.rootId };
@@ -306,7 +306,10 @@ export class AgentTasks {
   // has one, the new topic records it as openedBy, for norn task list, and the caller follows how the new topic goes (a topic whichever
   // session it has then, see Topic.subscribers): how its work ended,
   // and what keeps it from going on (see openerTypes), in brief when the chat of the caller may not read the chat of the new topic (see
-  // mayRead). The new topic is opened by whom the caller acts for (see Topics.actingMember): the member of the group whose topic it is or
+  // mayRead). A topic that the agent of a run of an automation task opens records the run as openedBy, but the run follows nothing, since
+  // it is over once its turn ends.
+  //
+  // The new topic is opened by whom the caller acts for (see Topics.actingMember): the member of the group whose topic it is or
   // whose message its turn took, so that what a member's message opens stays that member's and only runs as a configuration open to members
   // (see Topics.openedByOwner); otherwise the opener of the caller, when it has one, or none, which counts as opened by the owner. A member
   // may have the agent open a topic only where the member could open one: neither the group of the caller nor the chat of the new topic may
@@ -331,12 +334,19 @@ export class AgentTasks {
       title,
       prompt,
       opener,
-      ...(caller && { openedBy: isAsk(caller) ? { ask: caller.id } : { topic: caller.id } }),
+      openedBy: this.whoOpens(agent, caller),
       ...(caller && { subscribers: [this.openerOf(caller, b)] }),
       ...chosen,
     });
     this.store.log('开话题', `${b.name}：Agent 开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root, notifies: Boolean(caller) };
+  }
+  // Who the topic that agent opens was opened by (see Topic.openedBy): caller, the topic or the background ask that it works in, or the run
+  // of an automation task whose agent it is; nothing for any other agent.
+  whoOpens(agent: CallerOf<'agent'>, caller: Topic | Ask | undefined): OpenedBy | undefined {
+    if (caller) return refTo(caller);
+    const run = this.deps.runs.runOf(agent);
+    return run && openedByRun(run);
   }
   // caller, the topic or the background ask whose agent opens a topic in the chat of binding b, as it follows the new topic: brief when the
   // chat of the caller may not read that chat. A caller whose binding is gone reads no other chat.
@@ -400,7 +410,7 @@ export class AgentTasks {
       throw Error(
         '这个 Agent 不属于任何进行中的飞书话题，Bridge 只记得话题里的 Agent 开的话题：你没有开过能列出的话题',
       );
-    return this.deps.views.openedBy(isAsk(caller) ? { ask: caller.id } : { topic: caller.id });
+    return this.deps.views.openedBy(refTo(caller));
   }
   // targets: what open and ask can name. Every project can be named, though a group works only in its own; the agent configurations are
   // those that can start a topic that the calling agent opens now, under the rules of routing, as a topic opened for a member only gets those
@@ -703,6 +713,10 @@ const messagingRefusal = (where: string) =>
   Error(`${where}的 Agent 不能用 ask --topic 向没问过的话题发消息：${messagingRisks[where] ?? '不合适'}`);
 // Whether asker, a topic or a background ask, is a background ask.
 const isAsk = (asker: Topic | Ask): asker is Ask => 'askers' in asker;
+// caller, a topic or a background ask, and run, the run of an automation task, as a topic that their agent opens names them (see
+// Topic.openedBy).
+const refTo = (caller: Topic | Ask): SessionRef => (isAsk(caller) ? { ask: caller.id } : { topic: caller.id });
+const openedByRun = ({ scheduleId, run }: ScheduleRun): OpenedBy => ({ schedule: scheduleId, run });
 // The text of a delegation: what to do, not blank, trimmed, of at most promptLimit characters, like the prompt of open, since nothing posts
 // it in a chat. Line breaks are kept.
 function delegatedText(v: unknown) {

@@ -49,7 +49,7 @@ import type {
 } from '../sessions/session-types.ts';
 import type { AskModel } from '../capabilities/model.ts';
 import type { App, Binding, Person } from '../feishu/contracts.ts';
-import type { Given, Topic } from './contracts.ts';
+import type { Given, OpenedBy, Topic } from './contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
@@ -937,12 +937,17 @@ export class Topics {
   }
 
   // norn task bind from the agent of a run of a schedule (see Schedules.handOver): a new topic of binding b of app a, whose root is message
-  // root, titled title, takes over session, the session of the run, with the run's workspace. The record holds both, the session is
-  // labelled as the topic's, and the topic reads it from now on: the topic is open, and from then on the session and the workspace are its
-  // own, which it closes and removes as it does its own (see Lifecycle). A topic whose session cannot be taken over is closed, and the
-  // promise rejects.
-  async takeOver(a: App, b: Binding, root: string, { title, session, workspace }: TakeOver) {
-    const t = this.newTopic(a, b, root, { title });
+  // root, titled title, takes over session, the session of the run, with the run's workspace, and remembers the run as openedBy. The record
+  // holds the session and the workspace, the session is labelled as the topic's, and the topic reads it from now on: the topic is open, and
+  // from then on the session and the workspace are its own, which it closes and removes as it does its own (see Lifecycle). A topic whose
+  // session cannot be taken over is closed, and the promise rejects.
+  async takeOver(
+    a: App,
+    b: Binding,
+    root: string,
+    { title, openedBy, session, workspace }: TakeOver & { openedBy: OpenedBy },
+  ) {
+    const t = this.newTopic(a, b, root, { title, fields: { openedBy } });
     this.update(t, {
       state: 'open',
       session,

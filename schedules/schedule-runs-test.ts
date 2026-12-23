@@ -597,6 +597,32 @@ test("norn task bind from the agent of a run hands the run's session and workspa
   }
 });
 
+test('the topics that the agent of a run opened or bound itself to remember that run, nobody follows the one it opened, and no norn task list shows them', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    let roots = 0;
+    const api = agentTasksOf(f, async () => `om_root_${++roots}`);
+    const inChat = { agent: 'a1', chat: '个人助手' };
+    const opened = await api.run(f.m, 'open', { ...inChat, title: '修复登录告警', prompt: '查一下登录告警' });
+    assert.equal(opened.notifies, false);
+    const bound = await api.run(f.m, 'bind', { ...inChat, title: '持续跟进告警' });
+    await f.settle();
+    const topicOf = (id: string) => f.store.data.topics.find((t) => t.id === id)!;
+    const run = { schedule: s.id, run: 1 };
+    assert.deepEqual([topicOf(opened.topicId).openedBy, topicOf(bound.topicId).openedBy], [run, run]);
+    assert.equal(topicOf(opened.topicId).subscribers, undefined);
+    // The agent goes on as that of the bound topic, which opened neither of them.
+    assert.deepEqual(await api.run(f.m, 'list', { agent: 'a1' }), { topics: [], earlier: 0 });
+  } finally {
+    f.close();
+  }
+});
+
 test('the agent of a run that bound itself to a topic exits once it sat idle for 2 hours, as the agent of any topic does, and the topic stays open', async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);
