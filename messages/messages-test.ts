@@ -145,6 +145,7 @@ function fixture(
     throw Error('未预料的调用：' + method);
   };
   const caller = options.caller ?? (() => topic.id);
+  const acting = { forMember: options.forMember ?? false, asked: 0 };
   const call = fakeCall(async (machine, method, params) => {
     calls.push({ machine, method, params });
     return handler(method, params);
@@ -201,7 +202,11 @@ function fixture(
       withTask,
       postFor,
       tellDraft,
-      actsForMember: async () => Boolean(options.forMember),
+      // The agent acts for the member 赵六 while forMember is on, which a test may change between two calls; asked counts the calls.
+      actingMember: async () => {
+        acting.asked += 1;
+        return acting.forMember ? { id: 'ou_member', name: '赵六', owner: false } : undefined;
+      },
     },
     app: () => app,
     owner: ownerOf,
@@ -232,6 +237,7 @@ function fixture(
     tasks,
     judgments,
     messages,
+    acting,
     commands,
     api,
     deps,
@@ -1655,6 +1661,46 @@ test("a draft of an agent that works for a member (its topic was opened by one, 
   assert.equal(f.judgments.get(answer.delivery.id), undefined);
   assert.deepEqual(f.messages.holding(), []);
   assert.equal((await judge(f, answer.delivery)).status, 409);
+});
+// Whether a draft is held for the judgment is decided once, as the agent drafts it, so that what the agent is told is where the draft goes,
+// even when a member talks to the agent meanwhile, and a record of it that is seen again after a restart goes the same way.
+test('whether a draft is held for the judgment is decided once, as the agent drafts it: the agent is told where it goes even when the turn changes before its card would be posted', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  f.store.data.bindings.push(binding('dm', 'p2p'));
+  const release = f.holdSends();
+  f.acting.forMember = true;
+  const answering = invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
+  // The agent acts for the member while it drafts; once its draft is made, the member's turn is over.
+  while (f.acting.asked === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  f.acting.forMember = false;
+  release();
+  const answer = await answering;
+  await f.flush();
+  assert.equal(f.acting.asked, 1);
+  assert.equal('judging' in answer, false);
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.judgments.get(answer.delivery.id), undefined);
+  assert.deepEqual(f.messages.holding(), []);
+});
+test('a draft whose record is seen again after a restart, before its card was posted, goes where it was decided as the agent drafted it, whatever the turn of the agent is then', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  f.store.data.bindings.push(binding('dm', 'p2p'));
+  const release = f.holdSends();
+  f.acting.forMember = true;
+  const answering = invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
+  // The control plane stops while the confirm card is on its way, and starts again in a turn of the owner: the record is read again.
+  while (f.deliveries().length === 0) await new Promise<void>((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 4; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+  f.acting.forMember = false;
+  new Messages(f.store.messages, f.deps);
+  release();
+  const answer = await answering;
+  await f.flush();
+  assert.equal('judging' in answer, false);
+  assert.equal(f.judgments.get(answer.delivery.id), undefined);
+  assert.deepEqual(f.messages.holding(), []);
 });
 test('a draft that is held can still be withdrawn, and then it is no longer judged', async (t) => {
   const f = fixture({ judge: true });

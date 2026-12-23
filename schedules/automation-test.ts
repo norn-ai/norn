@@ -452,6 +452,7 @@ test('AgentSchedules lists, shows runs, pauses, resumes, removes, and updates ta
         cards.push(content.card);
         return 'om_card_' + cards.length;
       },
+      actingMember: async () => undefined,
     },
     schedules: f.schedules,
     app: () => f.app,
@@ -514,7 +515,7 @@ test('AgentSchedules lists, shows runs, pauses, resumes, removes, and updates ta
 
   // pause, resume, remove format cleanly
   assert.match(format('pause', agentSchedules.pause(topic, { id: s.id })), /不会触发/);
-  assert.doesNotMatch(format('resume', agentSchedules.resume(topic, { id: s.id })), /下次运行/);
+  assert.doesNotMatch(format('resume', await agentSchedules.resume(topic, { id: s.id })), /下次运行/);
   assert.match(format('remove', agentSchedules.remove(topic, { id: s.id })), /已删除/);
   assert.match(usage, /收到消息时/);
 });

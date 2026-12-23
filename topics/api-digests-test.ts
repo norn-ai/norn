@@ -245,7 +245,7 @@ test('a digest for a topic that is not live is refused: 404 unknown_topic, 409 t
 const memberAccess = ['members', 'replies'] as const;
 for (const access of memberAccess)
   test(`a topic whose binding lets the members of its chat talk to its agent (${access}) is left out of the list, and both GET ?topicId= and POST /digest refuse it: 409 topic_open_to_members`, async () => {
-    const f = await digestFixture({ binding: { access }, config: { openToMembers: true } });
+    const f = await digestFixture({ binding: { access } });
     try {
       const t = f.t;
       const refusal = {

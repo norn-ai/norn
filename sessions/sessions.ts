@@ -1201,6 +1201,7 @@ export class Sessions {
       status: s.outage?.notified && s.closedAt === undefined ? 'stuck' : statusOf(s, current.length > 0),
       current: current.map((input) => input.id),
       queued: queued.map((input) => input.id),
+      ...(s.inTurn && { turn: { ...(s.parent && { continues: s.parent }) } }),
       replyTo,
       requests: s.requests,
       ...((s.outage?.notified || s.stuck || s.journal) &&

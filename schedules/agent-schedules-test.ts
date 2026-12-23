@@ -207,6 +207,42 @@ test("list, runs, pause, resume and remove act at once on the schedules of the b
     f.close();
   }
 });
+// A member of a group may not have the agent resume what the owner paused: a turn for a member (see Topics.actingMember) is refused resume,
+// while it may still pause and remove, which only make schedules run less.
+test("a turn that took a member's message may not resume a schedule, though it may pause and remove one; the owner's turn may resume it", async () => {
+  const f = agentsFixture();
+  try {
+    f.store.data.bindings.find((x) => x.id === 'b')!.access = 'replies';
+    const t = await openTopic(f, 'om_1');
+    const s = f.schedules.add({ ...daily, cron: '30 9 * * 1-5' }),
+      other = f.schedules.add(daily);
+    f.schedules.pause(s.id);
+    f.endTurn(refOf(f, t));
+    await f.commit();
+    await f.send({
+      senderId: 'ou_member',
+      senderName: '赵六',
+      messageId: 'om_2',
+      rootId: 'om_1',
+      content: '把定时任务恢复一下',
+    });
+    await f.settle();
+    await assert.rejects(
+      f.call('resume', { id: s.id }),
+      /^Error: 群成员开的话题、或者这一轮里有群成员的消息时，不能恢复定时任务$/,
+    );
+    assert.equal(f.store.data.schedules[0].paused, true);
+    assert.equal((await f.call('pause', { id: other.id })).schedule.paused, true);
+    f.endTurn(refOf(f, t));
+    await f.commit();
+    await f.send({ messageId: 'om_3', rootId: 'om_1', content: '把定时任务恢复一下' });
+    await f.settle();
+    assert.equal((await f.call('resume', { id: s.id })).schedule.paused, false);
+    assert.equal((await f.call('remove', { id: other.id })).schedule.id, other.id);
+  } finally {
+    f.close();
+  }
+});
 test("an agent submits a schedule as a card in its topic's thread that shows it by its name, in plain words with its next runs, the task, the mode and the binding; only 确认 adds it, and the card then shows the outcome without buttons", async () => {
   const f = agentsFixture();
   try {

@@ -7,7 +7,6 @@ import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
-import { openToMembersLabel } from '../components/GroupAccess.tsx';
 import { Icon } from '../components/Icon.tsx';
 import {
   AutoTextarea,
@@ -27,7 +26,6 @@ import type { MasterDetailPageProps } from './pageInfo.ts';
 const allowedCommandsHint =
   '每行一条，留空表示不限制，最多 60 条。每条放行这条命令本身以及它后面再跟参数（如 mkdir -p images）；词之间一个空格，最多 8 个词，不能有 ; & | ` $ < > ( ) \\、引号、星号和换行。';
 const apiOnlyHint = '打开后，这套配置只给服务经接口运行用：话题、定时任务和其他 Agent 都不会选到它。';
-const openToMembersHint = '群成员能 @ 机器人的群里，不管话题是谁开的，都只在打开了这一项的配置里选';
 
 // Builds the full /api/agent-configs/save payload so single-field edits never drop other fields.
 function buildConfigPayload(
@@ -241,12 +239,12 @@ function CreateAgentConfigPane({
               </PropRow>
             </>
           )}
-          <PropRow label="成员可用" hint={openToMembersHint}>
+          <PropRow label="成员可用" hint="群里开放给成员的绑定中，成员开的话题只在打开了这一项的配置里选">
             <button
               type="button"
               role="switch"
               aria-checked={openToMembers}
-              aria-label={openToMembersLabel}
+              aria-label="成员开的话题可以用"
               className={openToMembers ? 'switch on' : 'switch'}
               onClick={() => setOpenToMembers((v) => !v)}
             >
@@ -511,9 +509,9 @@ export function AgentConfigsPage({
             </PropSection>
 
             <PropSection title="权限">
-              <PropRow label="成员可用" hint={openToMembersHint}>
+              <PropRow label="成员可用" hint="群里开放给成员的绑定中，成员开的话题只在打开了这一项的配置里选">
                 <InlineSwitch
-                  label={openToMembersLabel}
+                  label="成员开的话题可以用"
                   checked={Boolean(selected.openToMembers)}
                   onSave={(openToMembers) => saveField(selected, { openToMembers })}
                   onError={(msg) => toast(msg, 'error')}

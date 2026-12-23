@@ -277,43 +277,35 @@ test("Platforms passes a member's @ in a group where only the owner opens topics
     f.close();
   }
 });
-// The members of a group that is open to them, either way, talk to the agent of every topic there, whoever opened it; so routing only
-// takes the agent configurations that are open to members there, as it does for a topic that a member opened.
-test("in a group where only the owner opens topics and no configuration is open to members, the owner's topic does not start, so a member's @ in its thread reaches no agent", async () => {
+// Which agent configuration a topic runs as goes by who opened it, in any group: a topic that the owner opens takes every configuration,
+// one that a member opens only those open to members.
+test("in a group where only the owner opens topics, the owner's topic runs as a configuration that is not open to members, and a member's @ in its thread reaches that agent", async () => {
   const f = topicFixture({ binding: { access: 'replies', requireMention: true } });
   try {
     await f.send({ messageId: 'om_1', content: '看下这个告警', mentionedBot: true });
     await f.settle();
     await f.send({ ...member, messageId: 'om_2', rootId: 'om_1', content: '我补充一下日志', mentionedBot: true });
     await f.settle();
-    const [t] = f.store.data.topics;
-    assert.equal(t.state, 'failed');
-    assert.deepEqual(prompts(f), []);
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [
-        notice('所有者还没有开放给成员使用的 Agent 配置，话题没有启动。'),
-        notice('所有者还没有开放给成员使用的 Agent 配置，话题没有启动。'),
-      ],
-    );
+    assert.equal(f.store.data.topics[0].state, 'open');
+    assert.deepEqual(prompts(f), ['[所有者] 看下这个告警', '[赵六（群成员）] 我补充一下日志']);
   } finally {
     f.close();
   }
 });
-test('in a group open to members, a topic that the owner opens runs only as a configuration open to members too', async () => {
-  for (const access of ['members', 'replies'] as const) {
-    const f = topicFixture({ binding: { access } });
-    try {
-      await f.send({ messageId: 'om_1', content: '看下这个告警' });
-      await f.settle();
-      assert.deepEqual([f.store.data.topics[0].state, prompts(f)], ['failed', []], access);
-      f.store.data.agentConfigs[0].openToMembers = true;
-      await f.send({ messageId: 'om_2', content: '再看一下' });
-      await f.settle();
-      assert.deepEqual([f.store.data.topics[1].state, prompts(f)], ['open', ['[所有者] 再看一下']], access);
-    } finally {
-      f.close();
-    }
+test("in a group open to members, the owner's topic runs as any configuration, while a member's topic only runs as one open to members", async () => {
+  const f = topicFixture({ binding: { access: 'members' } });
+  try {
+    await f.send({ messageId: 'om_1', content: '看下这个告警' });
+    await f.settle();
+    await f.send({ ...member, messageId: 'om_2', content: '帮我也看下' });
+    await f.settle();
+    assert.deepEqual(
+      f.store.data.topics.map((t) => t.state),
+      ['open', 'failed'],
+    );
+    assert.deepEqual(prompts(f), ['[所有者] 看下这个告警']);
+  } finally {
+    f.close();
   }
 });
 // A member's @ in a topic that the owner opened goes on with that topic, which is not opening one: a topic that ended starts its agent again

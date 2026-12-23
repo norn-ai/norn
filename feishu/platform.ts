@@ -173,12 +173,10 @@ function accessOf(chatType: Binding['chatType'], access: unknown): Pick<Binding,
   if (chatType === 'p2p') throw Error('私聊不能对群成员开放');
   return { access };
 }
-// What a refusal of a fixed configuration says a group with access lets its members do (see fixedAgentConfig).
-const memberSpeech = (access: Binding['access']) => (access === 'replies' ? '群成员在话题里说话' : '群成员说话');
 // The agent configuration that a binding of a chat of chatType fixes, once checked, given the access it will have: a group's may fix one
-// that exists, null or an empty id leaves it routed, and a direct chat cannot fix one. A group that its members write to (see
-// openToMembers) only fixes a configuration that is open to members: a topic that a member opens never runs as another (see
-// startableConfigs), and where only the owners open topics, the members still talk to every agent that runs as it.
+// that exists, null or an empty id leaves it routed, and a direct chat cannot fix one. A group whose members open topics (see
+// membersOpenTopics) only fixes a configuration that is open to members, because a topic that a member opens never runs as another (see
+// startableConfigs). One where only the owners open topics (replies) fixes any: which configuration a topic runs as goes by who opened it.
 function fixedAgentConfig(
   chatType: Binding['chatType'],
   access: Binding['access'],
@@ -190,8 +188,8 @@ function fixedAgentConfig(
   const config = data.agentConfigs.find((c) => c.id === configId);
   if (!config) throw Error('Agent 配置不存在');
   if (config.apiOnly) throw Error('「只给接口运行用」的 Agent 配置不能固定给群');
-  if (openToMembers({ chatType, access }) && !config.openToMembers)
-    throw Error(`这个群允许${memberSpeech(access)}，只能固定对群成员开放的 Agent 配置`);
+  if (membersOpenTopics({ chatType, access }) && !config.openToMembers)
+    throw Error('这个群允许群成员说话，只能固定对群成员开放的 Agent 配置');
   return { agentConfigId: config.id };
 }
 // The resident agent of a binding of a chat of chatType as the binding stores it (see Binding.resident), from what the caller gave: a

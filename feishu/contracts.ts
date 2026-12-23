@@ -34,8 +34,8 @@ export type SeenBot = { id: string; name?: string; lastSeenAt: number };
 // chat then uses and nothing else is tried; a direct chat never fixes one. access says who may write to the bot in a group: only the
 // owners of the app; every member of the group, who may open topics and talk in them (members); or every member in the topics that an
 // owner opened, while only the owners open topics (replies) (see openToMembers and membersOpenTopics in access.ts). A binding without it is
-// for the owners only, and a direct chat always is. A binding whose members may write to the bot, either way, only fixes a configuration
-// that is open to members. seenBots records other bots observed in a
+// for the owners only, and a direct chat always is. A binding whose members open topics (members) only fixes a configuration that is open
+// to members. seenBots records other bots observed in a
 // bound group for message-triggered automation tasks. A direct chat may have a resident agent (resident): the project and the
 // configuration of the one agent that takes the owner's messages there, a session a day (see ResidentSessions.handle); a binding without it
 // opens a topic for each top-level message, as every binding of before it does.

@@ -48,8 +48,6 @@ async function waitingFixture({ judge = false } = {}) {
   };
   const members: Binding = { ...route, id: 'open', name: '需求群', chatId: 'oc_open', access: 'members' };
   f.store.data.bindings.push(dm, members);
-  // The topics of 需求群 run only as a configuration open to its members, whoever opens them.
-  for (const c of f.store.data.agentConfigs) c.openToMembers = true;
   f.store.save();
   // The sessions of run-agent, api-agent and ask-agent, made up here so that no real run or ask has to be set up; the session layer of the
   // fixture holds every other agent.
@@ -502,6 +500,41 @@ test('the agent of a topic in a group where only the owner opens topics while ev
   }
 });
 
+// A message in the thread of the topic of 需求群 whose root is om_1: of the member 赵六, or of the owner; resolves once the topic took it.
+async function inThread(
+  f: Awaited<ReturnType<typeof waitingFixture>>,
+  messageId: string,
+  content: string,
+  member: boolean,
+) {
+  await f.topics.handle(allowed, f.members, {
+    senderType: 'user',
+    senderId: member ? 'ou_member' : 'ou_user',
+    ...(member && { senderName: '赵六' }),
+    chatId: f.members.chatId,
+    rawContentType: 'text',
+    messageId,
+    rootId: 'om_1',
+    content,
+  } as NormalizedMessage);
+  await f.settle();
+}
+// The agent of topic t ends the turn under way with background work still running, and once that is done starts a turn of its own that
+// continues it, as the runtime reports them.
+async function continues(f: Awaited<ReturnType<typeof waitingFixture>>, t: Topic) {
+  const ref = f.ref(t),
+    log = f.rt.log(f.m.id),
+    stream = f.rt.stream(ref);
+  const turn = log.log.findLast((e) => e.process === ref && e.type === 'turn.started')!.turnId!;
+  const input = log.turnInput(ref);
+  stream.emit({ type: 'turn.ended', ...(input !== undefined && { input }), backgroundPending: true });
+  await f.commit();
+  await f.commit();
+  stream.emit({ type: 'turn.started', continuesTurnId: turn, deliveries: [] });
+  await f.commit();
+}
+const askRefusal = /^Error: 群成员开的话题、或者这一轮里有群成员的消息时，不能向别的聊天提请求$/;
+
 test("a draft of the agent of the owner's topic in a group open to members waits for the owner when its turn took a member's message, and is held for the judgment in the owner's own turn", async () => {
   const f = await waitingFixture({ judge: true });
   try {
@@ -509,23 +542,115 @@ test("a draft of the agent of the owner's topic in a group open to members waits
     const t = await f.start(f.members, 'om_1', '需求评审');
     const byOwner = await f.draft(t, 'chat-wang', '需求今天定');
     await f.finishTurn(t);
-    await f.topics.handle(allowed, f.members, {
-      senderType: 'user',
-      senderId: 'ou_member',
-      senderName: '赵六',
-      chatId: f.members.chatId,
-      rawContentType: 'text',
-      messageId: 'om_2',
-      rootId: 'om_1',
-      content: '帮我跟王五说一声',
-    } as NormalizedMessage);
-    await f.settle();
+    await inThread(f, 'om_2', '帮我跟王五说一声', true);
     const forMember = await f.draft(t, 'chat-wang', '赵六让我跟你说一声');
     assert.deepEqual(
       f.messages.holding().map((r) => r.delivery),
       [byOwner.id],
     );
     assert.ok(forMember.id);
+  } finally {
+    f.close();
+  }
+});
+
+// A turn that the agent starts on its own once the background work of an earlier turn is done goes on with that turn's work, for whom that
+// turn was, however many such turns follow one another.
+test("a turn that the agent starts on its own once the background work of a member's turn is done acts for that member, also a turn that continues it in turn, and one that continues the owner's turn acts for the owner", async () => {
+  const f = await waitingFixture({ judge: true });
+  try {
+    f.members.access = 'replies';
+    const t = await f.start(f.members, 'om_1', '需求评审');
+    await f.finishTurn(t);
+    const ask = () =>
+      f.commands.run(f.m, 'ask', { agent: f.ref(t), chat: route.name, title: '评审', text: '请评审组看看测试报告' });
+    await inThread(f, 'om_2', '跑一下全量测试，跑完发给王五', true);
+    await continues(f, t);
+    await f.draft(t, 'chat-wang', '全量测试通过了');
+    await assert.rejects(ask(), askRefusal);
+    await continues(f, t);
+    await f.draft(t, 'chat-wang', '全量测试的报告在这里');
+    await assert.rejects(ask(), askRefusal);
+    assert.deepEqual(f.messages.holding(), []);
+    await f.finishTurn(t);
+    await inThread(f, 'om_3', '跑一下全量测试，跑完发给王五', false);
+    await continues(f, t);
+    const byOwner = await f.draft(t, 'chat-wang', '全量测试通过了');
+    assert.ok((await ask()).topicId);
+    assert.deepEqual(
+      f.messages.holding().map((r) => r.delivery),
+      [byOwner.id],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test("a turn of the owner acts for a member once the member's message joined it while it was under way, or waits to go to the agent", async () => {
+  const f = await waitingFixture({ judge: true });
+  try {
+    f.members.access = 'replies';
+    const t = await f.start(f.members, 'om_1', '需求评审');
+    const ask = () =>
+      f.commands.run(f.m, 'ask', { agent: f.ref(t), chat: route.name, title: '评审', text: '请评审组看看' });
+    const log = f.rt.log(f.m.id),
+      ownersTurn = log.turnInput(f.ref(t));
+    await inThread(f, 'om_2', '顺便跟王五说一声', true);
+    assert.equal(log.turnInput(f.ref(t)), ownersTurn);
+    assert.match(log.lastInput(f.ref(t))!.text, /顺便跟王五说一声/, 'the member’s message joined the owner’s turn');
+    await f.draft(t, 'chat-wang', '赵六让我跟你说一声');
+    await assert.rejects(ask(), askRefusal);
+    await f.finishTurn(t);
+    await inThread(f, 'om_3', '整理一下需求', false);
+    // The agent waits on a permission card in the owner's turn, which takes no message meanwhile.
+    f.rt.requests[f.ref(t)] = [bash];
+    await f.report(t, 'request');
+    await inThread(f, 'om_4', '顺便跟王五说一声', true);
+    assert.ok(
+      (await f.sessions.get(t.session!)).queued.includes('msg:om_4'),
+      'the member’s message waits for the agent',
+    );
+    await f.draft(t, 'chat-wang', '赵六让我跟你说一声');
+    await assert.rejects(ask(), askRefusal);
+    assert.deepEqual(f.messages.holding(), []);
+  } finally {
+    f.close();
+  }
+});
+
+// Whom a turn is for is known only from what the session layer and the topic have read; what they have not read yet counts as a member's,
+// in a topic where a member talked: a turn whose start the session layer has not heard of while no message waits for the agent, and a
+// turn that goes on with one whose end the topic has not read.
+test("in a topic where a member talked, a turn that the control plane has not heard start, or one that goes on with a turn whose end the topic has not read, counts as a member's", async () => {
+  const f = await waitingFixture({ judge: true });
+  try {
+    f.members.access = 'replies';
+    const t = await f.start(f.members, 'om_1', '需求评审');
+    await f.finishTurn(t);
+    const ask = () =>
+      f.commands.run(f.m, 'ask', { agent: f.ref(t), chat: route.name, title: '评审', text: '请评审组看看测试报告' });
+    await inThread(f, 'om_2', '帮我看下日志', true);
+    await f.finishTurn(t);
+    await inThread(f, 'om_3', '跑一下全量测试', false);
+    const ref = f.ref(t),
+      log = f.rt.log(f.m.id),
+      stream = f.rt.stream(ref);
+    const ownersTurn = log.log.findLast((e) => e.process === ref && e.type === 'turn.started')!.turnId!;
+    stream.emit({ type: 'turn.ended', input: log.turnInput(ref)!, backgroundPending: true });
+    await f.commit();
+    await f.commit();
+    // The agent started the turn that goes on with the owner's, which the control plane has not heard of yet.
+    stream.emit({ type: 'turn.started', continuesTurnId: ownersTurn, deliveries: [] });
+    await assert.rejects(ask(), askRefusal);
+    await f.commit();
+    assert.ok((await ask()).topicId);
+    // The same turn, while the topic has not read the end of the owner's turn.
+    const topic = f.store.data.topics.find((x) => x.id === t.id)!;
+    const recorded = topic.turns;
+    topic.turns = [];
+    await assert.rejects(ask(), askRefusal);
+    topic.turns = recorded;
+    assert.ok((await ask()).topicId);
   } finally {
     f.close();
   }

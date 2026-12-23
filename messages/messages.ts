@@ -41,6 +41,10 @@ const draftTextShown = 80;
 type Op = (typeof ops)[number];
 // The sink of the owner's messages, as the task core names it.
 export const sinkName = 'as-owner';
+// Where a draft goes, as the target of its delivery keeps it for the sink: the address of the message, and judging when the draft waits for
+// the judgment before it waits for the owner, as decided once while the agent drafted it (see Messages.held), which a record of the draft
+// that is seen again after a restart goes by.
+type DraftAddress = Address & { judging?: true };
 // A request of norn message as the client of the agent's machine passes it on: the agent's reference, whatever the op; attach and
 // reply name a message by its id in the owner channel (messageId; that of reply is an input of the topic's task), send a chat (chatId), and reply and send
 // carry the text, with @<name> in it for each of mentions, the images and files that go out after it (attachments, their bytes as base64) and
@@ -73,7 +77,7 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // is the clock; prefix says whether the text of a draft goes out behind the agent prefix (see agentPrefixFrom).
 type Deps = {
   tasks: Tasks;
-  topics: Pick<Topics, 'callerId' | 'withTask' | 'actsForMember' | 'postFor' | 'tellDraft'>;
+  topics: Pick<Topics, 'callerId' | 'withTask' | 'actingMember' | 'postFor' | 'tellDraft'>;
   judgments: Judgments;
   judge?: { timeoutMs: number };
   app: (id: string) => App;
@@ -294,15 +298,16 @@ export class Messages {
     if (!quoted) throw Error('这条消息不在本话题的来源里，先用 attach 放进来');
     const { chatId, chatName, chatType, inThread } = quoted;
     const { files, ...body } = this.checked(request);
+    const judging = await this.held(t);
     const delivery = await this.draft(
       task,
       { chatId, chatName, chatType, replyTo: messageId, ...(inThread && { thread: true }) },
       body,
-      t.title,
+      { topic: t.title, judging },
       files,
       quoted,
     );
-    return { delivery, ...(await this.heldNote(t)) };
+    return { delivery, ...(judging && { judging }) };
   }
   // Drafts a message to chat chatId, which it reads through the owner's channel.
   async send(
@@ -319,8 +324,9 @@ export class Messages {
     } catch (e) {
       throw Error(failure(owner, e));
     }
-    const delivery = await this.draft(task, chat, body, t.title, files);
-    return { delivery, ...(await this.heldNote(t)) };
+    const judging = await this.held(t);
+    const delivery = await this.draft(task, chat, body, { topic: t.title, judging }, files);
+    return { delivery, ...(judging && { judging }) };
   }
   // Takes back draft draftId of the task while it waits for the owner and the owner is not changing its text. Its card is redrawn
   // from the journal, which records the decision as withdrawn. A draft that was sent, is being sent, failed after the owner's 发送, or was not
@@ -355,18 +361,20 @@ export class Messages {
     return this.deps.tasks.get(task).inputs.find((i) => i.ref === ref)?.body as OwnerMessage | undefined;
   }
   // Adds body as an output of task, with files as its attachments, and delivers it to as-owner at address, whose policy leaves it awaiting;
-  // its card is drawn from the journal. A card that would not fit is refused before anything is recorded. The bytes of files go into the
-  // outbox, and out again when no draft is made; a card that Feishu refuses rejects the delivery again (see view), which removes them.
+  // its card, which shows the title of topic, is drawn from the journal: held for the judgment first when judging says so (see held). A card
+  // that would not fit is refused before anything is recorded. The bytes of files go into the outbox, and out again when no draft is made; a
+  // card that Feishu refuses rejects the delivery again (see view), which removes them.
   async draft(
     task: string,
     address: Address,
     body: Body,
-    topic: string,
+    { topic, judging }: { topic: string; judging: boolean },
     files: { kind: Attachment['kind']; name: string; bytes: Buffer }[] = [],
     quoted?: OwnerMessage,
   ): Promise<Delivery> {
+    const to: DraftAddress = { ...address, ...(judging && { judging: true }) };
     const now = this.deps.now(),
-      target = { sink: sinkName, to: address },
+      target = { sink: sinkName, to },
       sized = files.map((f) => ({ kind: f.kind, name: f.name, size: f.bytes.length }));
     // The ids that the card shows are UUIDs, so a probe of that length measures the real card.
     const probe: Delivery = {
@@ -486,9 +494,10 @@ export class Messages {
     const judged = this.deps.judgments.get(d.id);
     if (r.type === 'delivery.awaiting') {
       if (this.store.cards.primary(t.id, d.id)) return this.draw(t, d, 'pending');
-      // The first time the draft awaits, it is held for a judgment; a retry of a draft that failed never is, and neither is a draft that
-      // the judgment already has (a record that is seen again after a restart).
-      if (this.isFirstAwaiting(r, d) && (await this.held(t)))
+      // The first time the draft awaits, it is held for a judgment when that was decided as the agent drafted it (see draft), also for a
+      // record that is seen again after a restart; a retry of a draft that failed never is, and neither is a draft that the judgment
+      // already has.
+      if (this.isFirstAwaiting(r, d) && (d.target.to as DraftAddress).judging)
         return this.deps.judgments.hold(d.id, d.task, d.createdAt);
       if (judged) return;
       try {
@@ -516,17 +525,12 @@ export class Messages {
       if (r.data.decision === 'rejected' && r.data.note !== 'card refused') void this.tell(t.id, d, 'dropped');
     }
   }
-  // What reply and send add to their answer when the draft of topic t is held for the judgment, which tells the agent that a judge decides
-  // what happens to it (see held).
-  async heldNote(t: Pick<Topic, 'id' | 'opener'>): Promise<{ judging?: true }> {
-    return (await this.held(t)) ? { judging: true } : {};
-  }
   // Whether a draft that the agent of topic t makes now waits for the judgment before it waits for the owner: when the judgment is on and the
-  // agent does not work for a member (see Topics.actsForMember). What a member's topic, or a turn that took a member's message, drafts in the
-  // owner's name always goes to the owner's confirmation. It is decided while the agent drafts: the first time the draft awaits comes before
-  // the command answers (see draft).
+  // agent does not act for a member (see Topics.actingMember). What a member's topic, or a turn for a member, drafts in the owner's name
+  // always goes to the owner's confirmation. reply and send decide it once, as the agent drafts, record it with the draft (see draft) and
+  // tell the agent so (judging), so that what the agent is told and where the draft goes agree, whatever the agent does meanwhile.
   async held(t: Pick<Topic, 'id' | 'opener'>): Promise<boolean> {
-    return Boolean(this.deps.judge) && !(await this.deps.topics.actsForMember(t));
+    return Boolean(this.deps.judge) && !(await this.deps.topics.actingMember(t));
   }
   // Whether record r is the first time that delivery d awaits, as opposed to a retry of a draft that failed.
   isFirstAwaiting(r: JournalRecord, d: Delivery): boolean {

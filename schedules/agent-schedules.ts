@@ -34,6 +34,8 @@ const taskShown = 80;
 // The runs a card lists.
 const shown = 5;
 const toast = (type: string, content: string) => ({ toast: { type, content } });
+// What resume tells the agent of a turn for a member.
+const memberResumeRefusal = '群成员开的话题、或者这一轮里有群成员的消息时，不能恢复定时任务';
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
 // What norn schedule sends through the client of its machine (see call and schedule-command.ts): the options that it was given and the id,
 // with the agent's pane and session, whatever the operation; and the answer of each operation. A schedule is listed as entry shows it, and
@@ -75,7 +77,7 @@ export type ScheduleOps = { [K in keyof Answers]: { request: ScheduleRequest; an
 type Received = { [K in keyof ScheduleRequest]?: unknown };
 const ops: (keyof Answers)[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove', 'send'];
 type Deps = {
-  topics: Pick<Topics, 'callerTopic' | 'post'>;
+  topics: Pick<Topics, 'callerTopic' | 'post' | 'actingMember'>;
   schedules: Schedules;
   app: (id: string) => App;
   updateCard: Platforms['updateCard'];
@@ -149,8 +151,11 @@ export class AgentSchedules {
     this.schedules.pause(s.id);
     return { schedule: this.listed(t, s.id) };
   }
-  resume(t: Topic, { id }: Received): Answers['resume'] {
+  // A turn for a member of the group (see Topics.actingMember) may not resume a schedule, which the owner may have paused: it would make the
+  // schedule run again on a member's word. Pausing and removing only make schedules run less, which a member's turn may do.
+  async resume(t: Topic, { id }: Received): Promise<Answers['resume']> {
     const s = this.own(t, id);
+    if (await this.topics.actingMember(t)) throw Error(memberResumeRefusal);
     this.schedules.resume(s.id);
     return { schedule: this.listed(t, s.id) };
   }

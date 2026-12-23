@@ -307,7 +307,7 @@ test('when no configuration can run a topic since the machines of all of them ar
     f.close();
   }
 });
-test('a topic in a chat open to members only runs as a configuration open to members, which the model picks among those alone, whoever opens it; with none open to members it does not start and says so', async () => {
+test('a topic that a member opens only runs as a configuration open to members, which the model picks among those alone; with none open to members it does not start and says so; an owner in the same chat has them all', async () => {
   const f = configsFixture({ binding: { access: 'members' } });
   f.fake.model = (prompt) => 'AGENT=' + listedConfigs(prompt).at(-1);
   const member = { senderId: 'ou_member', senderName: '赵六' };
@@ -334,10 +334,13 @@ test('a topic in a chat open to members only runs as a configuration open to mem
     await f.settle();
     assert.deepEqual(listedConfigs(f.naming[0].prompt), ['machine-c · Codex', 'machine-c · Claude']);
     assert.equal(f.store.data.topics[2].agentConfigId, 'c5');
-    // The owner's topic in the same chat, whose members talk to its agent too.
     await f.send({ messageId: 'om_4', content: '查一下报错' });
     await f.settle();
-    assert.deepEqual(listedConfigs(f.naming[1].prompt), ['machine-c · Codex', 'machine-c · Claude']);
+    assert.deepEqual(listedConfigs(f.naming[1].prompt), [
+      'machine-b · Claude',
+      'machine-c · Codex',
+      'machine-c · Claude',
+    ]);
   } finally {
     f.close();
   }

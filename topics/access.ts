@@ -18,14 +18,6 @@ export const openToMembers = (b: Pick<Binding, 'chatType' | 'access'>) =>
 // a topic that holds it was opened by an owner, or by a member before the binding changed, and takes it.
 export const membersOpenTopics = (b: Pick<Binding, 'chatType' | 'access'>) =>
   b.chatType === 'group' && b.access === 'members';
-// Whether a start in binding b of a topic or a background ask that opener opened runs only as an agent configuration that is open to members
-// (see startableConfigs): when a member opened it, and, whoever opened it, when the members of the group of b talk to the agents of its
-// topics (see openToMembers), since they talk to the agent of every topic there, as much as to one that the binding fixes. A start without
-// an opener counts as an owner's, and one without a binding as one of a chat for the owners only.
-export const startsForMembers = (
-  opener: Pick<Person, 'owner'> | undefined,
-  b: Pick<Binding, 'chatType' | 'access'> | undefined,
-) => opener?.owner === false || Boolean(b && openToMembers(b));
 // Whether the agents of the topics of binding b may get digests of the owner's Feishu messages (see ApiDigests). The owner's standing rule
 // (2026-12-09): a digest carries the owner's other chats and direct messages, and an agent in a binding that is open to the members of its
 // group answers those members, so none reaches such a binding until the owner decides otherwise. digestsRefused is what a refused caller

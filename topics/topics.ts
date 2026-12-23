@@ -101,6 +101,15 @@ export const topicLabels = (topicId: string) => ({ plugin: pluginLabel, topic: t
 // The input of a message of the thread, by its id, and the message of such an input.
 export const messageInput = (messageId: string) => 'msg:' + messageId;
 export const messageOfInput = (input: string) => (input.startsWith('msg:') ? input.slice(4) : undefined);
+// The sender of the first message among inputs that someone other than an owner sent in topic t (see Topic.memberMessages), if one.
+function memberAmong(t: Pick<Topic, 'memberMessages'>, inputs: string[]): Person | undefined {
+  for (const input of inputs) {
+    const message = messageOfInput(input);
+    const found = t.memberMessages?.find((m) => m.messageId === message);
+    if (found) return found.sender;
+  }
+  return undefined;
+}
 // The id under which the topic gives its session again an input that failed before it reached the agent (see Topics.inputsFailed): the
 // session has the old one, and takes an id once. The ids of the topics plugin say nothing to anyone else.
 function againId(id: string) {
@@ -418,9 +427,10 @@ export class Topics {
     const text = msg.content.trim();
     if (!t) return this.open(a, b, msg, { place, bare });
     // At most once: the id is on disk before anything is done with the message, and a message seen before is dropped. So is whether a
-    // member sent it, before its agent can have it (see actsForMember).
+    // member sent it, before its agent can have it (see actingMember).
     t.messageIds = [...t.messageIds, msg.messageId].slice(-50);
-    if (sender && !sender.owner) t.memberMessages = [...(t.memberMessages ?? []), msg.messageId].slice(-50);
+    if (sender && !sender.owner)
+      t.memberMessages = [...(t.memberMessages ?? []), { messageId: msg.messageId, sender }].slice(-50);
     this.store.save();
     if (t.adopted && t.state === 'open' && text === slash.release)
       return this.queue(t, () => this.adoption.release(a, b, t)).catch((e) =>
@@ -559,7 +569,7 @@ export class Topics {
       state: 'starting',
       error: '',
       messageIds: msg ? [msg.messageId] : [],
-      ...(msg?.sender && !msg.sender.owner && { memberMessages: [msg.messageId] }),
+      ...(msg?.sender && !msg.sender.owner && { memberMessages: [{ messageId: msg.messageId, sender: msg.sender }] }),
       reactions: [],
       cards: [],
       ...(msg && {
@@ -1151,29 +1161,55 @@ export class Topics {
     return t.opener?.owner !== false;
   }
 
-  // Whether what the agent of topic t, or of a background ask, does now is on behalf of a member of the group rather than of an owner, so that
-  // what only an owner may have done waits for an owner or is refused: a draft in the owner's name goes to the owner's confirmation instead of
-  // the judgment (see Messages.held), and the agent may neither ask, delegate nor open a topic (see AgentTasks). It is when a member opened
-  // it, or when the turn under way of its session took a message that someone other than an owner sent (see memberMessages): the inputs
-  // that its agent works on (current) and those that are being typed into it or wait for it (queued, which the session layer lists together;
-  // a message that waits counts too, since it may join the turn before the agent is done). A turn that took only messages of an owner, or
-  // what Bridge gives the agent itself, is an owner's. A background ask has no members talking to it, and goes by its opener alone. When
-  // the session cannot be read, the turn counts as a member's.
-  async actsForMember(t: Pick<Topic, 'id' | 'opener'>) {
-    if (!this.openedByOwner(t)) return true;
+  // The member of the group on whose behalf the agent of topic t, or of a background ask, acts now, or nothing when it acts for an owner, so
+  // that what only an owner may have done waits for an owner or is refused: a draft in the owner's name goes to the owner's confirmation
+  // instead of the judgment (see Messages.held), the agent may neither ask, delegate nor resume a schedule, and what it opens is that
+  // member's topic, or nothing where only the owners open topics (see AgentTasks). It is the opener when a member opened it. Otherwise it
+  // goes by the turn under way of its session, as the session layer has it when the agent runs the command, against the messages that
+  // someone other than an owner sent (see memberMessages):
+  // - the sender of the first such message among its inputs: those that its agent works on (current) and those that are being typed into it
+  //   or wait for it (queued, which the session layer lists together; a message that waits counts too, since it may join the turn before the
+  //   agent is done);
+  // - for a turn that the agent started on its own to go on with an earlier turn once background work of that turn was done, whom that turn
+  //   was for (see turnEnded), so that the work a member asked for stays the member's however many such turns follow;
+  // - for a turn that the session layer has not heard start yet, while no input waits: the latest member who talked, as the turn may be one
+  //   that goes on with a member's, which is not known yet; and so is a turn that goes on with one that the topic has not recorded.
+  // A turn that took only messages of an owner, or what Bridge gives the agent itself, is an owner's. A topic where no member talked has only
+  // turns of an owner. A background ask has no members talking to it, and goes by its opener alone. When the session cannot be read, it is
+  // the latest member who talked.
+  async actingMember(t: Pick<Topic, 'id' | 'opener'>): Promise<Person | undefined> {
+    if (!this.openedByOwner(t)) return t.opener;
     const topic = this.find(t.id);
-    if (!topic?.memberMessages?.length || !topic.session) return false;
+    if (!topic?.memberMessages?.length || !topic.session) return undefined;
+    const latest = topic.memberMessages.at(-1)!.sender;
     let state: SessionState;
     try {
       state = await this.deps.sessions.get(topic.session);
     } catch {
-      return true;
+      return latest;
     }
-    const members = new Set(topic.memberMessages);
-    return [...state.current, ...state.queued].some((input) => {
-      const message = messageOfInput(input);
-      return message !== undefined && members.has(message);
-    });
+    const inputs = [...state.current, ...state.queued];
+    const member = memberAmong(topic, inputs);
+    if (member) return member;
+    if (!state.turn) return inputs.length ? undefined : latest;
+    const continued = state.turn.continues;
+    if (continued === undefined) return undefined;
+    const earlier = topic.turns?.find((x) => x.id === continued);
+    return earlier ? earlier.member : latest;
+  }
+  // Records the turn of the agent of topic t that event ended, with whom it was for (see actingMember): the member whose message it took, or
+  // for a turn that went on with an earlier one, whom that one was for, the latest member who talked when the topic has not recorded it. Only
+  // a topic where a member talked records its turns, and only those that the runtime names.
+  turnEnded(t: Topic, event: { turnId?: string; inputs: string[]; continuesTurnId?: string }) {
+    if (!t.memberMessages?.length || event.turnId === undefined) return;
+    let member = memberAmong(t, event.inputs);
+    if (!member && event.continuesTurnId !== undefined) {
+      const earlier = t.turns?.find((x) => x.id === event.continuesTurnId);
+      member = earlier ? earlier.member : t.memberMessages.at(-1)!.sender;
+    }
+    const turns = (t.turns ?? []).filter((x) => x.id !== event.turnId);
+    t.turns = [...turns, { id: event.turnId, ...(member && { member }) }].slice(-20);
+    this.store.save();
   }
 
   // A message of a kind that Bridge cannot forward gets a notice in its thread, which opens no topic. Never rejects.

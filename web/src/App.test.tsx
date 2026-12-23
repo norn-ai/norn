@@ -486,7 +486,7 @@ test('bindings master-detail shows group and direct chats, instant-saves routing
   expect(await screen.findByText('群成员的消息会交给 Agent 处理，Agent 可能会修改代码。')).toBeTruthy();
   expect(
     screen.getByText(
-      '还没有对成员开放的 Agent 配置，话题不会启动。在「Agent 配置」里打开「群成员能 @ 的话题可以用」。',
+      '还没有对成员开放的 Agent 配置，成员开的话题不会启动。在「Agent 配置」里打开「成员开的话题可以用」。',
     ),
   ).toBeTruthy();
   expect([...screen.getByLabelText<HTMLSelectElement>('Agent 配置').options].map((o) => o.textContent)).toEqual([
@@ -705,7 +705,7 @@ test('agent configurations master-detail supports selection, hash sync, per-fiel
   expect(screen.queryByRole('button', { name: '设为默认' })).toBeNull();
 
   // Toggling openToMembers saves immediately and preserves all other fields (model, permissionMode, allowedCommands, description).
-  await user.click(screen.getByRole('switch', { name: '群成员能 @ 的话题可以用' }));
+  await user.click(screen.getByRole('switch', { name: '成员开的话题可以用' }));
   expect(bodyOf(fetch, '/api/agent-configs/save')).toEqual({
     id: 'c-1',
     name: 'machine-b · Claude',
@@ -2883,7 +2883,7 @@ test('bindings members access filters to open configs, keeps a fixed non-member 
   expect(document.querySelector('.md-items')!.textContent).toContain('群里所有人可用');
 
   // Detail shows member-open configs note and keeps currently fixed non-member config c-1 in options.
-  expect(screen.getByText('话题只会用这些 Agent 配置：machine-b · Codex。')).toBeTruthy();
+  expect(screen.getByText('成员开的话题只会用这些 Agent 配置：machine-b · Codex。')).toBeTruthy();
   const configSelect = screen.getByLabelText<HTMLSelectElement>('Agent 配置');
   expect([...configSelect.options].map((o) => o.textContent)).toEqual([
     '按任务自动选',
@@ -2900,7 +2900,7 @@ test('bindings members access filters to open configs, keeps a fixed non-member 
   expect(projectSelect.value).toBe('p-1');
 });
 
-test('a group binding can let only me open new topics while everyone @s in them: the selector offers it between the other two, saves replies, says what it means, fixes only member-open configs and marks the list', async () => {
+test('a group binding can let only me open new topics while everyone @s in them: the selector offers it between the other two, saves replies, says what it means, still fixes any config and marks the list', async () => {
   const state = sampleState();
   state.agentConfigs[1] = { ...state.agentConfigs[1], openToMembers: true };
   const fetch = stubFetch({
@@ -2928,10 +2928,13 @@ test('a group binding can let only me open new topics while everyone @s in them:
   await user.selectOptions(accessSelect, '只有我能开新话题，话题里所有人都能 @');
   expect(bodyOf(fetch, '/api/bindings/save')).toMatchObject({ id: 'b-1', access: 'replies' });
   expect(await screen.findByText('你开的话题里，群成员的消息也会交给 Agent 处理，Agent 可能会修改代码。')).toBeTruthy();
-  expect(screen.getByText('话题只会用这些 Agent 配置：machine-b · Codex。')).toBeTruthy();
+  // Members open no topic here, so nothing is said of the configurations that their topics use, and any one may be fixed.
+  expect(screen.queryByText(/成员开的话题/)).toBeNull();
+  expect(screen.queryByText(/固定的 Agent 配置/)).toBeNull();
   expect(screen.getByLabelText<HTMLSelectElement>('谁可以 @ 机器人').value).toBe('replies');
   expect([...screen.getByLabelText<HTMLSelectElement>('Agent 配置').options].map((o) => o.textContent)).toEqual([
     '按任务自动选',
+    'machine-b · Claude',
     'machine-b · Codex',
   ]);
   expect(document.querySelector('.md-items')!.textContent).toContain('我开的话题里所有人可用');

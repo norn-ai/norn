@@ -630,7 +630,7 @@ test('norn task --help describes ask: both forms, that without a chat it asks a 
     '3000',
     '还没有飞书话题',
     '群成员开的话题、或者这一轮里有群成员的消息时，不能向别的聊天提请求（ask）',
-    '群成员开的话题、或者这一轮里有群成员的消息时，不能另开话题（open）',
+    '这个群只有所有者能开新话题：群成员开的话题、或者这一轮里有群成员的消息时，不能另开话题（open）',
     '不能接着问',
     // The widened --topic: it can reach a topic the caller never asked, taking its id from agents or list; who may send follows the
     // same line as agents and history; the sender's own tag names its topic instead of claiming it opened the target; only the one

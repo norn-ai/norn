@@ -79,6 +79,7 @@ export class TopicEvents {
       case 'stuck':
         return this.#stuck(t, event);
       case 'turn.ended': {
+        topics.turnEnded(t, event);
         await this.#replies.ended(t, event);
         await topics.cot.done(t);
         await this.#dropReactions(t, event.inputs);

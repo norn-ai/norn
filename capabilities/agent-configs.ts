@@ -35,7 +35,7 @@ function commands(v: unknown) {
     throw Error('可执行的命令无效');
   return [...new Set<string>(v)];
 }
-// Whether the switch that field names is on, such as 群成员能 @ 的话题可以用 (openToMembers) or 只给接口运行用 (apiOnly). Leaving it out means off.
+// Whether the switch that field names is on, such as 成员开的话题可以用 (openToMembers) or 只给接口运行用 (apiOnly). Leaving it out means off.
 function switchOf(v: unknown, field: string) {
   if (v == null) return false;
   if (typeof v !== 'boolean') throw Error(`字段无效：${field}`);
@@ -167,9 +167,8 @@ export function chosenConfig(
   return fixedConfig(data, online, id, members, '指定的 Agent 配置');
 }
 // The configurations that a start may run as, in the order of the console's list: those whose machine is enabled and whose client is
-// connected (online), since a start on any other machine fails; for a topic whose agent members of a group talk to (members, which the
-// caller decides), only those that the owner opened to members, so that what a member writes cannot get an agent that the owner keeps to
-// themself. Throws with the code
+// connected (online), since a start on any other machine fails; for a topic that a member of a group opened (members), only those that the
+// owner opened to members, so that what a member writes cannot get an agent that the owner keeps to themself. Throws with the code
 // no_member_configs when the owner opened none to members, and with the code configs_offline when none of them can run now, which waiting
 // may change. A start that nobody watches (unattended) leaves out the Claude configurations in the default permission mode, which stop at a
 // prompt in the terminal for every command that is not allowed in advance; when that leaves none of those that can run, it throws with the

@@ -10,8 +10,10 @@ import type { Kind } from '../capabilities/contracts.ts';
 // What is Feishu's: the chat (appId, bindingId, chatId), the root message of the thread (rootId), the messages of the thread taken so far
 // (messageIds, the latest 50, so that one that Feishu delivers twice is taken once), opener, the person whose message opened it (none for a
 // schedule's run, a caller of the API or a topic of before openers, which count as opened by an owner), memberMessages, those of the latest
-// 50 that someone other than an owner sent (a member of the group or another bot), which tell a turn of its agent that is on a member's
-// behalf (see Topics.actsForMember), task, the message that opened it,
+// 50 that someone other than an owner sent (a member of the group or another bot), with the sender, and turns, the latest 20 turns of its
+// agent that ended once a member had talked in it, each with the member it was for, if one: together they tell a turn of its agent that is
+// on a member's behalf, also one that the agent started on its own to go on with an earlier turn (see Topics.actingMember), task, the
+// message that opened it,
 // which routing reads, the reactions on the messages whose inputs wait for their outcome, the cards of the requests that its agent waits on,
 // the open COT of the turn under way, the directory of its attachments on the machine, contextAt, the creation time of the newest thread
 // message that the agent was given (0 for a topic that a message in a thread opened, whose agent gets the thread from its root; a topic
@@ -77,7 +79,8 @@ export type Topic = {
   adopted?: { picker?: string; kind?: string };
   task?: { messageId: string; content: string; resources?: ResourceDescriptor[] };
   opener?: Person;
-  memberMessages?: string[];
+  memberMessages?: { messageId: string; sender: Person }[];
+  turns?: { id: string; member?: Person }[];
   contextAt?: number;
   projectId?: string;
   agentConfigId?: string;
