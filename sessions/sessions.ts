@@ -864,11 +864,15 @@ export class Sessions {
           // A journal that pauses for a while waits from the pause; the other waits from when they held the inputs.
           const since = (s.stuck === s.journal ? s.journalSince : undefined) ?? s.stuckSince ?? s.lastActiveAt;
           if (this.#waited(since)) add(s, s.stuck, since);
-        } else if (open && s.deliveryFailure && this.#waited(s.deliveryFailure.since))
+        } else if (open && s.deliveryFailure && this.#waitsForDelivery(s.id) && this.#waited(s.deliveryFailure.since))
           add(s, 'delivery_failed', s.deliveryFailure.since, s.deliveryFailure.detail);
       }
     }
     return waits;
+  }
+  // Whether an input of session id waits to be given to its agent: queued, as for an agent that has to start, or in a delivery.
+  #waitsForDelivery(id: string) {
+    return this.#store.inputs(id, ['queued', 'delivering']).length > 0;
   }
   // Whether a wait since then went on for the grace of 30 seconds, counted at the earliest from the start of the control plane, which gives
   // the clients the time to connect again, as after an update.
@@ -1057,6 +1061,9 @@ export class Sessions {
     }
     for (const machine of new Set([...this.#store.machinesInUse(), ...this.#paused.keys()])) this.#follow(machine);
     for (const s of this.#store.sessions()) {
+      // Deliveries that failed end once no input waits for one, which a failed delivery ending its inputs does not tell by itself.
+      if (s.deliveryFailure && (s.closedAt !== undefined || !this.#waitsForDelivery(s.id)))
+        this.#deliveryFailureOver(s.id, '没有在等投递的输入了，不再记投递失败');
       if (this.#paused.has(s.spec.agent.machine)) continue;
       if (s.drainUntil !== undefined) continue;
       if (s.closedAt === undefined) {
@@ -1945,7 +1952,7 @@ export class Sessions {
         return failed.renew?.now === true ? 'on' : 'stop';
       });
     }
-    this.#deliveredAgain(s.id);
+    this.#deliveryFailureOver(s.id, '的输入又能交给 Agent 了');
     if (!result.delivered) {
       // The machine may have typed the inputs: their events settle them, and the inputs after them do not wait for those.
       if (result.reason === 'uncertain') return 'on';
@@ -2056,7 +2063,7 @@ export class Sessions {
       this.#store.saveSession(x);
       this.#applyKept(x);
     });
-    this.#deliveredAgain(s.id);
+    this.#deliveryFailureOver(s.id, '的输入又能交给 Agent 了');
     return 'started';
   }
 
@@ -2074,10 +2081,11 @@ export class Sessions {
       x.deliveryFailure = { since: x.deliveryFailure?.since ?? this.#now(), detail };
     });
   }
-  // The machine answered a delivery or a start of session id: one that failed before goes again.
-  #deliveredAgain(id: string) {
+  // The deliveries or the starts of session id no longer fail, as why says: the machine answered one, or no input of the session waits for
+  // one any more, as when the inputs failed because their agent was gone or the session closed. The record goes, and with it the wait.
+  #deliveryFailureOver(id: string, why: string) {
     if (!this.#store.session(id)?.deliveryFailure) return;
-    this.#log(`会话 ${id.slice(0, 8)} 的输入又能交给 Agent 了`);
+    this.#log(`会话 ${id.slice(0, 8)} ${why}`);
     this.#update(id, (x) => {
       delete x.deliveryFailure;
     });

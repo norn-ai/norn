@@ -325,7 +325,9 @@ function endedText(name: string, n: OutageNotice, now: number) {
     case 'runtime_unreachable':
       return `${name} 的 norn 客户端与 herdr 的连接 ${span('断开')}`;
     case 'delivery_failed':
-      return `${name} 上 Agent${agentsOf(n)}的输入 ${wallTime(n.since, now)} 起投递失败、${wallTime(now, now)} 恢复，排队的输入已开始投递。`;
+      // A failed delivery also ends when its inputs failed or its session closed (see Sessions.machineWaits), so this says only that it
+      // ended, not that the inputs go.
+      return `${name} 上 Agent${agentsOf(n)}的输入投递失败 ${wallTime(n.since, now)} 开始、${wallTime(now, now)} 结束。`;
     case 'sync_failed':
       return `控制面同步 ${name} 上 Agent 的事件 ${span('失败')}`;
     case 'journal_paused':

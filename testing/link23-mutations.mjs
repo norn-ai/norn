@@ -129,6 +129,13 @@ const rows = [
     'at.seq === target.seq',
     'a reconnection whose recovery fails while the agent goes on',
   ],
+  [
+    8,
+    sessions,
+    's.deliveryFailure && this.#waitsForDelivery(s.id) &&',
+    's.deliveryFailure &&',
+    'an input whose delivery kept failing is no longer a failed delivery once no input waits, as when its agent is gone',
+  ],
   [4, sessions, 'await this.#deps.runtime(s.spec.agent.machine).retry(s.process);', '', 'journal waits survive'],
   [
     4,

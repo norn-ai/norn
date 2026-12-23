@@ -1779,3 +1779,40 @@ test('a reconnection whose recovery fails while the agent goes on recovers at a 
     ['在吗'],
   );
 });
+
+// A delivery that kept failing ended only once the machine answered one: inputs that then failed without going, as when their agent was
+// gone, or a session that closed, left the session listed as one whose deliveries fail, and the owner kept hearing that the control plane
+// retried, or heard that the inputs went while they had failed.
+for (const end of ['its agent is gone', 'its session closed'])
+  test(`an input whose delivery kept failing is no longer a failed delivery once no input waits, as when ${end}`, async (t) => {
+    let now = 0;
+    const source = new FakeAgentRuntime();
+    const s = new Sessions({ database: ':memory:', runtime: () => source, now: () => now });
+    t.after(() => s.stop());
+    s.reconnect('m', source.head(), () => {});
+    await s.settled();
+    now = 60000;
+    const { session } = await s.open(spec);
+    for (let i = 0; i < 20; i++)
+      source.deliverAnswers.push(Object.assign(Error('server_unavailable'), { code: 'runtime_unreachable' }));
+    await s.send(session, { id: 'i', text: 'work' });
+    await s.settled();
+    now += 30000;
+    await s.tick();
+    await s.settled();
+    assert.deepEqual(
+      waits(s).map(([reason]) => reason),
+      ['delivery_failed'],
+    );
+    if (end === 'its agent is gone') {
+      // The machine answers again, that the agent is gone: the input that it did not take fails.
+      source.deliverAnswers.length = 0;
+      source.deliverAnswers.push(Object.assign(Error('gone'), { code: 'process_not_found' }));
+    } else await s.close(session);
+    await s.settled();
+    now += 10000;
+    await s.tick();
+    await s.settled();
+    assert.deepEqual(s.machineWaits(), []);
+    assert.equal(source.typed.length, 0);
+  });

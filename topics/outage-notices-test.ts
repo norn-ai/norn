@@ -353,7 +353,9 @@ test('a topic whose start waits on a machine that is not paused tells nothing, u
   ]);
 });
 
-test('an input whose delivery keeps failing is told with the agents and the failure, and that it goes once it does', async () => {
+// A failed delivery ends when one goes, and also when its inputs failed or its session closed (see Sessions.machineWaits): the message
+// that says it ended cannot say that the inputs go.
+test('an input whose delivery keeps failing is told with the agents and the failure, and once it is over only that the failing ended', async () => {
   const f = overWaits();
   f.waits.push({
     machine: 'm',
@@ -384,7 +386,7 @@ test('an input whose delivery keeps failing is told with the agents and the fail
       'a',
       'om_dm_1',
       notice(
-        `machine-b 上 Agent「修登录」「评审改动」的输入 ${at} 起投递失败、${wallTime(f.clock.now, f.clock.now)} 恢复，排队的输入已开始投递。`,
+        `machine-b 上 Agent「修登录」「评审改动」的输入投递失败 ${at} 开始、${wallTime(f.clock.now, f.clock.now)} 结束。`,
       ).card,
     ],
   ]);
