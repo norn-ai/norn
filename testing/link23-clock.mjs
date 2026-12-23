@@ -23,7 +23,7 @@ Sessions.prototype.reconnect = function (machine, head, ready) {
 };
 observe(Network.prototype, 'flush', () => 'flush');
 // The methods that clients ask of the control plane, and the machine and generation of the latest status that a client sent, with which
-// SIGWINCH says what that client would say of a journal of herdr that does not advance.
+// SIGWINCH says what that client would say of a herdr out of reach.
 let methods, reporter;
 const upgrade = Clients.prototype.upgrade;
 Clients.prototype.upgrade = function (...args) {
@@ -40,11 +40,10 @@ Clients.prototype.upgrade = function (...args) {
 process.on('SIGWINCH', () => {
   methods.runtimeStatus(reporter.m, {
     generation: reporter.generation,
-    error: 'herdr 的事件流没有推进（writer_lock_stalled）',
+    error: 'norn 客户端与 herdr 断开连接',
     unavailableMs: 60000,
-    journal: 'writer_lock_stalled',
   });
-  trace('stalled');
+  trace('winch');
 });
 // Run the control plane's periodic work for a minute, leaving the live transport clock alone.
 const jobs = new Set();

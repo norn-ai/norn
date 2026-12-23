@@ -248,16 +248,10 @@ test('a tick that comes while a send still waits for Feishu does nothing, so tha
   assert.deepEqual(f.updated, [['a', 'om_dm_1', notice(back(start, f.clock.now)).card]]);
 });
 
-test('a journal of herdr that does not advance is told with the failure of herdr, and once the machine loses herdr after it, the same message says that instead', async () => {
+test('a pause whose cause changes, as from the control plane that cannot follow the machine to herdr out of reach, changes the same message to the new cause', async () => {
   const f = overWaits();
   const session = { session: 's1', labels: { plugin: 'topic', topic: 's1' }, title: '修登录', kind: 'claude' };
-  f.waits.push({
-    machine: 'm',
-    reason: 'journal_stalled',
-    since: start,
-    sessions: [session],
-    detail: 'writer_lock_stalled',
-  });
+  f.waits.push({ machine: 'm', reason: 'sync_failed', since: start, sessions: [session] });
   f.clock.now += 30000;
   await f.notices.tick();
   const at = wallTime(start, f.clock.now);
@@ -266,7 +260,7 @@ test('a journal of herdr that does not advance is told with the failure of herdr
       'a',
       'ou_user',
       notice(
-        `machine-b 上 herdr 的事件流 ${at} 起没有推进（writer_lock_stalled）。发往 machine-b 上 Agent 的消息在排队，事件流恢复后投递，不用重发。`,
+        `控制面 ${at} 起没能同步 machine-b 上 Agent 的事件，在重试。发往 machine-b 上 Agent 的消息在排队，同步恢复后投递，不用重发。`,
       ),
     ],
   ]);

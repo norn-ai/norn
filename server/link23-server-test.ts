@@ -119,12 +119,12 @@ test('server and client stay idle for a minute and distinguish startup, failure,
     client.kill('SIGUSR2');
     await until(async () => (await status()).state === 'connected', 'a read that comes back', 2000);
     assert.deepEqual([count('processes') - lists, count('runtime_unreachable')], [0, 1]);
-    // A fault that the client reports is the client's to end: a listing of the agents that the control plane makes itself, which works
-    // while the journal of herdr does not advance, does not end it.
+    // A fault that the client reports is the client's to end: a listing of the agents that the control plane makes itself, which may get
+    // through while the runtime still fails what the client asks of it, does not end it.
     const recovered = count('recover');
     server.kill('SIGWINCH');
-    await until(() => count('stalled') === 1, 'the client says that the journal does not advance');
-    assert.equal(count('journal_stalled'), 1);
+    await until(() => count('winch') === 1, 'the client says that herdr is out of reach');
+    assert.equal(count('runtime_unreachable'), 2);
     assert.equal((await status()).state, 'error');
     server.kill('SIGUSR2');
     await until(() => count('minute') === 2, 'another control plane minute');

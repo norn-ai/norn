@@ -3572,49 +3572,6 @@ test('a journal or an integration that holds inputs after an outage that was tol
   }
 });
 
-test('a journal of herdr that its machine reports stalled pauses the machine like an outage, tells no consumer, and the machine waits list it with the failure of herdr once work waited 30 seconds', async () => {
-  const f = sessionFixture();
-  try {
-    const session = await opened(f);
-    await f.sessions().subscribe(session, { external: 'topic' }, allTypes);
-    await f.sessions().send(session, { id: 'i1', text: '看一下' }, { replyTo: { external: 'caller' } });
-    await f.settle();
-    // The machine says so after a minute in which no read of the journal came back, which counts for the 30 seconds once the control plane
-    // has run for longer than the 30 seconds that it gives every client after it started.
-    f.clock.now += 30000;
-    const at = f.clock.now;
-    f.sessions().unavailable(
-      'm',
-      'journal_stalled',
-      'herdr 的事件流没有推进（writer_lock_stalled）',
-      70000,
-      'writer_lock_stalled',
-    );
-    await f.sessions().send(session, { id: 'i2', text: '还有这个' });
-    await f.settle();
-    assert.equal(f.sessions().paused('m'), true);
-    await f.sessions().tick();
-    await f.settle();
-    assert.deepEqual(
-      f
-        .sessions()
-        .machineWaits()
-        .map((w) => [w.reason, w.since, w.detail]),
-      [['journal_stalled', at - 30000, 'writer_lock_stalled']],
-    );
-    const stuck = [...(await f.events('topic')), ...(await f.events('caller'))].filter((e) => e.type === 'stuck');
-    assert.deepEqual(stuck, []);
-    await back(f);
-    assert.deepEqual(f.sessions().machineWaits(), []);
-    assert.deepEqual(
-      f.runtime.typed.flatMap(([, input]) => input.text.split('\n\n')),
-      ['看一下', '还有这个'],
-    );
-  } finally {
-    f.close();
-  }
-});
-
 test('an outage of one session that an older release recorded when a delivery found the runtime out of reach is read as none, and the session goes on', async () => {
   const f = sessionFixture();
   try {
@@ -3644,7 +3601,7 @@ test('an outage of one session that an older release recorded when a delivery fo
   }
 });
 
-test('a paused machine is given with its reason, its start and the failure of herdr, and no longer once it is back', async () => {
+test('a paused machine is given with its reason and its start, and no longer once it is back', async () => {
   const f = sessionFixture();
   try {
     const boot = f.clock.now;
@@ -3653,18 +3610,8 @@ test('a paused machine is given with its reason, its start and the failure of he
     assert.deepEqual(f.sessions().pause('m'), { reason: 'runtime_unreachable', since: boot - 30000 });
     f.clock.now += 30000;
     // Another cause of the same pause keeps its start.
-    f.sessions().unavailable(
-      'm',
-      'journal_stalled',
-      'herdr 的事件流没有推进（writer_lock_stalled）',
-      0,
-      'writer_lock_stalled',
-    );
-    assert.deepEqual(f.sessions().pause('m'), {
-      reason: 'journal_stalled',
-      since: boot - 30000,
-      detail: 'writer_lock_stalled',
-    });
+    f.sessions().unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    assert.deepEqual(f.sessions().pause('m'), { reason: 'machine_offline', since: boot - 30000 });
     f.sessions().reconnect('m', f.runtime.head(), () => {});
     await f.settle();
     assert.equal(f.sessions().pause('m'), undefined);

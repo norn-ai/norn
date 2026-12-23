@@ -18,12 +18,11 @@ import type { Topic } from './contracts.ts';
 // thread or to an agent; what one agent waits on in its own terminal is still told where it is (see TopicEvents).
 
 // What a message is about: a pause of the whole machine (see PauseReason), one message until it is back, whose cause it says as it changes,
-// as from a journal of herdr that does not advance to herdr out of reach; and the faults of the journals of single agents and of the
+// as from the control plane's own failure to follow the machine to herdr out of reach; and the faults of the journals of single agents and of the
 // integrations, one message each.
 type Subject = 'machine' | Exclude<MachineWaitReason, PauseReason>;
 
-// A message for a wait of machine on subject: the reason that it says now, since when, the failure of herdr for a journal that does not
-// advance or of the machine for a delivery, the kinds of agents for an integration, the titles of the agents whose deliveries fail, when the wait ended, the apps whose owners are to hear of it, the messages that went to their direct chats, by app and chat, to say when it ended
+// A message for a wait of machine on subject: the reason that it says now, since when, the failure of the machine for a delivery, the kinds of agents for an integration, the titles of the agents whose deliveries fail, when the wait ended, the apps whose owners are to hear of it, the messages that went to their direct chats, by app and chat, to say when it ended
 // (one without an id may have gone out and cannot be changed, see send), what they say now, and whether Feishu refused to change one of
 // them to it, which is tried again.
 export type OutageNotice = {
@@ -67,9 +66,9 @@ const keepEndedMs = 60000;
 // How long a message that Feishu refused to change is tried again, as while the apps connect after a restart of the control plane.
 const keepStaleMs = 3600000;
 
-// The pauses of a machine, the widest fault first: a client off the control plane says nothing of herdr, herdr out of reach nothing of its
-// journal, and a journal that does not advance nothing of what the control plane makes of it.
-const pauses: PauseReason[] = ['machine_offline', 'runtime_unreachable', 'journal_stalled', 'sync_failed'];
+// The pauses of a machine, the widest fault first: a client off the control plane says nothing of herdr, and herdr out of reach nothing of
+// what the control plane makes of the machine's events.
+const pauses: PauseReason[] = ['machine_offline', 'runtime_unreachable', 'sync_failed'];
 const subjectOf = (reason: MachineWaitReason): Subject =>
   (pauses as MachineWaitReason[]).includes(reason) ? 'machine' : (reason as Subject);
 
@@ -303,8 +302,6 @@ function waitingText(name: string, n: OutageNotice, now: number) {
       return `${name} 的 norn 客户端 ${since} 起与控制面断开连接。发往 ${name} 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
     case 'runtime_unreachable':
       return `${name} 的 norn 客户端 ${since} 起与 herdr 断开连接。发往 ${name} 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
-    case 'journal_stalled':
-      return `${name} 上 herdr 的事件流 ${since} 起没有推进（${n.detail ?? 'herdr'}）。发往 ${name} 上 Agent 的消息在排队，事件流恢复后投递，不用重发。`;
     case 'delivery_failed':
       return `${name} 上 Agent${agentsOf(n)}的输入 ${since} 起投递失败（${n.detail ?? 'runtime_unreachable'}），控制面在重试。输入在排队，投递成功后不用重发。`;
     case 'sync_failed':
@@ -327,8 +324,6 @@ function endedText(name: string, n: OutageNotice, now: number) {
       return `${name} 的 norn 客户端与控制面的连接 ${span('断开')}`;
     case 'runtime_unreachable':
       return `${name} 的 norn 客户端与 herdr 的连接 ${span('断开')}`;
-    case 'journal_stalled':
-      return `${name} 上 herdr 的事件流 ${span('停止推进')}`;
     case 'delivery_failed':
       return `${name} 上 Agent${agentsOf(n)}的输入 ${wallTime(n.since, now)} 起投递失败、${wallTime(now, now)} 恢复，排队的输入已开始投递。`;
     case 'sync_failed':

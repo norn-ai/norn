@@ -39,7 +39,6 @@ export const machineWaitCodes = [
   'client_offline',
   'machine_offline',
   'runtime_unreachable',
-  'journal_stalled',
   'sync_failed',
   'kind_unavailable',
   'configs_not_ready',

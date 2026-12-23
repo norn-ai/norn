@@ -480,10 +480,10 @@ export async function main(argv: string[], env = process.env) {
   let opening: Promise<LocalRuntime> | undefined;
   let bound: string | undefined;
   let publish: () => void = () => {};
-  // What the runtime said last of its agents being out of reach (see Runtime.open): what the control plane shows, since when, and herdr's
-  // failure when the fault is herdr's journal and not the connection to it; nothing once it said that they are back. Every connection to
-  // the control plane says it first, as the control plane counts a machine offline until its client tells it more.
-  let fault: { error: string; since: number; journal?: string } | undefined;
+  // What the runtime said last of its agents being out of reach (see Runtime.open): what the control plane shows and since when; nothing
+  // once it said that they are back. Every connection to the control plane says it first, as the control plane counts a machine offline
+  // until its client tells it more.
+  let fault: { error: string; since: number } | undefined;
   const local = () => {
     if (!active) throw Object.assign(Error('本机运行时尚未就绪'), { code: 'runtime_unreachable' });
     return active;
@@ -546,13 +546,11 @@ export async function main(argv: string[], env = process.env) {
                 machine: machine.id,
                 address: config.url,
                 create,
-                changed: (error, unavailableMs, journal) => {
+                changed: (error, unavailableMs) => {
                   // A fault that the runtime says again, as a broken database does at the end of every operation, is the same fault: it
                   // keeps its start, and the control plane has heard of it.
-                  if (error && fault?.error === error && fault.journal === journal) return;
-                  fault = error
-                    ? { error, since: Date.now() - (unavailableMs ?? 0), ...(journal && { journal }) }
-                    : undefined;
+                  if (error && fault?.error === error) return;
+                  fault = error ? { error, since: Date.now() - (unavailableMs ?? 0) } : undefined;
                   publish();
                 },
               })
@@ -578,7 +576,6 @@ export async function main(argv: string[], env = process.env) {
                 generation,
                 error: told.error,
                 unavailableMs: Date.now() - told.since,
-                ...(told.journal && { journal: told.journal }),
               });
               if (fault === told) last = key;
             } catch {

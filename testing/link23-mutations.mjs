@@ -489,7 +489,7 @@ const rows = [
   ),
   runtime(
     4,
-    '!this.#reported && this.head() !== this.#published',
+    '!this.#reportedLost && this.head() !== this.#published',
     'this.head() !== this.#published',
     'a journal handoff of herdr suspends',
   ),

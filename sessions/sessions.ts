@@ -293,9 +293,8 @@ export class Sessions {
   #pending = new Set<Promise<unknown>>();
   // In memory: the reading of the stream of each machine's runtime.
   #loops = new Map<string, AbortController>();
-  // Pause dispatch during an outage and until the reader reaches the reported head: why, since when, and the failure of herdr for
-  // journal_stalled (see unavailable).
-  #paused = new Map<string, { reason: PauseReason; message: string; since: number; detail?: string }>();
+  // Pause dispatch during an outage and until the reader reaches the reported head: why and since when (see unavailable).
+  #paused = new Map<string, { reason: PauseReason; message: string; since: number }>();
   #boot: number;
   // The reconnections of the clients under way, by machine: the head that the reader must reach before the machine recovers (see
   // caughtUp), what to call once it did, and whether its recovery runs.
@@ -823,12 +822,12 @@ export class Sessions {
   paused(machine: string) {
     return this.#paused.has(machine);
   }
-  // How machine is paused (see unavailable): why, since when, and the failure of herdr for journal_stalled. The plugins tell the owner from
-  // it of work that waits on the machine without a session yet, as a topic that starts (see OutageNotices), once it went on for 30 seconds.
-  pause(machine: string): { reason: PauseReason; since: number; detail?: string } | undefined {
+  // How machine is paused (see unavailable): why and since when. The plugins tell the owner from it of work that waits on the machine
+  // without a session yet, as a topic that starts (see OutageNotices), once it went on for 30 seconds.
+  pause(machine: string): { reason: PauseReason; since: number } | undefined {
     const pause = this.#paused.get(machine);
     if (!pause) return undefined;
-    return { reason: pause.reason, since: pause.since, ...(pause.detail && { detail: pause.detail }) };
+    return { reason: pause.reason, since: pause.since };
   }
 
   // What the sessions wait on of their machines, by machine and reason (see MachineWait): an outage of the machine or its runtime once a
@@ -860,7 +859,7 @@ export class Sessions {
       const paused = this.#paused.has(machine);
       for (const s of this.#store.sessionsOn(machine, { open: !paused })) {
         const open = s.closedAt === undefined;
-        if (s.outage?.notified) add(s, s.outage.reason, s.outage.since, s.outage.detail);
+        if (s.outage?.notified) add(s, s.outage.reason, s.outage.since);
         else if (open && s.stuck && !ownWait(s.stuck, s.journalReason)) {
           // A journal that pauses for a while waits from the pause; the other waits from when they held the inputs.
           const since = (s.stuck === s.journal ? s.journalSince : undefined) ?? s.stuckSince ?? s.lastActiveAt;
@@ -878,8 +877,8 @@ export class Sessions {
   }
   // The machine is paused for reason (see PauseReason): nothing is given to its agents until its client reports it back (see reconnect).
   // message is what the console shows and what an open on the machine rejects with, unavailableMs how long the machine had waited already,
-  // which counts for the grace of 30 seconds, and detail the failure that herdr answers with, for journal_stalled.
-  unavailable(machine: string, reason: PauseReason, message: string, unavailableMs = 0, detail?: string) {
+  // which counts for the grace of 30 seconds.
+  unavailable(machine: string, reason: PauseReason, message: string, unavailableMs = 0) {
     if (this.#stopped) return;
     this.#loops.get(machine)?.abort();
     this.#loops.delete(machine);
@@ -891,10 +890,10 @@ export class Sessions {
     // where it was: its head stays. Any other cause ends the reconnection, which the client starts again once it says that it is back.
     if (reason !== 'sync_failed') this.#heads.delete(machine);
     // A cause said again changes nothing else, and the records of the sessions are not written again for it.
-    if (current?.reason === reason && current.message === message && current.detail === detail) return;
+    if (current?.reason === reason && current.message === message) return;
     const since = this.#now() - (Number.isFinite(unavailableMs) ? Math.min(graceMs, Math.max(0, unavailableMs)) : 0);
     const earlier = current?.since ?? since;
-    this.#paused.set(machine, { reason, message, since: Math.min(earlier, since), ...(detail && { detail }) });
+    this.#paused.set(machine, { reason, message, since: Math.min(earlier, since) });
     if (reason === 'sync_failed') this.#deps.failed?.(machine, message);
     this.#change(() => {
       for (const s of this.#store.sessionsOn(machine, { open: true })) {
@@ -903,7 +902,6 @@ export class Sessions {
           since: Math.min(s.outage?.since ?? previous?.since ?? this.#now(), since),
           reason,
           message,
-          ...(detail && { detail }),
           notified: s.outage?.notified ?? previous?.notified ?? (s.stuck === 'machine_offline' ? s.stuck : undefined),
         };
         this.#store.saveSession(s);

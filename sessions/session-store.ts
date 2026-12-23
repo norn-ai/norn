@@ -49,8 +49,6 @@ export type SessionRecord = {
     since: number;
     reason: PauseReason;
     message: string;
-    // The failure that herdr answers with, for journal_stalled.
-    detail?: string;
     notified?: PauseReason;
   };
   lastOutage?: { since: number; recovered: number; notified?: PauseReason };

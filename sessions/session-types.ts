@@ -45,11 +45,10 @@ export type CloseHow = 'close' | 'release';
 // one whose composer holds a draft (journal_paused with journalReason agent_busy); or the machine under it (see MachineWaitReason).
 export type StuckReason = 'terminal' | 'start_failed' | Exclude<MachineWaitReason, 'delivery_failed'>;
 // Why the sessions of a machine wait on the whole machine, which is paused (see Sessions.unavailable): its client is not connected
-// (machine_offline), its client says that its runtime cannot reach herdr (runtime_unreachable), its client says that herdr's server answers
-// while its journal does not advance (journal_stalled), or the control plane could not read the events of the machine or reconcile its
-// sessions with them (sync_failed), which it tries again. Only the client of a machine says that its runtime is out of reach: a request of
-// the control plane that fails or times out says nothing of it.
-export type PauseReason = 'machine_offline' | 'runtime_unreachable' | 'journal_stalled' | 'sync_failed';
+// (machine_offline), its client says that its runtime cannot reach herdr (runtime_unreachable), or the control plane could not read the
+// events of the machine or reconcile its sessions with them (sync_failed), which it tries again. Only the client of a machine says that its
+// runtime is out of reach: a request of the control plane that fails or times out says nothing of it.
+export type PauseReason = 'machine_offline' | 'runtime_unreachable' | 'sync_failed';
 // What keeps the inputs of the sessions of a machine waiting when the fault is the machine's, not any one agent's: a pause of the whole
 // machine (see PauseReason), the journal of an agent that paused or has a gap (journal_paused, journal_gap), a kind of agent that the
 // runtime cannot run for now (kind_unavailable), or a delivery or a start that the machine keeps failing with a failure of its own, which
@@ -60,7 +59,7 @@ export type MachineWaitReason = PauseReason | 'journal_gap' | 'journal_paused' |
 // agent_busy.
 export type AgentWaitReason = 'terminal' | 'start_failed' | 'journal_paused';
 // A wait of the sessions of a machine on reason (see MachineWaitReason) that went on long enough to be told: since when it holds them, the
-// failure that herdr or the machine answers with for journal_stalled and delivery_failed (detail), and the sessions whose work waited on
+// failure that the machine answers with for delivery_failed (detail), and the sessions whose work waited on
 // it, the oldest first, each with its labels, its title and the kind of its agent (none for an adopted one), by which the layers above know
 // whose work it is (see Sessions.machineWaits).
 export type MachineWait = {

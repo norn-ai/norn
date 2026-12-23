@@ -1141,7 +1141,7 @@ test('a failed listing of the agents makes the snapshot wait and reports no outa
 // A runtime says once that its agents are out of reach, and the control plane can lose the link meanwhile, as when it restarts: the next
 // connection has to say so again, or the control plane, which counts a machine offline until its client tells it more, tells the owner
 // that the client lost the control plane rather than herdr.
-test('every new connection tells the control plane that the runtime is out of reach, and whether it is the journal of herdr, until the runtime says it is back', async () => {
+test('every new connection tells the control plane that the runtime is out of reach until the runtime says it is back', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
     wss = new WebSocketServer({ port: 0, host: '127.0.0.1' }),
     connections: { ws: WsSocket; frames: Frames }[] = [];
@@ -1167,7 +1167,6 @@ test('every new connection tells the control plane that the runtime is out of re
         },
         interrupt: async (process) => {
           if (process === 'lost') changed('norn 客户端与 herdr 断开连接', 40000);
-          else if (process === 'stalled') changed('herdr 的事件流没有推进（writer_lock_stalled）', 70000, 'writer_lock_stalled');
           else changed();
         },
       }),
@@ -1201,14 +1200,9 @@ test('every new connection tells the control plane that the runtime is out of re
     const second = await connected(1);
     assert.equal(second.status.error, 'norn 客户端与 herdr 断开连接');
     assert.ok(second.status.unavailableMs >= 40000, String(second.status.unavailableMs));
-    await ask(second.c, 6, 'stalled');
-    await second.c.frames.wait((x) => x.method === 'runtimeStatus' && x.params.journal === 'writer_lock_stalled');
     second.c.ws.close();
     const third = await connected(2);
-    assert.deepEqual(
-      [third.status.error, third.status.journal],
-      ['herdr 的事件流没有推进（writer_lock_stalled）', 'writer_lock_stalled'],
-    );
+    assert.equal(third.status.error, 'norn 客户端与 herdr 断开连接');
     fs.rmSync(failing);
     await ask(third.c, 7, 'back');
     const back = await third.c.frames.wait((x) => x.method === 'runtimeStatus' && 'head' in x.params);

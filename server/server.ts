@@ -116,9 +116,9 @@ function ready(m: Machine, kind?: string) {
   const state = live.get(m.id);
   return m.enabled && clients.online(m.id) && state?.state === 'connected' && (!kind || !state.unavailable?.[kind]);
 }
-// The machines whose client said that its runtime is out of reach or that herdr's journal does not advance, and has not yet said that it is
-// back. Only the client ends such a fault: a listing of the agents that the control plane makes itself works while herdr's journal does not
-// advance, and before it ended the fault the owner was told that the machine was back while it was not.
+// The machines whose client said that its runtime is out of reach, and has not yet said that it is back. Only the client ends such a fault:
+// a listing of the agents that the control plane makes itself may get through while the runtime still fails what the client asks of it,
+// and the owner would hear that the machine is back while it is not.
 const faults = new Set<string>();
 function offline(id: string) {
   revisions.set(id, (revisions.get(id) ?? 0) + 1);
@@ -139,10 +139,7 @@ function status(
   if ('error' in update) {
     faults.add(m.id);
     live.set(m.id, { state: 'error', error: publicText(update.error), agents: [], checkedAt: Date.now() });
-    // herdr whose server answers while its journal does not advance is no runtime out of reach (see DurableRuntime.stalled).
-    if (update.journal)
-      sessions.unavailable(m.id, 'journal_stalled', update.error, update.unavailableMs, update.journal);
-    else sessions.unavailable(m.id, 'runtime_unreachable', update.error, update.unavailableMs);
+    sessions.unavailable(m.id, 'runtime_unreachable', update.error, update.unavailableMs);
   } else {
     faults.delete(m.id);
     const snapshot = { agents: update.agents, unavailable: update.unavailable, checkedAt: Date.now() };

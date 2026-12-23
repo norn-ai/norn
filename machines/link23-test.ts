@@ -1653,13 +1653,13 @@ test('a fault that the client reports stays the cause of the pause when the cont
     failed: (machine) => failures.push(machine),
   });
   t.after(() => s.stop());
-  s.unavailable('m', 'journal_stalled', 'herdr 的事件流没有推进（writer_lock_stalled）', 60000, 'writer_lock_stalled');
+  s.unavailable('m', 'runtime_unreachable', 'norn 客户端与 herdr 断开连接', 60000);
   s.unavailable('m', 'sync_failed', 'reader failed');
-  s.unavailable('n', 'runtime_unreachable', 'norn 客户端与 herdr 断开连接');
+  s.unavailable('n', 'machine_offline', '客户端离线或机器已停用');
   now = 30000;
   assert.deepEqual(
     [s.pause('m')?.reason, s.pause('n')?.reason, failures],
-    ['journal_stalled', 'runtime_unreachable', []],
+    ['runtime_unreachable', 'machine_offline', []],
   );
 });
 

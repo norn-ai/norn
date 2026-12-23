@@ -36,7 +36,7 @@ type Options = Scope & {
   env: NodeJS.ProcessEnv;
   log: (message: string) => void;
   automatic?: boolean;
-  changed?: (error?: string, unavailableMs?: number, journal?: string) => void;
+  changed?: (error?: string, unavailableMs?: number) => void;
   preview?: (ref: string, seq: number) => Promise<{ text: string; truncated: boolean } | null>;
 };
 type Agent = HerdrAgent & { terminal_id: string; title?: string };
@@ -126,14 +126,6 @@ const exitWait = 25000;
 // live handoff takes a few. A minute is twice the longest read, so a single slow read never starts a probe, and a server that hangs is
 // still found within about a minute and a half.
 const troubleWindowMs = 60000;
-// The methods of herdr that read its journal, whose failures alone tell whether it stopped advancing (see DurableRuntime.stalled).
-const journalMethods = new Set([
-  'agent.events.info',
-  'agent.events.open',
-  'agent.events',
-  'agent.ack',
-  'agent.events.close',
-]);
 // How long the probe waits for herdr's answer to a ping. The socket thread of herdr's server answers a ping itself, without the app or
 // the journal (see handle_request in src/api/server.rs), so a server that is there answers it at once even while its journal reads time
 // out; 5 seconds is herdr's own limit for reading a request.
@@ -169,46 +161,30 @@ export class DurableRuntime implements AgentRuntime {
   // herdr may not be the server that answered last: it was out of reach or failed since, and may have restarted meanwhile. Its next answer
   // to a read is taken only after the runtime asked it again which server and journal it is (see refresh).
   #recheck = false;
-  // What the runtime last told the client of herdr (see changed): that it is out of reach (lost), or that its server answers while no read
-  // of its journal did for troubleWindowMs (stalled); nothing once herdr answered again, and for a stall once its journal did.
-  #reported?: 'lost' | 'stalled';
+  // Whether the runtime told the client that herdr is out of reach (see changed), until it says that herdr answers again.
+  #reportedLost = false;
   #lastContact = Date.now();
   // Since when herdr has answered the runtime only with its own failures, or not in time; undefined once it answers a request.
   #troubleSince?: number;
-  // Since when the reads of herdr's journal have failed with herdr's own failures, or not come back in time, while none came back: from the
-  // start of the first that failed, but no earlier than the latest that came back; undefined once one does (see stream). Only the reads of
-  // the journal count (see journalMethods): a prompt or a start that fails or takes long says nothing of whether the journal advances, and a
-  // runtime that reads no journal has none that stops.
-  #stallSince?: number;
-  // When a read of herdr's journal last came back.
-  #journalRead = Date.now();
-  // The code of herdr's latest own failure to a read of its journal, which a stall names.
-  #journalFailure = 'timed_out';
   // The ping to herdr under way, which every request that fails meanwhile waits for (see troubled).
   #probing?: Promise<void>;
   // herdr is out of reach: nothing listens on its socket, it closed a connection without an answer as a live handoff does, its journal is
   // being handed over, or it went on failing and did not answer a ping either (see troubled). The machine reports it once, until herdr
-  // answers again, also after it reported a stall.
+  // answers again.
   #lostConnection() {
     this.#recheck = true;
-    if (this.#reported === 'lost' || this.#stopped || !this.#published) return;
-    this.#reported = 'lost';
+    if (this.#reportedLost || this.#stopped || !this.#published) return;
+    this.#reportedLost = true;
     this.#options.changed?.('norn 客户端与 herdr 断开连接', Date.now() - this.#lastContact);
   }
-  // herdr answered a request with a failure of its own (failure), such as a journal read that took longer than it gives its app, or did not
-  // answer in time. Its server answers that, so it is no outage by itself: on 2026-12-23 a saturated disk made herdr's journal reads time
-  // out for minutes while prompts went through and the agents worked on. The runtime goes on retrying, and only once herdr has failed this
-  // way for troubleWindowMs does it ping the server: no answer means that herdr is out of reach, and an answer that its server is there and
-  // its journal does not advance (see probe). Resolves once the ping, when there is one, is answered or not.
-  #troubled(method: string, failure: string, since = Date.now()) {
+  // herdr answered a request with a failure of its own, such as a journal read that took longer than it gives its app, or did not answer in
+  // time. Its server answers that, so it is no outage by itself: on 2026-12-23 a saturated disk made herdr's journal reads time out for
+  // minutes while prompts went through and the agents worked on. The runtime goes on retrying, and only once herdr has failed this way for
+  // troubleWindowMs does it ping the server: no answer means that herdr is out of reach. A server that answers the ping while its journal
+  // never advances is not told apart (see docs/machines.md). Resolves once the ping, when there is one, is answered or not.
+  #troubled(since = Date.now()) {
     this.#recheck = true;
     this.#troubleSince ??= since;
-    if (journalMethods.has(method)) {
-      this.#journalFailure = failure;
-      this.#stallSince ??= Math.max(since, this.#journalRead);
-    }
-    // herdr that answered anything since its journal stopped coming back is there: its journal does not advance.
-    if (this.#stallSince !== undefined && this.#lastContact > this.#stallSince) this.#stalled();
     if (this.#probing) return this.#probing;
     if (this.#stopped || Date.now() - this.#troubleSince < troubleWindowMs) return Promise.resolve();
     this.#probing = this.#probe().finally(() => {
@@ -216,8 +192,8 @@ export class DurableRuntime implements AgentRuntime {
     });
     return this.#probing;
   }
-  // Pings herdr once it failed for troubleWindowMs: a server that does not answer is out of reach, and one that answers is there, with a
-  // journal that does not advance (see stalled). The window starts again for the next ping.
+  // Pings herdr once it failed for troubleWindowMs: a server that does not answer is out of reach, and one that answers is there. The window
+  // starts again for the next ping.
   async #probe() {
     const { env, session } = this.#options;
     const id = randomUUID();
@@ -227,17 +203,6 @@ export class DurableRuntime implements AgentRuntime {
     const pong = isRecord(answer) && answer.id === id && isRecord(answer.result) && answer.result.type === 'pong';
     if (!pong) return this.#lostConnection();
     if (this.#troubleSince !== undefined) this.#troubleSince = Date.now();
-    this.#stalled();
-  }
-  // herdr's server is there while no read of its journal came back for troubleWindowMs, as when its writer is stalled: prompts may still go
-  // out, but no event comes back, so the agents would look busy forever. The machine says so once, with herdr's failure, until a read of the
-  // journal comes back; a report that herdr is out of reach stays until herdr answers, and the journal counts afresh from then.
-  #stalled() {
-    if (this.#stallSince === undefined || Date.now() - this.#stallSince < troubleWindowMs) return;
-    if (this.#reported || this.#stopped || !this.#published) return;
-    this.#reported = 'stalled';
-    const failure = this.#journalFailure;
-    this.#options.changed?.(`herdr 的事件流没有推进（${failure}）`, Date.now() - this.#stallSince, failure);
   }
   #transferring = false;
   #stopped = false;
@@ -410,17 +375,11 @@ export class DurableRuntime implements AgentRuntime {
         this.#schedule();
         if (!this.#stopped && this.#published && this.#options.changed) {
           if (this.store.failed) this.#options.changed('runtime.db unavailable');
-          else if (this.#reported === 'lost' && !this.#recheck) {
-            // herdr is back: its journal gets a minute of its own before it counts as stalled.
-            this.#reported = undefined;
-            this.#stallSince = undefined;
+          else if (this.#reportedLost && !this.#recheck) {
+            this.#reportedLost = false;
             this.#published = this.head();
             this.#options.changed();
-          } else if (this.#reported === 'stalled' && this.#stallSince === undefined) {
-            this.#reported = undefined;
-            this.#published = this.head();
-            this.#options.changed();
-          } else if (!this.#reported && this.head() !== this.#published) {
+          } else if (!this.#reportedLost && this.head() !== this.#published) {
             this.#published = this.head();
             this.#options.changed();
           }
@@ -439,7 +398,7 @@ export class DurableRuntime implements AgentRuntime {
     const started = Date.now();
     const watchdog = signal
       ? setTimeout(() => {
-          if (!signal.aborted && this.#lastContact <= started) void this.#troubled(method, 'timed_out', started);
+          if (!signal.aborted && this.#lastContact <= started) void this.#troubled(started);
         }, 30000).unref()
       : undefined;
     const response = await askHerdr(
@@ -451,7 +410,7 @@ export class DurableRuntime implements AgentRuntime {
       .catch(async (error) => {
         if (!signal?.aborted) {
           if (error.code === 'herdr_unreachable') this.#lostConnection();
-          else await this.#troubled(method, diagnostic(error.code), started);
+          else await this.#troubled(started);
         }
         throw Object.assign(unreachable(method), { notSent: error.notSent === true });
       })
@@ -464,7 +423,7 @@ export class DurableRuntime implements AgentRuntime {
       if (code === 'journal_failed' && 'log_id' in params)
         throw Object.assign(unreachable(code), { journalFault: code });
       if (['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking'].includes(String(code)))
-        await this.#troubled(method, String(code));
+        await this.#troubled();
       if (
         code === 'server_unavailable' &&
         method === 'agent.control' &&
@@ -484,9 +443,6 @@ export class DurableRuntime implements AgentRuntime {
   async #stream(method: string, params: object, signal?: AbortSignal) {
     const result = await this.#call(method, params, signal);
     if (result.type !== 'agent_events' || !isRecord(result.stream)) throw unreachable(method);
-    // A read of the journal came back, so it advances (see stalled).
-    this.#stallSince = undefined;
-    this.#journalRead = Date.now();
     return result.stream;
   }
   async #control(p: Registration, operation: string, params: object, requestId?: string) {
