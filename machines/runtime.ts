@@ -26,8 +26,10 @@ export type AgentNetwork = {
 // loginEnvironment in machine.ts), and log, which writes a line to the client's log.
 export type RuntimeContext = { env: NodeJS.ProcessEnv; log: (line: string) => void };
 // open gives a runtime changed, which it calls when the head of its events moved, with nothing, or when its agents are out of reach, with
-// what the control plane shows (error) and how long ago it last reached them (unavailableMs); the next call with nothing says that they are
-// back. The runtime alone decides that its agents are out of reach: the client tells the control plane so only then (see client.ts).
+// what the control plane shows (error), how long ago it last reached them (unavailableMs) and, when it reaches the runtime under them but
+// their events do not advance, the failure that the runtime answers with (journal); the next call with nothing says that they are back.
+// The runtime alone decides that its agents are out of reach: the client tells the control plane so only then, and on every connection
+// until they are back (see client.ts).
 export type Runtime = {
   name: string;
   fields: string[];
@@ -36,7 +38,7 @@ export type Runtime = {
     address: string;
     machine: string;
     create: boolean;
-    changed: (error?: string, unavailableMs?: number) => void;
+    changed: (error?: string, unavailableMs?: number, journal?: string) => void;
   }): Promise<import('./agent-runtime.ts').LocalRuntime>;
 };
 export type RuntimeFactory = (settings: unknown, context: RuntimeContext) => Runtime;

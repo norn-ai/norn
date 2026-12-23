@@ -479,7 +479,11 @@ export async function main(argv: string[], env = process.env) {
   let active: LocalRuntime | undefined;
   let opening: Promise<LocalRuntime> | undefined;
   let bound: string | undefined;
-  let publish: (error?: string, unavailableMs?: number) => void = () => {};
+  let publish: () => void = () => {};
+  // What the runtime said last of its agents being out of reach (see Runtime.open): what the control plane shows, since when, and herdr's
+  // failure when the fault is herdr's journal and not the connection to it; nothing once it said that they are back. Every connection to
+  // the control plane says it first, as the control plane counts a machine offline until its client tells it more.
+  let fault: { error: string; since: number; journal?: string } | undefined;
   const local = () => {
     if (!active) throw Object.assign(Error('本机运行时尚未就绪'), { code: 'runtime_unreachable' });
     return active;
@@ -522,11 +526,11 @@ export async function main(argv: string[], env = process.env) {
       const again = (id: number) => {
         if (!signal.aborted && id === revision) retry = setTimeout(() => void report(), 5000);
       };
-      // Tells the control plane how the runtime is: unavailable, when the runtime says so (error, see RuntimeContext.changed) or cannot be
-      // opened; else a snapshot of its agents and the head of its events. A snapshot that cannot be taken or sent now waits and is tried
-      // again: the runtime alone decides whether its agents are out of reach, and a listing fails while herdr only answers slowly, as on
-      // 2026-12-23, when every such failure told the control plane that the runtime was unavailable.
-      const report = async (error?: string, unavailableMs?: number) => {
+      // Tells the control plane how the runtime is: unavailable, when the runtime says so (see fault) or cannot be opened; else a snapshot
+      // of its agents and the head of its events. Each is sent once to a connection, and again only when it changed. A snapshot that cannot
+      // be taken or sent now waits and is tried again: the runtime alone decides whether its agents are out of reach, and a listing fails
+      // while herdr only answers slowly, as on 2026-12-23, when every such failure told the control plane that the runtime was unavailable.
+      const report = async () => {
         const id = ++revision;
         clearTimeout(retry);
         if (signal.aborted) return;
@@ -539,8 +543,11 @@ export async function main(argv: string[], env = process.env) {
                 machine: machine.id,
                 address: config.url,
                 create,
-                changed: (e, elapsed) => {
-                  publish(e, elapsed);
+                changed: (error, unavailableMs, journal) => {
+                  fault = error
+                    ? { error, since: Date.now() - (unavailableMs ?? 0), ...(journal && { journal }) }
+                    : undefined;
+                  publish();
                 },
               })
               .then(checked)
@@ -549,12 +556,33 @@ export async function main(argv: string[], env = process.env) {
               });
             active = await opening;
           }
-          if (error) throw Error(error);
         } catch (e) {
           if (signal.aborted || id !== revision) return;
           last = '';
-          await center.call('runtimeStatus', { generation, error: e.message, unavailableMs }).catch(() => {});
+          await center.call('runtimeStatus', { generation, error: e.message }).catch(() => {});
           return again(id);
+        }
+        if (fault) {
+          const told = fault;
+          const key = JSON.stringify(told);
+          if (key !== last) {
+            try {
+              await center.call('runtimeStatus', {
+                generation,
+                error: told.error,
+                unavailableMs: Date.now() - told.since,
+                ...(told.journal && { journal: told.journal }),
+              });
+              if (fault === told) last = key;
+            } catch {
+              // Sent again with the next try.
+            }
+          }
+          // The runtime finds its agents back only when something asks it: a listing every 5 seconds does, and one that works makes it say
+          // that they are back (see Runtime.open), which reports again at once.
+          await active.processes().catch(() => {});
+          if (!signal.aborted && id === revision) again(id);
+          return;
         }
         try {
           const snapshot = {
@@ -573,7 +601,7 @@ export async function main(argv: string[], env = process.env) {
           again(id);
         }
       };
-      publish = (error, elapsed) => void report(error, elapsed);
+      publish = () => void report();
       signal.addEventListener('abort', () => clearTimeout(retry));
       publish();
     },

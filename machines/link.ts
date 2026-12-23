@@ -84,6 +84,10 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // longer when a listing of the agents fails, and the herdr runtime no longer takes herdr's own failures, such as journal reads that time
 // out, for an outage (see docs/machines.md). The message is the same: a client of 23 from before sends such errors more often, which a
 // control plane from now on handles as before.
+// Still 23: a client says on every connection that its runtime is out of reach for as long as it is, not only on the connection on which
+// the runtime said so, and runtimeStatus with error may take journal: herdr's failure when herdr's server answers but its journal has not
+// advanced for a minute (see docs/machines.md). A control plane of 23 from before ignores journal and counts the machine's runtime out of
+// reach, as before; a client of 23 from before never sends it.
 export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
@@ -301,7 +305,7 @@ export type ControlApi = {
     };
   };
   runtimeStatus: {
-    params: { generation: string } & ({ error: string; unavailableMs?: number } | Snapshot);
+    params: { generation: string } & ({ error: string; unavailableMs?: number; journal?: string } | Snapshot);
     result: {};
   };
   forward: { params: { machine: string; request: object }; result: { response: object } };
