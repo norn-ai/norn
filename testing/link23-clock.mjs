@@ -22,14 +22,30 @@ Sessions.prototype.reconnect = function (machine, head, ready) {
   return reconnect.call(this, machine, head, () => setTimeout(ready, 300));
 };
 observe(Network.prototype, 'flush', () => 'flush');
+// The methods that clients ask of the control plane, and the machine and generation of the latest status that a client sent, with which
+// SIGWINCH says what that client would say of a journal of herdr that does not advance.
+let methods, reporter;
 const upgrade = Clients.prototype.upgrade;
 Clients.prototype.upgrade = function (...args) {
   if (!this.observed) {
     this.observed = true;
-    observe(this.methods, 'runtimeStatus', (_, p) => (p.error ? 'fault' : 'snapshot'));
+    methods = this.methods;
+    observe(this.methods, 'runtimeStatus', (m, p) => {
+      reporter = { m, generation: p.generation };
+      return p.error ? 'fault' : 'snapshot';
+    });
   }
   return upgrade.apply(this, args);
 };
+process.on('SIGWINCH', () => {
+  methods.runtimeStatus(reporter.m, {
+    generation: reporter.generation,
+    error: 'herdr 的事件流没有推进（writer_lock_stalled）',
+    unavailableMs: 60000,
+    journal: 'writer_lock_stalled',
+  });
+  trace('stalled');
+});
 // Run the control plane's periodic work for a minute, leaving the live transport clock alone.
 const jobs = new Set();
 let now = 0;

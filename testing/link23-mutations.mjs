@@ -51,8 +51,8 @@ const rows = [
   [
     2,
     sessions,
-    'if (signal.aborted) return;\n      this.unavailable(machine,',
-    'this.unavailable(machine,',
+    'if (signal.aborted) return;\n      // A reading that keeps failing',
+    '// A reading that keeps failing',
     'aborted readers cannot',
   ],
   wire(2, server, 'left: offline,'),
@@ -80,7 +80,11 @@ const rows = [
   ),
   wire(4, server, 'for (const m of store.data.machines) offline(m.id);'),
   wire(4, server, "sessions.unavailable(m.id, 'runtime_unreachable', update.error, update.unavailableMs);", '{}'),
-  wire(4, server, 'live.set(id, state);'),
+  wire(
+    4,
+    server,
+    "live.set(id, { agents: [], ...live.get(id), state: 'error', error: publicText(message), checkedAt: Date.now() });",
+  ),
   wire(4, server, "live.set(m.id, { state: 'connecting', ...snapshot });"),
   [
     4,
@@ -114,8 +118,8 @@ const rows = [
   [
     4,
     sessions,
-    'if (!current || current.head !== this.cursor(machine)) return;',
-    'if (!current) return;',
+    'if (!current || current.head !== this.cursor(machine) || current.recovering) return;',
+    'if (!current || current.recovering) return;',
     'outage clock and the machine wait',
   ],
   [4, sessions, 'await this.#deps.runtime(s.spec.agent.machine).retry(s.process);', '', 'journal waits survive'],
@@ -356,7 +360,12 @@ const rows = [
     'network.start();',
     'network.start(); setTimeout(function poll(){for(const m of store.data.machines) if(clients.online(m.id)) void refresh(m);setTimeout(poll,5000)},5000);',
   ),
-  wire(4, server, '}, 10000).unref();', '}, 11000).unref();'),
+  wire(
+    4,
+    sessions,
+    'new Set([...this.#store.machinesInUse(), ...this.#paused.keys()])) this.#follow(machine);',
+    'this.#store.machinesInUse()) this.#follow(machine);',
+  ),
   wire(4, client, 'retry = setTimeout(() => void report(), 5000);', 'retry=undefined;'),
   [
     5,

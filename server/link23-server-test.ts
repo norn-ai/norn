@@ -108,31 +108,28 @@ test('server and client stay idle for a minute and distinguish startup, failure,
     assert.equal(count('networkAgents'), 0);
     assert.equal(info() - before, 0);
     assert.equal(count('snapshot'), 2);
+    // The control plane that could not read the events of the machine reads them again at its next tick, and a read that comes back ends
+    // the failure: no listing of the agents is needed, which herdr may answer slowly while the events of the machine come back at once.
     server.kill('SIGHUP');
     await until(() => count('almost') === 1, 'before retry');
     assert.equal((await status()).state, 'error');
-    assert.equal(count('processes'), lists);
+    const reads = count('runtimeEvents');
     server.kill('SIGCONT');
-    await until(
-      async () => count('processes') === lists + 1 && (await status()).state === 'connected',
-      'reader retry',
-      2000,
-    );
-    // A listing of the agents that fails when the control plane asks again is no outage of herdr, which only the client says: the control
-    // plane asks again later.
-    server.kill('SIGHUP');
-    await until(() => count('almost') === 2, 'before the second retry');
-    const unreachable = count('runtime_unreachable');
-    herdr.state.before = (m) =>
-      m === 'agent.events.info' ? { error: { code: 'server_unavailable', message: 'slow' } } : undefined;
-    server.kill('SIGCONT');
-    await until(() => count('processes') === lists + 2, 'the retry lists the agents', 2000);
-    await later(200);
-    assert.equal(count('runtime_unreachable'), unreachable);
+    await until(() => count('runtimeEvents') === reads + 1, 'the tick reads the events again', 2000);
+    client.kill('SIGUSR2');
+    await until(async () => (await status()).state === 'connected', 'a read that comes back', 2000);
+    assert.deepEqual([count('processes') - lists, count('runtime_unreachable')], [0, 1]);
+    // A fault that the client reports is the client's to end: a listing of the agents that the control plane makes itself, which works
+    // while the journal of herdr does not advance, does not end it.
+    const recovered = count('recover');
+    server.kill('SIGWINCH');
+    await until(() => count('stalled') === 1, 'the client says that the journal does not advance');
+    assert.equal(count('journal_stalled'), 1);
     assert.equal((await status()).state, 'error');
-    herdr.state.before = () => undefined;
     server.kill('SIGUSR2');
-    await until(async () => (await status()).state === 'connected', 'the next retry', 3000);
+    await until(() => count('minute') === 2, 'another control plane minute');
+    await later(200);
+    assert.deepEqual([count('recover'), (await status()).state], [recovered, 'error']);
   } finally {
     client?.kill();
     await client?.exited;

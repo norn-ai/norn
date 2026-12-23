@@ -82,7 +82,10 @@ const coded = (code: string, message: string) => Object.assign(Error(message), {
 type Deps = {
   // The runtime of machine machine.
   runtime: (machine: string) => AgentRuntime;
+  // The session layer could not follow the events of machine, for message (sync_failed, see unavailable), and follows them again by itself;
+  // resumed says once it does, unless a reconnection of the client was under way, whose ready says it.
   failed?: (machine: string, message: string) => void;
+  resumed?: (machine: string) => void;
   // The path of the database that keeps the records.
   database: string;
   now?: () => number;
@@ -294,7 +297,9 @@ export class Sessions {
   // journal_stalled (see unavailable).
   #paused = new Map<string, { reason: PauseReason; message: string; since: number; detail?: string }>();
   #boot: number;
-  #heads = new Map<string, { head: string; ready: () => void }>();
+  // The reconnections of the clients under way, by machine: the head that the reader must reach before the machine recovers (see
+  // caughtUp), what to call once it did, and whether its recovery runs.
+  #heads = new Map<string, { head: string; ready: () => void; recovering?: boolean }>();
   #alarms = new Map<string, NodeJS.Timeout>();
   #opening = new Set<string>();
   // In memory: the readings for the external consumers (see consume), by consumer, and those of them that wait for something new to read, by
@@ -870,13 +875,21 @@ export class Sessions {
   // which counts for the grace of 30 seconds, and detail the failure that herdr answers with, for journal_stalled.
   unavailable(machine: string, reason: PauseReason, message: string, unavailableMs = 0, detail?: string) {
     if (this.#stopped) return;
-    const since = this.#now() - (Number.isFinite(unavailableMs) ? Math.min(graceMs, Math.max(0, unavailableMs)) : 0);
-    const earlier = this.#paused.get(machine)?.since ?? since;
-    this.#paused.set(machine, { reason, message, since: Math.min(earlier, since), ...(detail && { detail }) });
-    if (reason !== 'machine_offline') this.#deps.failed?.(machine, message);
-    this.#heads.delete(machine);
     this.#loops.get(machine)?.abort();
     this.#loops.delete(machine);
+    const current = this.#paused.get(machine);
+    // The control plane's own failure to follow the machine says nothing of a fault that its client reported and has not yet said is over
+    // (a reconnection of the client says that), which stays the cause.
+    if (reason === 'sync_failed' && current && current.reason !== 'sync_failed' && !this.#heads.has(machine)) return;
+    // The session layer follows a machine that it could not follow again by itself (see synced), and a reconnection under way goes on from
+    // where it was: its head stays. Any other cause ends the reconnection, which the client starts again once it says that it is back.
+    if (reason !== 'sync_failed') this.#heads.delete(machine);
+    // A cause said again changes nothing else, and the records of the sessions are not written again for it.
+    if (current?.reason === reason && current.message === message && current.detail === detail) return;
+    const since = this.#now() - (Number.isFinite(unavailableMs) ? Math.min(graceMs, Math.max(0, unavailableMs)) : 0);
+    const earlier = current?.since ?? since;
+    this.#paused.set(machine, { reason, message, since: Math.min(earlier, since), ...(detail && { detail }) });
+    if (reason === 'sync_failed') this.#deps.failed?.(machine, message);
     this.#change(() => {
       for (const s of this.#store.sessionsOn(machine, { open: true })) {
         const previous = this.#recentOutage(s);
@@ -945,11 +958,22 @@ export class Sessions {
   }
   #caughtUp(machine: string) {
     const current = this.#heads.get(machine);
-    if (!current || current.head !== this.cursor(machine)) return;
+    if (!current || current.head !== this.cursor(machine) || current.recovering) return;
+    current.recovering = true;
     this.#track(this.#recover(machine, current)).catch((e) => {
+      current.recovering = false;
       if (this.#heads.get(machine) === current) this.unavailable(machine, 'sync_failed', e.message);
       this.#log(e.message);
     });
+  }
+  // A read of the events of machine came back. A machine that the session layer could not follow (sync_failed) is followed again: one whose
+  // client was reconnecting recovers once the reader caught up (see caughtUp), and one that was running runs on at once, with nothing to
+  // reconcile, as its client stayed connected and every request to it got its own answer.
+  #synced(machine: string) {
+    if (this.#paused.get(machine)?.reason !== 'sync_failed') return;
+    if (this.#heads.has(machine)) return this.#caughtUp(machine);
+    this.#resume(machine);
+    this.#deps.resumed?.(machine);
   }
   async #recover(machine: string, current: { head: string; ready: () => void }) {
     for (const row of this.#store.openings(machine)) {
@@ -975,6 +999,11 @@ export class Sessions {
       if (this.#heads.get(machine) !== current || this.#stopped) return;
     }
     if (this.#heads.get(machine) !== current || this.#stopped) return;
+    this.#resume(machine);
+    current.ready();
+  }
+  // Machine is no longer paused: what its pause left on the sessions goes, and the sessions get their inputs and close what they close.
+  #resume(machine: string) {
     this.#heads.delete(machine);
     clearTimeout(this.#alarms.get(machine));
     this.#paused.delete(machine);
@@ -998,7 +1027,6 @@ export class Sessions {
     });
     for (const id of open) this.#schedule(id);
     for (const id of closing) this.#track(enqueue(this.#queues, id, () => this.#closeProcess(id)));
-    current.ready();
   }
   // Every 10 seconds (see server.ts): reads again the stream of every machine in use whose reading stopped, as on an error; gives the agents
   // the inputs that wait, as for a machine that was offline, and starts again at its time an agent that could not be started (see
@@ -1011,7 +1039,7 @@ export class Sessions {
       if (this.#paused.has(machine) || this.#opening.has(operation)) continue;
       this.#track(this.#cancelOpening(machine, operation).catch((e) => this.#log(e.message)));
     }
-    for (const machine of this.#store.machinesInUse()) this.#follow(machine);
+    for (const machine of new Set([...this.#store.machinesInUse(), ...this.#paused.keys()])) this.#follow(machine);
     for (const s of this.#store.sessions()) {
       if (this.#paused.has(s.spec.agent.machine)) continue;
       if (s.drainUntil !== undefined) continue;
@@ -1325,8 +1353,12 @@ export class Sessions {
   }
 
   // Reads the stream of the runtime of machine, unless it is read already.
+  // Reads the events of machine unless it is paused for its client, which says when it is back (see reconnect): a machine that the session
+  // layer could not follow (sync_failed) is read again.
   #follow(machine: string) {
-    if ((this.#paused.has(machine) && !this.#heads.has(machine)) || this.#stopped || this.#loops.has(machine)) return;
+    const pause = this.#paused.get(machine);
+    const waiting = pause && pause.reason !== 'sync_failed' && !this.#heads.has(machine);
+    if (waiting || this.#stopped || this.#loops.has(machine)) return;
     const controller = new AbortController();
     this.#loops.set(machine, controller);
     void this.#read(machine, controller.signal);
@@ -1341,6 +1373,7 @@ export class Sessions {
         signal,
         checkpoint: (previous) => {
           if (previous !== this.cursor(machine)) throw Error('runtime predecessor mismatch');
+          this.#synced(machine);
         },
       })) {
         if (signal.aborted) return;
@@ -1349,8 +1382,10 @@ export class Sessions {
       }
     } catch (e) {
       if (signal.aborted) return;
+      // A reading that keeps failing is logged as it begins to, not at every tick that reads again.
+      const already = this.#paused.get(machine)?.reason === 'sync_failed';
       this.unavailable(machine, 'sync_failed', e.message);
-      this.#log(`读取机器 ${machine} 的运行时事件出错，下一次 tick 重新读，${e.message}`);
+      if (!already) this.#log(`读取机器 ${machine} 的运行时事件出错，下一次 tick 重新读，${e.message}`);
     } finally {
       if (this.#loops.get(machine)?.signal === signal) this.#loops.delete(machine);
     }

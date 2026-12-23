@@ -116,19 +116,35 @@ function ready(m: Machine, kind?: string) {
   const state = live.get(m.id);
   return m.enabled && clients.online(m.id) && state?.state === 'connected' && (!kind || !state.unavailable?.[kind]);
 }
+// The machines whose client said that its runtime is out of reach or that herdr's journal does not advance, and has not yet said that it is
+// back. Only the client ends such a fault: a listing of the agents that the control plane makes itself works while herdr's journal does not
+// advance, and before it ended the fault the owner was told that the machine was back while it was not.
+const faults = new Set<string>();
 function offline(id: string) {
   revisions.set(id, (revisions.get(id) ?? 0) + 1);
   live.delete(id);
+  faults.delete(id);
   sessions.unavailable(id, 'machine_offline', '客户端离线或机器已停用');
 }
-function status(m: Machine, update: import('../machines/link.ts').ControlApi['runtimeStatus']['params']) {
+// What the client of machine m says of its runtime (update), or, when the control plane asked itself (fromClient false, see refresh), what
+// the runtime listed; the latter changes nothing while a fault that the client reported stands.
+function status(
+  m: Machine,
+  update: import('../machines/link.ts').ControlApi['runtimeStatus']['params'],
+  fromClient = true,
+) {
   if (!m.enabled || clients.live.get(m.id)?.generation !== update.generation) return {};
+  if (!fromClient && faults.has(m.id)) return {};
   revisions.set(m.id, (revisions.get(m.id) ?? 0) + 1);
-  // herdr whose server answers while its journal does not advance is no runtime out of reach (see DurableRuntime.stalled).
-  if ('error' in update && update.journal)
-    sessions.unavailable(m.id, 'journal_stalled', update.error, update.unavailableMs, update.journal);
-  else if ('error' in update) sessions.unavailable(m.id, 'runtime_unreachable', update.error, update.unavailableMs);
-  else {
+  if ('error' in update) {
+    faults.add(m.id);
+    live.set(m.id, { state: 'error', error: publicText(update.error), agents: [], checkedAt: Date.now() });
+    // herdr whose server answers while its journal does not advance is no runtime out of reach (see DurableRuntime.stalled).
+    if (update.journal)
+      sessions.unavailable(m.id, 'journal_stalled', update.error, update.unavailableMs, update.journal);
+    else sessions.unavailable(m.id, 'runtime_unreachable', update.error, update.unavailableMs);
+  } else {
+    faults.delete(m.id);
     const snapshot = { agents: update.agents, unavailable: update.unavailable, checkedAt: Date.now() };
     if (ready(m)) live.set(m.id, { state: 'connected', ...snapshot });
     else {
@@ -148,10 +164,9 @@ function status(m: Machine, update: import('../machines/link.ts').ControlApi['ru
   }
   return {};
 }
-// The control plane asks a machine for its agents itself, when the owner saves or connects it and when it could not follow the machine (see
-// the failed of the sessions). A listing that fails says nothing of the runtime of the machine, which only its client says (see
-// runtimeStatus): it is logged once and asked again every 10 seconds, one listing at a time, until the client says something newer or
-// reconnects.
+// The control plane asks a machine for its agents itself when the owner saves or connects it. A listing that fails says nothing of the
+// runtime of the machine, which only its client says (see runtimeStatus): it is logged once and asked again every 10 seconds, one listing
+// at a time, until the client says something newer or reconnects.
 const listings = new Map<string, ReturnType<typeof setTimeout>>();
 async function refresh(m: Machine, again = false) {
   const generation = clients.live.get(m.id)?.generation;
@@ -159,7 +174,7 @@ async function refresh(m: Machine, again = false) {
   const revision = revisions.get(m.id);
   try {
     const snapshot = await runtime.processes(m);
-    if (revision === revisions.get(m.id)) status(m, { generation, ...snapshot });
+    if (revision === revisions.get(m.id)) status(m, { generation, ...snapshot }, false);
   } catch (e) {
     if (!again) store.log('机器连接', m.name + ' 没能列出 Agent，10 秒后再试：' + e.message, 'error');
     clearTimeout(listings.get(m.id));
@@ -213,13 +228,18 @@ const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject
 const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
 const sessions = new Sessions({
   runtime: (machineId) => runtime.of(machine(machineId)),
+  // The session layer could not follow the events of the machine, and reads them again at its next tick; the console shows why meanwhile,
+  // and the machine is ready again once it follows them (resumed), or once the reconnection of its client recovers it.
   failed: (id, message) => {
-    const state = { state: 'error' as const, error: publicText(message), agents: [], checkedAt: Date.now() };
-    live.set(id, state);
-    // Retry a failed reader independently of display snapshots, only while this failure is current.
-    setTimeout(() => {
-      if (live.get(id) === state && clients.online(id)) void refresh(machine(id));
-    }, 10000).unref();
+    live.set(id, { agents: [], ...live.get(id), state: 'error', error: publicText(message), checkedAt: Date.now() });
+  },
+  resumed: (id) => {
+    const state = live.get(id);
+    const m = store.data.machines.find((x) => x.id === id);
+    if (!m || state?.state !== 'error' || faults.has(id)) return;
+    const { error, ...rest } = state;
+    live.set(id, { ...rest, state: 'connected' });
+    void network.flush(m);
   },
   database: path.join(dir, 'tasks.db'),
   log: sessionLog,

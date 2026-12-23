@@ -1574,7 +1574,7 @@ test('a retryable prompt refusal puts the input back to wait, which goes once th
   );
 });
 
-test('a reading of the events of a machine that fails pauses the machine as a fault of the control plane, never as herdr out of reach, until the machine is back', async (t) => {
+test('a reading of the events of a machine that fails while its client reconnects pauses the machine as a fault of the control plane, never as herdr out of reach, and the next tick that reads it recovers it', async (t) => {
   let now = 0;
   const source = new FakeAgentRuntime();
   const events = source.events.bind(source);
@@ -1600,8 +1600,63 @@ test('a reading of the events of a machine that fails pauses the machine as a fa
     ['sync_failed'],
   );
   failing = false;
-  s.reconnect('m', source.head(), () => {});
+  await s.tick();
+  await s.settled();
+  await new Promise((resolve) => setImmediate(resolve));
   await s.settled();
   assert.deepEqual(waits(s), []);
   assert.equal(source.typed.length, 1);
+});
+
+// The control plane that could not read the events of a machine is behind on them; the machine is not at fault, and a read that comes back
+// is all that it takes to follow it again, as its client stays connected. Before, only a listing of the agents of the machine ended it,
+// which under a slow herdr kept the machine paused and the owner told that the control plane could not sync it.
+test('a reading of the events that fails while the machine runs is read again at the next tick, and the machine resumes as soon as a read comes back, without its client reconnecting', async (t) => {
+  let now = 0;
+  const source = new FakeAgentRuntime();
+  const failures: string[] = [];
+  const resumed: string[] = [];
+  const s = new Sessions({
+    database: ':memory:',
+    runtime: () => source,
+    now: () => now,
+    failed: (machine) => failures.push(machine),
+    resumed: (machine) => resumed.push(machine),
+  });
+  t.after(() => s.stop());
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  const { session } = await s.open(spec);
+  await s.settled();
+  source.breakStream(Error('runtime events timed out'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([s.paused('m'), failures], [true, ['m']]);
+  await s.send(session, { id: 'i', text: 'work' });
+  now = 31000;
+  await s.tick();
+  await s.settled();
+  await new Promise((resolve) => setImmediate(resolve));
+  await s.settled();
+  assert.deepEqual([s.paused('m'), resumed, waits(s)], [false, ['m'], []]);
+  assert.equal(source.typed.length, 1);
+});
+
+test('a fault that the client reports stays the cause of the pause when the control plane then fails to follow the machine, and only a failure of the control plane is its own to retry', async (t) => {
+  let now = 0;
+  const failures: string[] = [];
+  const s = new Sessions({
+    database: ':memory:',
+    runtime: () => new FakeAgentRuntime(),
+    now: () => now,
+    failed: (machine) => failures.push(machine),
+  });
+  t.after(() => s.stop());
+  s.unavailable('m', 'journal_stalled', 'herdr 的事件流没有推进（writer_lock_stalled）', 60000, 'writer_lock_stalled');
+  s.unavailable('m', 'sync_failed', 'reader failed');
+  s.unavailable('n', 'runtime_unreachable', 'norn 客户端与 herdr 断开连接');
+  now = 30000;
+  assert.deepEqual(
+    [s.pause('m')?.reason, s.pause('n')?.reason, failures],
+    ['journal_stalled', 'runtime_unreachable', []],
+  );
 });

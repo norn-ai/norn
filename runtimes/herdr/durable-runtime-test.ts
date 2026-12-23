@@ -3683,6 +3683,22 @@ test('herdr whose journal reads fail for a minute while it answers its other req
   await f.runtime.collect();
   assert.deepEqual(status, [stalled('writer_lock_stalled'), undefined]);
 });
+// Whether the journal advances is a question for the reads of the journal alone: a prompt or a start that fails, or a start that takes
+// ninety seconds, says nothing of it, and a runtime that reads no journal has none that stops.
+test('herdr whose other requests fail for minutes, while the runtime reads no journal, is never reported as a journal that does not advance', async (t) => {
+  const status: unknown[] = [];
+  const f = await setup(t, false, (e, ms, journal) => status.push(journal ? [e, journal] : e));
+  status.length = 0;
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  f.state.before = (m) =>
+    m === 'session.snapshot' ? { error: { code: 'server_unavailable', message: 'unavailable' } } : undefined;
+  for (let i = 0; i < 4; i++) {
+    await assert.rejects(f.runtime.processes());
+    now += 40000;
+  }
+  assert.deepEqual(status, []);
+});
 test('herdr that answered with a failure of its own is asked again which server it is before its next journal page is taken', async (t) => {
   const f = await setup(t, true);
   await f.runtime.start(f.spec, 'op');

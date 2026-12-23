@@ -178,7 +178,10 @@ export class FakeAgentRuntime implements AgentRuntime {
   }
   disconnected = false;
   now = () => 1000;
-  async *events(after?: Cursor, options?: { signal?: AbortSignal }): AsyncIterable<RuntimeEvent> {
+  async *events(
+    after?: Cursor,
+    options?: { signal?: AbortSignal; checkpoint?: (previous: Cursor) => void },
+  ): AsyncIterable<RuntimeEvent> {
     let next = after === undefined ? 0 : Number(after.split(':')[1]);
     const signal = options?.signal;
     while (!signal?.aborted) {
@@ -189,6 +192,9 @@ export class FakeAgentRuntime implements AgentRuntime {
       const broken = this.#breaks.shift();
       if (broken) throw broken;
       if (next >= this.log.length) {
+        // A read that found nothing new came back, as an empty batch of the machine does. A reader that starts from no cursor, as the
+        // session layer's does before any client reconnected, has nothing to check it against.
+        if (after !== undefined) options?.checkpoint?.(this.#prefix + ':' + next);
         await this.#changed(signal);
         continue;
       }
