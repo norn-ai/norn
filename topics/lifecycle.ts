@@ -33,8 +33,9 @@ const unstartedNotices: Record<string, string> = {
 };
 
 // The codes of a start that met the machine of its agent configuration offline or not ready, or the configurations that could run a topic
-// that is not routed yet on machines that are not ready (configs_not_ready): the topic waits for them, and starts once they are back.
-const offlineCodes = [
+// that is not routed yet on machines that are not ready (configs_not_ready): the topic waits for them, and starts once they are back. The
+// resident waits on them too (see ResidentSessions).
+export const machineWaitCodes = [
   'client_offline',
   'machine_offline',
   'runtime_unreachable',
@@ -357,7 +358,7 @@ export class Lifecycle {
   async #failed(b: Binding, t: Topic, e: Error & { code?: string; machines?: string[] }) {
     this.#store.log('Agent 会话', `${b.name}：启动失败，${brief(e)}`, 'error');
     const machines = t.machineId ? [t.machineId] : e.machines;
-    if (offlineCodes.includes(e.code!) && machines?.length) {
+    if (machineWaitCodes.includes(e.code!) && machines?.length) {
       const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
       const kind = e.code === 'kind_unavailable' ? config?.kind : undefined;
       const startWait = { since: t.startWait?.since ?? this.#topics.now(), machines, ...(kind && { kind }) };

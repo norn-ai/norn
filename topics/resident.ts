@@ -38,7 +38,6 @@ export const handoffPrompt =
 
 // What the direct chat hears when the resident cannot take what waits for it, once for a run of failures, with why.
 export const residentDown = (reason: string) => `管家没能启动：${reason}。你的消息在排队，管家启动后投递，不用重发。`;
-export const residentOffline = '它所在机器的 norn 客户端与控制面断开连接';
 export const residentStartFailed = '启动失败，请在 Bridge 管理台查看原因';
 
 // How a notice of an automation of the owner reaches the resident: framed, so that the agent never takes it for the owner's own words.

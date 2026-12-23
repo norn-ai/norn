@@ -16,7 +16,6 @@ import {
   sessionPreamble,
   restartAfterMs,
   residentDown,
-  residentOffline,
   residentStartFailed,
   hasResident,
   automationNotice,
@@ -24,6 +23,7 @@ import {
 } from './resident.ts';
 import { fixedConfigCodes, fixedConfig } from '../capabilities/agent-configs.ts';
 import { brief } from './notices.ts';
+import { machineWaitCodes } from './lifecycle.ts';
 import type { Store } from './storage.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
 import type { Resident } from './resident-types.ts';
@@ -31,12 +31,21 @@ import type { Topic } from './contracts.ts';
 import type { Inbound, Message } from './inbound.ts';
 import type { Topics } from './topics.ts';
 
-// Why the resident cannot start, in the words of the direct chat: its machine is offline, its configuration says why, or the console does.
+// Why the resident cannot start, in the words of the direct chat: its configuration says why, or the console does. A machine that is away
+// is no such reason: the resident waits on it (see waitsOnMachine).
 function residentDownReason(e: Error & { code?: string }) {
-  if (e.code === 'client_offline' || e.code === 'machine_offline' || e.code === 'fixed_config_offline')
-    return residentOffline;
   if (fixedConfigCodes.includes(e.code!)) return e.message;
   return residentStartFailed;
+}
+
+// Whether a start of the resident that failed with code met the machine of its configuration away or not ready, as for a topic (see
+// machineWaitCodes), or with fixed_config_offline, with which its configuration says so before the start reaches the machine: the resident
+// keeps starting, tries again at each tick, and the owner hears of the machine in person once the start waited 30 seconds (see
+// OutageNotices), as for the sessions on it. Before 2026-12-23 the direct chat heard at once that the client of the machine had lost the
+// control plane, also when it was herdr that the machine had lost. machineWaitCodes is read only when this is called: lifecycle.ts imports
+// this module through topics.ts, so its constants are not there yet while this one loads.
+function waitsOnMachine(code: string | undefined) {
+  return code === 'fixed_config_offline' || machineWaitCodes.includes(code!);
 }
 
 // What the direct chat hears of a message of the owner that will not be answered: the resident did not start on it, or why it did not get it.
@@ -342,9 +351,25 @@ export class ResidentSessions {
       const spec = { title: t.title, labels: topicLabels(t.id), agent, startRetryAfter: restartAfterMs };
       session = await this.#topics.lifecycle.openSession(t, spec);
     } catch (e) {
+      const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
+      if (config && waitsOnMachine(e.code)) {
+        await this.#topics.queue(t, async () => {
+          if (!this.#wants(t)) return;
+          // A wait is logged as it begins, not at every tick that tries again.
+          if (!t.startWait) this.#store.log(residentKind, `${b.name}：常驻 Agent 在等机器，${brief(e)}`);
+          const kind = e.code === 'kind_unavailable' ? config.kind : undefined;
+          const since = t.startWait?.since ?? this.#topics.now();
+          this.#topics.update(t, {
+            error: brief(e),
+            startWait: { since, machines: [config.machineId], ...(kind && { kind }) },
+          });
+        });
+        return;
+      }
       this.#store.log(residentKind, `${b.name}：常驻 Agent 没能启动，${brief(e)}`, 'error');
       await this.#topics.queue(t, async () => {
         if (!this.#wants(t)) return;
+        delete t.startWait;
         this.#update(t, {
           state: 'failed',
           error: brief(e),
@@ -370,6 +395,7 @@ export class ResidentSessions {
   async #opened(b: Binding, t: Topic, session: string) {
     const resident: Resident = { ...this.#record(t), renewAt: rotationAt(this.#topics.now()) };
     delete resident.startFailedAt;
+    delete t.startWait;
     this.#update(t, { state: 'open', session, error: '', resident });
     await this.#topics.readSession(t, session);
     this.#store.log(residentKind, `${b.name}：常驻 Agent 的会话已启动`);

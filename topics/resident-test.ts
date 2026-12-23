@@ -314,6 +314,39 @@ test('a message that comes while the handoff turn runs goes to the new context, 
     f.close();
   }
 });
+for (const [down, pause, cause] of [
+  ['client_offline', 'machine_offline', '起与控制面断开连接'],
+  ['runtime_unreachable', 'runtime_unreachable', '起与 herdr 断开连接'],
+] as const)
+  test(`a resident whose start meets its machine away (${pause}) tells the chat nothing at once, the owner hears of the machine once in person after 30 seconds and that it is back, and the resident starts by itself once it is`, async () => {
+    const f = residentFixture();
+    try {
+      f.rt.down = coded(down, '机器 machine-b 不能用');
+      // What the client of the machine says, or the control plane once the client drops (see server.ts).
+      f.sessions.unavailable('m', pause, '机器 machine-b 不能用');
+      await f.send({ messageId: 'om_1', content: '早' });
+      await f.settle();
+      await f.tick();
+      assert.deepEqual([postedOf(f), residentOf(f).state, residentOf(f).startWait?.machines], [[], 'starting', ['m']]);
+      f.clock.now += 30000;
+      await f.tick();
+      await f.tick();
+      assert.deepEqual(
+        f.posted.map(([app, , content]) => [app, JSON.stringify(content).includes(cause)]),
+        [['a', true]],
+      );
+      delete f.rt.down;
+      await f.tick();
+      await f.tick();
+      const t = residentOf(f);
+      assert.deepEqual([t.state, t.startWait], ['open', undefined]);
+      assert.equal(promptsTo(f, refOf(f, t)).join('\n\n'), [opening, '早'].join('\n\n'));
+      assert.equal(f.posted.length, 1);
+      assert.ok(JSON.stringify(f.updated.at(-1)).includes('恢复'));
+    } finally {
+      f.close();
+    }
+  });
 test('when the resident agent cannot start, the owner is told once, not on every message or tick', async () => {
   const f = residentFixture();
   try {
