@@ -130,8 +130,10 @@ test('what the owner waits on at the start of a new context shows the latest 20 
   }
 });
 
-test('the request for a handoff asks what the owner corrected today and whether it was recorded', () => {
-  assert.match(handoffPrompt, /今天所有者纠正过你什么/);
-  assert.match(handoffPrompt, /butler notes/);
-  assert.match(handoffPrompt, /知识库/);
+test('the request for a handoff leaves what to write to the instructions of the resident: it names no store of a deployment, nor today or tomorrow, since a change of the configuration asks for it as well, and says that the reply goes as it is to the new context, not to the owner', () => {
+  assert.equal(handoffPrompt.includes('butler notes'), false);
+  assert.equal(/今天|明天/.test(handoffPrompt), false);
+  assert.match(handoffPrompt, /按你的说明做交接/);
+  assert.match(handoffPrompt, /原样交给新上下文里的你/);
+  assert.match(handoffPrompt, /不用回复所有者/);
 });

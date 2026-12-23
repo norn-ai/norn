@@ -1,5 +1,9 @@
 import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { changeBinding } from '../feishu/platform.ts';
+import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { Store } from '../server/storage.ts';
 import { ApiResident } from './api-resident.ts';
 import { automationNoticeLead, handoffPrompt } from './resident.ts';
@@ -23,6 +27,8 @@ const residentOf = (f: Fixture) => f.store.data.topics.find((t) => f.store.resid
 
 // The model that the latest agent of fixture f was started with.
 const launchedModel = (f: Fixture) => (f.launched.at(-1)![1] as { model?: string }).model;
+// The instructions that the latest agent of fixture f was started with.
+const launchedInstructions = (f: Fixture) => (f.launched.at(-1)![1] as { prompt?: string }).prompt ?? '';
 
 // The agent ref ends its turn, with reply as its last reply. The runtime ends a turn that inputs joined only once a second commit sees the
 // agent at the same state, so that the turn is over after both polls.
@@ -474,6 +480,45 @@ test('a handoff written just before its deadline renews the context once: the ag
     assert.equal(refOf(f, residentOf(f)), next, 'the agent of the new context goes on');
   } finally {
     f.close();
+  }
+});
+
+test('the agent of the context after a daily renew starts with the entries that were written during the day before into a knowledge base of its project that loads by default, which the agent of that day did not start with', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-resident-memory-'));
+  const memory = new KnowledgeStore(path.join(dir, 'knowledge.db'));
+  memory.saveBase({ name: '长期记忆', preload: true });
+  const f = residentFixture(undefined, { project: { knowledgeBases: ['长期记忆'] }, knowledge: memory });
+  try {
+    await talk(f, 'om_1', '早', '早上好');
+    const old = refOf(f, residentOf(f));
+    // In the evening the agent writes down what the owner told it.
+    f.clock.now = localTime(7, 21);
+    const remembered = memory.addEntry(
+      {
+        base: '长期记忆',
+        title: '关于所有者',
+        summary: '汇报的习惯',
+        body: '先说结论，再说理由。',
+        kind: 'fact',
+        confidence: 'confirmed',
+      },
+      { kind: 'owner' },
+    );
+    const written = `### 关于所有者（${remembered.id}）\n先说结论，再说理由。`;
+    assert.equal(
+      launchedInstructions(f).includes(written),
+      false,
+      'the agent of the day started before it was written',
+    );
+    await renewTime(f, 8);
+    assert.equal(promptsTo(f, old).at(-1), handoffPrompt);
+    await finishTurn(f, old, handoffText);
+    assert.notEqual(refOf(f, residentOf(f)), old);
+    assert.ok(launchedInstructions(f).includes(written), launchedInstructions(f));
+  } finally {
+    f.close();
+    memory.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

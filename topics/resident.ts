@@ -32,9 +32,11 @@ export function handoffDeadline({ renewAt, requestedAt = renewAt }: { renewAt: n
 }
 
 // What the resident is asked at its renew: the handoff that its agent writes for the context after it, which the session layer carries
-// there (see Sessions.renew).
+// there (see Sessions.renew). What to write and what to do first is for the instructions of the resident to say; the request only says
+// that this is a handoff, where its reply goes, and what to write when the instructions say nothing. It names neither today nor tomorrow,
+// since a renew for a change of the configuration or the project asks for it as well.
 export const handoffPrompt =
-  '[Bridge] 今天的会话要结束了。用几行写下：还没收尾的事（谁在等什么、哪个话题在等结果、你答应了所有者什么）；今天所有者纠正过你什么，哪些已经记进 butler notes 或知识库，哪些还没记。这段话会原样交给明天的你，不用回复所有者。';
+  '[Bridge] 这个会话要换一个新的上下文了，请按你的说明做交接：你最后的回复会原样交给新上下文里的你，不用回复所有者。说明里没有写交接写什么时，用几行写下还没收尾的事：谁在等什么、哪个话题在等结果、你答应了所有者什么。';
 
 // What the direct chat hears when the resident cannot take what waits for it, once for a run of failures, with why.
 export const residentDown = (reason: string) => `管家没能启动：${reason}。你的消息在排队，管家启动后投递，不用重发。`;

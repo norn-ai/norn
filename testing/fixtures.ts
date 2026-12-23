@@ -27,6 +27,7 @@ import { Workspaces } from '../capabilities/workspaces.ts';
 import { workspacesOfState } from '../server/migration.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
+import type { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { FakeAgentRuntime } from './fake-agent-runtime.ts';
 import { Sessions } from '../sessions/sessions.ts';
 import { Asks } from '../asks/asks.ts';
@@ -326,6 +327,8 @@ export type TopicOptions = {
   machines?: Machine[];
   cot?: boolean;
   now?: () => number;
+  // The knowledge bases that the starts of agents show, as the server has them (see KnowledgeStore.launchBases); none without it.
+  knowledge?: Pick<KnowledgeStore, 'launchBases'>;
 };
 // A card as a test reads it: the JSON that Bridge built.
 export type Card = {
@@ -381,7 +384,16 @@ type Fake = {
   images: Record<string, Buffer | Error>;
   uploadFail?: Error;
 };
-export function topicFixture({ binding, config, project, machine, machines = [], cot = true, now }: TopicOptions = {}) {
+export function topicFixture({
+  binding,
+  config,
+  project,
+  machine,
+  machines = [],
+  cot = true,
+  now,
+  knowledge,
+}: TopicOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-topics-')),
     rt = fakeRuntimes(),
     replies: [string, string, string, { card: Card }][] = [],
@@ -690,7 +702,7 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       prepareWorkspace: ops.prepareWorkspace,
       removeWorkspace: ops.removeWorkspace,
       placeSkills: ops.placeSkills,
-      knowledgeForProject: () => [],
+      knowledgeForProject: (project) => knowledge?.launchBases(project) ?? [],
       machine: (id) => store.data.machines.find((x) => x.id === id),
       online: (m) => deps.online(m),
       project: (id) => store.data.projects.find((p) => p.id === id),
@@ -1835,9 +1847,13 @@ export async function askFixture() {
 // control plane, like the 04:00 at which a context is renewed.
 export const localTime = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
 export const residentSetting = { projectId: 'p', agentConfigId: 'c' };
-export function residentFixture(binding: Partial<Binding> = { resident: residentSetting }, { cot = true } = {}) {
+// project and knowledge are those of topicFixture: the project of the resident, and the knowledge bases that the starts of its agents show.
+export function residentFixture(
+  binding: Partial<Binding> = { resident: residentSetting },
+  { cot = true, project, knowledge }: Pick<TopicOptions, 'cot' | 'project' | 'knowledge'> = {},
+) {
   const clock = { now: localTime(7, 10) };
-  const f = topicFixture({ binding: { ...direct, ...binding }, now: () => clock.now, cot });
+  const f = topicFixture({ binding: { ...direct, ...binding }, now: () => clock.now, cot, project, knowledge });
   return Object.assign(f, { clock });
 }
 // The prompts that agent got in fixture f, in order.
