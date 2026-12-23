@@ -1351,6 +1351,9 @@ export class Sessions {
   // (see the input event): the inbox keeps the text only while the input waits (see settle), and the event keeps it for whoever reads what
   // the session was given, until the session goes.
   #addInput(s: SessionRecord, input: InputRecord & { text: string }) {
+    // An integration that held no work since the inputs that it held went (see holdsWork) holds this input from now: it waits the grace of
+    // 30 seconds before the machine waits list it, as any wait does, not from when the integration first held an input.
+    if (s.stuck === 'kind_unavailable' && !this.#holdsWork(s)) s.stuckSince = this.#now();
     this.#store.addInput(input);
     this.#emit(s, { type: 'input', input: input.id, text: input.text });
     if (s.journal) s.retryJournal = { at: 0, delay: 0 };

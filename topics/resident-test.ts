@@ -335,6 +335,18 @@ for (const [down, pause, cause] of [
         f.posted.map(([app, , content]) => [app, JSON.stringify(content).includes(cause)]),
         [['a', true]],
       );
+      // While nothing changes, a retry of the start does not write the state file: the machine may stay away for days.
+      let saves = 0;
+      const save = f.store.save.bind(f.store);
+      f.store.save = (...args) => {
+        saves++;
+        return save(...args);
+      };
+      for (let i = 0; i < 6; i++) {
+        f.clock.now += 10000;
+        await f.tick();
+      }
+      assert.equal(saves, 0, 'nothing changed while the resident waited');
       delete f.rt.down;
       await f.tick();
       await f.tick();

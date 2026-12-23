@@ -121,6 +121,9 @@ function ready(m: Machine, kind?: string) {
 // a listing of the agents that the control plane makes itself may get through while the runtime still fails what the client asks of it,
 // and the owner would hear that the machine is back while it is not.
 const faults = new Set<string>();
+// Machine id has no client that the control plane follows: the session layer pauses it. Every machine whose client is not connected is
+// paused this way, which is what tells the owner of work that waits on it (see OutageNotices): every machine as the control plane starts,
+// one whose client drops, and one that the owner adds, saves, disables or enables while its client is not connected.
 function offline(id: string) {
   revisions.set(id, (revisions.get(id) ?? 0) + 1);
   live.delete(id);
@@ -790,10 +793,11 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Set-Cookie', 'bridge_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     } else if (p === '/api/machines/save') {
       const { machine: m, changed } = saveMachine(store.machines, b);
-      // A client learns its machine's name from its hello, which it says again once dropped; its first list of agents follows.
+      // A client learns its machine's name from its hello, which it says again once dropped; its first list of agents follows. A machine
+      // whose client is not connected, as a new one, is paused like every such machine (see offline), so that what waits on it is told.
       if (changed) clients.drop(m.id, '机器的名称已修改', closeCodes.changed);
-      else if (!m.enabled) offline(m.id);
-      else if (clients.online(m.id)) await refresh(m);
+      else if (!m.enabled || !clients.online(m.id)) offline(m.id);
+      else await refresh(m);
       result = { id: m.id };
     } else if (p === '/api/machines/connect') {
       const m = machine(b.id);
@@ -801,6 +805,7 @@ const server = http.createServer(async (req, res) => {
       void network.flush(m);
       void skills.align(m);
       if (clients.online(m.id)) await refresh(m);
+      else offline(m.id);
       result = runtimeStatus(m);
     } else if (p === '/api/machines/disconnect') {
       const m = machine(b.id);

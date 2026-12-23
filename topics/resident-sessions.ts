@@ -355,14 +355,10 @@ export class ResidentSessions {
       if (config && waitsOnMachine(e.code)) {
         await this.#topics.queue(t, async () => {
           if (!this.#wants(t)) return;
-          // A wait is logged as it begins, not at every tick that tries again.
-          if (!t.startWait) this.#store.log(residentKind, `${b.name}：常驻 Agent 在等机器，${brief(e)}`);
           const kind = e.code === 'kind_unavailable' ? config.kind : undefined;
-          const since = t.startWait?.since ?? this.#topics.now();
-          this.#topics.update(t, {
-            error: brief(e),
-            startWait: { since, machines: [config.machineId], ...(kind && { kind }) },
-          });
+          // A wait is logged as it begins, not at every tick that tries again.
+          if (this.#topics.lifecycle.waitOnMachines(t, brief(e), [config.machineId], kind))
+            this.#store.log(residentKind, `${b.name}：常驻 Agent 在等机器，${brief(e)}`);
         });
         return;
       }

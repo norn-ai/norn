@@ -426,3 +426,62 @@ test('a start that waits on a machine whose pause is not 30 seconds old tells no
   await f.notices.tick();
   assert.deepEqual(f.posted, [['a', 'ou_user', notice(lost(f.clock.now - 30000, f.clock.now))]]);
 });
+
+// A message for a pause of a machine says that the machine is back only once the session layer no longer has it paused: a topic that stops
+// waiting on the machine, as one that started on another machine, failed, or lost its binding, is no reason to say so. The message stays
+// as it is while the machine is paused, as Sessions.machineWaits keeps the sessions of a paused machine that closed.
+test('a start that stops waiting on a machine that is still paused leaves its message as it is, and the message says that the machine is back once its pause ends', async () => {
+  const f = overWaits();
+  f.starts.push({ since: start, machines: ['m'] });
+  f.pauses.m = { reason: 'machine_offline', since: start };
+  f.clock.now += 30000;
+  await f.notices.tick();
+  const waiting = `machine-b 的 norn 客户端 ${wallTime(start, f.clock.now)} 起与控制面断开连接。发往 machine-b 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
+  assert.deepEqual(f.posted, [['a', 'ou_user', notice(waiting)]]);
+  f.starts.length = 0;
+  for (let i = 0; i < 9; i++) {
+    f.clock.now += 10000;
+    await f.notices.tick();
+  }
+  assert.deepEqual([f.posted.length, f.updated], [1, []], 'the machine is still paused');
+  delete f.pauses.m;
+  await f.notices.tick();
+  assert.deepEqual(f.updated, [
+    [
+      'a',
+      'om_dm_1',
+      notice(
+        `machine-b 的 norn 客户端与控制面的连接 ${wallTime(start, f.clock.now)} 断开、${wallTime(f.clock.now, f.clock.now)} 恢复，排队的消息已开始投递。`,
+      ).card,
+    ],
+  ]);
+});
+
+// A machine that the owner disabled or removed comes back as nothing: what its message said ends there, from when to when, without saying
+// that the machine is back or that anything goes to its agents.
+for (const how of ['disabled', 'removed'])
+  test(`the message for a paused machine that the owner ${how} says only from when to when it was told, not that the machine is back`, async () => {
+    const f = overWaits();
+    f.starts.push({ since: start, machines: ['m'] });
+    f.pauses.m = { reason: 'machine_offline', since: start };
+    f.clock.now += 30000;
+    await f.notices.tick();
+    assert.equal(f.posted.length, 1);
+    f.clock.now += 10000;
+    if (how === 'disabled') f.store.data.machines[0].enabled = false;
+    else f.store.data.machines.length = 0;
+    await f.notices.tick();
+    const name = how === 'disabled' ? 'machine-b' : 'm';
+    assert.deepEqual(f.updated, [
+      [
+        'a',
+        'om_dm_1',
+        notice(
+          `${name} 的 norn 客户端与控制面断开连接 ${wallTime(start, f.clock.now)} 开始、${wallTime(f.clock.now, f.clock.now)} 结束。`,
+        ).card,
+      ],
+    ]);
+    f.clock.now += 10000;
+    await f.notices.tick();
+    assert.deepEqual([f.posted.length, f.updated.length], [1, 1]);
+  });

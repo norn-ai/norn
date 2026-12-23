@@ -136,7 +136,11 @@ export class OutageNotices {
 
   // The waits as the session layer lists them, and the starts of topics that waited 30 seconds: on a machine that the session layer says is
   // paused for 30 seconds (see Sessions.pause), as a wait of the machine, or else on the integration of the kind of their agent. A start
-  // that waits on a machine that is neither is under way again and tells nothing.
+  // that waits on a machine that is neither is under way again and tells nothing. A pause that was told goes on while the machine is paused,
+  // also once nothing waits on it any more, as the sessions of a paused machine that closed stay listed (see Sessions.machineWaits): a topic
+  // that stopped waiting on the machine, as one that started on another machine, failed or lost its binding, says nothing of the machine,
+  // whose message says that it is back only once its pause ends. A machine that the owner disabled or removed has nothing to wait for, and
+  // nothing on it is told.
   #current(): Current[] {
     const current: Current[] = [];
     const add = (
@@ -145,6 +149,7 @@ export class OutageNotices {
       kinds: (string | undefined)[],
       agents: string[] = [],
     ) => {
+      if (!this.#enabled(wait.machine)) return;
       const subject = subjectOf(wait.reason);
       let c = current.find((x) => x.machine === wait.machine && x.subject === subject);
       if (!c) {
@@ -188,7 +193,17 @@ export class OutageNotices {
         } else if (wait.kind) add({ machine, reason: 'kind_unavailable', since: wait.since }, [appId], [wait.kind]);
       }
     }
+    for (const n of this.#store.data.outageNotices) {
+      if (n.endedAt !== undefined || n.subject !== 'machine') continue;
+      const pause = this.#deps.sessions.pause(n.machine);
+      if (pause) add({ machine: n.machine, reason: pause.reason, since: n.since }, [], []);
+    }
     return current;
+  }
+
+  // Whether machine is one that the owner has, enabled.
+  #enabled(machine: string) {
+    return Boolean(this.#store.data.machines.find((m) => m.id === machine)?.enabled);
   }
 
   // The message of wait c: the one under way, or the one of a wait that ended with the same start, which goes on; else a new one.
@@ -225,9 +240,10 @@ export class OutageNotices {
     await this.#send(n);
   }
 
+  // The wait of n ended at now: as the machine came back, or as the owner disabled or removed it, which is no coming back.
   async #ended(n: OutageNotice, now: number) {
     n.endedAt = now;
-    n.text = endedText(this.#name(n.machine), n, now);
+    n.text = endedText(this.#name(n.machine), n, now, this.#enabled(n.machine));
     await this.#update(n);
   }
 
@@ -315,21 +331,24 @@ function waitingText(name: string, n: OutageNotice, now: number) {
   }
 }
 
-// What the message of n says once the wait ended at now. A pause of the whole machine ends only once the machine is back (see
-// Sessions.machineWaits), so its message says from when to when and that the queued messages go to the agents. A wait of single agents also
-// ends when no input waits any more, as when the inputs failed or were taken back or the session closed, while its cause may still be there:
-// a failed delivery, a journal and an integration say only from when to when the wait went on, not that the cause recovered or that the
-// inputs go.
-function endedText(name: string, n: OutageNotice, now: number) {
+// What the message of n says once the wait ended at now. A pause of the whole machine ends once its pause ends (see #current), so its
+// message says from when to when and that the queued messages go to the agents, unless the machine is no longer enabled (back false): then
+// it says only from when to when it was told. A wait of single agents also ends when no input waits any more, as when the inputs failed or
+// were taken back or the session closed, while its cause may still be there: a failed delivery, a journal and an integration say only from
+// when to when the wait went on, not that the cause recovered or that the inputs go.
+function endedText(name: string, n: OutageNotice, now: number, back: boolean) {
   const span = (what: string) =>
     `${wallTime(n.since, now)} ${what}、${wallTime(now, now)} 恢复，排队的消息已开始投递。`;
   const lasted = `${wallTime(n.since, now)} 开始、${wallTime(now, now)} 结束。`;
   switch (n.reason) {
     case 'machine_offline':
+      if (!back) return `${name} 的 norn 客户端与控制面断开连接 ${lasted}`;
       return `${name} 的 norn 客户端与控制面的连接 ${span('断开')}`;
     case 'runtime_unreachable':
+      if (!back) return `${name} 的 norn 客户端与 herdr 断开连接 ${lasted}`;
       return `${name} 的 norn 客户端与 herdr 的连接 ${span('断开')}`;
     case 'sync_failed':
+      if (!back) return `控制面没能同步 ${name} 上 Agent 的事件 ${lasted}`;
       return `控制面同步 ${name} 上 Agent 的事件 ${span('失败')}`;
     case 'delivery_failed':
       return `${name} 上 Agent${agentsOf(n)}的输入投递失败 ${lasted}`;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import { wallTime } from '../feishu/outbound-cards.ts';
-import { assert, coded, notice, topicFixture, type TopicFixture } from '../testing/fixtures.ts';
+import { assert, coded, configsFixture, notice, topicFixture, type TopicFixture } from '../testing/fixtures.ts';
 
 // Every wait on a machine that the owner hears of ends by itself once its cause is gone: within a few ticks of the control plane the
 // machine or the session goes on, the input that waited reaches the agent, and the message to the owner says that the wait ended. None
@@ -233,3 +233,85 @@ for (const reason of ['journal_paused', 'journal_gap', 'kind_unavailable'])
     }
     assert.deepEqual([f.posted.length, f.updated.length, f.sessions.machineWaits()], [1, 1, []]);
   });
+
+// A topic that no configuration can run yet waits on every machine that could run it, and the owner hears of each of them. Once one is back
+// the topic starts there: the message for that machine says that it is back, and those of the machines that are still away stay as they are
+// until those come back.
+test('a topic that waits on three machines starts on the first that is back; the owner hears that this one is back, and the messages for the two that are still away stay as they are', async (t) => {
+  const clock = { now: Date.parse('2026-12-23T15:52:00+08:00') };
+  const f = configsFixture({ now: () => clock.now });
+  t.after(f.close);
+  clock.now += 60000;
+  const since = clock.now;
+  for (const id of ['m', 'n', 'q']) {
+    f.offline(id);
+    f.sessions.unavailable(id, 'machine_offline', '客户端离线或机器已停用');
+  }
+  await f.send({ messageId: 'om_1', content: '修一下登录页' });
+  await f.settle();
+  clock.now += 30000;
+  await f.tick();
+  const waiting = (name: string) =>
+    `${name} 的 norn 客户端 ${wallTime(since, clock.now)} 起与控制面断开连接。发往 ${name} 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
+  assert.deepEqual(
+    f.posted.map(([, , content]) => content),
+    ['machine-b', 'machine-c', 'machine-e'].map((name) => notice(waiting(name))),
+  );
+  delete f.rt.hosts.n;
+  clock.now += 10000;
+  await f.tick();
+  const topic = f.store.data.topics[0];
+  assert.deepEqual([topic.state, topic.machineId], ['open', 'n']);
+  for (let i = 0; i < 4; i++) {
+    clock.now += 10000;
+    await f.tick();
+  }
+  const back = `machine-c 的 norn 客户端与控制面的连接 ${wallTime(since, clock.now)} 断开、`;
+  assert.deepEqual(
+    f.updated.map(([, id, card]) => [id, JSON.stringify(card).includes(back)]),
+    [['om_bot_2', true]],
+    'only the message for machine-c says that it is back',
+  );
+  assert.deepEqual([f.posted.length, f.replies], [3, []]);
+});
+
+// The integration still cannot run the agent when the next message comes, long after the inputs of the last wait were taken back: the
+// new message waits its own 30 seconds before the owner hears of it, as any wait does, and the message says since when it waits.
+test('a message that meets an integration that is still unavailable, after the last wait on it ended with no input left, is told only once it waited 30 seconds', async (t) => {
+  const clock = { now: Date.parse('2026-12-23T11:31:00+08:00') };
+  const f = topicFixture({ now: () => clock.now });
+  t.after(f.close);
+  const c = cases.kind_unavailable;
+  await f.send({ messageId: 'om_1', content: 'first' });
+  await f.settle();
+  f.endTurn('a1', 'done');
+  await f.commit();
+  c.induce(f);
+  await f.settle();
+  await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'second' });
+  await f.settle();
+  for (let i = 0; i < 4; i++) {
+    clock.now += 10000;
+    await f.tick();
+  }
+  assert.equal(f.posted.length, 1);
+  const session = f.store.data.topics[0].session!;
+  await f.sessions.withdraw(session, ['msg:om_2']);
+  for (let i = 0; i < 12; i++) {
+    clock.now += 10000;
+    await f.tick();
+  }
+  assert.deepEqual([f.posted.length, f.updated.length, f.sessions.machineWaits()], [1, 1, []]);
+  const since = clock.now;
+  await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'third' });
+  await f.settle();
+  for (let i = 0; i < 2; i++) {
+    clock.now += 10000;
+    await f.tick();
+  }
+  assert.deepEqual([f.posted.length, f.sessions.machineWaits()], [1, []], 'the new message waited 20 seconds');
+  clock.now += 10000;
+  await f.tick();
+  await f.tick();
+  assert.deepEqual(f.posted.slice(1), [['a', 'ou_user', notice(c.waiting(wallTime(since, since)))]]);
+});

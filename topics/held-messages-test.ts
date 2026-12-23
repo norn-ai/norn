@@ -239,3 +239,56 @@ test('the first message of a new topic whose only agent configuration is on a di
     f.close();
   }
 });
+
+// A topic that waits on its machine tries again every 10 seconds, for as long as the machine stays away, which may be days: a retry that
+// changes nothing does not write the state file, which the control plane writes on its only thread.
+test('a topic that waits on its machine writes the state file only when what it waits on changes, not at every retry', async (t) => {
+  let now = Date.parse('2026-12-23T15:52:00+08:00');
+  const f = topicFixture({ now: () => now, binding: { agentConfigId: 'c' } });
+  t.after(f.close);
+  now += 60000;
+  f.rt.down = offline;
+  f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+  await f.send({ messageId: 'om_1', content: 'one' });
+  await f.settle();
+  now += 30000;
+  await f.tick();
+  assert.equal(f.posted.length, 1);
+  let saves = 0;
+  const save = f.store.save.bind(f.store);
+  f.store.save = (...args) => {
+    saves++;
+    return save(...args);
+  };
+  for (let i = 0; i < 6; i++) {
+    now += 10000;
+    await f.tick();
+  }
+  assert.deepEqual([saves, f.store.data.topics[0].state], [0, 'starting']);
+});
+
+// A binding that the owner disabled while a topic of it waited on its machine takes no more work, as a binding that the owner removed: the
+// topic does not start once the machine is back, and the thread hears that it did not start.
+test('a topic whose binding is disabled while it waits on its machine fails at the next tick with a notice in the thread, and does not start once the machine is back', async (t) => {
+  let now = Date.parse('2026-12-23T15:52:00+08:00');
+  const f = topicFixture({ now: () => now, binding: { agentConfigId: 'c' } });
+  t.after(f.close);
+  f.rt.down = offline;
+  f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+  await f.send({ messageId: 'om_1', content: 'one' });
+  await f.settle();
+  const topic = f.store.data.topics[0];
+  assert.equal(topic.state, 'starting');
+  f.store.data.bindings[0].enabled = false;
+  now += 10000;
+  await f.tick();
+  assert.deepEqual(
+    [topic.state, f.replies.map((r) => r[3])],
+    ['failed', [notice('启动失败，请在 Bridge 管理台查看原因')]],
+  );
+  delete f.rt.down;
+  now += 10000;
+  await f.tick();
+  await f.tick();
+  assert.deepEqual([topic.state, f.rt.calls.filter((c) => c[0] === 'start')], ['failed', []]);
+});

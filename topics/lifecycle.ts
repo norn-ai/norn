@@ -89,15 +89,20 @@ export class Lifecycle {
   }
 
   // Every 10 seconds: starts again the topics whose start waits for the machine of their agent configuration, once it is online, and goes on
-  // with cleanups that a machine kept from finishing.
+  // with cleanups that a machine kept from finishing. A topic whose binding was disabled meanwhile starts at once too, whatever its machine
+  // does, and the start fails and says so (see start).
   async tick() {
     for (const t of this.#store.data.topics) {
       if (t.going) {
         if (this.#machineOnline(t)) void this.#topics.track(this.cleanUp(t));
       } else if (t.state === 'starting' && !this.#store.residents.has(t.id)) {
-        if (!t.routed || this.#machineOnline(t)) this.#ensureStarted(t);
+        if (!t.routed || this.#machineOnline(t) || !this.#bindingOf(t)?.enabled) this.#ensureStarted(t);
       }
     }
+  }
+
+  #bindingOf(t: Topic) {
+    return this.#store.data.bindings.find((x) => x.id === t.bindingId);
   }
 
   // Open topic t, at the start of the topics, in its queue: the topic reads its session, which it has not read since the control plane
@@ -186,13 +191,15 @@ export class Lifecycle {
   // on the topic's conversation when it has one, with the topic and its followers as consumers from its first event (see consumersOf). The
   // first session of a topic has the topic's id, so that the id that other agents read is the topic's; a later one gets an id of its own
   // (see openSession). Then the topic is open (see opened); a start that failed is told (see failed). A topic whose binding was removed
-  // while it started closes what the start opened, and is left to its cleanup (see cleanUp).
+  // while it started closes what the start opened, and is left to its cleanup (see cleanUp). A topic whose binding the owner disabled, as
+  // while it waited on its machine, takes no more work: its start fails, and the thread hears it as any failed start.
   async #start(t: Topic) {
-    const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
+    const b = this.#bindingOf(t);
     if (!b) return;
     let routed: Routed | undefined;
     let session: string;
     try {
+      if (!b.enabled) throw Error('会话绑定已停用');
       let spec: { machine: string; start: StartSpec };
       if (beforeProjects(t)) {
         spec = this.#deps.agentSpecs.startSpecOf(this.agentConfig(t), {
@@ -357,12 +364,11 @@ export class Lifecycle {
   async #failed(b: Binding, t: Topic, e: Error & { code?: string; machines?: string[] }) {
     const machines = t.machineId ? [t.machineId] : e.machines;
     if (machineWaitCodes.includes(e.code!) && machines?.length) {
-      // A wait is logged as it begins, not at every tick that tries again: a machine can stay away for days.
-      if (!t.startWait) this.#store.log('Agent 会话', `${b.name}：${agentNameOf(t)} 在等机器，${brief(e)}`);
       const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
       const kind = e.code === 'kind_unavailable' ? config?.kind : undefined;
-      const startWait = { since: t.startWait?.since ?? this.#topics.now(), machines, ...(kind && { kind }) };
-      this.#topics.update(t, { error: brief(e), startWait });
+      // A wait is logged as it begins, not at every tick that tries again: a machine can stay away for days.
+      if (this.waitOnMachines(t, brief(e), machines, kind))
+        this.#store.log('Agent 会话', `${b.name}：${agentNameOf(t)} 在等机器，${brief(e)}`);
       return;
     }
     this.#store.log('Agent 会话', `${b.name}：启动失败，${brief(e)}`, 'error');
@@ -379,6 +385,18 @@ export class Lifecycle {
     await this.#topics.notify(t, text);
     for (const msg of pending) await this.#topics.reactions.dropOf(t, msg.messageId);
     await this.#tellUnstarted(t, pending, text);
+  }
+
+  // Records that the start of topic t waits on machines (see Topic.startWait), with error as the topic's error and kind when the machine
+  // cannot run the kind of its agent, and says whether the wait began now; the resident records its waits with it too (see
+  // ResidentSessions). A start that waits tries again every 10 seconds for as long as the machines stay away, which may be days: a try that
+  // changes nothing writes nothing, since every write of the state file holds up the only thread of the control plane.
+  waitOnMachines(t: Topic, error: string, machines: string[], kind?: string) {
+    const began = !t.startWait;
+    const startWait = { since: t.startWait?.since ?? this.#topics.now(), machines, ...(kind && { kind }) };
+    if (!began && t.error === error && sameWait(t.startWait!, startWait)) return false;
+    this.#topics.update(t, { error, startWait });
+    return began;
   }
 
   // Tells those that wait for topic t, whose start failed with the notice text, that it could not start, as the session layer tells the
@@ -670,6 +688,12 @@ export const workspaceOf = (t: Topic) => t.workspace ?? t.id;
 // Whether topic t is of a binding of a version before the projects: it has the directory it started in, but no route. It keeps that
 // directory: it starts again there, without a route or a workspace of a project.
 const beforeProjects = (t: Topic) => !t.routed && t.cwd !== undefined;
+
+// Whether start waits a and b, of the same start, wait on the same machines for the same kind.
+function sameWait(a: NonNullable<Topic['startWait']>, b: NonNullable<Topic['startWait']>) {
+  if (a.kind !== b.kind || a.machines.length !== b.machines.length) return false;
+  return a.machines.every((machine, i) => machine === b.machines[i]);
+}
 
 // A message that waits for its topic's session, with the consumer of what comes of it.
 export const pendingOf = (msg: Message, replyTo?: Consumer): Pending => ({ ...msg, ...(replyTo && { replyTo }) });

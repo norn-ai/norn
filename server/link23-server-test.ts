@@ -138,3 +138,49 @@ test('server and client stay idle for a minute and distinguish startup, failure,
     removeDir(dir);
   }
 });
+
+// Every enabled machine whose client is not connected is paused in the session layer, which is what tells the owner of a topic that waits
+// on it (see OutageNotices): the control plane pauses every machine as it starts, and pauses again each one whose client drops. A machine
+// that the owner adds or enables while its client is not connected has to be paused too, or a topic that waits on it waits unheard.
+test('a machine that the owner adds or enables while its client is not connected is paused at once, as every machine is when the control plane starts', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'link-new-machine-')),
+    state = path.join(dir, 'state'),
+    trace = path.join(dir, 'trace');
+  fs.mkdirSync(state);
+  fs.writeFileSync(trace, '');
+  fs.writeFileSync(path.join(state, 'state.json'), JSON.stringify({ machines: [] }));
+  const count = (name: string) =>
+    fs
+      .readFileSync(trace, 'utf8')
+      .split('\n')
+      .filter((x) => x === name).length;
+  const port = await freePort();
+  const server = await bridgeServer(state, port, {
+    HOME: dir,
+    BRIDGE_URL: '',
+    LINK_TRACE: trace,
+    NODE_OPTIONS: '--import=' + path.join(bridgeDir, 'testing/link23-clock.mjs'),
+  });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const api = async (p: string, body?: object) =>
+      (
+        await fetch('http://127.0.0.1:' + port + '/api/' + p, {
+          method: body ? 'POST' : 'GET',
+          headers: { authorization: 'Bearer ' + key },
+          body: body && JSON.stringify(body),
+        })
+      ).json() as Promise<any>;
+    assert.equal(count('machine_offline'), 0);
+    const { id } = await api('machines/save', { name: 'machine-a', enabled: true });
+    assert.equal(count('machine_offline'), 1, 'the new machine is paused');
+    const { id: other } = await api('machines/save', { name: 'machine-c', enabled: false });
+    assert.equal(count('machine_offline'), 2, 'a disabled machine is paused as it is saved, as before');
+    await api('machines/connect', { id: other });
+    assert.equal(count('machine_offline'), 3, 'the machine that the owner enabled is paused');
+    assert.equal(typeof id, 'string');
+  } finally {
+    await server.stop();
+    removeDir(dir);
+  }
+});
