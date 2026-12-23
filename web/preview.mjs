@@ -991,11 +991,147 @@ function sendJson(res, body, status = 200) {
   res.end(JSON.stringify(body));
 }
 
+function createPreviewSessionEvents(baseTime) {
+  const start = baseTime - 900_000;
+  let seq = 100;
+  const ev = (session, offsetSec, body) => ({
+    session,
+    at: start + offsetSec * 1000,
+    cursor: String(++seq),
+    ...body,
+  });
+
+  const s1 = 'a1b2c3d4-0001-4000-8000-000000000001';
+  const s2 = 'b2c3d4e5-0002-4000-8000-000000000002';
+
+  return {
+    [s1]: [
+      ev(s1, 0, {
+        type: 'input',
+        input: 'in-1',
+        text: '请帮忙排查登录态刷新偶发 401 问题，先定位根因再给出修改方案。',
+      }),
+      ev(s1, 2, { type: 'turn.started', inputs: ['in-1'] }),
+      ev(s1, 18, {
+        type: 'reply',
+        phase: 'progress',
+        progress: 1,
+        text: '先检索 `auth/` 目录下 token 刷新逻辑与相关调用点。',
+      }),
+      ev(s1, 45, {
+        type: 'reply',
+        phase: 'progress',
+        progress: 2,
+        text: '在 `auth/refresh.ts` 中发现并发请求同时触发 `refreshToken()` 时没有去重，后发出的请求用旧 refresh token 覆盖了新会话。',
+      }),
+      ev(s1, 70, {
+        type: 'reply',
+        phase: 'progress',
+        progress: 3,
+        text: [
+          '已定位根因：**并发刷新没有串行化**，导致前一个刷新刚换出的 token 被第二个请求作废。',
+          '',
+          '建议改动：',
+          '- 在 `refreshToken()` 中复用同一个进行中的 Promise（single-flight）',
+          '- 刷新失败时清理缓存并通知调用方重新登录',
+          '',
+          '```ts',
+          'let inflight: Promise<SessionToken> | null = null;',
+          'export function refreshToken() {',
+          '  return (inflight ??= doRefresh().finally(() => { inflight = null; }));',
+          '}',
+          '```',
+        ].join('\n'),
+      }),
+      ev(s1, 71, {
+        type: 'turn.ended',
+        inputs: ['in-1'],
+        replied: true,
+        interrupted: false,
+        reason: 'completed',
+        final: '105',
+      }),
+      ev(s1, 120, {
+        type: 'input',
+        input: 'in-2',
+        text: '方案可行，请按这个思路改代码并补单测。',
+      }),
+      ev(s1, 122, { type: 'turn.started', inputs: ['in-2'] }),
+      ev(s1, 150, {
+        type: 'reply',
+        phase: 'progress',
+        progress: 1,
+        text: '已修改 `auth/refresh.ts` 并加上并发刷新去重逻辑。',
+      }),
+      ev(s1, 195, {
+        type: 'reply',
+        phase: 'progress',
+        progress: 2,
+        text: '已补充 3 条并发竞态单元测试，正在跑完整 `npm test`。',
+      }),
+      ev(s1, 240, {
+        type: 'reply',
+        phase: 'progress',
+        progress: 3,
+        text: [
+          '改动和单测都已完成，`npm test` 全部通过：',
+          '',
+          '| 文件 | 改动 |',
+          '| --- | --- |',
+          '| `auth/refresh.ts` | 并发刷新合并到同一个 Promise |',
+          '| `auth/refresh-test.ts` | 覆盖 5 路并发刷新与失败重试 |',
+        ].join('\n'),
+      }),
+      ev(s1, 241, {
+        type: 'turn.ended',
+        inputs: ['in-2'],
+        replied: true,
+        interrupted: false,
+        reason: 'completed',
+        final: '111',
+      }),
+    ],
+    [s2]: [
+      ev(s2, 400, {
+        type: 'input',
+        input: 'in-3',
+        text: '再确认下回滚步骤，没问题就准备合入。',
+      }),
+      ev(s2, 402, { type: 'turn.started', inputs: ['in-3'] }),
+      ev(s2, 418, {
+        type: 'reply',
+        phase: 'progress',
+        progress: 1,
+        text: '核对存储结构和接口协议，确认无破坏性变更。',
+      }),
+      ev(s2, 435, {
+        type: 'reply',
+        phase: 'progress',
+        progress: 2,
+        text: '本次改动仅涉及内存中的刷新队列，不改表结构与协议，回滚直接切回上一版本即可。',
+      }),
+      ev(s2, 436, {
+        type: 'turn.ended',
+        inputs: ['in-3'],
+        replied: true,
+        interrupted: false,
+        reason: 'completed',
+        final: '116',
+      }),
+    ],
+  };
+}
+
 export function previewApiPlugin() {
   let authed = true;
   let previewMode = { empty: false, offline: false, delayMs: 0 };
   const state = createPreviewState();
-  const kb = createPreviewKnowledge(Date.UTC(2026, 9, 12, 2, 15, 0));
+  const baseTime = Date.UTC(2026, 9, 12, 2, 15, 0);
+  const kb = createPreviewKnowledge(baseTime);
+  const sessionEventsById = createPreviewSessionEvents(baseTime);
+  const topicSessions = {
+    't-1': ['a1b2c3d4-0001-4000-8000-000000000001', 'b2c3d4e5-0002-4000-8000-000000000002'],
+  };
 
   const summarizeBase = (base) => {
     const owned = kb.entries.filter((e) => e.base === base.name);
@@ -1145,8 +1281,31 @@ export function previewApiPlugin() {
             },
             feishuUrl: `https://applink.feishu.cn/client/thread/open?open_chat_id=${encodeURIComponent(topic.chatId)}&open_thread_id=omt_demo_${encodeURIComponent(topic.id)}`,
             feishuUrlKind: 'thread',
+            sessions: topicSessions[topic.id] || [],
             transcript,
           });
+        }
+
+        if (path === '/api/sessions/events' && req.method === 'GET') {
+          const ids = url.searchParams.getAll('session');
+          if (ids.length < 1 || ids.length > 20) {
+            return sendJson(res, { error: 'session 要有 1 到 20 个' }, 400);
+          }
+          const present = [...new Set(ids)].filter((id) => Object.hasOwn(sessionEventsById, id));
+          if (present.length === 0) return sendJson(res, { error: '没有这个会话' }, 404);
+          const typesParam = url.searchParams.get('types');
+          const typeSet = typesParam ? new Set(typesParam.split(',')) : null;
+          const before = url.searchParams.get('before');
+          const after = url.searchParams.get('after');
+          const limit = Number(url.searchParams.get('limit') || '200');
+          let matched = present
+            .flatMap((id) => sessionEventsById[id])
+            .filter((event) => !typeSet || typeSet.has(event.type))
+            .sort((a, b) => Number(a.cursor) - Number(b.cursor));
+          if (before !== null) matched = matched.filter((e) => Number(e.cursor) < Number(before));
+          if (after !== null) matched = matched.filter((e) => Number(e.cursor) > Number(after));
+          const page = after === null ? matched.slice(-limit) : matched.slice(0, limit);
+          return sendJson(res, { events: page, more: matched.length > limit });
         }
 
         if (path === '/api/runs' && req.method === 'GET') {

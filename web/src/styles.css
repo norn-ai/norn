@@ -392,7 +392,8 @@ dialog.dialog-session-detail { width: min(760px, calc(100vw - 24px)); }
 .session-detail-loading { margin: 24px 0 8px; font-size: var(--text-sm); color: var(--muted); }
 .detail-hint { font-size: var(--text-xs); color: var(--faint); }
 .detail-task { display: flex; align-items: flex-start; gap: 10px; }
-.detail-task p { margin: 1px 0 0; font-size: var(--text-sm); line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; }
+.detail-task > p { margin: 1px 0 0; font-size: var(--text-sm); line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; }
+.detail-task-body { flex: 1; min-width: 0; font-size: var(--text-sm); line-height: 1.55; color: var(--ink); overflow-wrap: anywhere; }
 .detail-empty { margin: 0; font-size: var(--text-sm); color: var(--faint); }
 .detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; margin: 0; }
 .detail-grid dt { font-size: var(--text-xs); color: var(--faint); }
@@ -409,6 +410,19 @@ dialog.dialog-session-detail { width: min(760px, calc(100vw - 24px)); }
 .transcript-truncated { margin: 0; color: var(--faint); font-size: var(--text-xs); }
 .transcript-truncated + .transcript-text { margin-top: 4px; }
 .transcript-text + .transcript-truncated { margin-top: 4px; }
+.session-messages { display: grid; gap: 10px; }
+.messages-load-older { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.message-divider { display: flex; align-items: center; gap: 10px; margin: 4px 0; color: var(--faint); font-size: var(--text-xs); }
+.message-divider::before, .message-divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.message-divider time { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.message-progress { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--line-faint); border-radius: var(--radius-sm); background: var(--wash); font-size: var(--text-xs); color: var(--muted); }
+.message-progress > summary { cursor: pointer; user-select: none; color: var(--muted); }
+.message-progress-list { display: grid; gap: 8px; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line-faint); list-style: none; }
+.message-progress-item { display: grid; gap: 3px; }
+.message-progress-item > time { font: var(--text-xs)/1.4 var(--mono); font-variant-numeric: tabular-nums; color: var(--faint); }
+.message-progress-text { font-size: var(--text-sm); line-height: 1.55; color: var(--ink-2); overflow-wrap: anywhere; }
+.message-note { margin: 6px 0 0; font-size: var(--text-xs); line-height: 1.5; color: var(--faint); }
+.message-note--error { color: var(--bad-ink); }
 .schedule-id { font: var(--text-xs)/1.4 var(--mono); color: var(--faint); }
 .schedule-pending { color: var(--warn); }
 .schedule-task-row { align-items: flex-start; flex-wrap: nowrap; gap: 10px; }

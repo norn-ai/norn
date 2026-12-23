@@ -1148,7 +1148,11 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
   expect(await within(detail()).findByText('修复登录页提交按钮无响应')).toBeTruthy();
   expect(within(detail()).getByText('进行中')).toBeTruthy();
   expect(within(detail()).getByText('fix/login')).toBeTruthy();
-  expect(within(detail()).getByText('最近 100 条，只含收到的消息和最终回复')).toBeTruthy();
+  expect(
+    within(detail()).getByText(
+      '会话的记录在结束 7 天后删除，这里是机器上的对话文件里最近 100 条，只含收到的消息和最终回复',
+    ),
+  ).toBeTruthy();
   expect(within(detail()).getByText('收到')).toBeTruthy();
   const transcriptTexts = [...detail().querySelectorAll('.transcript-text')].map((el) => el.textContent);
   expect(transcriptTexts).toEqual(['帮忙看下登录页按钮', '已经修复并补了单测']);

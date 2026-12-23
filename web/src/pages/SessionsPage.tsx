@@ -7,7 +7,9 @@ import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { PropSection } from '../components/InlineFields.tsx';
+import { MarkdownContent } from '../components/MarkdownContent.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
+import { SessionMessages } from '../components/SessionMessages.tsx';
 import { TranscriptList } from '../components/TranscriptList.tsx';
 import {
   askSource,
@@ -39,6 +41,41 @@ function transcriptEmptyMessage(transcript: Exclude<TopicTranscript, { status: '
   if (transcript.status === 'offline') return `机器 ${transcript.machineName} 不在线，读不到对话记录`;
   if (transcript.status === 'not_found') return '这台机器上找不到这个会话的记录文件';
   return `读取对话记录失败：${transcript.message}`;
+}
+
+function MessagesSection({
+  sessions,
+  transcript,
+  open,
+}: {
+  sessions?: string[];
+  transcript?: TopicTranscript;
+  open: boolean;
+}) {
+  const sessionList = sessions ?? [];
+  const hasSessions = sessionList.length > 0;
+  return (
+    <PropSection
+      title="消息"
+      action={
+        <span className="detail-hint">
+          {hasSessions
+            ? '收到的输入和 Agent 每一轮的回复'
+            : '会话的记录在结束 7 天后删除，这里是机器上的对话文件里最近 100 条，只含收到的消息和最终回复'}
+        </span>
+      }
+    >
+      {hasSessions ? (
+        <SessionMessages sessions={sessionList} open={open} />
+      ) : !transcript ? (
+        <p className="detail-empty">这个会话没有对话记录</p>
+      ) : transcript.status !== 'ok' ? (
+        <p className="detail-empty">{transcriptEmptyMessage(transcript)}</p>
+      ) : (
+        <TranscriptList entries={transcript.entries} incomplete={transcript.incomplete} />
+      )}
+    </PropSection>
+  );
 }
 
 function SessionDetail({ topic }: { topic: ConsoleTopic }) {
@@ -100,7 +137,7 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
               {detail.task ? (
                 <div className="detail-task">
                   {taskBadge && <Badge tone={taskBadge.tone}>{taskBadge.label}</Badge>}
-                  <p>{detail.task.goal}</p>
+                  <MarkdownContent className="detail-task-body">{detail.task.goal}</MarkdownContent>
                 </div>
               ) : (
                 <p className="detail-empty">暂无任务记录</p>
@@ -139,16 +176,11 @@ function SessionDetail({ topic }: { topic: ConsoleTopic }) {
               )}
             </PropSection>
 
-            <PropSection
-              title="对话记录"
-              action={<span className="detail-hint">最近 100 条，只含收到的消息和最终回复</span>}
-            >
-              {detail.transcript.status !== 'ok' ? (
-                <p className="detail-empty">{transcriptEmptyMessage(detail.transcript)}</p>
-              ) : (
-                <TranscriptList entries={detail.transcript.entries} incomplete={detail.transcript.incomplete} />
-              )}
-            </PropSection>
+            <MessagesSection
+              sessions={detail.sessions}
+              transcript={detail.transcript}
+              open={topic.state !== 'closed' && topic.state !== 'failed'}
+            />
           </>
         )}
       </div>
@@ -209,7 +241,11 @@ function AskDetail({ ask }: { ask: ConsoleAsk }) {
                   <Badge tone={detail.report.achieved ? 'ok' : 'error'}>
                     {detail.report.achieved ? '已完成' : '失败'}
                   </Badge>
-                  <p>{detail.report.summary || '（无回复）'}</p>
+                  {detail.report.summary ? (
+                    <MarkdownContent className="detail-task-body">{detail.report.summary}</MarkdownContent>
+                  ) : (
+                    <p>（无回复）</p>
+                  )}
                 </div>
               </PropSection>
             )}
@@ -246,16 +282,11 @@ function AskDetail({ ask }: { ask: ConsoleAsk }) {
               {detail.state === 'failed' && detail.error && <p className="detail-error">{detail.error}</p>}
             </PropSection>
 
-            <PropSection
-              title="对话记录"
-              action={<span className="detail-hint">最近 100 条，只含收到的消息和最终回复</span>}
-            >
-              {detail.transcript.status !== 'ok' ? (
-                <p className="detail-empty">{transcriptEmptyMessage(detail.transcript)}</p>
-              ) : (
-                <TranscriptList entries={detail.transcript.entries} incomplete={detail.transcript.incomplete} />
-              )}
-            </PropSection>
+            <MessagesSection
+              sessions={detail.sessions}
+              transcript={detail.transcript}
+              open={ask.state !== 'closed' && ask.state !== 'failed'}
+            />
           </>
         )}
       </div>
