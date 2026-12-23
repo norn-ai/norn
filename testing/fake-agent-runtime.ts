@@ -31,6 +31,8 @@ import type {
 //   'hang', a call that never settles and closes nothing, as when the control plane stops in the middle of it.
 // - detach lets the process go (exited with reason detached); the next of detachFailures, while there are any, is the error it rejects with.
 // - breakStream(error) ends the stream that is being read with error, as when reading it fails; the events stay for the next reader.
+// - failReads(error) makes every read of the stream fail with error from now on, also the one under way, as when the control plane cannot
+//   read the events of the machine for a while; failReads() lets them come back, with the events that came meanwhile.
 export class FakeAgentRuntime implements AgentRuntime {
   log: RuntimeEvent[] = [];
   starts: StartSpec[] = [];
@@ -177,6 +179,11 @@ export class FakeAgentRuntime implements AgentRuntime {
     this.acknowledged = cursor;
   }
   disconnected = false;
+  #readFailure?: Error;
+  failReads(error?: Error) {
+    this.#readFailure = error;
+    for (const wake of [...this.#waiters]) wake();
+  }
   now = () => 1000;
   async *events(
     after?: Cursor,
@@ -189,6 +196,7 @@ export class FakeAgentRuntime implements AgentRuntime {
         await this.#changed(signal);
         continue;
       }
+      if (this.#readFailure) throw this.#readFailure;
       const broken = this.#breaks.shift();
       if (broken) throw broken;
       if (next >= this.log.length) {

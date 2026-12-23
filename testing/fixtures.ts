@@ -767,8 +767,14 @@ export function topicFixture({ binding, config, project, machine, machines = [],
       await current.topics.settled();
     },
     async tick() {
+      // The client of a machine says that it is back, which reconnects it, once its runtime is no longer down; it says nothing of a
+      // machine whose events the control plane could not follow (sync_failed), which the session layer follows again by itself.
       for (const x of current.store.data.machines)
-        if (!(rt.hosts[x.id] ?? rt).down && current.sessions.paused(x.id))
+        if (
+          !(rt.hosts[x.id] ?? rt).down &&
+          current.sessions.paused(x.id) &&
+          current.sessions.pause(x.id)?.reason !== 'sync_failed'
+        )
           current.sessions.reconnect(x.id, rt.log(x.id).head(), () => {});
       await current.sessions.tick();
       await current.topics.tick();
