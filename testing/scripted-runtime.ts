@@ -50,8 +50,13 @@ export default function scripted({
           }
         else log.emit(primary, { type: 'reply', text: '第二条' });
       };
-      const watcher = managed ? fs.watch(events, commit) : undefined;
-      if (managed) commit();
+      // The file is polled rather than watched with fs.watch: every fs.watch takes an inotify instance, of which a user has only a few
+      // (128 by default), and the other programs of the same user may hold nearly all of them. The runtime then failed to open and the
+      // test timed out for a reason that has nothing to do with the control plane.
+      if (managed) {
+        fs.watchFile(events, { interval: 20 }, commit);
+        commit();
+      }
       const attach = log.attach.bind(log);
       log.attach = async (ref, id) => {
         fs.appendFileSync(calls, 'attach ' + ref + '\n');
@@ -78,7 +83,7 @@ export default function scripted({
             ...(managed ? { attached: true, process: displayRef } : { attached: false, ref: displayRef }),
           })),
         latestReply: async () => null,
-        stop: async () => watcher?.close(),
+        stop: async () => fs.unwatchFile(events, commit),
         caller: async (env: NodeJS.ProcessEnv, ref?: string) => {
           if (!ref) (await import('../runtimes/herdr/durable-runtime.ts')).callerSession(env, 'default');
           const agent = ref ?? env.HERDR_PANE_ID;
