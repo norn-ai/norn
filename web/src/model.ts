@@ -2,6 +2,7 @@ import type { ClientStatus } from '../../machines/clients.ts';
 import type { ConsoleAsk, ConsoleRun, ConsoleState } from '../../server/console-state.ts';
 import type { ConsoleTopic } from '../../topics/console-topics.ts';
 import type { ConsoleSchedule } from '../../schedules/schedules.ts';
+import type { EventRecord } from '../../schedules/contracts.ts';
 import type {
   KnowledgeActor,
   KnowledgeConfidence,
@@ -229,11 +230,28 @@ export function formatTranscriptTime(at?: string) {
   return Number.isNaN(parsed) ? at : formatDateTime(parsed);
 }
 
-// Label of a schedule mode.
+// Label of a schedule mode. For a schedule triggered by external events it says what happens to an event that no task holds a link of.
 export function scheduleModeLabel(mode: string, topicTitle?: string | null) {
   if (mode === 'run') return '独立运行';
+  if (mode === 'none') return '不另外处理';
   return topicTitle ? `发进话题「${topicTitle}」` : '发进话题';
 }
+
+// What became of a recent event of a schedule triggered by external events, in the words of norn schedule runs.
+export function scheduleEventResult(e: EventRecord) {
+  const results: Record<EventRecord['result'], string> = {
+    matched: `交给了 ${e.matched} 个任务`,
+    fallback: '没有对上的任务，走了兜底',
+    recorded: '没有对上的任务，只记下',
+    duplicate: '重复，没有再交',
+    rerouted: '交给的任务已经不在，转去兜底',
+    undelivered: '兜底的话题没有收下',
+  };
+  return results[e.result];
+}
+
+// The cooldown of a schedule triggered by external events, in minutes.
+export const scheduleCooldownLabel = (minutes: number) => (minutes > 0 ? `${minutes} 分钟` : '不冷却，每个事件单独交');
 
 // One-line summary of how an automation task triggers: cron schedule with time zone, or message trigger phrase.
 export function scheduleTriggerLabel(s: Pick<ConsoleSchedule, 'trigger' | 'phrase' | 'timeZone'>) {
@@ -247,6 +265,7 @@ export function scheduleRunMeta(run: ConsoleRun) {
     run.n != null ? `第 ${run.n} 次` : '',
     run.manual ? '手动运行' : '',
     run.messageCount ? `由 ${run.messageCount} 条消息触发` : '',
+    run.eventCount ? `由 ${run.eventCount} 个事件触发` : '',
     run.sentCount ? `发了 ${run.sentCount} 条消息` : '',
     run.outcome === 'done' && run.topicId ? '已绑定话题' : '',
   ]

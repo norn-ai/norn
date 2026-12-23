@@ -95,12 +95,14 @@ npm start
 | `BRIDGE_AGENT_MESSAGE_PREFIX` | `on` | 所有者确认的 Agent 草稿发出时，正文开头是否加「【Agent 消息】」：`on` 或 `off`，其他值 Bridge 不会启动 |
 | `BRIDGE_DRAFT_JUDGE` | `off` | 以所有者名义起草的消息是否先交给助手判断（见 [以所有者身份发消息](messages.md)的「助手判断」）：`on` 或 `off`，其他值 Bridge 不会启动 |
 | `BRIDGE_DRAFT_JUDGE_TIMEOUT_S` | `300` | 判断没有到达时，草稿等多少秒后交给所有者确认；正整数，只在 `BRIDGE_DRAFT_JUDGE=on` 时看 |
-| `BRIDGE_URL` | 空 | 管理台对外地址，例如 `http://host:8080`，生成客户端配置时作为控制面地址。只能是 http(s) 地址，不带路径、查询参数和 `#`，末尾的 `/` 会去掉；格式不对时 Bridge 不会启动 |
+| `BRIDGE_URL` | 空 | 管理台对外地址，例如 `http://host:8080`，生成客户端配置时作为控制面地址，也是「收到外部事件时」触发的自动化任务的接收地址的开头（`<BRIDGE_URL>/hooks/<任务 ID>`）。只能是 http(s) 地址，不带路径、查询参数和 `#`，末尾的 `/` 会去掉；格式不对时 Bridge 不会启动 |
 | `BRIDGE_RELEASE_REPO` | `norn-ai/norn` | 更新时从哪个 GitHub 仓库的 release 取发布版（见 [发布和更新](releases.md)），给 fork 用 |
 | `BRIDGE_GITHUB_URL` | `https://github.com` | GitHub 的地址，更新时从这里的 release 页面和下载地址取发布版，给测试和 GitHub Enterprise 用 |
 | `BRIDGE_GITHUB_PROXY` | 空 | 访问 GitHub 用的代理，http(s) 地址，例如 `http://proxy.example:3128`。只有更新时访问 GitHub 的请求（包括下载跳转到存储地址的那一次）经它，控制面的其他请求照常直连；为空时访问 GitHub 也直连。不是 http(s) 地址时 Bridge 不会启动：Node.js 会不声不响地绕过它用不了的代理地址。需要 Node.js 24.5 或更新的版本 |
 
 默认允许 localhost、127.0.0.1 和当前主机名访问。通过其他地址访问时配置 `BRIDGE_HOSTS`；`BRIDGE_URL` 中的主机名也需要在允许范围内。当前管理台采用单用户密钥登录；公网部署需要 HTTPS 反向代理。
+
+外部系统往自动化任务的接收地址交事件（见 [自动化任务](automation.md) 的「收到外部事件时」）时，发送方要能访问到控制面的这个地址：控制面在内网或者开发机上时，很多线上系统和第三方平台的回调访问不到它，这时由能访问到控制面的程序转交。发送方用的主机名同样要在允许的 Host 里。没有设置 `BRIDGE_URL` 时，接收地址只有路径 `/hooks/<任务 ID>`，发送方用控制面的地址加上它。
 
 ## 模型服务
 

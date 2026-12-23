@@ -4,12 +4,14 @@ import { appOf, invalid, optional } from '../topics/api-topics.ts';
 import type { Store } from '../feishu/storage.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Schedules } from '../schedules/schedules.ts';
+import type { ScheduleEvents } from '../schedules/events.ts';
 
 // What the owner's scripts and agents do through POST /api/bindings/add and POST /api/schedules/add to set a group up without posting
 // anything in it: the group gets its binding, and the binding gets a schedule that is active at once. Both reuse what the chat does: the
 // binding is made by the same functions as the one of the binding card and of POST /api/topics/open (see addBinding), and the schedule by
 // Schedules.add, which the confirm card of norn schedule add ends in, so that the same rules decide what is accepted. What a caller may
 // not do through the card, such as a schedule without the owner's click, is why these endpoints take the access key only (see server.ts).
+// POST /api/schedules/secret gives an event schedule a new secret, which only the owner may do either: the secret lets a sender in.
 
 // The codes of a refusal, which the caller reacts to, with the HTTP status of each. A chat that is bound already is not changed here: the
 // caller reads its binding in the answer and uses /api/bindings/save.
@@ -19,6 +21,7 @@ const statuses = {
   unknown_binding: 404,
   binding_exists: 409,
   binding_disabled: 409,
+  unknown_schedule: 404,
 };
 type Refusal = keyof typeof statuses;
 const refusals = Object.keys(statuses) as Refusal[];
@@ -27,18 +30,25 @@ const refusals = Object.keys(statuses) as Refusal[];
 const refused = (code: Refusal, message: string, fields: object = {}) =>
   Object.assign(Error(message), { code, fields });
 
-type Deps = { schedules: Pick<Schedules, 'add'>; chatName: Platforms['chatName'] };
+type Deps = {
+  schedules: Pick<Schedules, 'add' | 'get'>;
+  events: Pick<ScheduleEvents, 'issue'>;
+  chatName: Platforms['chatName'];
+};
 
 export class ApiSetup {
   declare store: Store;
   declare schedules: Deps['schedules'];
+  declare events: Deps['events'];
   declare chatName: Deps['chatName'];
   declare queues: Map<string, Promise<unknown>>;
 
-  // schedules is where schedules are added (see schedules.ts); chatName(app,chatId) resolves to the name of a group in Feishu.
-  constructor(store: Store, { schedules, chatName }: Deps) {
+  // schedules is where schedules are added (see schedules.ts); events gives an event schedule its secret (see ScheduleEvents.issue);
+  // chatName(app,chatId) resolves to the name of a group in Feishu.
+  constructor(store: Store, { schedules, events, chatName }: Deps) {
     this.store = store;
     this.schedules = schedules;
+    this.events = events;
     this.chatName = chatName;
     this.queues = new Map();
   }
@@ -52,6 +62,11 @@ export class ApiSetup {
   // The answer of POST /api/schedules/add, like that of answerBinding.
   answerSchedule(request: Record<string, unknown>) {
     return this.answer(async () => this.createSchedule(request));
+  }
+
+  // The answer of POST /api/schedules/secret, like that of answerBinding.
+  answerSecret(request: Record<string, unknown>) {
+    return this.answer(async () => this.renewSecret(request));
   }
 
   async answer(create: () => Promise<object>) {
@@ -106,13 +121,15 @@ export class ApiSetup {
     }
   }
 
-  // Adds an automation task (cron or message-triggered) on a binding that is on, active from now on, and resolves to {scheduleId}.
-  // Cron tasks require mode, cron, timeZone and task (and topicId for mode into); message-triggered tasks (trigger: 'message') run in
-  // mode run on a group binding with optional senderIds. A name is optional, as for the console (see Schedules.add). The record says that
-  // the API made it (see createdBy in schedules/contracts.ts). Nothing is posted and no confirm card is made. Rejects with the code
-  // invalid_request, unknown_binding or binding_disabled.
+  // Adds an automation task on a binding that is on, active from now on, and resolves to {scheduleId}. Cron tasks require mode, cron,
+  // timeZone and task (and topicId for mode into); message-triggered tasks (trigger: 'message') run in mode run on a group binding with
+  // optional senderIds; event-triggered tasks (trigger: 'event') take a name, the mode for an event that no task holds a link of, the task
+  // that modes run and into need, and optionally idField and cooldown, on any binding, and resolve also to their address and their secret,
+  // which is given only here (see ScheduleEvents.issue). A name is optional for the others, as for the console (see Schedules.add). The
+  // record says that the API made it (see createdBy in schedules/contracts.ts). Nothing is posted and no confirm card is made. Rejects with
+  // the code invalid_request, unknown_binding or binding_disabled.
   createSchedule(request: Record<string, unknown>) {
-    const { bindingId, name, trigger, cron, timeZone, senderIds, task } = request,
+    const { bindingId, name, trigger, cron, timeZone, senderIds, task, idField, cooldown } = request,
       mode = trigger === 'message' && request.mode == null ? 'run' : request.mode,
       topicId = optional('topicId', request.topicId);
     const binding = this.store.data.bindings.find((b) => b.id === bindingId);
@@ -129,9 +146,25 @@ export class ApiSetup {
         timeZone,
         senderIds,
         task,
+        idField,
+        cooldown,
         createdBy: { api: true },
       }),
     );
-    return { scheduleId: added.id };
+    if (added.trigger !== 'event') return { scheduleId: added.id };
+    return { scheduleId: added.id, ...this.events.issue(added.id) };
+  }
+
+  // Gives the event schedule request.id a new secret, which stops the one it had at once, and resolves to {url, secret}. Rejects with the
+  // code invalid_request for an id that is missing or of a schedule of another trigger, and unknown_schedule for one that does not exist.
+  renewSecret(request: Record<string, unknown>) {
+    const { id } = request;
+    if (typeof id !== 'string' || !id) throw invalid('id 应为自动化任务的 ID');
+    try {
+      this.schedules.get(id);
+    } catch {
+      throw refused('unknown_schedule', '自动化任务不存在');
+    }
+    return this.validated(() => this.events.issue(id));
   }
 }

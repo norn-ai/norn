@@ -6,6 +6,7 @@ import { refuseOlderState, migrateState } from './migration.ts';
 import { assert, managedStore, route } from '../testing/fixtures.ts';
 import { saveProject, removeProject } from '../capabilities/projects.ts';
 import { saveAgentConfig, removeAgentConfig } from '../capabilities/agent-configs.ts';
+import { topicHolder } from '../tasks/task-refs.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { App } from '../feishu/contracts.ts';
 
@@ -53,6 +54,9 @@ test('current collections and unrelated topic fields survive startup and saving'
     skills: [],
     logs: [],
     notices: [],
+    // The links that tasks hold, and the secrets of the event schedules: collections of their own, which a save keeps.
+    taskRefs: [{ holder: 'topic:t', url: 'https://code.example/mr/1', key: 'code.example/mr/1', at: 1 }],
+    scheduleSecrets: [{ scheduleId: 's', hash: 'f'.repeat(64), issued: 1 }],
     defaultAgentConfigId: 'c',
   };
   fs.writeFileSync(file, JSON.stringify(saved));
@@ -138,6 +142,7 @@ test('only the collection owner can replace each collection', (t) => {
     messages: ['messageCards'],
     knowledge: [],
     tasks: ['topicTasks'],
+    scheduleSecrets: ['scheduleSecrets'],
   };
   for (const name of Object.keys(owners) as (keyof typeof owners)[]) {
     const data = store[name].data;
@@ -146,6 +151,20 @@ test('only the collection owner can replace each collection', (t) => {
       .map(([key]) => key);
     assert.deepEqual(writable.sort(), owners[name].sort(), name);
   }
+});
+
+test('forgetting the record of a topic drops the links that its task holds, which are saved with the removal of the topic', (t) => {
+  const { store, close, dir } = managedStore();
+  t.after(close);
+  const link = (n: number) => ({ url: 'https://code.example/mr/' + n, key: 'code.example/mr/' + n });
+  store.taskRefs.attach(topicHolder('t1'), link(1), 1);
+  store.taskRefs.attach(topicHolder('t2'), link(2), 1);
+  store.topics.forgetTopic('t1');
+  store.save();
+  assert.deepEqual(
+    new Store(dir).taskRefs.all().map((ref) => ref.holder),
+    [topicHolder('t2')],
+  );
 });
 
 test('project deletion checks bindings and residents before application defaults and then active topics', (t) => {

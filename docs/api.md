@@ -2,6 +2,8 @@
 
 这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
 
+外部系统给「收到外部事件时」触发的自动化任务交事件的接收地址 `POST /hooks/<任务 ID>` 不在 `/api/` 下，只认那个任务自己的密钥，见下面「外部事件的接收地址」。
+
 所有 `/api/*` 接口都要求登录（管理台的会话）或访问密钥，请求体必须是 JSON 对象。程序调用时带 `Authorization: Bearer <访问密钥>`。有几个接口只接受访问密钥，管理台的登录会话得到 401，文中会逐个写明。这些接口背后的行为在各自的模块文档里：话题见 [话题](topics.md)，常驻 Agent 见 [常驻 Agent](resident.md)，自动化任务见 [自动化任务](automation.md)，skill 见 [Skill 平台](skills.md)。
 
 知识库的接口见 [知识库](knowledge.md)。
@@ -49,16 +51,18 @@
 | `POST /api/schedules/pause` | `{id}` | 暂停。 |
 | `POST /api/schedules/resume` | `{id}` | 恢复。 |
 | `POST /api/schedules/remove` | `{id}` | 删除。 |
-| `POST /api/schedules/run` | `{id}` | 立即运行一次，消息触发任务不附带消息，正在运行时拒绝。 |
+| `POST /api/schedules/run` | `{id}` | 立即运行一次，消息触发任务不附带消息，正在运行时拒绝。收到外部事件时触发的任务拒绝：没有事件的一次运行看不出它对事件做什么。 |
 
 `/api/schedules/save` 的两种用法：
 
-- 新建时不带 `id`，只支持独立运行模式 `run`。带 `bindingId`、`trigger`（`cron` 或 `message`，默认 `cron`）、`task`，以及定时任务的 `cron` + `timeZone`，或消息触发任务的 `senderIds`；`name`（名称）可以不带。回答 `{id}`。
-- 编辑时带 `id`，不能改 `bindingId`、`trigger` 或 `mode`。定时任务可改 `name`、`cron`、`timeZone`、`task`，消息触发任务可改 `name`、`senderIds`、`task`；不带 `name` 时名称不变。回答 `{id}`。
+- 新建时不带 `id`，只支持独立运行模式 `run`。不能新建收到外部事件时触发的任务（`trigger: event`），拒绝时说明用 `POST /api/schedules/add` 或者在私聊里让 Agent 提交：这种任务的密钥只在建立时给一次，管理台没有地方显示它。带 `bindingId`、`trigger`（`cron` 或 `message`，默认 `cron`）、`task`，以及定时任务的 `cron` + `timeZone`，或消息触发任务的 `senderIds`；`name`（名称）可以不带。回答 `{id}`。
+- 编辑时带 `id`，不能改 `bindingId`、`trigger` 或 `mode`。定时任务可改 `name`、`cron`、`timeZone`、`task`，消息触发任务可改 `name`、`senderIds`、`task`，收到外部事件时触发的任务可改 `name`、`task`、`idField`、`cooldown`；不带 `name` 时名称不变。回答 `{id}`。
 
 `name` 去掉首尾空白后不能为空，最多 20 个字，只能一行；没有名称的任务在卡片和通知里用任务文字的第一行代替（见 [自动化任务](automation.md) 的「名称」）。
 
-`GET /api/state` 里的 `schedules` 带 `name`（有名称时）、`trigger`、`senderIds`、`phrase`、`next`、`active` 和 `pendingCount`（有攒下的消息时），`bindings` 带 `seenBots`。
+`GET /api/state` 里的 `schedules` 带 `name`（有名称时）、`trigger`、`senderIds`、`phrase`、`next`、`active` 和 `pendingCount`（有攒下的消息或排着的事件时），`bindings` 带 `seenBots`。收到外部事件时触发的任务另带 `address`（接收地址）、`idField`、`cooldown` 和 `recentEvents`（最近 50 个事件：时间、事件 ID、链接和结果，见 [自动化任务](automation.md) 的「最近的事件」）。`/api/state` 和别的接口都不带密钥、密钥的集合 `scheduleSecrets` 和任务挂的链接 `taskRefs`。
+
+管理台的「自动化任务」页对收到外部事件时触发的任务显示触发方式「收到外部事件时」、接收地址、冷却时间和最近的事件，可以改名称和任务文字，没有「立即运行」，也不提供新建和重置密钥。
 
 ## 管理台话题列表和详情
 
@@ -162,17 +166,19 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | --- | --- | --- |
 | `bindingId` | 是 | 绑定的 ID。 |
 | `name` | 否 | 名称，去掉首尾空白后不能为空，最多 20 个字，只能一行。不给时卡片和通知用任务文字的第一行代替。 |
-| `trigger` | 否 | `cron`（默认）或 `message`。 |
-| `mode` | `cron` 时必填 | `run` 或 `into`。`message` 时默认 `run` 且只支持 `run`。 |
-| `task` | 是 | 去掉首尾空白后不为空，最多 16000 个字符。 |
+| `trigger` | 否 | `cron`（默认）、`message` 或 `event`。 |
+| `mode` | `cron` 和 `event` 时必填 | `run` 或 `into`。`message` 时默认 `run` 且只支持 `run`。`event` 时还可以是 `none`，模式只管没有任务挂着链接的事件。 |
+| `task` | 是，`event` 的 `none` 除外 | 去掉首尾空白后不为空，最多 16000 个字符。模式 `none` 不带。 |
 | `cron` | `trigger` 为 `cron` 时 | cron 表达式。 |
 | `timeZone` | `trigger` 为 `cron` 时 | IANA 时区，必填，不像命令那样取机器的时区。 |
 | `topicId` | `mode` 为 `into` 时 | 必须是这个绑定下仍在运行的话题。 |
 | `senderIds` | 否 | `trigger` 为 `message` 时可选，字符串数组，不传或空数组表示群里任何其他机器人。 |
+| `idField` | 否 | `trigger` 为 `event` 时可选：事件 ID 在 JSON 里的点分路径，例如 `message.id`。不给时事件 ID 是请求体的 SHA-256。 |
+| `cooldown` | 否 | `trigger` 为 `event` 时可选：冷却时间，0 到 60 的整数分钟，默认 2。 |
 
-`trigger` 为 `message` 时只支持群聊绑定，不接受 `cron` 或 `timeZone`。运行时间从建立的时刻算起。创建者记为 `{"api": true}`。
+`trigger` 为 `message` 时只支持群聊绑定，不接受 `cron` 或 `timeZone`。`trigger` 为 `event` 时可以挂在任何绑定上（群聊绑定的这种任务只能这样建），必须给 `name`，不接受 `cron`、`timeZone` 和 `senderIds`。运行时间从建立的时刻算起。创建者记为 `{"api": true}`。
 
-成功是 200 和 `{scheduleId}`。拒绝时是 `{error, code}`：
+成功是 200 和 `{scheduleId}`；`trigger` 为 `event` 时是 `{scheduleId, url, secret}`：接收地址和这个任务的密钥，密钥只在这里给一次。拒绝时是 `{error, code}`：
 
 | 状态 | `code` | 原因 |
 | --- | --- | --- |
@@ -181,6 +187,32 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | 409 | `binding_disabled` | 绑定被停用。 |
 
 `norn schedule add` 的检查里只有一项原来只在确认卡片这条路上：`into` 的话题必须仍在运行。现在由 `Schedules.add` 检查，两条路都适用。
+
+### `POST /api/schedules/secret`
+
+给一个收到外部事件时触发的任务换一个新的密钥，旧的立刻失效。和 `/api/schedules/add` 一样只接受访问密钥：密钥能让发送方往任务里交事件，只有所有者能给出去。`norn schedule secret <ID>` 调的就是它。
+
+请求体是 `{id}`。成功是 200 和 `{url, secret}`。拒绝时是 `{error, code}`：`id` 缺失时 400 `invalid_request`，任务不存在时 404 `unknown_schedule`，任务不是收到外部事件时触发的时 400 `invalid_request`。
+
+## 外部事件的接收地址
+
+`POST /hooks/<任务 ID>` 是外部系统给「收到外部事件时」触发的自动化任务交事件的地址，地址由所有者设置的 `BRIDGE_URL` 拼出来（没有设置时只有路径），处理过程见 [自动化任务](automation.md) 的「收到外部事件时」。
+
+- 只认这个任务的密钥：`Authorization: Bearer <密钥>`。不认访问密钥和管理台的登录，访问密钥带在这里也是 401。
+- 控制面在检查 Host 之后、检查跨站请求和登录之前处理它：发送方不是浏览器，不带本站的 `Origin`，也没有管理台的会话。除了密钥不需要别的请求头。Host 照样检查，发送方用的主机要在允许的范围内（见 [部署和配置](setup.md) 的 `BRIDGE_HOSTS`）。
+- 请求体是 JSON 对象或数组，最多 1 MB，控制面最多读 1 MB 加 1 个字节，超出的部分读完丢掉。
+- 只接受 POST，别的方法是 404。
+
+| 状态 | 回答 | 原因 |
+| --- | --- | --- |
+| 202 | `{accepted: true, duplicate: false, matched}` | 收下了，`matched` 是交给了几个挂着链接的任务，0 表示走了兜底或者只记下。落盘之后才回答，不等投递。 |
+| 202 | `{accepted: true, duplicate: true}` | 这个事件 ID 收过了。 |
+| 202 | `{accepted: false, paused: true}` | 任务暂停着，事件不收也不记。 |
+| 400 | `{error}` | 请求体不是 JSON 对象或数组。 |
+| 401 | `{error: "未授权"}` | 密钥不对或者没带，任务不存在、已删除或者不是这种任务，都是同一个回答。 |
+| 413 | `{error}` | 请求体超过 1 MB。 |
+| 429 | `{error}` | 一小时内收了 200 个，或者排着的事件已经有 100 个，稍后再发。 |
+| 503 | `{error}` | 一时查不到挂着链接的任务，稍后再发。 |
 
 ## 助手转交的飞书消息
 
@@ -457,7 +489,8 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | 接口 | 代码 |
 | --- | --- |
 | `POST /api/topics/open` | `topics/api-topics.ts` 的 `ApiTopics`，经 `Platforms.send`、`addBinding`、`Topics.begin`；`prompt` 的长度上限是 `feishu/platform.ts` 的 `promptLimit`。 |
-| `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
+| `POST /api/bindings/add`、`POST /api/schedules/add`、`POST /api/schedules/secret` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`；事件任务的密钥由 `schedules/events.ts` 的 `ScheduleEvents.issue` 给。 |
+| `POST /hooks/<任务 ID>` | `server/server.ts` 在跨站检查之前读请求体（`rawBody`，最多 `eventBodyLimit` 加 1 个字节），交给 `schedules/events.ts` 的 `ScheduleEvents.receive`；挂着链接的任务由 `tasks/agent-refs.ts` 的 `AgentRefs`（`holdersOf`、`deliver`）找出和交付。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `Topics.tell`（常驻 Agent 用 `ResidentSessions.tell`）。 |
 | `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，会话层通过 `machines/machine-runtime.ts` 的代理按游标读取机器事件流（见 [会话层](sessions.md)）。 |
 | `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`（`sessions` 用 `Sessions.get` 看会话还在不在）；会话不在了才读对话，用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
@@ -467,7 +500,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 设计上的几个选择，原因已经写在各节里：
 
-- 访问密钥专用的接口不给管理台会话用，因为它们要么不经所有者确认就生效（`/api/schedules/add`），要么返回或写入所有者聊天里的内容（助手转交、常驻通知）。
+- 访问密钥专用的接口不给管理台会话用，因为它们要么不经所有者确认就生效（`/api/schedules/add`），要么给出能往任务里交事件的密钥（`/api/schedules/secret`），要么返回或写入所有者聊天里的内容（助手转交、常驻通知）。
 - `/api/topics/open` 以发根消息的结果为准，而不事先查机器人能否发消息，并且在发根消息之前不写任何东西，所以失败后重试是安全的。
 - 助手转交的摘要先落进话题记录再交付，Bridge 重启后不丢，并且至多交一次。
 

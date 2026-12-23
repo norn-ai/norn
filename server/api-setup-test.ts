@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from './storage.ts';
 import { ApiSetup } from './api-setup.ts';
+import { ScheduleEvents } from '../schedules/events.ts';
 import type { Binding } from '../feishu/contracts.ts';
 import {
   allowed,
@@ -22,7 +23,8 @@ import {
 // The setup that the owner's scripts do through POST /api/bindings/add and POST /api/schedules/add (see ApiSetup) over a schedule fixture
 // (see scheduleFixture): its app a, project p and configuration c, and its binding b of chat oc_1. Besides them there is project p2 and
 // configuration c-open, which is open to members. f.names[chat id] is the name of a chat in Feishu, and reading a chat without a name fails,
-// like reading a chat that the bot is not in; f.read records the chats whose name is read.
+// like reading a chat that the bot is not in; f.read records the chats whose name is read. f.events takes the events of the event schedules,
+// which no task holds a link of.
 function setupFixture() {
   const f = scheduleFixture(),
     names: Record<string, string> = { oc_new: '告警群' },
@@ -38,8 +40,15 @@ function setupFixture() {
   });
   f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-open', name: 'open', openToMembers: true });
   f.store.save();
+  const events = new ScheduleEvents(f.store.scheduleSecrets, {
+    schedules: f.schedules,
+    holders: { holdersOf: () => [], deliver: async () => false },
+    topics: f.topics,
+    now: () => f.clock.now,
+  });
   const setup = new ApiSetup(f.store.feishu, {
     schedules: f.schedules,
+    events,
     chatName: async (_a, chatId) => {
       read.push(chatId);
       await null;
@@ -47,7 +56,7 @@ function setupFixture() {
       return names[chatId];
     },
   });
-  return Object.assign(f, { setup, names, read });
+  return Object.assign(f, { setup, names, read, events });
 }
 const setupLogs = (f: { store: Store }) =>
   f.store.data.logs.filter((l) => l.kind === '会话绑定').map((l) => [l.level, l.message]);
@@ -201,6 +210,69 @@ test('a schedule is added on a binding and is active at once, as the confirm car
     f.close();
   }
 });
+// What POST /api/schedules/add and POST /api/schedules/secret answer for an event schedule.
+type Issued = { scheduleId?: string; url: string; secret: string };
+// Posts an event to the address of event schedule id with secret, as the entry layer passes the request on.
+const postEvent = (f: ReturnType<typeof setupFixture>, id: string, secret: string) =>
+  f.events.receive({ id, authorization: 'Bearer ' + secret, body: Buffer.from('{"id":"evt-1"}') });
+
+test('an event schedule is added through the API on a group binding too, active at once, and the answer holds its address and its secret, which posts events at once and which the record does not keep', async () => {
+  const f = setupFixture();
+  try {
+    const r = await f.setup.answerSchedule({
+      bindingId: 'b',
+      trigger: 'event',
+      name: 'CI 通知',
+      mode: 'none',
+      idField: 'message.id',
+      cooldown: 5,
+    });
+    const [s] = f.store.data.schedules;
+    const issued = r.body as Issued;
+    assert.deepEqual(r, { status: 200, body: { scheduleId: s.id, url: '/hooks/' + s.id, secret: issued.secret } });
+    assert.match(issued.secret, /^[0-9a-f]{64}$/);
+    assert.deepEqual(
+      [s.trigger, s.mode, s.name, s.idField, s.cooldown, s.createdBy],
+      ['event', 'none', 'CI 通知', 'message.id', 5, { api: true }],
+    );
+    assert.equal((await postEvent(f, s.id, issued.secret)).status, 202);
+    assert.ok(!JSON.stringify(new Store(f.dir).data.schedules).includes(issued.secret));
+  } finally {
+    f.close();
+  }
+});
+
+test('an event schedule is given a new secret through the API, which stops the old one at once; an id that is missing, unknown or of a schedule of another trigger is refused', async () => {
+  const f = setupFixture();
+  try {
+    const first = (await f.setup.answerSchedule({ bindingId: 'b', trigger: 'event', name: 'CI 通知', mode: 'none' }))
+      .body as Issued;
+    const id = first.scheduleId!;
+    const renewed = await f.setup.answerSecret({ id });
+    const issued = renewed.body as Issued;
+    assert.deepEqual(renewed, { status: 200, body: { url: '/hooks/' + id, secret: issued.secret } });
+    assert.notEqual(issued.secret, first.secret);
+    assert.equal((await postEvent(f, id, first.secret)).status, 401);
+    assert.equal((await postEvent(f, id, issued.secret)).status, 202);
+
+    const cron = f.schedules.add({ bindingId: 'b', mode: 'run', cron: '0 * * * *', timeZone: 'UTC', task: '巡检' });
+    assert.deepEqual(await f.setup.answerSecret({}), {
+      status: 400,
+      body: { error: 'id 应为自动化任务的 ID', code: 'invalid_request' },
+    });
+    assert.deepEqual(await f.setup.answerSecret({ id: 'nothing' }), {
+      status: 404,
+      body: { error: '自动化任务不存在', code: 'unknown_schedule' },
+    });
+    assert.deepEqual(await f.setup.answerSecret({ id: cron.id }), {
+      status: 400,
+      body: { error: '这个自动化任务不是收到外部事件时触发的，没有接收地址和密钥', code: 'invalid_request' },
+    });
+  } finally {
+    f.close();
+  }
+});
+
 test('a schedule of mode into needs a topic of the binding that takes messages, running or able to start again, as the confirm card path requires', async () => {
   const f = setupFixture();
   try {

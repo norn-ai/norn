@@ -721,6 +721,8 @@ test('ApiSetup.createSchedule accepts message-triggered tasks and rejects invali
   const f = setup('api-setup-msg');
   const apiSetup = new ApiSetup(f.store.feishu, {
     schedules: f.schedules,
+    // No event schedule is made here.
+    events: { issue: () => assert.fail('an event schedule was made') },
     chatName: async () => '巡检测试群',
   });
 

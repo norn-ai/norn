@@ -217,3 +217,71 @@ test('expanded run renders conclusion and reason as Markdown while keeping colla
   expect(link?.getAttribute('href')).toBe('https://example.com/monitor');
   expect(link?.getAttribute('target')).toBe('_blank');
 });
+
+test('an event schedule shows that external events trigger it, its address, cooldown and recent events, and what happens to an event that no task holds a link of; it has no 立即运行 and shows no secret', () => {
+  const address = 'http://bridge.example:8080/hooks/33333333-0000-4000-8000-000000000003';
+  renderSchedules([
+    makeSchedule({
+      id: '33333333-0000-4000-8000-000000000003',
+      name: 'CI 通知',
+      trigger: 'event',
+      mode: 'none',
+      cron: undefined,
+      timeZone: undefined,
+      task: '',
+      idField: 'message.id',
+      cooldown: 2,
+      phrase: '收到外部事件时',
+      next: null,
+      address,
+      recentEvents: [
+        {
+          at: Date.UTC(2026, 11, 23, 2, 5),
+          id: 'evt-1',
+          links: ['https://code.example/group/app/merge_requests/12'],
+          result: 'matched',
+          matched: 1,
+        },
+        { at: Date.UTC(2026, 11, 23, 2, 6), id: 'evt-2', links: [], result: 'recorded' },
+      ],
+    }),
+  ]);
+  expect(screen.queryByRole('button', { name: '立即运行' })).toBeNull();
+  expect(screen.getAllByText('收到外部事件时').length).toBeGreaterThan(0);
+  expect(screen.getByText(address)).toBeTruthy();
+  expect(screen.getByText('2 分钟')).toBeTruthy();
+  expect(screen.getByText('不另外处理')).toBeTruthy();
+  expect(screen.getByText(/evt-1 · 交给了 1 个任务/)).toBeTruthy();
+  expect(screen.getByText(/evt-2 · 没有对上的任务，只记下/)).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/密钥|secret/i);
+});
+
+test('editing the task of an event schedule saves only its task', async () => {
+  const fetch = stubFetch({ '/api/schedules/save': { id: '33333333-0000-4000-8000-000000000003' } });
+  const user = userEvent.setup();
+  renderSchedules([
+    makeSchedule({
+      id: '33333333-0000-4000-8000-000000000003',
+      name: 'CI 通知',
+      trigger: 'event',
+      mode: 'run',
+      cron: undefined,
+      timeZone: undefined,
+      task: '看看 CI 为什么失败',
+      cooldown: 2,
+      phrase: '收到外部事件时',
+      next: null,
+      address: '/hooks/33333333-0000-4000-8000-000000000003',
+    }),
+  ]);
+  // The first 编辑 is that of the task, which comes before the fields of the schedule.
+  await user.click(screen.getAllByRole('button', { name: '编辑' })[0]);
+  const box = screen.getByRole('textbox', { name: '任务文字' });
+  await user.clear(box);
+  await user.type(box, '只看失败的流水线');
+  await user.click(screen.getByRole('button', { name: '保存' }));
+  expect(bodyOf(fetch, '/api/schedules/save')).toEqual({
+    id: '33333333-0000-4000-8000-000000000003',
+    task: '只看失败的流水线',
+  });
+});

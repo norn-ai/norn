@@ -11,7 +11,6 @@ import {
   withProjects,
 } from '../testing/fixtures.ts';
 import { AgentRefs } from './agent-refs.ts';
-import { TaskRefs, taskRefsState } from './task-refs.ts';
 import type { DepsOf } from '../testing/fixtures.ts';
 import type { RefAnswer, RefMatch, RefsAnswer, UnrefAnswer } from './agent-refs.ts';
 import type { ScheduleRun } from '../schedules/schedules.ts';
@@ -31,8 +30,8 @@ const noAsks: DepsOf<typeof AgentRefs>['asks'] = {
   handOff: async () => false,
 };
 
-// The links of fixture f as the composition root builds them: the records in a collection of their own, and the commands registered with
-// those of f, its topics and its background asks when it has them. runs and apiRuns say which callers are runs of automation tasks and runs
+// The links of fixture f as the composition root builds them: the records in the collection of the store of f, which forgets those of a
+// topic with the record of the topic, and the commands registered with those of f, its topics and its background asks when it has them. runs and apiRuns say which callers are runs of automation tasks and runs
 // through the interface; none are by default. refs.attach, detach and listed run norn task ref, unref and refs as an agent.
 function refsOf(
   f: Parameters<typeof commandsOf>[0] & Pick<Awaited<ReturnType<typeof readyTopic>>, 'm' | 'store' | 'tasks' | 'dir'>,
@@ -41,7 +40,7 @@ function refsOf(
     apiRuns = { holds: () => false },
   }: Partial<Pick<DepsOf<typeof AgentRefs>, 'runs' | 'apiRuns'>> = {},
 ) {
-  const records = new TaskRefs({ dir: f.dir, data: taskRefsState(), save: () => {}, log: () => {} });
+  const records = f.store.taskRefs;
   const refs = new AgentRefs(records, {
     topics: f.topics,
     topicTasks: f.store.links,
@@ -329,9 +328,13 @@ test('the links of a background ask go once its session closed, and those of a t
       refs.records.all().map((ref) => ref.url),
       [mr],
     );
-    refs.records.forgetTopic(f.t.id);
+    // The binding of the topic is removed: the record of the topic goes once it is cleaned up, and its links go with it.
+    f.store.data.bindings = f.store.data.bindings.filter((b) => b.id !== f.t.bindingId);
+    await f.topics.lifecycle.unbind(f.t.bindingId);
+    await f.settle();
+    assert.ok(!f.store.data.topics.some((t) => t.id === f.t.id));
     assert.deepEqual(refs.holdersOf([mr]), []);
-    assert.deepEqual(await refs.listed('a1'), { refs: [] });
+    assert.deepEqual(refs.records.all(), []);
   } finally {
     f.close();
   }

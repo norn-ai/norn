@@ -708,7 +708,12 @@ test('the confirmation card of a schedule goes where the resident talks, which h
     const intoSession = { ...daily, mode: 'into', topicId: session.id, cron: '*/5 * * * *', task: '回复当前时间' };
     await assert.rejects(f.call('add', { ...weekdays930, mode: 'into' }, session), residentInto);
     assert.throws(() => f.schedules.add(intoSession), residentInto);
-    const setup = new ApiSetup(f.store.feishu, { schedules: f.schedules, chatName: async () => '私聊' });
+    const setup = new ApiSetup(f.store.feishu, {
+      schedules: f.schedules,
+      // No event schedule is made here.
+      events: { issue: () => assert.fail('an event schedule was made') },
+      chatName: async () => '私聊',
+    });
     assert.throws(
       () => setup.createSchedule(intoSession),
       (e: Thrown) => e.code === 'invalid_request' && residentInto.test(e.message),

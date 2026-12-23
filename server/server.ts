@@ -24,7 +24,8 @@ import { TopicViews } from '../topics/topic-views.ts';
 import { consoleTopics } from '../topics/console-topics.ts';
 import { MachineAgents } from '../capabilities/machine-agents.ts';
 import { Skills, requestLimit } from '../skill-platform/skills.ts';
-import { Schedules } from '../schedules/schedules.ts';
+import { Schedules, hookPrefix } from '../schedules/schedules.ts';
+import { ScheduleEvents, eventBodyLimit } from '../schedules/events.ts';
 import { ApiTopics } from '../topics/api-topics.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { ApiRuns } from '../topics/api-runs.ts';
@@ -49,6 +50,7 @@ import { Tasks } from '../tasks/task-core.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
+import { AgentRefs } from '../tasks/agent-refs.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { Waiting } from '../tasks/waiting.ts';
 import { ServiceCalls } from '../capabilities/service-calls.ts';
@@ -334,7 +336,9 @@ const topics = new Topics(store.topics, {
 // made below, and read only once something asks the views.
 const topicViews = new TopicViews({ store: store.topics, topics, asks: { find: (id) => asks.find(id) } });
 // Its first check comes one interval after the start, once the apps have had time to connect. Each run of mode run is a session of its own.
+// The address of an event schedule begins with BRIDGE_URL, and is only its path without it.
 const schedules = new Schedules(store.schedules, {
+  url: bridgeUrl,
   topics,
   sessions,
   agents: agentSpecs,
@@ -364,12 +368,27 @@ const asks = new Asks(store.asks, {
   askModel,
   online: ready,
 });
+// The links that the tasks of topics and background asks hold (see AgentRefs), and the events from outside that find them through those
+// links (see ScheduleEvents): the schedules know the links only through the two operations that AgentRefs offers, holdersOf and deliver.
+const agentRefs = new AgentRefs(store.taskRefs, {
+  topics,
+  topicTasks: store.links,
+  tasks,
+  asks,
+  runs: schedules,
+  apiRuns,
+});
+const scheduleEvents = new ScheduleEvents(store.scheduleSecrets, { schedules, holders: agentRefs, topics });
 const apiTopics = new ApiTopics(store.topics, {
     topics,
     send: (...args) => platforms.send(...args),
     chatName: (...args) => platforms.chatName(...args),
   }),
-  apiSetup = new ApiSetup(store.feishu, { schedules, chatName: (...args) => platforms.chatName(...args) }),
+  apiSetup = new ApiSetup(store.feishu, {
+    schedules,
+    events: scheduleEvents,
+    chatName: (...args) => platforms.chatName(...args),
+  }),
   apiDigests = new ApiDigests(store.topics, { topics, tasks, judgments, channel }),
   apiResident = new ApiResident(store.topics, { residentSessions: topics.residentSessions }),
   topicDetail = new TopicDetail(store.topics, {
@@ -559,6 +578,7 @@ const agentKnowledge = new AgentKnowledge(store.knowledge, knowledge, { topics, 
 const commands = new Commands({ sessions });
 for (const module of [
   agentTasks,
+  agentRefs,
   agentHistory,
   waiting,
   messages,
@@ -627,6 +647,17 @@ function json(res: http.ServerResponse, code: number, data: unknown) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(data));
 }
+// The body of a request as it came, at most limit bytes of it. What comes past the limit is read and dropped, for the reason that body
+// gives.
+async function rawBody(req: http.IncomingMessage, limit: number) {
+  const pieces: Buffer[] = [];
+  let size = 0;
+  for await (const piece of req as AsyncIterable<Buffer>) {
+    if (size < limit) pieces.push(piece.subarray(0, limit - size));
+    size += piece.length;
+  }
+  return Buffer.concat(pieces);
+}
 // The JSON object that is the body of a request of at most limit characters, read as UTF-8 also when a piece ends inside a character. It is the
 // console's, as it arrives: what reads it checks what it needs.
 async function body(req: http.IncomingMessage, limit = 100000): Promise<any> {
@@ -665,6 +696,19 @@ const server = http.createServer(async (req, res) => {
       if (!clients.machineOf(req.headers.authorization?.replace(/^Bearer /, '') || ''))
         return json(res, 401, { error: 'token 无效' });
       return updates.answerRelease(p, res);
+    }
+    // An event for an automation task triggered by external events (see ScheduleEvents.receive). The secret of the task is all that lets it
+    // in, so it comes before the check of cross-site requests and the login: a sender is no browser, and has neither an Origin of this
+    // site nor a session of the console. One byte more than an event may have is read, which makes the answer 413.
+    if (p.startsWith(hookPrefix)) {
+      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
+      const { status, body: answer } = await scheduleEvents.receive({
+        id: p.slice(hookPrefix.length),
+        authorization: req.headers.authorization,
+        body: await rawBody(req, eventBodyLimit + 1),
+        from: req.socket.remoteAddress,
+      });
+      return json(res, status, answer);
     }
     if (
       req.method === 'POST' &&
@@ -731,6 +775,14 @@ const server = http.createServer(async (req, res) => {
       const request = await body(req);
       const { status, body: answer } =
         p === '/api/bindings/add' ? await apiSetup.answerBinding(request) : await apiSetup.answerSchedule(request);
+      return json(res, status, answer);
+    }
+    // A new secret for an event schedule (see ApiSetup.renewSecret), with the access key only: the secret lets a sender in, and only the owner
+    // may hand one out, as with the schedules that POST /api/schedules/add makes.
+    if (p === '/api/schedules/secret') {
+      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
+      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
+      const { status, body: answer } = await apiSetup.answerSecret(await body(req));
       return json(res, status, answer);
     }
     // What a judge reads of the drafts and its judgment of them (see ApiDrafts), with the access key only, like the topics above.
@@ -883,6 +935,12 @@ const server = http.createServer(async (req, res) => {
         const updated = schedules.update(existing.id, b);
         result = { id: updated.id };
       } else {
+        // An event schedule gives its secret once, as it is made, and the console has no place to show it: the owner makes one through
+        // POST /api/schedules/add, or confirms the card of one that the agent of the owner's direct chat submitted.
+        if (b.trigger === 'event')
+          throw Error(
+            '管理台不能新建收到外部事件时触发的自动化任务：请用 POST /api/schedules/add，或者在私聊里让 Agent 提交',
+          );
         const target = binding(b.bindingId);
         if (!target.enabled) throw Error('会话绑定已停用');
         if (b.mode != null && b.mode !== 'run') throw Error('控制台只支持新建独立运行模式（run）的自动化任务');
@@ -973,6 +1031,7 @@ sessions.start();
 void topics.start();
 apiRuns.start();
 schedules.start();
+scheduleEvents.start();
 asks.start();
 agentSchedules.start();
 server.on('upgrade', (req, socket, head) => clients.upgrade(req, socket, head));
@@ -989,6 +1048,7 @@ function stop() {
   clearInterval(judging);
   clearInterval(runTicking);
   clearTimeout(firstSweep);
+  scheduleEvents.stop();
   schedules.stop();
   agentSchedules.stop();
   registrations.stop();

@@ -425,10 +425,11 @@ Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见
 
 `schedules/events.ts` 的 `ScheduleEvents` 做接收、去重、冷却、兜底、最近的事件和密钥，`schedules/event-text.ts` 写交给 Agent 的文字，`Schedules` 管记录、检查、列出和兜底的独立运行（`queueEvents`、`drainPending`）。入口层把它们接起来：
 
-- 用定时任务插件的密钥集合（`scheduleSecretsState`）和 `Schedules`、`LinkHolders`（`tasks/` 公开的 `holdersOf` 和 `deliver`）、`Topics.handOff` 建 `ScheduleEvents`，在 `Schedules` 启动之后 `start`，收到 SIGTERM 时 `stop`。`start` 接着交重启前定下的输入、交还没交出去的密钥，然后每 10 秒检查一次冷却。
+- `server/storage.ts` 把密钥的集合（`scheduleSecretsState`）作为 `Store.scheduleSecrets`，把 `tasks/` 的链接集合（`taskRefsState`）作为 `Store.taskRefs`，都是状态文件里单独的集合。`server/server.ts` 用 `Store.taskRefs` 建 `tasks/agent-refs.ts` 的 `AgentRefs`（同时登记 `norn task ref|unref|refs`），再用 `Store.scheduleSecrets`、`Schedules`、作为 `LinkHolders` 的 `AgentRefs`（`holdersOf` 和 `deliver`）和 `Topics.handOff` 建 `ScheduleEvents`，在 `Schedules` 启动之后 `start`，收到 SIGTERM 时 `stop`。`start` 接着交重启前定下的输入、交还没交出去的密钥，然后每 10 秒检查一次冷却。
 - `Schedules` 的依赖 `url` 是 `BRIDGE_URL`，接收地址用它开头（`Schedules.address`，路径前缀是 `hookPrefix`）。
 - `POST /hooks/<ID>` 在 Host 检查之后、跨站 POST 检查和登录检查之前交给 `ScheduleEvents.receive`，最多读 `eventBodyLimit` 加 1 个字节；回答的状态码和 JSON 原样写回。
-- `POST /api/schedules/add` 建了事件触发任务以后、`POST /api/schedules/secret` 重置时调用 `ScheduleEvents.issue(ID)`，回答它给的 `{url, secret}`。
+- `POST /api/schedules/add` 建了事件触发任务以后、`POST /api/schedules/secret` 重置时，`server/api-setup.ts` 的 `ApiSetup` 调用 `ScheduleEvents.issue(ID)`，回答它给的 `{url, secret}`（见 [HTTP 接口](api.md)）。`POST /api/schedules/save` 拒绝新建事件触发任务。
+- 管理台的「自动化任务」页（`web/src/pages/SchedulesPage.tsx`）对事件触发任务显示触发方式、接收地址、冷却时间和最近的事件，可以改名称和任务文字，没有「立即运行」，也没有新建和重置密钥的按钮。
 
 ### 收到其他机器人的消息
 

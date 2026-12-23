@@ -449,6 +449,11 @@ dialog.dialog-session-detail { width: min(760px, calc(100vw - 24px)); }
 .schedule-preview-head span { color: var(--faint); }
 .schedule-preview-list { display: grid; gap: 3px; margin: 8px 0 0; padding: 0; list-style: none; font: var(--text-xs)/1.5 var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); }
 .schedule-preview-error { color: var(--bad-ink); }
+/* The recent events of a schedule triggered by external events: when each came, then its id and what became of it. */
+.schedule-events { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.schedule-events li { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 14px; align-items: baseline; }
+.schedule-events time { font: var(--text-xs)/1.5 var(--mono); color: var(--faint); font-variant-numeric: tabular-nums; }
+.schedule-events span { font: var(--text-sm)/1.55 var(--sans); color: var(--ink-2); overflow-wrap: anywhere; }
 
 /* ---------- event streams ---------- */
 .stream { border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); box-shadow: 0 1px 2px var(--shadow-soft); overflow: hidden; }

@@ -13,12 +13,13 @@ import {
 import { addBinding } from '../feishu/platform.ts';
 import { checkResidentConfig, checkResidentProject } from '../topics/resident-settings.ts';
 import { topicsState, replaceTopicProject, checkActiveConfig, checkActiveProject } from '../topics/storage.ts';
-import { schedulesState, ScheduleRouting } from '../schedules/storage.ts';
+import { schedulesState, scheduleSecretsState, ScheduleRouting } from '../schedules/storage.ts';
 import { asksState } from '../asks/storage.ts';
 import { skillsState } from '../skill-platform/storage.ts';
 
 import { tasksState } from '../tasks/storage.ts';
 import { TopicTasks } from '../tasks/task-topic.ts';
+import { TaskRefs, taskRefsState } from '../tasks/task-refs.ts';
 
 import { MessageCards, messagesState } from '../messages/cards.ts';
 import { residentsState, Residents } from '../topics/resident-records.ts';
@@ -32,8 +33,10 @@ function initialState() {
     ...topicsState(),
     ...residentsState(),
     ...tasksState(),
+    ...taskRefsState(),
     ...messagesState(),
     ...schedulesState(),
+    ...scheduleSecretsState(),
     ...asksState(),
     ...skillsState(),
     logs: [] as Log[],
@@ -79,6 +82,8 @@ export class Store extends JsonStore<State> {
     ['projects', 'agentConfigs', 'machines'],
   );
   readonly links = new TopicTasks(this.tasks, (id) => this.data.topics.some((t) => t.id === id));
+  // The links that the tasks of topics and background asks hold (see AgentRefs), in a collection of their own.
+  readonly taskRefs = new TaskRefs(this.view(['taskRefs'], []));
   readonly residents = new Residents(this.view(['residentSessions'], []));
   readonly topics: import('../topics/storage.ts').Store = {
     links: this.links,
@@ -88,6 +93,7 @@ export class Store extends JsonStore<State> {
     forgetTopic: (id) => {
       this.messages.cards.forgetTopic(id);
       this.links.forgetTopic(id);
+      this.taskRefs.forgetTopic(id);
       this.residents.forgetTopic(id);
       this.schedules.routing.forgetTopic(id);
     },
@@ -114,6 +120,8 @@ export class Store extends JsonStore<State> {
       routing: new ScheduleRouting(view, this.ordered),
     };
   })();
+  // The secrets of the event schedules, apart from their records, which the console lists (see scheduleSecretsState).
+  readonly scheduleSecrets: import('../schedules/storage.ts').SecretStore = this.view(['scheduleSecrets'], []);
   readonly asks: import('../asks/storage.ts').Store = {
     ...this.view(['asks'], ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId']),
     binding: this.binding,

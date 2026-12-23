@@ -18,6 +18,8 @@ import {
   formatDateTime,
   formatRelativeTime,
   runOutcomeStatus,
+  scheduleCooldownLabel,
+  scheduleEventResult,
   scheduleHeadline,
   scheduleModeLabel,
   scheduleRunMeta,
@@ -335,12 +337,15 @@ export function SchedulesPage({
     await refresh();
   }
 
-  // Always send the full editable fields for this schedule type so untouched fields are preserved.
+  // Always send the full editable fields for this schedule type so untouched fields are preserved. Of a schedule triggered by external
+  // events the console edits only the task, which has no time and no senders.
   async function saveField(
     s: ConsoleSchedule,
     patch: { cron?: string; timeZone?: string; senderIds?: string[] | null; task?: string },
   ) {
-    if (s.trigger === 'message') {
+    if (s.trigger === 'event') {
+      await request('/schedules/save', { id: s.id, task: patch.task ?? s.task });
+    } else if (s.trigger === 'message') {
       await request('/schedules/save', {
         id: s.id,
         senderIds: 'senderIds' in patch ? patch.senderIds : s.senderIds?.length ? s.senderIds : null,
@@ -398,6 +403,7 @@ export function SchedulesPage({
     const status = scheduleStatus(s);
     const latest = s.runs.at(-1);
     const isMessage = s.trigger === 'message';
+    const isEvent = s.trigger === 'event';
     return (
       <MasterItem
         key={s.id}
@@ -408,8 +414,8 @@ export function SchedulesPage({
         badge={<Badge tone={status.tone}>{status.label}</Badge>}
         meta={
           <>
-            <Icon name={isMessage ? 'chat' : 'clock'} />
-            <span>{isMessage ? '收到消息时' : s.phrase}</span>
+            <Icon name={isMessage ? 'chat' : isEvent ? 'route' : 'clock'} />
+            <span>{isMessage ? '收到消息时' : isEvent ? '收到外部事件时' : s.phrase}</span>
           </>
         }
         aside={
@@ -447,8 +453,10 @@ export function SchedulesPage({
   } else {
     const status = scheduleStatus(selected);
     const runs = selected.runs.slice().reverse();
+    const events = (selected.recentEvents ?? []).slice().reverse();
     const latest = selected.runs.at(-1);
     const isMessage = selected.trigger === 'message';
+    const isEvent = selected.trigger === 'event';
     const shortId = selected.id.slice(0, 8);
     const sourceName = bindingName(selected.bindingId);
     const currentBinding = state.bindings.find((b) => b.id === selected.bindingId);
@@ -466,16 +474,19 @@ export function SchedulesPage({
           badge={<Badge tone={status.tone}>{status.label}</Badge>}
           actions={
             <>
-              <ActionButton
-                className="icon"
-                disabled={selected.active}
-                title={selected.active ? '正在运行' : '立即运行'}
-                run={() => act(selected.id, '/schedules/run', '已触发立即运行')}
-                onError={(msg) => toast(msg, 'error')}
-              >
-                <span className="sr-only">立即运行</span>
-                <Icon name="play" />
-              </ActionButton>
+              {/* A schedule triggered by external events runs for an event only: a run without one would not show what it does. */}
+              {!isEvent && (
+                <ActionButton
+                  className="icon"
+                  disabled={selected.active}
+                  title={selected.active ? '正在运行' : '立即运行'}
+                  run={() => act(selected.id, '/schedules/run', '已触发立即运行')}
+                  onError={(msg) => toast(msg, 'error')}
+                >
+                  <span className="sr-only">立即运行</span>
+                  <Icon name="play" />
+                </ActionButton>
+              )}
               <ActionButton
                 className="icon"
                 title={selected.paused ? '恢复' : '暂停'}
@@ -530,10 +541,31 @@ export function SchedulesPage({
               onDirtyChange={onDirtyChange}
               after={
                 selected.pendingCount ? (
-                  <p className="prop-hint schedule-pending">{`还有 ${selected.pendingCount} 条消息等这次运行结束`}</p>
+                  <p className="prop-hint schedule-pending">
+                    {isEvent
+                      ? `还有 ${selected.pendingCount} 个事件在排队`
+                      : `还有 ${selected.pendingCount} 条消息等这次运行结束`}
+                  </p>
                 ) : undefined
               }
             />
+
+            {isEvent && (
+              <PropSection title="最近的事件" action={<span className="run-count-pill">{events.length}</span>}>
+                {events.length > 0 ? (
+                  <ul className="schedule-events">
+                    {events.map((e, i) => (
+                      <li key={`${e.at}-${e.id}-${i}`}>
+                        <time dateTime={new Date(e.at).toISOString()}>{formatDateTime(e.at)}</time>
+                        <span>{`${e.id} · ${scheduleEventResult(e)}`}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <EmptyState icon="route" title="还没有收到事件" />
+                )}
+              </PropSection>
+            )}
 
             <PropSection title="最近运行" action={<span className="run-count-pill">{runs.length}</span>}>
               {runs.length > 0 ? (
@@ -554,11 +586,13 @@ export function SchedulesPage({
                 <span className="prop-static mono">
                   {isMessage
                     ? '按消息触发'
-                    : selected.paused
-                      ? '已暂停'
-                      : selected.next != null
-                        ? formatDateTime(selected.next)
-                        : '不会再运行'}
+                    : isEvent
+                      ? '按外部事件触发'
+                      : selected.paused
+                        ? '已暂停'
+                        : selected.next != null
+                          ? formatDateTime(selected.next)
+                          : '不会再运行'}
                 </span>
               </PropRow>
               <PropRow label="上次运行">
@@ -592,9 +626,18 @@ export function SchedulesPage({
 
             <PropSection title="触发器">
               <PropRow label="触发方式">
-                <span className="prop-static">{isMessage ? '收到消息时' : '定时'}</span>
+                <span className="prop-static">{isMessage ? '收到消息时' : isEvent ? '收到外部事件时' : '定时'}</span>
               </PropRow>
-              {isMessage ? (
+              {isEvent ? (
+                <>
+                  <PropRow label="接收地址">
+                    <span className="prop-static mono">{selected.address}</span>
+                  </PropRow>
+                  <PropRow label="冷却">
+                    <span className="prop-static">{scheduleCooldownLabel(selected.cooldown ?? 2)}</span>
+                  </PropRow>
+                </>
+              ) : isMessage ? (
                 <>
                   <PropRow label="限定发送者">
                     <InlineCheckGroup
