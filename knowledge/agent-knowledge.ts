@@ -1,4 +1,5 @@
 import type { Store } from './storage.ts';
+import { knowledgePreloadLimit } from './knowledge.ts';
 import type {
   KnowledgeActor,
   KnowledgeBaseSummary,
@@ -23,7 +24,7 @@ import type { Asks } from '../asks/asks.ts';
 export type KnowledgeAgentFields = {};
 
 export type KnowledgeOps = {
-  bases: { request: KnowledgeAgentFields; answer: { bases: KnowledgeBaseSummary[] } };
+  bases: { request: KnowledgeAgentFields; answer: { bases: KnowledgeBaseSummary[]; preloadLimit: number } };
   search: {
     request: KnowledgeAgentFields & {
       query: string;
@@ -251,7 +252,7 @@ export class AgentKnowledge {
 
     switch (op) {
       case 'bases':
-        return { bases: accessibleList };
+        return { bases: accessibleList, preloadLimit: knowledgePreloadLimit };
 
       case 'search': {
         let baseFilter: string | undefined;

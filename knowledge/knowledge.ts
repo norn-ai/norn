@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { isRecord, oneOf, text, uuid } from '../store/core.ts';
 import type { Project } from '../capabilities/contracts.ts';
+import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 
 // The knowledge base store of Bridge, living in tables of its own inside tasks.db (alongside the task core and draft judgments).
 // Knowledge entries and revision history stay out of state.json because state.json is rewritten whole on almost every event and polled
@@ -39,12 +40,23 @@ export type KnowledgeActor =
   | { kind: 'ask'; session: string; title: string }
   | { kind: 'import'; source?: string };
 
+// The most characters that the titles and the bodies of the active entries of a knowledge base that loads by default may count together.
+// Every agent that starts in a project that mounts such a base gets all of them in its instructions, and Antigravity reads only the first
+// 24,000 bytes of the rule file that carries those (see docs/knowledge.md), so every write keeps to the limit, rather than a start cutting
+// what is over it without the agent knowing.
+export const knowledgePreloadLimit = 4000;
+
+// A knowledge base: shared, whether every project uses it; preload, whether it loads by default, that is, whether the instructions of every
+// agent of a project that mounts it carry all its active entries (see launchBases); preloadChars, how many characters the titles and the
+// bodies of its active entries count together, which is what the limit of a base that loads by default counts, for any base.
 export type KnowledgeBaseSummary = {
   name: string;
   description: string;
   shared: boolean;
+  preload: boolean;
   activeCount: number;
   totalCount: number;
+  preloadChars: number;
   createdAt: number;
   updatedAt: number;
 };
@@ -100,11 +112,15 @@ export type KnowledgeRevision = {
   after: KnowledgeEntrySnapshot | null;
 };
 
+// What a save of a knowledge base gives. A save without preload keeps what the base has, and a new base loads on demand: callers written
+// before preload leave it out, and their saves must not turn it off. A save without shared makes the base one for the projects that mount
+// it, as it always did.
 export type SaveBaseInput = {
   oldName?: unknown;
   name?: unknown;
   description?: unknown;
   shared?: unknown;
+  preload?: unknown;
 };
 
 export type AddEntryInput = {
@@ -153,19 +169,39 @@ export type ImportEntryInput = {
   sources?: unknown;
 };
 
+// What an import did with each entry, by its externalKey. A skipped entry that the import would have created has no id.
 export type ImportResult = {
   created: number;
   updated: number;
   unchanged: number;
   skipped: number;
   entries: {
-    id: string;
+    id?: string;
     base: string;
     externalKey: string;
     action: 'created' | 'updated' | 'unchanged' | 'skipped';
     reason?: string;
   }[];
 };
+
+// An entry of an import once importEntries checked it: has* tell whether the import gave the field at all, since an import that leaves it out
+// keeps what an entry it updates has.
+type ImportItem = {
+  base: string;
+  externalKey: string;
+  title: string;
+  summary: string;
+  body: string;
+  kind: KnowledgeKind;
+  confidence: KnowledgeConfidence;
+  status: KnowledgeStatus | undefined;
+  hasSupersededBy: boolean;
+  supersededBy: string | null;
+  hasSupersededReason: boolean;
+  supersededReason: string | null;
+  sources: KnowledgeSource[];
+};
+type ImportOutcome = ImportResult['entries'][number];
 
 const baseNameLimit = 60;
 const descriptionLimit = 500;
@@ -185,6 +221,7 @@ create table if not exists knowledge_bases(
   name text primary key,
   description text not null default '',
   shared integer not null default 0,
+  preload integer not null default 0,
   created_at integer not null,
   updated_at integer not null
 );
@@ -369,6 +406,27 @@ function revisionOf(r: Row): KnowledgeRevision {
   };
 }
 
+// What an entry of the alias e counts toward the limit of a base that loads by default: the characters of its title and its body while it is
+// active. SQLite's length counts the characters of a text.
+const preloadCharsSql = `case when e.status = 'active' then length(e.title) + length(e.body) else 0 end`;
+
+const sharedPreloadRefusal =
+  '「所有项目」用的知识库不能默认加载：所有项目的 Agent 都能写它，写进去的内容会进每个会话的说明。';
+
+function baseOf(r: Row): KnowledgeBaseSummary {
+  return {
+    name: r.name,
+    description: r.description,
+    shared: r.shared === 1,
+    preload: r.preload === 1,
+    activeCount: Number(r.active_count),
+    totalCount: Number(r.total_count),
+    preloadChars: Number(r.preload_chars),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
 function clampLimit(v: unknown, fallback: number): number {
   if (v == null || v === '') return fallback;
   const n = typeof v === 'number' ? v : Number(v);
@@ -391,6 +449,11 @@ export class KnowledgeStore {
     this.#db = new DatabaseSync(dbPath);
     this.#now = now;
     this.#db.exec(schema);
+    // A database of a release before preload has no column for it, and its bases all load on demand.
+    const columns = this.#all('pragma table_info(knowledge_bases)').map((c) => c.name);
+    if (!columns.includes('preload')) {
+      this.#db.exec('alter table knowledge_bases add column preload integer not null default 0');
+    }
   }
 
   close() {
@@ -444,49 +507,32 @@ export class KnowledgeStore {
     );
   }
 
-  listBases(): KnowledgeBaseSummary[] {
+  // The knowledge bases with name, or all of them without one, by name, with what their entries count.
+  #bases(name?: string): KnowledgeBaseSummary[] {
     const rows = this.#all(
-      `select b.name, b.description, b.shared, b.created_at, b.updated_at,
+      `select b.name, b.description, b.shared, b.preload, b.created_at, b.updated_at,
               coalesce(sum(case when e.status = 'active' then 1 else 0 end), 0) as active_count,
-              count(e.id) as total_count
+              count(e.id) as total_count,
+              coalesce(sum(${preloadCharsSql}), 0) as preload_chars
        from knowledge_bases b
        left join knowledge_entries e on e.base = b.name
+       ${name === undefined ? '' : 'where b.name = ?'}
        group by b.name
        order by b.name`,
+      ...(name === undefined ? [] : [name]),
     );
-    return rows.map((r) => ({
-      name: r.name,
-      description: r.description,
-      shared: r.shared === 1,
-      activeCount: Number(r.active_count),
-      totalCount: Number(r.total_count),
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    }));
+    return rows.map(baseOf);
+  }
+
+  listBases(): KnowledgeBaseSummary[] {
+    return this.#bases();
   }
 
   getBase(name: unknown): KnowledgeBaseSummary {
     if (typeof name !== 'string' || !name.trim()) throw Error('知识库不存在');
-    const row = this.#one(
-      `select b.name, b.description, b.shared, b.created_at, b.updated_at,
-              coalesce(sum(case when e.status = 'active' then 1 else 0 end), 0) as active_count,
-              count(e.id) as total_count
-       from knowledge_bases b
-       left join knowledge_entries e on e.base = b.name
-       where b.name = ?
-       group by b.name`,
-      name.trim(),
-    );
-    if (!row) throw Error('知识库不存在：' + name);
-    return {
-      name: row.name,
-      description: row.description,
-      shared: row.shared === 1,
-      activeCount: Number(row.active_count),
-      totalCount: Number(row.total_count),
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    };
+    const [base] = this.#bases(name.trim());
+    if (!base) throw Error('知识库不存在：' + name);
+    return base;
   }
 
   hasBase(name: string): boolean {
@@ -503,6 +549,41 @@ export class KnowledgeStore {
     return this.listBases().filter((b) => b.shared || mounted.has(b.name));
   }
 
+  // The knowledge bases of project as the instructions of an agent that starts in it show them (see projectLaunchPrompt): each base that
+  // the project can use, and for one that loads by default, all its active entries, in the order they were created, with what they count.
+  launchBases(project: Pick<Project, 'knowledgeBases'> | undefined): LaunchKnowledgeBase[] {
+    return this.basesForProject(project).map((b) => ({
+      name: b.name,
+      description: b.description,
+      activeCount: b.activeCount,
+      ...(b.preload && {
+        preload: { entries: this.#preloadEntries(b.name), chars: b.preloadChars, limit: knowledgePreloadLimit },
+      }),
+    }));
+  }
+
+  // The active entries of base, in the order they were created, with what an agent reads of them.
+  #preloadEntries(base: string) {
+    return this.#all(
+      `select id, title, body from knowledge_entries where base = ? and status = 'active' order by created_at, rowid`,
+      base,
+    ).map((r) => ({ id: String(r.id), title: String(r.title), body: String(r.body) }));
+  }
+
+  // Why the active entries of base are too long now, when it loads by default and their titles and bodies count more than the limit;
+  // nothing otherwise. A write checks it inside its transaction, after it changed the entries, so that a refusal rolls it back.
+  #preloadExcess(base: string): string | undefined {
+    const { preload, preloadChars } = this.getBase(base);
+    if (!preload || preloadChars <= knowledgePreloadLimit) return undefined;
+    return `知识库「${base}」是默认加载的，有效条目的标题和正文合计最多 ${knowledgePreloadLimit} 字，这次改动后是 ${preloadChars} 字：先精简这一条或别的条目，或把不再需要的标记失效。`;
+  }
+
+  // Refuses the write that made the active entries of base too long (see preloadExcess).
+  #keepPreloadLimit(base: string) {
+    const excess = this.#preloadExcess(base);
+    if (excess) throw Error(excess);
+  }
+
   saveBase(
     input: SaveBaseInput,
     options: { onBeforeCommit?: (oldName: string | undefined, newName: string) => void } = {},
@@ -510,6 +591,7 @@ export class KnowledgeStore {
     const name = text(input.name, baseNameLimit);
     const description = optionalLine(input.description, descriptionLimit, '知识库说明');
     const shared = Boolean(input.shared);
+    if (input.preload != null && typeof input.preload !== 'boolean') throw Error('加载方式无效，应为 true 或 false');
     const now = this.#now();
 
     const oldName =
@@ -523,11 +605,14 @@ export class KnowledgeStore {
     this.#tx(() => {
       if (oldName === undefined) {
         if (this.hasBase(name)) throw Error('已有同名的知识库：' + name);
+        const preload = input.preload === true;
+        if (shared && preload) throw Error(sharedPreloadRefusal);
         this.#run(
-          'insert into knowledge_bases(name,description,shared,created_at,updated_at) values(?,?,?,?,?)',
+          'insert into knowledge_bases(name,description,shared,preload,created_at,updated_at) values(?,?,?,?,?,?)',
           name,
           description,
           shared ? 1 : 0,
+          preload ? 1 : 0,
           now,
           now,
         );
@@ -536,17 +621,28 @@ export class KnowledgeStore {
       }
       if (!this.hasBase(oldName)) throw Error('知识库不存在：' + oldName);
       if (oldName !== name && this.hasBase(name)) throw Error('已有同名的知识库：' + name);
+      const preload = typeof input.preload === 'boolean' ? input.preload : this.getBase(oldName).preload;
+      if (shared && preload) throw Error(sharedPreloadRefusal);
       this.#run(
-        'update knowledge_bases set name=?, description=?, shared=?, updated_at=? where name=?',
+        'update knowledge_bases set name=?, description=?, shared=?, preload=?, updated_at=? where name=?',
         name,
         description,
         shared ? 1 : 0,
+        preload ? 1 : 0,
         now,
         oldName,
       );
       if (oldName !== name) {
         this.#run('update knowledge_entries set base=? where base=?', name, oldName);
         this.#run('update knowledge_revisions set base=? where base=?', name, oldName);
+      }
+      if (preload) {
+        const { preloadChars } = this.getBase(name);
+        if (preloadChars > knowledgePreloadLimit) {
+          throw Error(
+            `知识库「${name}」的有效条目的标题和正文合计 ${preloadChars} 字，超过默认加载的上限 ${knowledgePreloadLimit} 字：先精简条目或把不再需要的标记失效，再设为默认加载。`,
+          );
+        }
       }
       options.onBeforeCommit?.(oldName, name);
     });
@@ -694,6 +790,7 @@ export class KnowledgeStore {
         JSON.stringify(entry.updatedBy),
       );
       this.#recordRevision(entry.id, entry.base, 'create', now, actor, note, null, snapshotOf(entry));
+      this.#keepPreloadLimit(entry.base);
     });
 
     return entry;
@@ -799,6 +896,7 @@ export class KnowledgeStore {
         updated.id,
       );
       this.#recordRevision(updated.id, updated.base, 'update', now, actor, note, before, after);
+      this.#keepPreloadLimit(updated.base);
     });
 
     return updated;
@@ -979,7 +1077,7 @@ export class KnowledgeStore {
     if (!Array.isArray(rawEntries) || !rawEntries.length) throw Error('缺少要导入的条目');
     if (rawEntries.length > 2000) throw Error('单次最多导入 2000 条');
 
-    const prepared = rawEntries.map((raw, index) => {
+    const prepared = rawEntries.map((raw, index): ImportItem => {
       if (!isRecord(raw)) throw Error(`第 ${index + 1} 条格式无效`);
       const base = this.getBase(raw.base).name;
       const externalKey = requiredText(raw.externalKey, externalKeyLimit, `第 ${index + 1} 条的 externalKey`);
@@ -1033,137 +1131,145 @@ export class KnowledgeStore {
 
     this.#tx(() => {
       for (const item of prepared) {
-        const now = this.#now();
-        const row = this.#one('select * from knowledge_entries where external_key=?', item.externalKey);
-        if (!row) {
-          const status: KnowledgeStatus = item.status ?? 'active';
-          const supersededBy = status === 'superseded' ? item.supersededBy : null;
-          const supersededReason = status === 'superseded' ? item.supersededReason : null;
-          if (supersededBy) this.getEntry(supersededBy);
-          const entry: KnowledgeEntry = {
-            id: uuid(),
-            base: item.base,
-            title: item.title,
-            summary: item.summary,
-            body: item.body,
-            kind: item.kind,
-            confidence: item.confidence,
-            status,
-            supersededBy,
-            supersededReason,
-            sources: item.sources,
-            externalKey: item.externalKey,
-            createdAt: now,
-            createdBy: actor,
-            updatedAt: now,
-            updatedBy: actor,
-          };
-          this.#run(
-            `insert into knowledge_entries(
-              id,base,title,summary,body,kind,confidence,status,superseded_by,superseded_reason,
-              sources,external_key,created_at,created_by,updated_at,updated_by
-            ) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-            entry.id,
-            entry.base,
-            entry.title,
-            entry.summary,
-            entry.body,
-            entry.kind,
-            entry.confidence,
-            entry.status,
-            entry.supersededBy,
-            entry.supersededReason,
-            JSON.stringify(entry.sources),
-            entry.externalKey,
-            entry.createdAt,
-            JSON.stringify(entry.createdBy),
-            entry.updatedAt,
-            JSON.stringify(entry.updatedBy),
-          );
-          this.#recordRevision(entry.id, entry.base, 'import_create', now, actor, null, null, snapshotOf(entry));
-          result.created++;
-          result.entries.push({ id: entry.id, base: entry.base, externalKey: item.externalKey, action: 'created' });
-          continue;
+        // Each entry goes in under a savepoint of its own, so that one that would take a base that loads by default past its limit is
+        // skipped alone, with why, as one that was edited since its import is.
+        this.#db.exec('savepoint import_entry');
+        let outcome = this.#importOne(item, actor);
+        const written = outcome.action === 'created' || outcome.action === 'updated';
+        const excess = written ? this.#preloadExcess(item.base) : undefined;
+        if (excess) {
+          this.#db.exec('rollback to import_entry');
+          outcome =
+            outcome.action === 'updated'
+              ? { ...outcome, base: this.getEntry(outcome.id).base, action: 'skipped', reason: excess }
+              : { base: item.base, externalKey: item.externalKey, action: 'skipped', reason: excess };
         }
-
-        const existing = entryOf(row);
-        if (existing.updatedBy.kind !== 'import') {
-          result.skipped++;
-          result.entries.push({
-            id: existing.id,
-            base: existing.base,
-            externalKey: item.externalKey,
-            action: 'skipped',
-            reason: '导入后被改过，已跳过',
-          });
-          continue;
-        }
-
-        const nextStatus: KnowledgeStatus = item.status ?? existing.status;
-        let nextSupersededBy = item.hasSupersededBy ? item.supersededBy : existing.supersededBy;
-        let nextSupersededReason = item.hasSupersededReason ? item.supersededReason : existing.supersededReason;
-        if (nextStatus === 'active') {
-          nextSupersededBy = null;
-          nextSupersededReason = null;
-        } else if (nextSupersededBy) {
-          if (nextSupersededBy === existing.id) throw Error('取代条目不能指向自己');
-          this.getEntry(nextSupersededBy);
-        }
-
-        const mergedSources = mergeSources(existing.sources, item.sources);
-        const before = snapshotOf(existing);
-        const updated: KnowledgeEntry = {
-          ...existing,
-          base: item.base,
-          title: item.title,
-          summary: item.summary,
-          body: item.body,
-          kind: item.kind,
-          confidence: item.confidence,
-          status: nextStatus,
-          supersededBy: nextSupersededBy,
-          supersededReason: nextSupersededReason,
-          sources: mergedSources,
-          updatedAt: now,
-          updatedBy: actor,
-        };
-        const after = snapshotOf(updated);
-        if (JSON.stringify(before) === JSON.stringify(after)) {
-          result.unchanged++;
-          result.entries.push({
-            id: existing.id,
-            base: existing.base,
-            externalKey: item.externalKey,
-            action: 'unchanged',
-          });
-          continue;
-        }
-
-        this.#run(
-          `update knowledge_entries
-           set base=?, title=?, summary=?, body=?, kind=?, confidence=?, status=?,
-               superseded_by=?, superseded_reason=?, sources=?, updated_at=?, updated_by=?
-           where id=?`,
-          updated.base,
-          updated.title,
-          updated.summary,
-          updated.body,
-          updated.kind,
-          updated.confidence,
-          updated.status,
-          updated.supersededBy,
-          updated.supersededReason,
-          JSON.stringify(updated.sources),
-          updated.updatedAt,
-          JSON.stringify(updated.updatedBy),
-          updated.id,
-        );
-        this.#recordRevision(updated.id, updated.base, 'import_update', now, actor, null, before, after);
-        result.updated++;
-        result.entries.push({ id: updated.id, base: updated.base, externalKey: item.externalKey, action: 'updated' });
+        this.#db.exec('release import_entry');
+        result[outcome.action]++;
+        result.entries.push(outcome);
       }
     });
 
     return result;
+  }
+
+  // Imports item, which importEntries checked, as actor (see importEntries), and returns what it did with it.
+  #importOne(item: ImportItem, actor: KnowledgeActor): ImportOutcome {
+    const now = this.#now();
+    const row = this.#one('select * from knowledge_entries where external_key=?', item.externalKey);
+    if (!row) {
+      const status: KnowledgeStatus = item.status ?? 'active';
+      const supersededBy = status === 'superseded' ? item.supersededBy : null;
+      const supersededReason = status === 'superseded' ? item.supersededReason : null;
+      if (supersededBy) this.getEntry(supersededBy);
+      const entry: KnowledgeEntry = {
+        id: uuid(),
+        base: item.base,
+        title: item.title,
+        summary: item.summary,
+        body: item.body,
+        kind: item.kind,
+        confidence: item.confidence,
+        status,
+        supersededBy,
+        supersededReason,
+        sources: item.sources,
+        externalKey: item.externalKey,
+        createdAt: now,
+        createdBy: actor,
+        updatedAt: now,
+        updatedBy: actor,
+      };
+      this.#run(
+        `insert into knowledge_entries(
+          id,base,title,summary,body,kind,confidence,status,superseded_by,superseded_reason,
+          sources,external_key,created_at,created_by,updated_at,updated_by
+        ) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        entry.id,
+        entry.base,
+        entry.title,
+        entry.summary,
+        entry.body,
+        entry.kind,
+        entry.confidence,
+        entry.status,
+        entry.supersededBy,
+        entry.supersededReason,
+        JSON.stringify(entry.sources),
+        entry.externalKey,
+        entry.createdAt,
+        JSON.stringify(entry.createdBy),
+        entry.updatedAt,
+        JSON.stringify(entry.updatedBy),
+      );
+      this.#recordRevision(entry.id, entry.base, 'import_create', now, actor, null, null, snapshotOf(entry));
+      return { id: entry.id, base: entry.base, externalKey: item.externalKey, action: 'created' };
+    }
+
+    const existing = entryOf(row);
+    if (existing.updatedBy.kind !== 'import') {
+      return {
+        id: existing.id,
+        base: existing.base,
+        externalKey: item.externalKey,
+        action: 'skipped',
+        reason: '导入后被改过，已跳过',
+      };
+    }
+
+    const nextStatus: KnowledgeStatus = item.status ?? existing.status;
+    let nextSupersededBy = item.hasSupersededBy ? item.supersededBy : existing.supersededBy;
+    let nextSupersededReason = item.hasSupersededReason ? item.supersededReason : existing.supersededReason;
+    if (nextStatus === 'active') {
+      nextSupersededBy = null;
+      nextSupersededReason = null;
+    } else if (nextSupersededBy) {
+      if (nextSupersededBy === existing.id) throw Error('取代条目不能指向自己');
+      this.getEntry(nextSupersededBy);
+    }
+
+    const mergedSources = mergeSources(existing.sources, item.sources);
+    const before = snapshotOf(existing);
+    const updated: KnowledgeEntry = {
+      ...existing,
+      base: item.base,
+      title: item.title,
+      summary: item.summary,
+      body: item.body,
+      kind: item.kind,
+      confidence: item.confidence,
+      status: nextStatus,
+      supersededBy: nextSupersededBy,
+      supersededReason: nextSupersededReason,
+      sources: mergedSources,
+      updatedAt: now,
+      updatedBy: actor,
+    };
+    const after = snapshotOf(updated);
+    if (JSON.stringify(before) === JSON.stringify(after)) {
+      return { id: existing.id, base: existing.base, externalKey: item.externalKey, action: 'unchanged' };
+    }
+
+    this.#run(
+      `update knowledge_entries
+       set base=?, title=?, summary=?, body=?, kind=?, confidence=?, status=?,
+           superseded_by=?, superseded_reason=?, sources=?, updated_at=?, updated_by=?
+       where id=?`,
+      updated.base,
+      updated.title,
+      updated.summary,
+      updated.body,
+      updated.kind,
+      updated.confidence,
+      updated.status,
+      updated.supersededBy,
+      updated.supersededReason,
+      JSON.stringify(updated.sources),
+      updated.updatedAt,
+      JSON.stringify(updated.updatedBy),
+      updated.id,
+    );
+    this.#recordRevision(updated.id, updated.base, 'import_update', now, actor, null, before, after);
+    return { id: updated.id, base: updated.base, externalKey: item.externalKey, action: 'updated' };
   }
 }

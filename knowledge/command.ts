@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { clientSocket, sender } from '../machines/client.ts';
+import { clientSocket, consoleApi, sender } from '../machines/client.ts';
 import type { Output } from '../machines/client.ts';
 import { locate } from '../machines/command-agent.ts';
 import type { KnowledgeOps } from './agent-knowledge.ts';
@@ -19,7 +19,9 @@ const send = sender<KnowledgeOps>('knowledge');
 
 // norn knowledge, the command line through which agents in a Feishu topic or an active automation task run search, read, write,
 // update, supersede and inspect history in Bridge's knowledge bases (see agent-knowledge.ts). Requests go over the local client socket
-// with the agent's runtime reference (see command-agent.ts), and run on Node alone without node_modules.
+// with the agent's runtime reference (see command-agent.ts), and run on Node alone without node_modules. The owner sets whether a base
+// loads by default with preload, which goes to the console's API with its access key instead, as the management of norn skill does: what
+// loads by default goes into the instructions of every agent of the projects that mount the base, so no agent decides it.
 
 export const usage = `用法：
   norn knowledge bases [--json]
@@ -30,12 +32,18 @@ export const usage = `用法：
   norn knowledge update <条目 ID> [--title <标题>] [--summary <摘要>] [--body <正文> | --body-file <路径>] [--kind <类型>] [--confidence <可信度>] [--message <消息 ID>]... [--note <说明>] [--json]
   norn knowledge supersede <条目 ID> --reason <原因> [--by <新条目 ID>] [--json]
   norn knowledge history <条目 ID> [--limit <数>] [--json]
+  norn knowledge preload <名称> on|off
 
 读写当前项目可用的 Bridge 知识库。命令只连本机的 Bridge 客户端，由客户端转给 Bridge，只能在 Bridge 的飞书话题或自动化任务运行的 Agent 里运行，
 且只能读写当前项目挂载的知识库以及「所有项目都用」的知识库。写入和修改时，Bridge 会自动补上当前聊天和话题/定时任务运行信息作为来源，具体消息用 --message 给出。
 
+知识库有两种加载方式：「按需读取」的，Agent 需要时用 search、list、read 查；「默认加载」的，挂了它的项目每次启动 Agent，Bridge 都把它全部的
+有效条目（标题、条目 ID 和正文）写进给 Agent 的说明里，不用再搜。默认加载的知识库里，有效条目的标题和正文合计有上限（bases 写出上限和已用的字数），
+使它超出的新增和修改被拒绝；标记失效和删除不受限。在说明里看到的条目要改时原地 update，不再成立的 supersede，不要另建一条；改动从之后启动的会话起
+出现在说明里，已经在运行的会话不变。
+
 操作：
-  bases       列出当前能用的知识库：名称、范围、有效条目数和说明。
+  bases       列出当前能用的知识库：名称、范围、有效条目数和说明；默认加载的写出已用的字数和上限。
   search      按关键词搜索条目（支持中文子串，多个词须同时命中，标题命中优先），默认只返回有效条目。
   list        不带关键词，按最近修改时间列出条目，用于逐条检查知识库；默认只返回有效条目。
   read        阅读一条知识条目的全文、来源和状态。
@@ -43,6 +51,11 @@ export const usage = `用法：
   update      修改已有条目的部分字段，并追加本次来源和修改记录。
   supersede   将已有条目标记为已失效，写明原因；如果已有新条目取代它，用 --by 指向新条目 ID。
   history     查看一条知识条目的修改记录。
+  preload     所有者用：on 把知识库设为默认加载，off 设回按需读取。这个操作直接连 Bridge 的管理台，不经本机的客户端，要设置两个环境变量：
+                BRIDGE_URL         管理台的地址，例如 http://<控制面>:8080。
+                BRIDGE_ACCESS_KEY  管理台的访问密钥，在控制面状态目录的 access-key 文件里。
+              默认加载的知识库会进入挂了它的项目之后所有 Agent 会话的说明，由所有者决定：Agent 只在所有者明确要求时运行它。
+              「所有项目」用的知识库不能默认加载；有效条目超过上限的知识库要先精简才能设为默认加载。
 
 取值：
   --kind        fact（事实）、convention（约定）、constraint（限制）、qa（问答）、owner（负责人）
@@ -77,12 +90,18 @@ export const usage = `用法：
   这个 Agent 不属于 Bridge 的任何会话：你不在 Bridge 开的话题或运行里，例如在所有者的终端里；同样不能用，不要用 --agent 换成别的 Agent 绕过。
   当前项目不能访问知识库「…」：这个知识库没有挂到当前项目上，也不是所有项目都用的；先用 bases 看能用的知识库。
   知识库不存在 / 条目不存在：名称或 ID 写错了，用 bases 或 search 确认。
+  知识库「…」是默认加载的，有效条目的标题和正文合计最多 … 字：这一条写进去会超出上限。先精简这一条，或者精简、合并别的条目，把不再需要的标记失效
+    （supersede），再写；能按需查到的细节换成「去哪里查」。不要把内容改写进别的知识库来绕过上限。
+  norn knowledge preload 要设置 BRIDGE_URL…、连不上控制面：preload 缺少或者写错了 BRIDGE_URL 和 BRIDGE_ACCESS_KEY，或者控制面没有运行。
   其他拒绝：按 Bridge 输出的原因改正后再试。
 `;
 
 type Op = keyof KnowledgeOps;
 
-const operations: Record<Op, readonly string[]> = {
+// What norn knowledge does: the operations of the agents, through the client of the machine, and preload, through the console's API.
+type Operation = Op | 'preload';
+
+const operations: Record<Operation, readonly string[]> = {
   bases: [],
   search: ['--base', '--kind', '--include-superseded', '--limit'],
   list: ['--base', '--kind', '--include-superseded', '--limit', '--offset'],
@@ -91,6 +110,7 @@ const operations: Record<Op, readonly string[]> = {
   update: ['--title', '--summary', '--body', '--body-file', '--kind', '--confidence', '--message', '--note'],
   supersede: ['--reason', '--by'],
   history: ['--limit'],
+  preload: [],
 };
 
 const valued = new Set([
@@ -111,7 +131,7 @@ const valued = new Set([
 ]);
 
 type Parsed = {
-  op?: Op;
+  op?: Operation;
   positional: string[];
   base?: string;
   kind?: string;
@@ -134,7 +154,7 @@ type Parsed = {
 
 const usageError = (message: string) => Object.assign(Error(message), { usage: true });
 
-function isOp(v: unknown): v is Op {
+function isOp(v: unknown): v is Operation {
   return typeof v === 'string' && Object.prototype.hasOwnProperty.call(operations, v);
 }
 
@@ -242,6 +262,12 @@ export function parse(args: string[]): Parsed {
     case 'list':
       if (out.positional.length) throw usageError('多余的参数：' + out.positional.join(' '));
       break;
+    case 'preload':
+      if (!out.positional.length) throw usageError('缺少知识库的名称');
+      if (out.positional.length > 2) throw usageError('多余的参数：' + out.positional.slice(2).join(' '));
+      if (!['on', 'off'].includes(out.positional[1])) throw usageError('preload 要写 on 或 off');
+      if (out.json) throw usageError('preload 不接受 --json');
+      break;
     case 'search':
       if (!out.positional.length) throw usageError('缺少要搜索的词');
       break;
@@ -340,10 +366,31 @@ function formatSource(s: KnowledgeSource) {
   return parts.join(' · ');
 }
 
-function formatBaseLine(b: KnowledgeBaseSummary) {
+// A base as bases lists it, with what it uses of limit, the most characters that a base that loads by default may use, when it loads so.
+function formatBaseLine(b: KnowledgeBaseSummary, limit: number) {
   const scope = b.shared ? '所有项目' : '当前项目';
-  const head = `${b.name} · ${scope} · ${b.activeCount} 条有效（共 ${b.totalCount} 条）`;
+  const loading = b.preload ? ` · 默认加载，已用 ${b.preloadChars}/${limit} 字` : '';
+  const head = `${b.name} · ${scope} · ${b.activeCount} 条有效（共 ${b.totalCount} 条）${loading}`;
   return b.description ? `${head}\n  ${b.description}` : head;
+}
+
+// Sets knowledge base name to load by default when on, else on demand, through the console's API with the access key of env, and returns
+// what it prints. A save of a base replaces its description and its scope as well, so it sends them as they are.
+async function setPreload(name: string, on: boolean, env: NodeJS.ProcessEnv) {
+  const api = consoleApi(env, 'norn knowledge preload');
+  const { bases, preloadLimit }: { bases: KnowledgeBaseSummary[]; preloadLimit: number } = await api('knowledge/bases');
+  const base = bases.find((b) => b.name === name);
+  if (!base) throw Error('知识库不存在：' + name);
+  const saved: { base: KnowledgeBaseSummary } = await api('knowledge/bases/save', {
+    oldName: base.name,
+    name: base.name,
+    description: base.description,
+    shared: base.shared,
+    preload: on,
+  });
+  return on
+    ? `已把知识库「${name}」设为默认加载，已用 ${saved.base.preloadChars}/${preloadLimit} 字：挂了它的项目之后启动的 Agent 会话都在说明里带上它全部的有效条目。`
+    : `已把知识库「${name}」设为按需读取：之后启动的 Agent 会话不再在说明里带上它的条目，需要时用 norn knowledge search 查阅。`;
 }
 
 function formatEntryBrief(e: KnowledgeEntrySummary) {
@@ -425,6 +472,11 @@ export async function main(
       stdout.write(usage);
       return 0;
     }
+    if (parsed.op === 'preload') {
+      const [name, onOff] = parsed.positional;
+      stdout.write((await setPreload(name, onOff === 'on', env)) + '\n');
+      return 0;
+    }
     const op = parsed.op!;
     const who = await locate(env, parsed.agent);
     const socket = clientSocket(env);
@@ -437,7 +489,10 @@ export async function main(
         const r = await send(socket, 'bases', {}, who);
         answer = r;
         formatted = r.bases.length
-          ? [`当前可用的知识库有 ${r.bases.length} 个：`, ...r.bases.map(formatBaseLine)].join('\n')
+          ? [
+              `当前可用的知识库有 ${r.bases.length} 个：`,
+              ...r.bases.map((b) => formatBaseLine(b, r.preloadLimit)),
+            ].join('\n')
           : '当前项目没有可用的知识库。';
         break;
       }

@@ -496,3 +496,84 @@ test('norn knowledge add requires --confidence and supports --body-file (file pa
     await f.close();
   }
 });
+
+test('norn knowledge bases marks a base that loads by default with the characters it uses of its limit, and a write past the limit is refused with what Bridge says, as it is', async () => {
+  const f = await cliFixture();
+  try {
+    f.ks.saveBase({ oldName: '研发库', name: '研发库', description: '研发团队事实和约定', preload: true });
+    f.ks.addEntry(
+      {
+        base: '研发库',
+        title: '关于所有者',
+        summary: '偏好',
+        body: 'a'.repeat(1995),
+        kind: 'fact',
+        confidence: 'confirmed',
+      },
+      { kind: 'owner' },
+    );
+    const listed = capture();
+    assert.equal(
+      await main(['bases', '--agent', 'pane-1'], { env: f.env, stdout: listed.stdout, stderr: listed.stderr }),
+      0,
+    );
+    assert.match(listed.out(), /研发库 · 当前项目 · 1 条有效（共 1 条） · 默认加载，已用 2000\/4000 字/);
+
+    const json = capture();
+    assert.equal(
+      await main(['bases', '--agent', 'pane-1', '--json'], { env: f.env, stdout: json.stdout, stderr: json.stderr }),
+      0,
+    );
+    const answer = JSON.parse(json.out());
+    assert.equal(answer.preloadLimit, 4000);
+    assert.deepEqual(
+      answer.bases.map((b: { name: string; preload: boolean; preloadChars: number }) => [
+        b.name,
+        b.preload,
+        b.preloadChars,
+      ]),
+      [['研发库', true, 2000]],
+    );
+
+    const refused = capture();
+    const code = await main(
+      [
+        'add',
+        '--agent',
+        'pane-1',
+        '--base',
+        '研发库',
+        '--title',
+        '主线',
+        '--summary',
+        '一句话',
+        '--body',
+        'b'.repeat(1999),
+        '--kind',
+        'fact',
+        '--confidence',
+        'confirmed',
+      ],
+      { env: f.env, stdout: refused.stdout, stderr: refused.stderr },
+    );
+    assert.equal(code, 1);
+    assert.equal(
+      refused.err(),
+      'norn knowledge: 知识库「研发库」是默认加载的，有效条目的标题和正文合计最多 4000 字，这次改动后是 4001 字：先精简这一条或别的条目，或把不再需要的标记失效。\n',
+    );
+    assert.equal(f.ks.getBase('研发库').activeCount, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('norn knowledge --help names what to do when a write is refused for the limit of a base that loads by default, and how the owner sets a base to load by default', () => {
+  for (const fact of [
+    '默认加载',
+    'norn knowledge preload <名称> on|off',
+    'BRIDGE_URL',
+    'BRIDGE_ACCESS_KEY',
+    '合计最多',
+  ])
+    assert.ok(usage.includes(fact), fact);
+});

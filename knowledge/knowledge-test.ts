@@ -1340,8 +1340,7 @@ test('the agent specs deliver the knowledge base launch prompt through real laun
       prepareWorkspace: async () => ({ dir: workDir }),
       removeWorkspace: async () => ({ branchKept: false }),
       placeSkills: async () => [],
-      knowledgeForProject: (p) =>
-        ks.basesForProject(p).map(({ name, description, activeCount }) => ({ name, description, activeCount })),
+      knowledgeForProject: (p) => ks.launchBases(p),
       machine: () => machine,
       online: () => true,
       project: (id) => store.data.projects.find((x) => x.id === id),

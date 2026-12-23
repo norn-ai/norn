@@ -1,4 +1,5 @@
 import type { Store } from './storage.ts';
+import { knowledgePreloadLimit } from './knowledge.ts';
 import type { KnowledgeActor, KnowledgeStore } from './knowledge.ts';
 
 // Console and batch-import HTTP handlers for knowledge bases, entries, and revision history.
@@ -16,8 +17,9 @@ export class ApiKnowledge {
     this.knowledge = knowledge;
   }
 
+  // The knowledge bases, and the limit of the characters of a base that loads by default, which the console shows next to what each uses.
   listBases() {
-    return { bases: this.knowledge.listBases() };
+    return { bases: this.knowledge.listBases(), preloadLimit: knowledgePreloadLimit };
   }
 
   saveBase(b: Record<string, unknown>) {
@@ -28,6 +30,7 @@ export class ApiKnowledge {
         name: b.name,
         description: b.description,
         shared: b.shared,
+        preload: b.preload,
       },
       {
         onBeforeCommit: (prev, next) => {

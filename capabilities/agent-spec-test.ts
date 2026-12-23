@@ -230,3 +230,29 @@ test("the start of a configuration in a directory that exists prepares nothing a
   assert.deepEqual(prepared, spec);
   assert.throws(() => f.specs.startSpecOf(config, { ...place, project: 'gone' }), { code: 'project_not_found' });
 });
+
+test('an Antigravity configuration whose instructions are longer than the 24,000 bytes of a rule file that Antigravity reads is logged once for each start, and starts all the same; shorter instructions and the other kinds of agent are not logged', async () => {
+  const f = specFixture();
+  // 8,100 characters of three bytes each, with the lines that the spec adds: more than 24,000 bytes.
+  const long: Project = { ...portal, id: 'long', name: 'long', repos: [], prompt: '说'.repeat(8100) };
+  f.known.push(long);
+  const agy: AgentConfig = { id: 'a', name: 'Antigravity', machineId: 'm', kind: 'agy' };
+  const codex: AgentConfig = { id: 'x', name: 'Codex', machineId: 'm', kind: 'codex' };
+  const place = { cwd: '/ws/long/t', title: '私聊', group: '常驻', project: 'long' };
+  const bytesLogged = (bytes: number) => f.logged.filter((line) => line.includes(String(bytes)));
+
+  const { start } = f.specs.startSpecOf(agy, place);
+  const bytes = Buffer.byteLength(start.instructions!);
+  assert.ok(bytes > 24000);
+  assert.equal(bytesLogged(bytes).length, 1);
+  assert.match(bytesLogged(bytes)[0], /^私聊：/);
+  const prepared = await f.specs.agentSpec(agy, { project: 'long', workspace: 't', title: '私聊', group: '常驻' });
+  assert.equal(prepared.start.instructions, start.instructions);
+  assert.equal(bytesLogged(bytes).length, 2);
+
+  f.logged.length = 0;
+  f.specs.startSpecOf(config, place);
+  f.specs.startSpecOf(codex, place);
+  f.specs.startSpecOf(agy, { ...place, project: 'pr' });
+  assert.deepEqual(f.logged, []);
+});

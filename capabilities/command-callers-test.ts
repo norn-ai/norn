@@ -547,7 +547,7 @@ const answers: Record<string, [string[], string][]> = {
   ],
   'skill nope': [[all, unknownOp]],
   'knowledge bases': [
-    [['direct', 'group', 'resident', 'run', 'ask'], 'ok:bases'],
+    [['direct', 'group', 'resident', 'run', 'ask'], 'ok:bases,preloadLimit'],
     [['api'], noKnowledgeCaller],
     [['unknown'], noRef('norn knowledge')],
     [['disconnected'], disconnected],

@@ -18,12 +18,26 @@ export const workspaceTimeoutMs = 600000;
 // The permission mode of a Claude configuration; one that a migrated binding had without a mode uses default.
 export const permissionMode = <T>(c: { permissionMode?: T }) => c.permissionMode || 'default';
 
-export type LaunchKnowledgeBase = { name: string; description: string; activeCount: number };
+// A knowledge base as the instructions of an agent show it: its name, its description and how many active entries it has; for one that loads
+// by default, preload holds all its active entries in the order they were created, how many characters their titles and bodies count
+// together, and the most that they may (see knowledgePreloadLimit in knowledge.ts, which this layer does not import).
+export type LaunchKnowledgeBase = {
+  name: string;
+  description: string;
+  activeCount: number;
+  preload?: { entries: { id: string; title: string; body: string }[]; chars: number; limit: number };
+};
+
+// Antigravity reads only the first 24,000 bytes of a rule file and cuts the rest, and the client writes all the standing prompt into one
+// (see docs/topics.md).
+export const antigravityRuleBytes = 24000;
 
 // Builds the standing prompt in StartSpec for a project: when a project has two or more repositories, the agent starts in the
 // parent directory above their checkouts or worktrees rather than inside a repository, so Bridge prepends one generated line naming those
 // directories and how they are arranged; when the project (or all projects) has knowledge bases, Bridge also prepends a short section
-// listing those knowledge bases and telling the agent to search them before acting, before the owner's own prompt.
+// listing those knowledge bases and telling the agent to search them before acting, before the owner's own prompt. After the owner's
+// prompt, each knowledge base that loads by default and has active entries gets a section of its own with all of them (see
+// preloadSection): they come last, since they change from day to day while the rest stays as it is.
 export function projectLaunchPrompt(
   project: Project | undefined,
   branch?: string,
@@ -42,11 +56,10 @@ export function projectLaunchPrompt(
   }
   let knowledgeSection: string | undefined;
   if (knowledgeBases.length) {
-    const lines = knowledgeBases.map((kb) =>
-      kb.description
-        ? `- ${kb.name}（${kb.activeCount} 条有效条目）：${kb.description}`
-        : `- ${kb.name}（${kb.activeCount} 条有效条目）`,
-    );
+    const lines = knowledgeBases.map((kb) => {
+      const counted = `${kb.activeCount} 条有效条目${kb.preload ? '，默认加载' : ''}`;
+      return kb.description ? `- ${kb.name}（${counted}）：${kb.description}` : `- ${kb.name}（${counted}）`;
+    });
     knowledgeSection = [
       '当前可用的知识库（做事前先用 norn knowledge search 查阅，具体用法见 norn knowledge --help）：',
       ...lines,
@@ -54,7 +67,22 @@ export function projectLaunchPrompt(
   }
   const owner = project?.prompt?.trim() || undefined;
   const parts = [layout, knowledgeSection, owner].filter((part): part is string => Boolean(part));
-  return parts.length ? parts.join('\n') : undefined;
+  const preloaded = knowledgeBases.map(preloadSection).filter((part): part is string => Boolean(part));
+  const sections = [...(parts.length ? [parts.join('\n')] : []), ...preloaded];
+  return sections.length ? sections.join('\n\n') : undefined;
+}
+
+// The section of the standing prompt for knowledge base kb when it loads by default: what it is and how to change it, then each active
+// entry under its title and id. A base without active entries has none.
+function preloadSection(kb: LaunchKnowledgeBase) {
+  const { preload } = kb;
+  if (!preload?.entries.length) return undefined;
+  const head =
+    `知识库「${kb.name}」是默认加载的，下面是它全部的有效条目（${preload.entries.length} 条，已用 ${preload.chars}/${preload.limit} 字），` +
+    '由 Bridge 在启动时写在这里，不用再搜。要改用 norn knowledge update <条目 ID>，不再成立的用 norn knowledge supersede；' +
+    '改动从之后启动的会话起出现在这里。';
+  const entries = preload.entries.map((e) => `### ${e.title}（${e.id}）\n${e.body}`);
+  return [head, ...entries].join('\n\n');
 }
 
 // What preparing the directory of an agent needs: the machine operation that prepares a workspace, the placement of Bridge's skills, and the
@@ -213,6 +241,15 @@ export class AgentSpecs {
   // bases and its own prompt (see projectLaunchPrompt).
   #specIn(config: AgentConfig, place: StartPlace, project: Project | undefined): { machine: string; start: StartSpec } {
     const instructions = projectLaunchPrompt(project, place.branch, this.#deps.knowledgeForProject(project));
+    // An Antigravity agent would not read the end of longer instructions; it still starts, since one that misses some of them does more
+    // than one that does not start, and the log tells the owner to shorten them.
+    const bytes = instructions ? Buffer.byteLength(instructions) : 0;
+    if (config.kind === 'agy' && bytes > antigravityRuleBytes) {
+      this.#deps.log?.(
+        `${place.title}：给 Agent 的说明有 ${bytes} 字节，Antigravity 只读每个规则文件的前 ${antigravityRuleBytes} 字节，后面的会被截掉`,
+        'error',
+      );
+    }
     const start: StartSpec = {
       kind: config.kind,
       cwd: place.cwd,

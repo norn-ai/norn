@@ -220,8 +220,6 @@ const judgments = new Judgments(path.join(dir, 'tasks.db'));
 // Knowledge bases, entries, and revision history, in tables of their own inside tasks.db.
 const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
 const apiKnowledge = new ApiKnowledge(store.knowledge, knowledge);
-const knowledgeForProject = (project: Parameters<KnowledgeStore['basesForProject']>[0]) =>
-  knowledge.basesForProject(project).map(({ name, description, activeCount }) => ({ name, description, activeCount }));
 // The session layer commits each event and its position together in tasks.db.
 const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
 const sessions = new Sessions({
@@ -254,7 +252,7 @@ const agentSpecs = new AgentSpecs({
   prepareWorkspace: ops.prepareWorkspace,
   removeWorkspace: ops.removeWorkspace,
   placeSkills: (...args) => skills.place(...args),
-  knowledgeForProject,
+  knowledgeForProject: (project) => knowledge.launchBases(project),
   machine: (id) => store.data.machines.find((m) => m.id === id),
   online: (m) => clients.online(m.id),
   project: (id) => store.data.projects.find((p) => p.id === id),
