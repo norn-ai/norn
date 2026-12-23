@@ -75,6 +75,11 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // shape, but it no longer holds a reply back with attributionPending and sends reply.attributed only once, for the replies that a client
 // of 23 from before left waiting in its runtime.db. A control plane of 23 from before handles both as before; a control plane from now
 // on ignores both when a client of 23 from before still sends them during the switch.
+// Still 23: neither side knows reply.attributed or attributionPending any more. A client drops the tables that a client from before the
+// line above left in its runtime.db without sending reply.attributed for them, and the control plane takes the inputs of a turn.started
+// only from its deliveries. Every machine runs a client from after the line above, whose events are the same as those of a client from
+// now on, so a control plane of 23 from before reads them as before. A client from before the line above would still connect: its
+// reply.attributed would change nothing, and the input that starts one of its turns would count as taken only when the turn ends.
 export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.

@@ -5,7 +5,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { Kind } from '../../machines/contracts.ts';
 import type { RuntimeEvent, RuntimeEventBody, SourceId } from '../../machines/agent-runtime.ts';
-import { forgetMarkers } from './journal.ts';
 
 type Owner = { address: string; machine: string };
 export type Scope = { root?: string; session: string; address?: string; machine?: string };
@@ -239,7 +238,10 @@ export class RuntimeStore {
       const stream = owner?.stream;
       if (typeof stream !== 'string' || !stream) throw Error('invalid runtime.db');
       this.stream = stream;
-      forgetMarkers(this);
+      // Up to ad87d5b the runtime matched deliveries to turns by the markers of herdr, and kept the native inputs that it had matched
+      // (native_inputs) and the replies that waited for the boundary of their turn (pending_replies). Every machine has opened its
+      // runtime.db with a release that settled them since, and no control plane reads what they stood for any more.
+      db.exec('drop table if exists pending_replies; drop table if exists native_inputs');
       // The cutover from the polled runtime of 6A kept its stage here: the frozen plan, the sources and the receipt of the import. The
       // cutover is done on every machine and nothing reads it any more (see docs/releases.md, 「最早能更新上来的发布版」).
       db.exec('drop table if exists cutover');

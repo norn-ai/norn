@@ -280,7 +280,7 @@ const checks = [
     journal,
     'if (since !== undefined && item.typedIntoWork < since) continue;',
     '',
-    'marking herdr: a continuation does not take',
+    'a continuation does not take an input typed before it started',
   ],
   [
     journal,
@@ -681,18 +681,18 @@ const checks = [
   [fake, "reason: 'detached', drain_complete: false", "reason: 'detached', drain_complete: true", 'detach peer close'],
   [fake, "'not_sampled',", '', 'not_sampled waits'],
   [fake, "'source_changed', 'source_conflict', 'file_truncated'", "'file_truncated'", 'not_sampled waits'],
-  // Count each delivery with a turn by when it was typed, and settle the replies that a runtime.db of ad87d5b left waiting.
+  // Count each delivery with a turn by when it was typed.
   [
     journal,
     'startedAt: number | undefined) {\n  for (const item of unclaimed(p)) {',
     'startedAt: number | undefined) {\n  for (const item of unclaimed(p).slice(1)) {',
-    'plain herdr: inputs typed while the agent is free',
+    'inputs typed while the agent is free',
   ],
   [
     runtime,
     'const unclaimed = p.pending ?? [];',
     'const unclaimed = (p.pending ?? []).filter((item) => item.typedIntoWork === undefined);',
-    'plain herdr: an input typed after the last reply of a turn that no later turn takes',
+    'an input typed after the last reply of a turn that no later turn takes',
   ],
   [
     journal,
@@ -710,7 +710,7 @@ const checks = [
     journal,
     "if (e.type === 'reply' && open) joinAtReply(",
     'if (false) joinAtReply(',
-    'plain herdr: an input typed while a continuation',
+    'an input typed while a continuation runs ends with it when it answers after',
   ],
   [
     journal,
@@ -718,18 +718,11 @@ const checks = [
     'return;',
     'comes after other records of its turn',
   ],
-  [store, 'forgetMarkers(this);', '', 'a runtime.db of the release that matched markers'],
   [
-    journal,
-    "replyCursor: store.stream + ':' + row.seq",
-    'replyCursor: store.stream',
-    'a runtime.db of the release that matched',
-  ],
-  [
-    journal,
-    'if (item.typedIntoWork !== undefined) continue;\n    if (turn.input',
-    'if (turn.input',
-    'a runtime.db of the release that matched',
+    store,
+    "db.exec('drop table if exists pending_replies; drop table if exists native_inputs');",
+    '',
+    'opening the store takes away the tables of the runtime that matched markers',
   ],
   [journal, "evidence === 'background_stop'", 'false', 'agy background_stop ends'],
   [journal, 'reason: after, recovery', 'reason: after', 'a temporary stream retry'],
@@ -787,7 +780,7 @@ const checks = [
   [fake, "state.pause(log, 'not_sampled');", '', 'journal peer wakes'],
   [fake, "requestEvent(log, detail.id, 'request_open');", '', 'journal peer wakes'],
   [fake, 'unverified.add(log);', '', 'journal peer wakes'],
-  [fake, 'inputs: tail.inputs,', 'inputs: [],', 'journal peer rejects'],
+  [fake, 'inputs: tail.inputs }', 'inputs: [] }', 'journal peer rejects'],
   [runtime, " || input.text.startsWith('/')", '', 'a slash command cannot'],
   [runtime, "'agent.requests', { target: pane }", "'agent.requests', { target:p.terminal }", 'journal peer wakes'],
   [

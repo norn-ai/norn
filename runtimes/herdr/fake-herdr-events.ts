@@ -96,16 +96,6 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
   const waits = new Map<string, () => void>();
   class Pages extends Map<string, Json[]> {
     override set(log: string, page: Json[]) {
-      for (const { event } of page) {
-        if (
-          event &&
-          ['turn.started', 'turn.ended', 'exited'].includes(event.type) &&
-          Array.isArray(event.inputs) &&
-          !('prompt_ids' in event) &&
-          state.marking
-        )
-          event.prompt_ids = event.inputs.map(() => null);
-      }
       super.set(log, page);
       waits.get(log)?.();
       return this;
@@ -170,7 +160,6 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     return 'new_binding';
   }
   const unverified = new Set<string>();
-  const evidence = new Map<string, Map<string, string>>();
   const hooks = new Map<number, string>();
   function requestEvent(log: string, request_id: number, action: string) {
     const session_id = [...state.bindings.values()].find((b) => b.id === log)!.binding.session;
@@ -187,16 +176,9 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     ]);
   }
   const state = {
-    // Whether this herdr marks the prompts that it types and publishes their prompt_ids on the turn boundaries, as herdr up to
-    // a75043fc does. A herdr without markers types a prompt as it is and publishes neither.
-    marking: true,
     unverified,
     holdSamples: false,
     reservation: undefined as 'server_unavailable' | 'agent_busy' | undefined,
-    observed(log: string, input: string, digest: string) {
-      if (!evidence.has(log)) evidence.set(log, new Map());
-      evidence.get(log)!.set(input, digest);
-    },
     interrupt(log: string) {
       Object.assign(state.info.journal, { transfer: 'handoff_interrupted' });
       unverified.add(log);
@@ -220,7 +202,6 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
       state.requests = state.requests.filter((r) => r.id !== id);
       requestEvent(log, id, 'request_withdraw');
     },
-    typed: [] as string[],
     waits,
     invalidateIdle(log: string) {
       staleIdle.add(log);
@@ -315,7 +296,6 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     return info;
   }
   const readerKey = (log: string, reader: string) => JSON.stringify([log, reader]);
-  let marker = 0;
   function answer(method: string, p: Json) {
     const a = state.agents.find(
       (a) => a.name === p.target || a.pane_id === (p.pane_id ?? p.target) || a.terminal_id === p.target,
@@ -355,16 +335,8 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
         )
           return { error: { code: 'agent_busy', message: 'waiting for idle after journal takeover' } };
         if (state.reservation) return { error: { code: state.reservation } };
-        if (!state.marking) {
-          state.typed.push(p.text);
-          state.inputs.push(p.text);
-          return { result: { type: 'agent_prompted', agent: a } };
-        }
-        state.typed.push(
-          p.text.startsWith('/') ? p.text : '[h:' + (++marker).toString(16).padStart(10, '0') + '] ' + p.text,
-        );
         state.inputs.push(p.text);
-        return { result: { type: 'agent_prompted', agent: a, marked: p.text[0] !== '/' } };
+        return { result: { type: 'agent_prompted', agent: a } };
       }
       case 'agent.requests':
         if (!a || (p.target !== a.name && p.target !== a.pane_id)) return { error: { code: 'agent_not_found' } };
@@ -436,16 +408,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
           const session = entry[1].binding.session ?? '';
           const tail = events.findLast((row) => Array.isArray(row.event.inputs))?.event;
           const active = tail && tail.type !== 'turn.ended' && session;
-          const context = active
-            ? {
-                session_id: session,
-                turn_id: tail.turn_id,
-                inputs: tail.inputs,
-                ...(state.marking && {
-                  prompt_ids: tail.inputs.map((v: string) => evidence.get(log)?.get(v) ?? null),
-                }),
-              }
-            : {};
+          const context = active ? { session_id: session, turn_id: tail.turn_id, inputs: tail.inputs } : {};
           for (const [id, owner] of hooks) if (owner === log) state.withdraw(id);
           const published = state.pages.get(log) ?? [];
           const offset = gaps.get(log) ?? 0;

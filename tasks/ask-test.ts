@@ -774,49 +774,6 @@ for (const state of ['open', 'closed', 'achieved', 'dropped'] as const)
       assert.equal(handedOver(f).at(-1), fact(b.id, '后台工作完成后的汇报 · 最终回复：\nafterwards'));
   });
 
-// A machine of the release before this one held a reply back while it could not tell which turn the reply belonged to, and said so later
-// with reply.attributed. The asked topic shows it in its thread once the turn names it the final reply (see TurnReplies), and the asker
-// gets it then, as the final reply, whatever the machine attributed it to: the session layer no longer reads the attribution.
-for (const assigned of [true, false])
-  test(
-    'a chat asker gets a reply that a machine of the release before held back as the final reply when the turn names it, attributed to its message ' +
-      assigned,
-    async (t) => {
-      const f = await askFixture();
-      t.after(f.close);
-      await f.ask();
-      const b = await f.asked(),
-        ref = refOf(f, b),
-        log = f.rt.log(f.m.id);
-      const stream = f.rt.stream(ref);
-      stream.emit({ type: 'reply', text: 'delayed', phase: 'progress', attributionPending: true });
-      await f.commit();
-      assert.equal(inReviewChat(f).length, 0);
-      assert.equal(inAskingChat(f).length, 0);
-      const event = log.log.find((e) => e.type === 'reply' && e.text === 'delayed');
-      if (event?.type !== 'reply') throw Error('missing reply');
-      const delivery = log.turnInput(ref)!;
-      stream.emit({
-        type: 'reply.attributed',
-        replyCursor: event.cursor,
-        turnId: event.turnId,
-        deliveries: assigned ? [delivery] : [],
-      });
-      await f.commit();
-      assert.equal(inAskingChat(f).length, 0);
-      stream.emit({ type: 'turn.ended', input: delivery, final: event.sourceId });
-      await f.commit();
-      assert.deepEqual(
-        inReviewChat(f).map((r) => r[3]),
-        [replyOf('delayed')],
-      );
-      assert.deepEqual(
-        handedOver(f).filter((p) => p.includes(b.id)),
-        [fact(b.id, '最终回复：\ndelayed')],
-      );
-    },
-  );
-
 // A topic that asked another in a chat before this release followed its replies and also the confirmations that a progress segment was
 // the final reply; the store of the session layer has it follow the ends of the turns as well. Its agent gets the final reply once, with
 // the end of the turn, and nothing for the reply or the confirmation; the asked topic's own thread shows the reply once, as its text.

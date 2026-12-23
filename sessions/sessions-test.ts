@@ -3047,42 +3047,6 @@ test('an asker gets one hand-over for each turn: the final reply that the turn n
   );
 });
 
-// A machine of the release before this one held a reply back while it could not tell which turn the reply belonged to, and said so later
-// with reply.attributed. The session layer no longer acts on either: such a reply reaches the readers of the session's own events as it
-// comes, and the asker gets the final reply of the turn with its end, also when it is the held one.
-test('a reply that a machine of the release before held back reaches only the readers of the session, its attribution changes nothing, and the asker gets the final reply with the end of the turn', async (t) => {
-  const f = sessionFixture();
-  t.after(f.close);
-  const id = await opened(f);
-  const r = f.runtime;
-  await f.sessions().send(id, { id: 'q', text: 'q' }, { replyTo: { external: 'asker' } });
-  await f.settle();
-  const delivery = r.turnInput('p1')!;
-  r.emit('p1', { type: 'reply', phase: 'progress', text: 'before', attributionPending: true });
-  const held = r.log.at(-1)!;
-  if (held.type !== 'reply') throw Error('missing reply');
-  await f.settle();
-  assert.deepEqual(await f.events('asker'), []);
-  await f.restart();
-  r.emit('p1', { type: 'reply.attributed', turnId: held.turnId!, replyCursor: held.cursor, deliveries: [delivery] });
-  await f.settle();
-  assert.deepEqual(await f.events('asker'), []);
-  r.emit('p1', { type: 'turn.ended', input: delivery, final: held.sourceId });
-  await f.settle();
-  const asker = await f.events('asker');
-  assert.deepEqual(
-    asker.map((e) => [e.type, e.for]),
-    [['turn.ended', ['q']]],
-  );
-  const [ended] = asker;
-  if (ended.type !== 'turn.ended') throw Error('missing turn.ended');
-  assert.equal(f.sessions().finalReply(ended)?.text, 'before');
-  assert.deepEqual(
-    (await f.events('run')).map((e) => (e.type === 'reply' ? [e.type, e.text] : [e.type])),
-    [['turn.started'], ['reply', 'before'], ['turn.ended']],
-  );
-});
-
 // The request to close or release the agent comes back on its own, and the events of the machine come on their own: only the exit says that
 // the session read what the agent said to the end. The session stays open until then, and takes no new input.
 for (const how of ['release', 'close'] as const) {

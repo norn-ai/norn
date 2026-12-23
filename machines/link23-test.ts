@@ -1355,7 +1355,7 @@ for (const renew of [false, true])
     await s.settled();
     assert.deepEqual(r.closes, []);
     assert.equal((await s.get(session)).status, 'working');
-    r.emit('p1', { type: 'turn.started', input: id });
+    r.emit('p1', { type: 'turn.started', input: id, deliveries: [id] });
     r.emit('p1', { type: 'turn.ended', input: id });
     await s.settled();
     now += 2000;

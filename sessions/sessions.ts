@@ -1321,7 +1321,6 @@ export class Sessions {
           break;
         case 'started':
         case 'resume':
-        case 'reply.attributed':
         case 'turn.started':
         case 'turn.ended':
         case 'tool':
@@ -1419,8 +1418,8 @@ export class Sessions {
       }
       case 'turn.started': {
         s.parent = event.continuesTurnId;
-        // The machine lists every input that the turn took as it started; a machine of ad87d5b names the one that started it alone.
-        const inputs = (event.deliveries ?? (event.input === undefined ? [] : [event.input])).flatMap((d) =>
+        // The machine lists every input that the turn took as it started, the one that started it first.
+        const inputs = (event.deliveries ?? []).flatMap((d) =>
           this.#moveDelivery(s.id, d, ['delivering', 'current'], 'current'),
         );
         s.inTurn = true;
@@ -1435,12 +1434,7 @@ export class Sessions {
         });
         break;
       }
-      case 'reply.attributed':
-        // Only a machine of ad87d5b holds a reply back until it knows its inputs. A reply is the outcome of no input any more, so what the
-        // machine attributes it to changes nothing: the end of the turn lists the inputs.
-        break;
       case 'reply': {
-        // A machine of ad87d5b leaves out the inputs of a reply that it holds back (attributionPending); the end of the turn lists them.
         const deliveries = event.deliveries ?? [];
         for (const d of deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
         const phase = event.phase ?? 'progress';

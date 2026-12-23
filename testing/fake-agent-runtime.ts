@@ -215,7 +215,6 @@ export class FakeAgentRuntime implements AgentRuntime {
         null,
       ];
       event = { phase: 'final', sourceId, turnId: turn?.id, deliveries, ...event };
-      if (event.attributionPending) delete event.deliveries;
       if (turn && event.phase === 'final') turn.final = event.sourceId;
     }
     if (event.type === 'tool' || event.type === 'exited') event = { turnId: turn?.id, deliveries, ...event };

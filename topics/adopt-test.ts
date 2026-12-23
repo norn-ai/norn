@@ -1101,11 +1101,9 @@ test('/release keeps the unread machine tail in the task log, posts its final an
   const ref = 'w2:p1';
   const input = log.turnInput(ref)!;
   assert.ok(input);
-  log.emit(ref, { type: 'reply', text: 'q1', phase: 'progress', attributionPending: true });
+  log.emit(ref, { type: 'reply', text: 'q1', phase: 'progress' });
   await f.settle();
-  const { cursor, turnId } = log.log.at(-1)!;
   f.rt.on.release = () => {
-    log.emit(ref, { type: 'reply.attributed', turnId, replyCursor: cursor, deliveries: [input] });
     log.emit(ref, { type: 'reply', text: 'q2', phase: 'progress' });
     log.endTurn(ref, input, 'q3');
   };
