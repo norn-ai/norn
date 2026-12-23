@@ -15,6 +15,7 @@ import {
   PropRow,
   PropSection,
 } from '../components/InlineFields.tsx';
+import { MarkdownSection } from '../components/MarkdownSection.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { repoName, workModes } from '../model.ts';
 import { nextAfterDelete } from './pageInfo.ts';
@@ -319,17 +320,17 @@ export function ProjectsPage({
               />
             </PropSection>
 
-            <PropSection title="给 Agent 的说明">
-              <InlineTextarea
-                fieldKey={`project-prompt-${selected.id}`}
-                ariaLabel="给 Agent 的说明"
-                value={selected.prompt || ''}
-                placeholder="在这个项目里启动的每个 Agent 都会一直遵守，例如：只读，不改代码"
-                minRows={4}
-                onSave={(prompt) => saveField(selected, { prompt })}
-                onDirtyChange={onDirtyChange}
-              />
-            </PropSection>
+            <MarkdownSection
+              title="给 Agent 的说明"
+              fieldKey={`project-prompt-${selected.id}`}
+              ariaLabel="给 Agent 的说明"
+              value={selected.prompt || ''}
+              placeholder="在这个项目里启动的每个 Agent 都会一直遵守，例如：只读，不改代码"
+              minRows={4}
+              frontmatter={false}
+              onSave={(prompt) => saveField(selected, { prompt })}
+              onDirtyChange={onDirtyChange}
+            />
 
             <PropSection title="仓库">
               <InlineTextarea

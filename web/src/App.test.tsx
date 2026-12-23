@@ -1151,7 +1151,12 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
   expect(within(detail()).getByText('最近 100 条，只含收到的消息和最终回复')).toBeTruthy();
   expect(within(detail()).getByText('收到')).toBeTruthy();
   const transcriptTexts = [...detail().querySelectorAll('.transcript-text')].map((el) => el.textContent);
-  expect(transcriptTexts).toEqual(['（前面已截断）帮忙看下登录页按钮', '已经修复并补了单测（已截断）']);
+  expect(transcriptTexts).toEqual(['帮忙看下登录页按钮', '已经修复并补了单测']);
+  const truncatedMarks = [...detail().querySelectorAll('.transcript-truncated')].map((el) => el.textContent);
+  expect(truncatedMarks).toEqual(['（前面已截断）', '（已截断）']);
+  for (const mark of detail().querySelectorAll('.transcript-truncated')) {
+    expect(mark.closest('.transcript-text')).toBeNull();
+  }
   const link = within(detail()).getByRole('link', { name: /在飞书中打开/ });
   expect(link.getAttribute('href')).toBe(
     'https://applink.feishu.cn/client/thread/open?open_chat_id=oc_1&open_thread_id=omt_1',
@@ -3106,22 +3111,28 @@ test('projects create splits repos and sends prompt/skills/isolated; single-fiel
     }),
   );
 
-  await user.click(within(detail()).getByRole('button', { name: '给 Agent 的说明' }));
-  await user.type(within(detail()).getByLabelText('给 Agent 的说明'), '不要改迁移脚本');
+  const promptSection = within(detail())
+    .getByRole('heading', { level: 3, name: '给 Agent 的说明' })
+    .closest('section')!;
+  expect(promptSection.querySelector('.markdown-view')).toBeTruthy();
+  await user.click(within(promptSection).getByRole('button', { name: '编辑' }));
+  await user.type(within(detail()).getByLabelText('给 Agent 的说明'), '- **不要改** 迁移脚本');
   await user.click(within(detail()).getByRole('button', { name: '保存' }));
   await waitFor(() =>
     expect(bodyOf(fetch, '/api/projects/save')).toMatchObject({
       id: 'p-1',
-      prompt: '不要改迁移脚本',
+      prompt: '- **不要改** 迁移脚本',
       repos: ['git@example.com:a.git', 'git@example.com:b.git'],
     }),
   );
+  expect(promptSection.querySelector('ul li')).toBeTruthy();
+  expect(promptSection.querySelector('strong')?.textContent).toBe('不要改');
 
   await user.click(within(detail()).getByLabelText('deploy-notes'));
   await waitFor(() =>
     expect(bodyOf(fetch, '/api/projects/save')).toMatchObject({
       id: 'p-1',
-      prompt: '不要改迁移脚本',
+      prompt: '- **不要改** 迁移脚本',
       skills: ['deploy-notes'],
     }),
   );
@@ -3156,7 +3167,7 @@ test('projects create splits repos and sends prompt/skills/isolated; single-fiel
 
 test('agent configs single-field saves preserve full record, Codex create omits Claude fields, and auto-name stops after manual edit', async () => {
   const state = sampleState();
-  state.agentConfigs[0].description = '旧说明';
+  state.agentConfigs[0].description = '---\n- 擅长 **排障** 和 `代码审查`';
   const fetch = stubFetch({
     '/api/state': () => structuredClone(state),
     '/api/agent-configs/save': (body: ConsoleState['agentConfigs'][number]) => {
@@ -3174,8 +3185,12 @@ test('agent configs single-field saves preserve full record, Codex create omits 
   await user.click(nav('Agent 配置'));
   const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
 
-  // Clear description, set allowedCommands, change permissionMode -> each sends full record.
-  await user.click(within(detail()).getByRole('button', { name: '说明' }));
+  // Description renders Markdown without frontmatter; clicking 编辑 edits inline and sends full record.
+  const descSection = within(detail()).getByRole('heading', { level: 3, name: '说明' }).closest('section')!;
+  expect(descSection.querySelector('details.markdown-meta')).toBeNull();
+  expect(descSection.querySelector('strong')?.textContent).toBe('排障');
+  expect(descSection.querySelector('code')?.textContent).toBe('代码审查');
+  await user.click(within(descSection).getByRole('button', { name: '编辑' }));
   await user.clear(within(detail()).getByLabelText('说明'));
   await user.click(within(detail()).getByRole('button', { name: '保存' }));
   await waitFor(() =>
@@ -3736,7 +3751,8 @@ test('agent configurations: dontAsk only for Claude, multi-word commands validat
   ).toBe(true);
 
   // Editing description preserves apiOnly, permissionMode, and multi-word allowedCommands.
-  await user.click(within(detail()).getByRole('button', { name: '说明' }));
+  const descSection = within(detail()).getByRole('heading', { level: 3, name: '说明' }).closest('section')!;
+  await user.click(within(descSection).getByRole('button', { name: '编辑' }));
   const descInput = within(detail()).getByLabelText('说明');
   await user.clear(descInput);
   await user.type(descInput, '只跑分派步骤');
@@ -3826,13 +3842,13 @@ test('api runs page: lists runs, filters by config, shows full reply, failure co
     },
     '/api/runs/run-done': () => ({
       ...runs[0],
-      reply: '已完成分派，共处理 3 条消息。\n\n详细结论：全部路由到对应话题。',
+      reply: '已完成分派，共处理 **3 条**消息。\n\n- 详细结论：全部路由到对应话题。\n\n```sh\nnorn status\n```',
     }),
     '/api/runs/run-done/conversation': () => ({
       id: 'run-done',
       entries: [
         { from: 'owner', at: '2026-12-09T04:00:00.000Z', text: '请分派最近消息' },
-        { from: 'agent', at: '2026-12-09T04:00:15.000Z', text: '已完成分派，共处理 3 条消息。' },
+        { from: 'agent', at: '2026-12-09T04:00:15.000Z', text: '- 已完成分派，共处理 `3` 条消息。' },
       ],
       incomplete: false,
     }),
@@ -3850,9 +3866,16 @@ test('api runs page: lists runs, filters by config, shows full reply, failure co
   expect(await screen.findByRole('button', { name: /分派第 12 轮/ })).toBeTruthy();
   expect(screen.getByRole('button', { name: /超时测试/ })).toBeTruthy();
 
-  // First item is selected by default: full reply and conversation transcript render.
+  // First item is selected by default: full reply and conversation transcript render as Markdown.
   expect(await within(detail()).findByText(/详细结论：全部路由到对应话题/)).toBeTruthy();
+  const replyBox = detail().querySelector<HTMLElement>('.run-reply')!;
+  expect(replyBox.querySelector('strong')?.textContent).toBe('3 条');
+  expect(replyBox.querySelector('ul li')).toBeTruthy();
+  expect(replyBox.querySelector('pre code')?.textContent).toContain('norn status');
   expect(await within(detail()).findByText('请分派最近消息')).toBeTruthy();
+  const transcriptItems = detail().querySelectorAll<HTMLElement>('.transcript-text');
+  expect(transcriptItems[1]?.querySelector('ul li')).toBeTruthy();
+  expect(transcriptItems[1]?.querySelector('code')?.textContent).toBe('3');
 
   // Select failed run: shows localized failure label, code, raw reason, and conversation 404 message.
   await user.click(screen.getByRole('button', { name: /超时测试/ }));

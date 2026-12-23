@@ -181,3 +181,39 @@ test('checkScheduleName rejects empty, multiline, and over-20-character names', 
   expect(checkScheduleName('一二三四五六七八九十一二三四五六七八九十')).toBeNull();
   expect(checkScheduleName(' 每日站会提醒 ')).toBeNull();
 });
+
+test('expanded run renders conclusion and reason as Markdown while keeping collapsed summary plain text', async () => {
+  const user = userEvent.setup();
+  renderSchedules([
+    makeSchedule({
+      id: '11111111-0000-4000-8000-000000000003',
+      name: '每日巡检',
+      runs: [
+        {
+          due: Date.UTC(2026, 10, 6, 1, 0),
+          at: Date.UTC(2026, 10, 6, 1, 1),
+          outcome: 'done',
+          n: 1,
+          reason: '已完成：**无异常**',
+          conclusion: '- 检查了 `api` 服务\n- 详情见 [监控](https://example.com/monitor)',
+        },
+      ],
+    }),
+  ]);
+
+  const rowBtn = document.querySelector<HTMLButtonElement>('.run-row-btn')!;
+  expect(rowBtn.querySelector('ul')).toBeNull();
+  expect(rowBtn.querySelector('a')).toBeNull();
+
+  await user.click(rowBtn);
+
+  const note = document.querySelector<HTMLElement>('.schedule-run-note')!;
+  expect(note.querySelector('strong')?.textContent).toBe('无异常');
+
+  const conclusion = document.querySelector<HTMLElement>('.schedule-run-conclusion')!;
+  expect(conclusion.querySelectorAll('ul li').length).toBe(2);
+  expect(conclusion.querySelector('code')?.textContent).toBe('api');
+  const link = conclusion.querySelector('a');
+  expect(link?.getAttribute('href')).toBe('https://example.com/monitor');
+  expect(link?.getAttribute('target')).toBe('_blank');
+});

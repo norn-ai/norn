@@ -498,6 +498,7 @@ function createPreviewState() {
         createdAt: baseTime - 600_000,
       },
     ],
+    asks: [],
     skills: [
       {
         name: 'bridge-schedule',
@@ -1066,6 +1067,7 @@ export function previewApiPlugin() {
               agentConfigs: [],
               bindings: [],
               topics: [],
+              asks: [],
               skills: [],
               schedules: [],
               logs: [],
@@ -1144,6 +1146,71 @@ export function previewApiPlugin() {
             feishuUrl: `https://applink.feishu.cn/client/thread/open?open_chat_id=${encodeURIComponent(topic.chatId)}&open_thread_id=omt_demo_${encodeURIComponent(topic.id)}`,
             feishuUrlKind: 'thread',
             transcript,
+          });
+        }
+
+        if (path === '/api/runs' && req.method === 'GET') {
+          const baseTime = Date.UTC(2026, 9, 12, 2, 15, 0);
+          const runs = [
+            {
+              id: 'run-demo-1',
+              config: 'ws-north · Claude · claude-sonnet-4',
+              label: '日志巡检汇总',
+              state: 'done',
+              startedAt: baseTime - 180_000,
+              endedAt: baseTime - 142_000,
+              replyHead: '已完成近 1 小时日志巡检，发现 2 项需要关注的问题。',
+            },
+          ];
+          const configFilter = url.searchParams.get('config');
+          const filtered = configFilter
+            ? runs.filter((r) => r.config === configFilter || configFilter === 'c-1')
+            : runs;
+          return sendJson(res, { runs: filtered });
+        }
+
+        if (path === '/api/runs/run-demo-1' && req.method === 'GET') {
+          const baseTime = Date.UTC(2026, 9, 12, 2, 15, 0);
+          return sendJson(res, {
+            id: 'run-demo-1',
+            config: 'ws-north · Claude · claude-sonnet-4',
+            label: '日志巡检汇总',
+            state: 'done',
+            startedAt: baseTime - 180_000,
+            endedAt: baseTime - 142_000,
+            replyHead: '已完成近 1 小时日志巡检，发现 2 项需要关注的问题。',
+            reply: [
+              '已完成近 1 小时日志巡检，发现 **2 项**需要关注的问题：',
+              '',
+              '- 支付回调接口 502 次数升高（共 18 次）',
+              '- 上游队列积压超过阈值（当前 420 条）',
+              '',
+              '排查命令：',
+              '',
+              '```sh',
+              'curl -s https://status.example.test/health | jq .queue',
+              '```',
+            ].join('\n'),
+          });
+        }
+
+        if (path === '/api/runs/run-demo-1/conversation' && req.method === 'GET') {
+          const baseTime = Date.UTC(2026, 9, 12, 2, 15, 0);
+          return sendJson(res, {
+            id: 'run-demo-1',
+            incomplete: false,
+            entries: [
+              {
+                from: 'owner',
+                at: new Date(baseTime - 180_000).toISOString(),
+                text: '请检查最近 1 小时的日志并汇总异常。',
+              },
+              {
+                from: 'agent',
+                at: new Date(baseTime - 142_000).toISOString(),
+                text: '- 支付回调 502：18 次\n- 队列积压：420 条\n\n```sh\nnpm test\n```',
+              },
+            ],
           });
         }
 

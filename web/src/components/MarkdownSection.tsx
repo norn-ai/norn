@@ -1,30 +1,8 @@
 import type { ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
-import type { Components } from 'react-markdown';
-import remarkGfm from 'remark-gfm';
 import { parseSkillMarkdownFrontmatter } from '../frontmatter.ts';
 import { Icon } from './Icon.tsx';
 import { InlineTextareaEditor, PropSection, useInlineDraft } from './InlineFields.tsx';
-
-// Render links in a new tab and wrap tables so wide tables scroll horizontally instead of overflowing the pane.
-const markdownComponents: Components = {
-  a({ node: _node, children, ...props }) {
-    return (
-      <a {...props} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
-    );
-  },
-  table({ node: _node, children, ...props }) {
-    return (
-      <div className="markdown-table-wrap">
-        <table {...props}>{children}</table>
-      </div>
-    );
-  },
-};
-
-const remarkPlugins = [remarkGfm];
+import { MarkdownContent } from './MarkdownContent.tsx';
 
 // Collapsible card displaying top-level frontmatter key-value pairs above the rendered Markdown body.
 function MetadataPanel({ meta }: { meta: Array<[string, string]> }) {
@@ -56,6 +34,7 @@ export function MarkdownSection({
   placeholder = '暂无内容',
   mono,
   minRows = 6,
+  frontmatter = true,
   disabled,
   ariaLabel,
   before,
@@ -70,6 +49,7 @@ export function MarkdownSection({
   placeholder?: string;
   mono?: boolean;
   minRows?: number;
+  frontmatter?: boolean;
   disabled?: boolean;
   ariaLabel: string;
   before?: ReactNode;
@@ -94,7 +74,11 @@ export function MarkdownSection({
   ) : undefined;
 
   const isEmpty = !value.trim();
-  const { meta, body } = isEmpty ? { meta: [], body: '' } : parseSkillMarkdownFrontmatter(value);
+  const { meta, body } = isEmpty
+    ? { meta: [], body: '' }
+    : frontmatter
+      ? parseSkillMarkdownFrontmatter(value)
+      : { meta: [], body: value };
 
   return (
     <PropSection title={title} action={editAction}>
@@ -119,11 +103,7 @@ export function MarkdownSection({
           ) : (
             <>
               {meta.length > 0 && <MetadataPanel meta={meta} />}
-              {body.trim() && (
-                <ReactMarkdown remarkPlugins={remarkPlugins} components={markdownComponents}>
-                  {body}
-                </ReactMarkdown>
-              )}
+              {body.trim() && <MarkdownContent>{body}</MarkdownContent>}
             </>
           )}
         </div>

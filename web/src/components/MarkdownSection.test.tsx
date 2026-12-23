@@ -258,3 +258,29 @@ test('does not treat --- in a body without leading frontmatter as frontmatter', 
   expect(container.querySelector('details.markdown-meta')).toBeNull();
   expect(container.querySelectorAll('hr').length).toBe(1);
 });
+
+test('renders leading --- as body when frontmatter parsing is disabled', () => {
+  const doc = ['---', 'name: deploy-notes', '---', '', '正文内容'].join('\n');
+  const { container } = render(
+    <MarkdownSection title="说明" fieldKey="no-fm" ariaLabel="说明" value={doc} frontmatter={false} onSave={vi.fn()} />,
+  );
+
+  expect(container.querySelector('details.markdown-meta')).toBeNull();
+  expect(container.querySelector('hr')).toBeTruthy();
+  expect(container.textContent).toContain('name: deploy-notes');
+  expect(container.textContent).toContain('正文内容');
+});
+
+test('disables javascript and relative links and does not load images in view mode', () => {
+  const doc = '[点我](javascript:alert(1)) [本地](/tmp/a.txt) ![图](/tmp/x.png) [官网](https://example.com)';
+  const { container } = render(
+    <MarkdownSection title="正文" fieldKey="md-safe" ariaLabel="正文" value={doc} onSave={vi.fn()} />,
+  );
+
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelectorAll('a').length).toBe(1);
+  expect(screen.getByRole('link', { name: '官网' }).getAttribute('href')).toBe('https://example.com');
+  expect(container.textContent).toContain('点我');
+  expect(container.textContent).toContain('本地');
+  expect(container.textContent).toContain('图片：图（/tmp/x.png）');
+});

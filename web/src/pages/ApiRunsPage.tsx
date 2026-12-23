@@ -6,6 +6,7 @@ import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { PropSection } from '../components/InlineFields.tsx';
+import { MarkdownContent } from '../components/MarkdownContent.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { TranscriptList } from '../components/TranscriptList.tsx';
 import { apiRunFailureLabel, apiRunStatus, formatDateTime, formatDuration, formatLogTime } from '../model.ts';
@@ -166,7 +167,7 @@ function RunDetail({ run, now }: { run: RunListed; now: number }) {
             {detailLoading && !detail ? (
               <p className="detail-empty">正在加载完整回复…</p>
             ) : detail?.reply ? (
-              <p className="transcript-text run-reply">{detail.reply}</p>
+              <MarkdownContent className="run-reply">{detail.reply}</MarkdownContent>
             ) : (
               <p className="detail-empty">这次运行没有回复文字</p>
             )}

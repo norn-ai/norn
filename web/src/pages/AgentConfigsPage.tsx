@@ -17,6 +17,7 @@ import {
   PropRow,
   PropSection,
 } from '../components/InlineFields.tsx';
+import { MarkdownSection } from '../components/MarkdownSection.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import { agentKinds, configName, parseAllowedCommands, permissionModes } from '../model.ts';
 import { nextAfterDelete } from './pageInfo.ts';
@@ -393,17 +394,17 @@ export function AgentConfigsPage({
         />
         <div className="md-detail-split">
           <div className="md-detail-main">
-            <PropSection title="说明">
-              <InlineTextarea
-                fieldKey={`config-desc-${selected.id}`}
-                ariaLabel="说明"
-                value={selected.description || ''}
-                placeholder="什么样的任务用这套配置，开话题时给模型看"
-                minRows={3}
-                onSave={(description) => saveField(selected, { description })}
-                onDirtyChange={onDirtyChange}
-              />
-            </PropSection>
+            <MarkdownSection
+              title="说明"
+              fieldKey={`config-desc-${selected.id}`}
+              ariaLabel="说明"
+              value={selected.description || ''}
+              placeholder="什么样的任务用这套配置，开话题时给模型看"
+              minRows={3}
+              frontmatter={false}
+              onSave={(description) => saveField(selected, { description })}
+              onDirtyChange={onDirtyChange}
+            />
             {selected.kind === 'claude' && (
               <PropSection
                 title="只允许执行的命令"

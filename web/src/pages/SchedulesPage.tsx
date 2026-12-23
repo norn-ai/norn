@@ -10,6 +10,7 @@ import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { AutoTextarea, InlineCheckGroup, InlineText, PropRow, PropSection } from '../components/InlineFields.tsx';
+import { MarkdownContent } from '../components/MarkdownContent.tsx';
 import { MarkdownSection } from '../components/MarkdownSection.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import {
@@ -109,12 +110,17 @@ function RunItem({ run }: { run: ConsoleRun }) {
             {meta && <span className="schedule-run-meta">{meta}</span>}
           </div>
           {run.reason && (
-            <p className={run.outcome === 'failed' ? 'schedule-run-error' : 'schedule-run-note'}>{run.reason}</p>
+            <MarkdownContent className={run.outcome === 'failed' ? 'schedule-run-error' : 'schedule-run-note'}>
+              {run.reason}
+            </MarkdownContent>
           )}
           {/* A failed independent run keeps the final reply of its agent too, which tells the owner what the agent ran into. */}
-          {(run.outcome === 'done' || run.conclusion) && (
-            <p className="schedule-run-conclusion">{run.conclusion ? run.conclusion : '（无回复）'}</p>
-          )}
+          {(run.outcome === 'done' || run.conclusion) &&
+            (run.conclusion ? (
+              <MarkdownContent className="schedule-run-conclusion">{run.conclusion}</MarkdownContent>
+            ) : (
+              <p className="schedule-run-conclusion">（无回复）</p>
+            ))}
         </div>
       )}
     </div>

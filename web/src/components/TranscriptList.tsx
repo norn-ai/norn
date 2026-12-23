@@ -1,5 +1,6 @@
 import type { TranscriptEntry } from '../../../machines/link.ts';
 import { formatTranscriptTime } from '../model.ts';
+import { MarkdownContent } from './MarkdownContent.tsx';
 
 // Renders a chronological list of conversation entries (owner prompts and agent final replies),
 // shared by the topic sessions detail view and the interface runs detail view.
@@ -28,11 +29,9 @@ export function TranscriptList({
               <span className="transcript-role">{entry.from === 'owner' ? '收到' : '回复'}</span>
               {entry.at && <time dateTime={entry.at}>{formatTranscriptTime(entry.at)}</time>}
             </div>
-            <p className="transcript-text">
-              {entry.truncated === 'start' && <span className="transcript-truncated">（前面已截断）</span>}
-              {entry.text}
-              {entry.truncated === 'end' && <span className="transcript-truncated">（已截断）</span>}
-            </p>
+            {entry.truncated === 'start' && <p className="transcript-truncated">（前面已截断）</p>}
+            <MarkdownContent className="transcript-text">{entry.text}</MarkdownContent>
+            {entry.truncated === 'end' && <p className="transcript-truncated">（已截断）</p>}
           </li>
         ))}
       </ol>
