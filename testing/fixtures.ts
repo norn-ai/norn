@@ -1171,7 +1171,7 @@ export function waitingOf(f: { store: Store; topics: Topics; asks?: Asks; schedu
     topics: f.topics,
     runs: { runOf: (caller) => f.schedules?.runOf(caller) },
     apiRuns: { holds: () => false },
-    asks: { holds: (caller) => f.asks?.holds(caller) ?? false },
+    asks: { holds: (caller) => f.asks?.holds(caller) ?? false, find: (id) => f.asks?.find(id) },
   });
 }
 // The runs of automation tasks that the agent tasks of a fixture without schedules see: no agent does a run, so nothing is handed over when

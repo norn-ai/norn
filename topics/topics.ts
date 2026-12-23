@@ -713,14 +713,16 @@ export class Topics {
   }
 
   // Hands input to the agent of the topic whose consumer consumer is (see topicConsumer), in the queue of that topic (see relay); the thread
-  // says nothing of it. Resolves to whether its agent gets it; never rejects.
-  async handOff(consumer: ExternalConsumer, input: Input) {
+  // says nothing of it. takes says, in the queue just before, whether the topic still takes it, for a caller whose input is only for a topic
+  // in some state that what runs before it in the queue may change, such as an event on a link that the task of the topic holds (see
+  // AgentRefs.deliver). Resolves to whether its agent gets it; never rejects.
+  async handOff(consumer: ExternalConsumer, input: Input, takes: (t: Topic) => boolean = () => true) {
     const t = this.topicOfConsumer(consumer);
     if (!t) {
       this.store.log('话题转交', `${consumer.external} 不是任何话题，没有转交`, 'error');
       return false;
     }
-    return this.queue(t, () => this.relay(t, input)).catch((e) => {
+    return this.queue(t, () => (takes(t) ? this.relay(t, input) : false)).catch((e) => {
       this.store.log('话题转交', `${agentNameOf(t)}：没有转交，${brief(e)}`, 'error');
       return false;
     });
@@ -1050,9 +1052,15 @@ export class Topics {
     );
   }
 
-  // Whether consumer follows the final replies of topic t, as the agent that asked it in a chat does (see AgentTasks.ask).
+  // The consumers that follow the final replies of topic t, as the agent that asked it in a chat does (see AgentTasks.ask): what its agent
+  // replies goes on to them.
+  replyFollowers(t: Topic): Consumer[] {
+    return (t.subscribers ?? []).filter((s) => s.types.includes('turn.ended')).map((s) => s.consumer);
+  }
+
+  // Whether consumer follows the final replies of topic t (see replyFollowers).
   followsReplies(t: Topic, consumer: Consumer) {
-    return Boolean(t.subscribers?.some((s) => sameConsumer(s.consumer, consumer) && s.types.includes('turn.ended')));
+    return this.replyFollowers(t).some((follower) => sameConsumer(follower, consumer));
   }
 
   // Topic t as norn task agents describes the topic of an agent: its title, the name of its chat, its id, and how its task stands in words,

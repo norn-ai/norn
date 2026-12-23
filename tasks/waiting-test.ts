@@ -93,7 +93,7 @@ async function waitingFixture({ judge = false } = {}) {
       runOf: (caller) => (caller.labels === run.labels ? { scheduleId: 's', run: 1 } : f.schedules.runOf(caller)),
     },
     apiRuns: { holds: (caller) => caller.labels === api.labels },
-    asks: { holds: (caller) => caller.labels === ask.labels },
+    asks: { holds: (caller) => caller.labels === ask.labels, find: () => undefined },
   });
   const commands = agentTasksOf(f, async () => 'om_root', {}, { waiting, sessions });
   const messageCommands = commandsOf(f, [messages], sessions);
@@ -464,10 +464,10 @@ test('each group lists the newest first, what has no time before the rest, at mo
     const waiting = new Waiting({
       onOwner: [() => drafts, () => [stuck]],
       ownerOn: [() => topics],
-      topics: { topicOf: () => undefined, chats: f.topics.chats },
+      topics: f.topics,
       runs: { runOf: () => undefined },
       apiRuns: { holds: () => false },
-      asks: { holds: () => false },
+      asks: { holds: () => false, find: () => undefined },
     });
     const view = await waiting.view();
     assert.deepEqual(

@@ -1,6 +1,7 @@
 import { linkOf, matchRefs } from './ref-links.ts';
 import { askHolder, holderOf, refsPerHolder, topicHolder } from './task-refs.ts';
 import { topicConsumer } from '../topics/topics.ts';
+import { upstreamBlock } from './upstream.ts';
 import type { TaskRef, TaskRefs } from './task-refs.ts';
 import type { Link } from './ref-links.ts';
 import type { TopicTasks } from './task-topic.ts';
@@ -20,15 +21,18 @@ import type { Input } from '../sessions/session-types.ts';
 // of the event, and hands each of them its input with deliver; the composition root gives it those two operations, so that it knows
 // neither the records nor the kinds of holder.
 //
-// A link counts while its holder can do something with an event: a topic while its task is open, the topic takes input (see
-// Topics.takesInput) and its chat lets only the owners @ the bot; a background ask while it is open and what it concludes reaches only such
-// a chat (see askingTopic). It is checked whenever a link is matched, from the records of the topics, the tasks and the asks, so it never
-// disagrees with them. The events that reach a link first are notices in the owner's direct chats, which are the owner's alone, so a group
-// where every member may @ the bot gets none of them: its members could attach the owner's merge request to an agent there and read the
-// notices in its thread. A link of a topic whose task ended stays and counts again once the task opens again; one of a background ask goes
-// once the ask ended, as the next match or count finds (see liveHolders), and one of a topic goes once the record of the topic does (see
-// TaskRefs.forgetTopic). The resident agent holds none, as its task never ends (see Topics.register), and nor do the runs of automation
-// tasks and through the interface, whose agents close when the run ends.
+// A link counts while its holder can do something with an event: a topic while it takes input (see Topics.takesInput) and its task is open
+// and not reported as ending with the turn under way (see TopicTasks.ended); a background ask while it is open. For both, what its agent
+// concludes must reach only chats that let only the owners @ the bot, all the way up (see upstreamBlock): the chat of a topic and the
+// agents that follow its replies, the asker or the delegator of a background ask, and theirs in turn. It is checked whenever a link is
+// matched, and again in the queue of the topic as an event is handed over, from the records of the topics, the tasks and the asks, so it
+// never disagrees with them. The events that reach a link first are notices in the owner's direct chats, which are the owner's alone, so a
+// group where every member may @ the bot gets none of them: its members could attach the owner's merge request to an agent there and read
+// the notices in its thread, or in what an agent that it asked replies. A link of a topic whose task ended stays and counts again once the
+// task opens again; one of a background ask goes once the ask ended, and one of a topic once the record of the topic is gone, as the next
+// match or count finds (see liveHolders), or as the records of a topic that is forgotten go (see TaskRefs.forgetTopic). The resident agent
+// holds none, as its task never ends (see Topics.register), and nor do the runs of automation tasks and through the interface, whose agents
+// close when the run ends.
 
 // The longest link that a task holds, and the longest label of one.
 const urlLimit = 2000;
@@ -47,9 +51,9 @@ export type RefsAnswer = { refs: RefView[] };
 export type RefAnswer = RefsAnswer & { url: string; shared: number };
 // What unref answers besides: how many links went.
 export type UnrefAnswer = RefsAnswer & { removed: number };
-// A holder that the links of an event find, as holdersOf answers: who holds the link (kept as it is, for deliver), and the link that it
-// holds that matched, with its label.
-export type RefMatch = { holder: string; url: string; label?: string };
+// A holder that the links of an event find, as holdersOf answers: who holds the links (kept as it is, for deliver), and every link of its own
+// that matched, with its label, in the order attached.
+export type RefMatch = { holder: string; refs: { url: string; label?: string }[] };
 
 // What becomes of the links of a holder now: they count; they do not, and stay; or the holder is gone, and they go.
 type Standing = 'live' | 'idle' | 'gone';
@@ -61,17 +65,21 @@ const runRefusal =
 const apiRunRefusal = '接口运行里的 Agent 不能挂链接：这次运行结束时 Agent 就关掉了，挂上也收不到事件';
 const noTaskRefusal =
   '这个 Agent 不属于任何进行中的飞书话题或后台会话：链接要挂在话题或后台会话的任务上。要跟进一个外部对象，先用 norn task bind 绑定一个话题';
-const endedRefusal = '任务已经结束，挂上也收不到事件';
+const endedRefusal = '任务已经结束，或者已经用 norn task end 报告了结束，挂上也收不到事件';
 const askEndedRefusal = '这个后台会话已经结束，挂上也收不到事件';
 const membersRefusal =
   '群里所有人都能 @ 机器人的群里的话题不能挂链接：交来的事件是所有者私聊里的通知，群里的人会在线程里看到';
-const membersAskerRefusal = (who: string) =>
-  `${who}在群里所有人都能 @ 机器人的群里，这个后台会话不能挂链接：交来的事件是所有者私聊里的通知，你的结论会让群里的人看到`;
-const noAskerRefusal = '找不到这个后台会话的提请求的一方，交来的事件没有地方去，不能挂链接';
+const membersUpstreamRefusal =
+  '这个任务的结论会转到群里所有人都能 @ 机器人的群里的话题（提请求、交办或者跟随回复的一方），不能挂链接：交来的事件是所有者私聊里的通知，会让群里的人看到';
+const goneUpstreamRefusal =
+  '这个后台会话的结论要交给的一方（提请求或者交办的话题、后台会话）已经不在或者已经结束，交来的事件没有地方去，不能挂链接';
 
 type Deps = {
-  topics: Pick<Topics, 'topicOf' | 'find' | 'takesInput' | 'topicOfConsumer' | 'handOff' | 'withTask' | 'chats'>;
-  topicTasks: Pick<TopicTasks, 'idFor'>;
+  topics: Pick<
+    Topics,
+    'topicOf' | 'find' | 'takesInput' | 'topicOfConsumer' | 'replyFollowers' | 'handOff' | 'withTask' | 'chats'
+  >;
+  topicTasks: Pick<TopicTasks, 'idFor' | 'ended'>;
   tasks: Pick<Tasks, 'get'>;
   asks: Pick<Asks, 'askOf' | 'find' | 'handOff'>;
   runs: Pick<Schedules, 'runOf'>;
@@ -84,8 +92,8 @@ export class AgentRefs {
   #deps: Deps;
   #now: () => number;
 
-  // refs are the records of the links. topics, asks, runs and apiRuns say what the agent of a command works in, and topics and asks take
-  // what is handed to a holder; topicTasks and tasks say whether the task of a topic is open.
+  // refs are the records of the links. topics, asks, runs and apiRuns say what the agent of a command works in, topics and asks where what
+  // it concludes goes, and topics and asks take what is handed to a holder; topicTasks and tasks say whether the task of a topic ended.
   constructor(refs: TaskRefs, deps: Deps) {
     this.#refs = refs;
     this.#deps = deps;
@@ -111,8 +119,8 @@ export class AgentRefs {
     const { url, link } = heldLink(request.url);
     const label = labelOf(request.label);
     const place = this.#placeOf(caller);
-    const attach = (task?: string) => this.#attach(place, url, link, label, task);
-    if ('topic' in place) return this.#deps.topics.withTask(place.topic.id, async (task) => attach(task));
+    const attach = () => this.#attach(place, url, link, label);
+    if ('topic' in place) return this.#deps.topics.withTask(place.topic.id, async () => attach());
     return attach();
   }
 
@@ -135,7 +143,7 @@ export class AgentRefs {
   }
 
   // The holders that an event with links gets (see matchRefs): of the links that count now, those that cover one of links most
-  // specifically, each holder once, with the link of its own that matched. A value of links that is not a whole link takes no part.
+  // specifically, each holder once with every link of its own that matched. A value of links that is not a whole link takes no part.
   holdersOf(links: readonly string[]): RefMatch[] {
     const live = this.#liveHolders();
     const matched = matchRefs(
@@ -143,31 +151,34 @@ export class AgentRefs {
       links,
     );
     const found = new Map<string, RefMatch>();
-    for (const { holder, url, label } of matched)
-      if (!found.has(holder)) found.set(holder, { holder, url, ...(label !== undefined && { label }) });
+    for (const { holder, url, label } of matched) {
+      const match = found.get(holder) ?? found.set(holder, { holder, refs: [] }).get(holder)!;
+      match.refs.push({ url, ...(label !== undefined && { label }) });
+    }
     return [...found.values()];
   }
 
   // Hands input to holder, as holdersOf found it, as what Bridge has for its agent: a topic gets it as what another session hands it, which
   // its thread says nothing of and which opens again a topic whose session closed for want of activity (see Topics.handOff); a background ask
-  // as an input that names no consumer (see Asks.handOff). urls are the links of holder that the events in input matched, which keep when
-  // they last got an event. Resolves to whether the holder took it: never once its links stopped counting, as when the task of a topic ended
-  // since holdersOf found it, so that the caller hands the event elsewhere.
+  // as an input that names no consumer, on which a delegation owes a report again (see Asks.handOff). urls are the links of holder that the
+  // events in input matched, which keep when they last got an event. Resolves to whether the holder took it: never once its links stopped
+  // counting, as when the task of a topic ended since holdersOf found it, so that the caller hands the event elsewhere. For a topic that is
+  // checked again in its queue, just before its agent gets the input, since what goes before in the queue may end the task.
   async deliver(holder: string, urls: readonly string[], input: Input): Promise<boolean> {
     const place = holderOf(holder);
     if (!place || this.#standing(holder) !== 'live') return false;
     const taken =
       'topic' in place
-        ? await this.#deps.topics.handOff({ external: topicConsumer(place.topic) }, input)
+        ? await this.#deps.topics.handOff({ external: topicConsumer(place.topic) }, input, (t) => this.#topicCounts(t))
         : await this.#deps.asks.handOff(place.ask, input);
     if (taken) this.#refs.delivered(holder, keysOf(urls), this.#now());
     return taken;
   }
 
-  // In the queue of the topic of place when it is one, with task, the id of its task: attaches url, whose link is link, with label to place,
-  // unless it may not hold links now. Throws with what to tell the agent.
-  #attach(place: Place, url: string, link: Link, label: string | undefined, task?: string): RefAnswer {
-    const refusal = this.#refusal(place, task);
+  // In the queue of the topic of place when it is one, which has a task then (see Topics.withTask): attaches url, whose link is link, with
+  // label to place, unless it may not hold links now. Throws with what to tell the agent.
+  #attach(place: Place, url: string, link: Link, label: string | undefined): RefAnswer {
+    const refusal = this.#refusal(place);
     if (refusal) throw Error(refusal);
     const holder = holderAt(place);
     try {
@@ -196,52 +207,39 @@ export class AgentRefs {
     throw Error(noTaskRefusal);
   }
 
-  // Why place may not hold a link now, in words for its agent; nothing when it may. task is the id of the task of a topic.
-  #refusal(place: Place, task?: string): string | undefined {
+  // Why place may not hold a link now, in words for its agent; nothing when it may.
+  #refusal(place: Place): string | undefined {
     if ('topic' in place) {
-      if (this.#deps.tasks.get(task!).state !== 'open') return endedRefusal;
+      if (this.#deps.topicTasks.ended(place.topic.id, this.#deps.tasks)) return endedRefusal;
       if (!this.#deps.topics.chats.ownersOnly(place.topic)) return membersRefusal;
-      return undefined;
-    }
-    const { ask } = place;
-    if (ask.state !== 'open') return askEndedRefusal;
-    const asker = this.#askingTopic(ask);
-    if (!asker) return noAskerRefusal;
-    if (!this.#deps.topics.chats.ownersOnly(asker))
-      return membersAskerRefusal(ask.delegation ? '交办这件事的话题' : '提请求的话题');
+    } else if (place.ask.state !== 'open') return askEndedRefusal;
+    const block = upstreamBlock(this.#deps, place);
+    if (block === 'members') return membersUpstreamRefusal;
+    if (block === 'gone') return goneUpstreamRefusal;
     return undefined;
   }
 
-  // What becomes of the links of holder now (see the top of this file).
+  // What becomes of the links of holder now (see the top of this file): a holder whose record is gone, or a background ask that ended, takes
+  // its links with it.
   #standing(holder: string): Standing {
     const place = holderOf(holder);
     if (!place) return 'gone';
     if ('topic' in place) {
       const t = this.#deps.topics.find(place.topic);
-      return t && this.#topicCounts(t) ? 'live' : 'idle';
+      if (!t) return 'gone';
+      return this.#topicCounts(t) ? 'live' : 'idle';
     }
     const ask = this.#deps.asks.find(place.ask);
     if (ask?.state !== 'open') return 'gone';
-    const asker = this.#askingTopic(ask);
-    return asker && this.#deps.topics.chats.ownersOnly(asker) ? 'live' : 'idle';
+    return upstreamBlock(this.#deps, { ask }) ? 'idle' : 'live';
   }
 
-  // Whether the links of topic t count: it takes input, its chat lets only the owners @ the bot, and its task is open.
+  // Whether the links of topic t count: it takes input, its task is open and not reported as ending, and what its agent concludes reaches
+  // only chats that let only the owners @ the bot.
   #topicCounts(t: Topic) {
-    if (!this.#deps.topics.takesInput(t) || !this.#deps.topics.chats.ownersOnly(t)) return false;
-    const task = this.#deps.topicTasks.idFor(t.id);
-    return task !== undefined && this.#deps.tasks.get(task).state === 'open';
-  }
-
-  // The topic that what background ask ask concludes reaches in the end: who asked it, or who delegated it for a delegation, and when that is
-  // another background ask, who asked that one, and so on. Nothing when the chain ends nowhere: an asker that is gone, or none.
-  #askingTopic(ask: Ask, seen = new Set<string>()): Topic | undefined {
-    const asker = ask.delegation?.delegator ?? ask.asker;
-    if (!asker || seen.has(ask.id)) return undefined;
-    if ('external' in asker) return this.#deps.topics.topicOfConsumer(asker);
-    seen.add(ask.id);
-    const outer = this.#deps.asks.find(asker.session);
-    return outer && this.#askingTopic(outer, seen);
+    if (!this.#deps.topics.takesInput(t) || this.#deps.topicTasks.idFor(t.id) === undefined) return false;
+    if (this.#deps.topicTasks.ended(t.id, this.#deps.tasks)) return false;
+    return !upstreamBlock(this.#deps, { topic: t });
   }
 
   // The holders whose links count now; the links of the holders that are gone go on the way.
@@ -285,13 +283,16 @@ const viewOf = ({ url, label, at, deliveredAt }: TaskRef): RefView => ({
 const keysOf = (urls: readonly string[]) => urls.map(linkOf).flatMap((link) => (link ? [link.key] : []));
 
 // The link in field url of a request, which a task can hold: a whole http or https link of at most urlLimit characters, without a user name
-// or a password (see linkOf). Throws with what to tell the agent.
+// or a password (see linkOf), that names more than a site: a held link covers every link under it, so one with neither a path nor a query,
+// once normalised, would get every event of its site. Throws with what to tell the agent.
 function heldLink(url: unknown) {
   if (url == null || url === '') throw Error('需要 url（要挂的链接，完整的 http 或 https 地址）');
   if (typeof url !== 'string') throw Error('url 要是一个链接');
   if (url.length > urlLimit) throw Error(`url 超过 ${urlLimit} 个字符，挂不上`);
   const link = linkOf(url);
   if (!link) throw Error('url 要是一个完整的 http 或 https 链接：前后和中间不能有空白，不能带用户名和密码');
+  if (!link.segments.length && !link.query.length)
+    throw Error('url 只有站点的地址，没有路径和查询参数：挂上会收到这个站点的所有事件，挂具体对象的链接');
   return { url, link };
 }
 

@@ -332,28 +332,19 @@ export class Asks {
   }
 
   // Gives text, more to do, to the agent of the delegation with id id from its delegator from, as an input that names no consumer, like the
-  // first: a report is owed again, which reaches from. In the queue of the ask, so that what its events do to the delegation never overlaps.
-  // Rejects, with what to tell the agent, while the delegation starts and once it ended.
+  // first: a report is owed again, which reaches from (see give). In the queue of the ask, so that what its events do to the delegation never
+  // overlaps. Rejects, with what to tell the agent, while the delegation starts and once it ended.
   async redelegate(id: string, from: Consumer, text: string) {
     const ask = this.find(id);
     if (!ask?.delegation) throw Error(`没有这个交办出去的后台会话：${id}`);
     if (ask.state === 'starting') throw Error(`后台会话「${ask.title}」还在启动，等它开始做以后再追加要求`);
     const ended = () => Error(`后台会话「${ask.title}」已经结束，不能追加要求；需要的话用 norn task delegate 重新交办`);
     if (ask.state !== 'open') throw ended();
-    const delegator = from;
     return this.#track(
       enqueue(this.#queues, id, async () => {
-        const d = ask.delegation!;
-        const before = { delegator: d.delegator, owed: d.owed };
-        // Recorded before the input goes in, so that a report on it finds whom it is for.
-        Object.assign(d, { delegator, owed: true });
-        ask.lastInputAt = this.#now();
-        this.#store.save();
         try {
-          await this.#deps.sessions.send(id, { id: uuid(), text: `${askerTag} ${text}` });
+          await this.#give(ask, { id: uuid(), text: `${askerTag} ${text}` }, from);
         } catch (e) {
-          Object.assign(d, before);
-          this.#store.save();
           if (e.code === 'closed' || e.code === 'session_not_found') throw ended();
           throw e;
         }
@@ -364,21 +355,24 @@ export class Asks {
   }
 
   // Hands input, which Bridge has for the agent of the open ask with id id, such as an event on a link that the ask holds (see AgentRefs), to
-  // its session as an input that names no consumer: what the agent concludes on it goes to the default consumer of the session, the asker of
-  // an ask, and the agent of a delegation reports on it as on anything else. The ask was last given something now. Resolves to whether the
-  // session has it, which it also has when it got the same input id before; an ask that is not open, or whose session ended, takes nothing.
+  // its session as an input that names no consumer (see give): what the agent concludes on it goes to the default consumer of the session,
+  // the asker of an ask, and a delegation owes its delegator a report on it again, as when the delegator gives it more to do. In the queue of
+  // the ask, as redelegate. Resolves to whether the session has it, which it also has when it got the same input id before; an ask that is
+  // not open, or whose session ended, takes nothing.
   async handOff(id: string, input: Input) {
-    const ask = this.find(id);
-    if (ask?.state !== 'open') return false;
-    try {
-      await this.#deps.sessions.send(id, input);
-    } catch (e) {
-      if (e.code === 'closed' || e.code === 'session_not_found') return false;
-      throw e;
-    }
-    ask.lastInputAt = this.#now();
-    this.#store.save();
-    return true;
+    return this.#track(
+      enqueue(this.#queues, id, async () => {
+        const ask = this.find(id);
+        if (ask?.state !== 'open') return false;
+        try {
+          await this.#give(ask, input);
+        } catch (e) {
+          if (e.code === 'closed' || e.code === 'session_not_found') return false;
+          throw e;
+        }
+        return true;
+      }),
+    );
   }
 
   // Whether caller, the agent of a command (see capabilities/commands.ts), is held by the session of an ask, by the session's labels.
@@ -923,6 +917,33 @@ export class Asks {
       if (e.code === 'session_not_found') return undefined;
       throw e;
     }
+  }
+
+  // In the queue of ask: gives input to its agent as an input that names no consumer, like the first. For a delegation a report on it is
+  // owed, to delegator, or to the delegator so far when none is given, recorded before the input goes in so that a report on it finds whom
+  // it is for, and taken back when the input does not go in: when the session ended, or had the same input id before, for which nothing new
+  // is owed. The ask was last given something now. Resolves to whether the input is new to the session; rejects with closed or
+  // session_not_found once the session ended.
+  async #give(ask: Ask, input: Input, delegator?: Consumer) {
+    const d = ask.delegation;
+    const before = d && { delegator: d.delegator, owed: d.owed };
+    if (d) Object.assign(d, { delegator: delegator ?? d.delegator, owed: true });
+    ask.lastInputAt = this.#now();
+    this.#store.save();
+    const restore = () => {
+      if (!d) return;
+      Object.assign(d, before);
+      this.#store.save();
+    };
+    let added: boolean;
+    try {
+      added = await this.#deps.sessions.send(ask.id, input);
+    } catch (e) {
+      restore();
+      throw e;
+    }
+    if (!added) restore();
+    return added;
   }
 
   #queue<T>(id: string, task: () => T | Promise<T>) {

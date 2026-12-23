@@ -206,13 +206,13 @@ export class ApiDigests {
     if (this.taskEnded(topic)) throw refused('topic_not_live', '话题的任务已经结束，摘要不会交给它的 Agent');
   }
 
-  // Whether the task of topic has ended, achieved or dropped, or its agent reported that it ends with the turn under way (see
-  // TopicTasks.hasReport). Its work is done, and a digest would only have the agent spend a turn on something nobody acts on, so the topic is not
-  // live until the owner's next message reopens the task (see Topics.record). A topic without a task, such as an adopted one, has nothing
-  // that ended. Nor has the resident agent, whose session is the owner's conversation with it and has no task to end.
+  // Whether the task of topic has ended or its end was reported (see TopicTasks.ended). Its work is done, and a digest would only have the
+  // agent spend a turn on something nobody acts on, so the topic is not live until the owner's next message reopens the task (see
+  // Topics.record). A topic without a task, such as an adopted one, has nothing that ended. Nor has the resident agent, whose session is the
+  // owner's conversation with it and has no task to end.
   taskEnded(topic: Topic): boolean {
-    if (this.store.residents.has(topic.id) || !this.store.links.idFor(topic.id)) return false;
-    return this.store.links.hasReport(topic.id) || this.store.links.viewFor(topic.id, this.tasks)!.state !== 'open';
+    if (this.store.residents.has(topic.id)) return false;
+    return this.store.links.ended(topic.id, this.tasks);
   }
 
   // Whether topic's binding lets every member of its chat @ the bot (see takesDigests), judged by the binding's access as it stands now:

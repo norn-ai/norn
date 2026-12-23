@@ -1,9 +1,19 @@
 import test from 'node:test';
-import { askFixture, assert, at, commandsOf, readyTopic, residentFixture } from '../testing/fixtures.ts';
+import {
+  askFixture,
+  assert,
+  at,
+  commandsOf,
+  readyTopic,
+  residentFixture,
+  topicFixture,
+  webapp,
+  withProjects,
+} from '../testing/fixtures.ts';
 import { AgentRefs } from './agent-refs.ts';
 import { TaskRefs, taskRefsState } from './task-refs.ts';
 import type { DepsOf } from '../testing/fixtures.ts';
-import type { RefAnswer, RefsAnswer, UnrefAnswer } from './agent-refs.ts';
+import type { RefAnswer, RefMatch, RefsAnswer, UnrefAnswer } from './agent-refs.ts';
 import type { ScheduleRun } from '../schedules/schedules.ts';
 
 // The links that the tasks of topics and background asks hold (see agent-refs.ts): norn task ref, unref and refs, the holders that the links
@@ -76,6 +86,8 @@ async function askAway(f: AskFixture) {
 }
 const askOf = (f: AskFixture, id: string) => f.store.data.asks.find((a) => a.id === id)!;
 const taskOf = (f: Awaited<ReturnType<typeof readyTopic>>) => f.store.links.idFor(f.t.id)!;
+// The links of a holder that the links of an event matched.
+const urlsOf = (match: RefMatch) => match.refs.map((ref) => ref.url);
 
 test('the agent of a topic attaches a link with a label and lists it; an event on a sub-page of the link finds the topic, until the task of the topic ended, and again once it opened again', async () => {
   const f = await readyTopic();
@@ -86,8 +98,8 @@ test('the agent of a topic attaches a link with a label and lists it; an event o
     assert.deepEqual(await refs.listed('a1'), { refs: answer.refs });
     const found = refs.holdersOf([mr + '/diffs', '评论里提到 ' + mr]);
     assert.deepEqual(
-      found.map(({ url, label }) => ({ url, label })),
-      [{ url: mr, label: '登录修复 MR' }],
+      found.map((match) => match.refs),
+      [[{ url: mr, label: '登录修复 MR' }]],
     );
     f.tasks.end(taskOf(f), 'achieved', '修好了');
     assert.deepEqual(refs.holdersOf([mr + '/diffs']), []);
@@ -105,7 +117,7 @@ test('an input handed to the holder that a link found reaches the agent of the t
     await refs.attach('a1', { url: mr });
     const [match] = refs.holdersOf([mr]);
     const event = { id: 'event-1', text: '[Bridge] 外部事件：流水线失败' };
-    assert.equal(await refs.deliver(match.holder, [match.url], event), true);
+    assert.equal(await refs.deliver(match.holder, urlsOf(match), event), true);
     await f.commit();
     assert.ok(
       f.prompts('a1').some((prompt) => prompt.includes(event.text)),
@@ -115,7 +127,7 @@ test('an input handed to the holder that a link found reaches the agent of the t
     assert.deepEqual((await refs.listed('a1')).refs, [{ url: mr, at: now, deliveredAt: now }]);
     f.tasks.end(taskOf(f), 'dropped', '不做了');
     const late = { id: 'event-2', text: '[Bridge] 外部事件：评审通过' };
-    assert.equal(await refs.deliver(match.holder, [match.url], late), false);
+    assert.equal(await refs.deliver(match.holder, urlsOf(match), late), false);
     await f.commit();
     assert.ok(!f.prompts('a1').some((prompt) => prompt.includes(late.text)));
   } finally {
@@ -133,7 +145,7 @@ test('the agent of a background ask holds links too: an input handed to it reach
     const before = askOf(f, id).lastInputAt;
     f.later(60000);
     assert.equal(
-      await refs.deliver(match.holder, [match.url], { id: 'event-1', text: '[Bridge] 外部事件：CI 失败' }),
+      await refs.deliver(match.holder, urlsOf(match), { id: 'event-1', text: '[Bridge] 外部事件：CI 失败' }),
       true,
     );
     await f.commit();
@@ -183,7 +195,10 @@ test('the resident agent, the agent of a run of an automation task or of a run t
     );
     const refs = refsOf(f);
     f.tasks.end(taskOf(f), 'achieved', '修好了');
-    await assert.rejects(refs.attach('a1', { url: mr }), /任务已经结束，挂上也收不到事件/);
+    await assert.rejects(
+      refs.attach('a1', { url: mr }),
+      /任务已经结束，或者已经用 norn task end 报告了结束，挂上也收不到事件/,
+    );
     assert.deepEqual(refs.records.all(), []);
   } finally {
     f.close();
@@ -201,12 +216,12 @@ test('a topic of a group where every member may @ the bot holds no link, nor doe
     group.access = 'members';
     assert.deepEqual(refs.holdersOf([mr + '/diffs']), []);
     await assert.rejects(refs.attach('a1', { url: mr + '/commits' }), /群里所有人都能 @ 机器人/);
-    await assert.rejects(refs.attach('a2', { url: mr + '/commits' }), /提请求的话题在群里所有人都能 @ 机器人的群里/);
-    delete group.access;
-    assert.deepEqual(
-      refs.holdersOf([mr + '/diffs']).map((match) => match.url),
-      [mr + '/diffs'],
+    await assert.rejects(
+      refs.attach('a2', { url: mr + '/commits' }),
+      /这个任务的结论会转到群里所有人都能 @ 机器人的群里的话题/,
     );
+    delete group.access;
+    assert.deepEqual(refs.holdersOf([mr + '/diffs']).flatMap(urlsOf), [mr + '/diffs']);
   } finally {
     f.close();
   }
@@ -263,7 +278,7 @@ test('ref takes only a whole http or https link of at most 2000 characters witho
   }
 });
 
-test('attaching a link that another task holds says how many others hold it, and an event on it finds each holder once', async () => {
+test('attaching a link that another task holds says how many others hold it, and an event on it finds each holder once, with every link of the holder that the event matched', async () => {
   const f = await askFixture();
   const refs = refsOf(f);
   try {
@@ -274,10 +289,7 @@ test('attaching a link that another task holds says how many others hold it, and
     assert.equal((await refs.attach('a2', { url: 'http://code.example.com/team/app/merge_requests/12/' })).shared, 1);
     assert.equal((await refs.attach('a1', { url: mr, label: '登录修复' })).shared, 1);
     const found = refs.holdersOf([mr + '/diffs', other]);
-    assert.deepEqual(
-      found.map((match) => match.url),
-      [mr, 'http://code.example.com/team/app/merge_requests/12/'],
-    );
+    assert.deepEqual(found.map(urlsOf), [[mr, other], ['http://code.example.com/team/app/merge_requests/12/']]);
     assert.notEqual(found[0].holder, found[1].holder);
   } finally {
     f.close();
@@ -303,6 +315,238 @@ test('the links of a background ask go once its session closed, and those of a t
     refs.records.forgetTopic(f.t.id);
     assert.deepEqual(refs.holdersOf([mr]), []);
     assert.deepEqual(await refs.listed('a1'), { refs: [] });
+  } finally {
+    f.close();
+  }
+});
+
+test('a task whose agent reported its end holds no link that counts from then on, though the turn of the report has not ended: an event finds nothing, nothing is handed to it, and it attaches no new link', async () => {
+  const f = await readyTopic();
+  const refs = refsOf(f);
+  try {
+    await refs.attach('a1', { url: mr });
+    // What norn task end does for the agent of a topic: the report waits on the topic until its turn ends (see AgentTasks.end).
+    await f.sessions.end(f.t.session!, { achieved: true, summary: '修好了' });
+    await f.settle();
+    assert.equal(f.tasks.get(taskOf(f)).state, 'open');
+    assert.deepEqual(refs.holdersOf([mr]), []);
+    const event = { id: 'event-1', text: '[Bridge] 外部事件：评审通过' };
+    assert.equal(await refs.deliver('topic:' + f.t.id, [mr], event), false);
+    await f.commit();
+    assert.ok(!f.prompts('a1').some((prompt) => prompt.includes(event.text)));
+    await assert.rejects(refs.attach('a1', { url: mr + '/commits' }), /报告了结束/);
+  } finally {
+    f.close();
+  }
+});
+
+test('an input that waits in the queue of the topic behind the report of its end is not handed over: the holder is checked again where the topic does things one after another', async () => {
+  const f = await readyTopic();
+  const refs = refsOf(f);
+  try {
+    await refs.attach('a1', { url: mr });
+    const [match] = refs.holdersOf([mr]);
+    // The topic is busy with what reports the end of its task, as the event of norn task end does, before the hand-over gets its turn.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    void f.topics.queue(f.t, async () => {
+      await gate;
+      f.store.links.reportFor(f.t.id, { achieved: true, summary: '修好了' });
+    });
+    const event = { id: 'event-1', text: '[Bridge] 外部事件：评审通过' };
+    const delivered = refs.deliver(match.holder, urlsOf(match), event);
+    release();
+    assert.equal(await delivered, false);
+    await f.commit();
+    assert.ok(!f.prompts('a1').some((prompt) => prompt.includes(event.text)));
+  } finally {
+    f.close();
+  }
+});
+
+test('the links of a topic whose record is gone go at the next match, also when nothing forgot them', async () => {
+  const f = await readyTopic();
+  const refs = refsOf(f);
+  try {
+    await refs.attach('a1', { url: mr });
+    f.store.data.topics = f.store.data.topics.filter((t) => t.id !== f.t.id);
+    assert.deepEqual(refs.holdersOf([mr]), []);
+    assert.deepEqual(refs.records.all(), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('ref refuses the link of a whole site, which has neither a path nor a query, with why', async () => {
+  const f = await readyTopic();
+  const refs = refsOf(f);
+  try {
+    for (const url of [
+      'https://code.example.com',
+      'https://code.example.com/',
+      'https://code.example.com/#/',
+      'https://code.example.com/#top',
+    ])
+      await assert.rejects(refs.attach('a1', { url }), /只有站点的地址.*所有事件/, url);
+    assert.equal((await refs.attach('a1', { url: 'https://ci.example.com/#/pipelines/7' })).refs.length, 1);
+    assert.equal((await refs.attach('a1', { url: 'https://ci.example.com/?pipeline=7' })).refs.length, 2);
+  } finally {
+    f.close();
+  }
+});
+
+test('an event that carries a merge request and a pipeline reaches both the topic that holds the merge request and the delegation that holds the pipeline', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    await f.api.run(f.m, 'delegate', { agent: 'a1', title: '修流水线', text: '把流水线修好' });
+    await f.settle();
+    const pipeline = 'https://ci.example.com/pipelines/7';
+    await refs.attach('a1', { url: mr });
+    await refs.attach('a2', { url: pipeline });
+    assert.deepEqual(refs.holdersOf([mr, pipeline + '/jobs/3']).map(urlsOf), [[mr], [pipeline]]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a link of a background ask counts only while every ask up the chain of askers is open and the topic at its end is of a chat for the owners alone, two levels up', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    const outer = await askAway(f);
+    await f.api.run(f.m, 'ask', { agent: 'a2', title: '二审', text: '帮我再看一遍' });
+    await f.settle();
+    f.endTurn('a3', '收到');
+    await f.commit();
+    await refs.attach('a3', { url: mr });
+    assert.equal(refs.holdersOf([mr]).length, 1);
+    const group = f.store.data.bindings.find((b) => b.id === f.t.bindingId)!;
+    group.access = 'members';
+    assert.deepEqual(refs.holdersOf([mr]), []);
+    await assert.rejects(
+      refs.attach('a3', { url: mr + '/commits' }),
+      /这个任务的结论会转到群里所有人都能 @ 机器人的群里的话题/,
+    );
+    delete group.access;
+    assert.equal(refs.holdersOf([mr]).length, 1);
+    await f.sessions.close(outer);
+    await f.settle();
+    assert.deepEqual(refs.holdersOf([mr]), []);
+    await assert.rejects(refs.attach('a3', { url: mr + '/commits' }), /已经不在或者已经结束/);
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic whose replies the topic of a group open to its members follows, as one asked there with ask --chat, holds no link that counts, and the agent of such a topic may not read norn task waiting', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    // The topic f.t asks in 评审群, a group for the owners alone; the asked topic's replies go back to f.t.
+    await f.ask();
+    const asked = await f.asked();
+    f.endTurn('a2', '收到');
+    await f.commit();
+    await refs.attach('a2', { url: mr });
+    assert.equal(refs.holdersOf([mr]).length, 1);
+    assert.ok(await f.api.run(f.m, 'waiting', { agent: 'a2' }));
+    const group = f.store.data.bindings.find((b) => b.id === f.t.bindingId)!;
+    group.access = 'members';
+    assert.equal(asked.bindingId, 'review');
+    assert.deepEqual(refs.holdersOf([mr]), []);
+    await assert.rejects(
+      refs.attach('a2', { url: mr + '/commits' }),
+      /这个任务的结论会转到群里所有人都能 @ 机器人的群里的话题/,
+    );
+    await assert.rejects(
+      f.api.run(f.m, 'waiting', { agent: 'a2' }),
+      /这个话题的回复会转到群成员都能 @机器人 的群里的话题，它的 Agent 不能用 norn task waiting/,
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('an event handed to a delegation whose agent already reported owes a report again, as more to do from the delegator does: what the agent cannot report itself reaches the delegator once more', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    await makeBusy(f);
+    const { topicId: id } = await f.api.run(f.m, 'delegate', { agent: 'a1', title: '修登录', text: '把登录修好' });
+    await f.settle();
+    await refs.attach('a2', { url: mr });
+    await f.api.run(f.m, 'end', { agent: 'a2', outcome: 'achieved', reason: '修好了' });
+    f.endTurn('a2', '好了');
+    await f.commit();
+    const [match] = refs.holdersOf([mr]);
+    assert.equal(
+      await refs.deliver(match.holder, urlsOf(match), { id: 'event-1', text: '[Bridge] 外部事件：CI 失败' }),
+      true,
+    );
+    await f.settle();
+    f.rt.stream(f.agentOf('a2').ref).emit({ type: 'stuck' });
+    await f.commit();
+    await f.commit();
+    await free(f);
+    assert.deepEqual(handedOver(f), [
+      `[Bridge] 会话「修登录」（ID ${id}）报告了结果：已完成。修好了\n这一轮的最终回复：\n好了`,
+      `[Bridge] 会话「修登录」（ID ${id}）停在终端里的确认上，在等人到终端里处理。`,
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an input handed to a topic that a week without activity closed opens it again, and its agent gets the input while the thread shows nothing', async () => {
+  const clock = { at: Date.parse('2026-03-01T08:00:00Z') };
+  const f = topicFixture({ now: () => clock.at });
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  f.fake.sessions.push('s-1');
+  const refs = refsOf(f);
+  try {
+    await f.send({ messageId: 'om_1', content: '修复登录页' });
+    await f.settle();
+    const t = f.store.data.topics[0];
+    f.rt.stream('a1').emit({ type: 'resume', resume: 's-1' });
+    await refs.attach('a1', { url: mr });
+    f.endTurn('a1', '提了 MR');
+    await f.commit();
+    f.replies.length = 0;
+    clock.at += 7 * 24 * 3600000 + 1;
+    await f.topics.lifecycle.sweep();
+    assert.equal(t.state, 'closed');
+    const [match] = refs.holdersOf([mr]);
+    assert.equal(
+      await refs.deliver(match.holder, urlsOf(match), { id: 'event-1', text: '[Bridge] 外部事件：评审通过' }),
+      true,
+    );
+    await f.settle();
+    assert.equal(t.state, 'open');
+    assert.deepEqual(f.prompts('a2'), ['[Bridge] 外部事件：评审通过']);
+    assert.deepEqual(f.replies, []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic that can take no input, as one whose root message was withdrawn, holds no link that counts and takes nothing handed to it', async () => {
+  const f = await readyTopic();
+  const refs = refsOf(f);
+  try {
+    await refs.attach('a1', { url: mr });
+    f.topics.deps.reply = async () => {
+      throw Object.assign(Error('飞书接口错误 230011：The message was withdrawn.'), { code: 230011 });
+    };
+    f.endTurn('a1', '改好了');
+    await f.commit();
+    assert.equal(f.topics.takesInput(f.t), false);
+    assert.deepEqual(refs.holdersOf([mr]), []);
+    assert.equal(
+      await refs.deliver('topic:' + f.t.id, [mr], { id: 'event-1', text: '[Bridge] 外部事件：评审通过' }),
+      false,
+    );
   } finally {
     f.close();
   }
