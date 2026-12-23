@@ -2042,7 +2042,7 @@ test('platforms app detail edits unbound group auto-binding inline and saves eac
     '/api/state': () => structuredClone(state),
     '/api/apps/unbound-groups': (body: {
       id: string;
-      unboundGroups: { projectId: string; agentConfigId?: string; access?: 'members' } | null;
+      unboundGroups: { projectId: string; agentConfigId?: string; access?: 'members' | 'replies' } | null;
     }) => {
       state.apps = state.apps.map((a) =>
         a.id === body.id ? { ...a, unboundGroups: body.unboundGroups ?? undefined } : a,
@@ -2104,7 +2104,10 @@ test('platforms app detail edits unbound group auto-binding inline and saves eac
     }),
   );
 
-  // Switch access to members, then back to owner (omits access).
+  // Switch access to members, to only me opening topics, then back to owner (omits access).
+  expect(
+    [...within(detail()).getByLabelText<HTMLSelectElement>('谁可以 @ 机器人').options].map((o) => o.textContent),
+  ).toEqual(['只有我', '只有我能开新话题，话题里所有人都能 @', '群里所有人']);
   await user.selectOptions(within(detail()).getByLabelText('谁可以 @ 机器人'), '群里所有人');
   await waitFor(() =>
     expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
@@ -2112,6 +2115,17 @@ test('platforms app detail edits unbound group auto-binding inline and saves eac
       unboundGroups: { projectId: 'p-2', access: 'members' },
     }),
   );
+  await user.selectOptions(within(detail()).getByLabelText('谁可以 @ 机器人'), '只有我能开新话题，话题里所有人都能 @');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: { projectId: 'p-2', access: 'replies' },
+    }),
+  );
+  expect(
+    within(detail()).getByText('你开的话题里，群成员的消息也会交给 Agent 处理，Agent 可能会修改代码。'),
+  ).toBeTruthy();
+  expect(within(detail()).getByLabelText<HTMLSelectElement>('谁可以 @ 机器人').value).toBe('replies');
   await user.selectOptions(within(detail()).getByLabelText('谁可以 @ 机器人'), '只有我');
   await waitFor(() =>
     expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
@@ -2884,6 +2898,45 @@ test('bindings members access filters to open configs, keeps a fixed non-member 
   expect(await screen.findByRole('alert')).toBeTruthy();
   expect(screen.getByRole('alert').textContent).toContain('只能固定对群成员开放的 Agent 配置');
   expect(projectSelect.value).toBe('p-1');
+});
+
+test('a group binding can let only me open new topics while everyone @s in them: the selector offers it between the other two, saves replies, says what it means, fixes only member-open configs and marks the list', async () => {
+  const state = sampleState();
+  state.agentConfigs[1] = { ...state.agentConfigs[1], openToMembers: true };
+  const fetch = stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/bindings/save': (body: { id: string; access?: string }) => {
+      state.bindings = state.bindings.map((b) =>
+        b.id === body.id
+          ? { ...b, access: body.access === 'owner' ? undefined : (body.access as 'members' | 'replies') }
+          : b,
+      );
+      return { ok: true };
+    },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  await user.click(nav('会话绑定'));
+
+  const accessSelect = screen.getByLabelText<HTMLSelectElement>('谁可以 @ 机器人');
+  expect([...accessSelect.options].map((o) => o.textContent)).toEqual([
+    '只有我',
+    '只有我能开新话题，话题里所有人都能 @',
+    '群里所有人',
+  ]);
+  await user.selectOptions(accessSelect, '只有我能开新话题，话题里所有人都能 @');
+  expect(bodyOf(fetch, '/api/bindings/save')).toMatchObject({ id: 'b-1', access: 'replies' });
+  expect(await screen.findByText('你开的话题里，群成员的消息也会交给 Agent 处理，Agent 可能会修改代码。')).toBeTruthy();
+  expect(screen.getByText('固定的 Agent 配置只能选打开了「成员开的话题可以用」的。')).toBeTruthy();
+  expect(screen.queryByText(/成员开的话题只会用这些 Agent 配置/)).toBeNull();
+  expect(screen.getByLabelText<HTMLSelectElement>('谁可以 @ 机器人').value).toBe('replies');
+  expect([...screen.getByLabelText<HTMLSelectElement>('Agent 配置').options].map((o) => o.textContent)).toEqual([
+    '按任务自动选',
+    'machine-b · Codex',
+  ]);
+  expect(document.querySelector('.md-items')!.textContent).toContain('话题里所有人可用');
+  expect(document.querySelector('.md-items')!.textContent).not.toContain('群里所有人可用');
 });
 
 test('automation tasks create enforces enabled group sources, live cron/tz preview, message trigger rules, read-only edit fields, filters, cancel delete, and manual/failed run markers', async () => {

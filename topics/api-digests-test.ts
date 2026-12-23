@@ -240,47 +240,52 @@ test('a digest for a topic that is not live is refused: 404 unknown_topic, 409 t
   }
 });
 
-test('a topic whose binding lets every member of its chat @ the bot is left out of the list, and both GET ?topicId= and POST /digest refuse it: 409 topic_open_to_members', async () => {
-  const f = await digestFixture({ binding: { access: 'members' } });
-  try {
-    const t = f.t;
-    const refusal = {
-      status: 409,
-      body: { error: '这个群允许群里所有人 @ 机器人，摘要不会转交给这样的话题', code: 'topic_open_to_members' },
-    };
-    assert.deepEqual(await f.digests.context(), { topics: [] }, 'the list leaves out a topic open to its members');
-    assert.deepEqual(await f.digests.topic(t.id), refusal);
-    assert.deepEqual(await f.give({ topicId: t.id, key: 'k', text: 'x' }), refusal);
-    await f.commit();
-    assert.deepEqual(f.prompts(), [], 'the refused request gave the agent nothing');
-  } finally {
-    f.close();
-  }
-});
-
-test('digests that wait for the agent of a topic whose binding then opens to its members never reach the agent; the topic takes no more of them', async () => {
-  const f = await digestFixture();
-  try {
-    await f.work();
-    await f.ask();
-    for (const key of ['k1', 'k2']) {
-      assert.equal((await f.give({ topicId: f.t.id, key, text: '张三在私聊里说：' + key })).status, 200);
+// Both ways a binding lets the members of its group talk to the agents of its topics: they open topics and talk in them (members), or only
+// talk in the topics that an owner opened (replies).
+const memberAccess = ['members', 'replies'] as const;
+for (const access of memberAccess)
+  test(`a topic whose binding lets the members of its chat talk to its agent (${access}) is left out of the list, and both GET ?topicId= and POST /digest refuse it: 409 topic_open_to_members`, async () => {
+    const f = await digestFixture({ binding: { access } });
+    try {
+      const t = f.t;
+      const refusal = {
+        status: 409,
+        body: { error: '这个群的成员能和话题的 Agent 说话，摘要不会转交给这样的话题', code: 'topic_open_to_members' },
+      };
+      assert.deepEqual(await f.digests.context(), { topics: [] }, 'the list leaves out a topic open to its members');
+      assert.deepEqual(await f.digests.topic(t.id), refusal);
+      assert.deepEqual(await f.give({ topicId: t.id, key: 'k', text: 'x' }), refusal);
+      await f.commit();
+      assert.deepEqual(f.prompts(), [], 'the refused request gave the agent nothing');
+    } finally {
+      f.close();
     }
-    f.b.access = 'members';
-    await f.digests.accessChanged(f.b);
-    await f.answered();
-    await f.free();
-    assert.deepEqual(f.prompts(), ['先看下日志']);
-    assert.ok(!JSON.stringify(f.replies).includes('摘要'), 'the thread says nothing of digests');
-    assert.equal(
-      (await f.give({ topicId: f.t.id, key: 'k3', text: 'x' })).status,
-      409,
-      'the topic takes no more digests',
-    );
-  } finally {
-    f.close();
-  }
-});
+  });
+
+for (const access of memberAccess)
+  test(`digests that wait for the agent of a topic whose binding then opens to its members (${access}) never reach the agent; the topic takes no more of them`, async () => {
+    const f = await digestFixture();
+    try {
+      await f.work();
+      await f.ask();
+      for (const key of ['k1', 'k2']) {
+        assert.equal((await f.give({ topicId: f.t.id, key, text: '张三在私聊里说：' + key })).status, 200);
+      }
+      f.b.access = access;
+      await f.digests.accessChanged(f.b);
+      await f.answered();
+      await f.free();
+      assert.deepEqual(f.prompts(), ['先看下日志']);
+      assert.ok(!JSON.stringify(f.replies).includes('摘要'), 'the thread says nothing of digests');
+      assert.equal(
+        (await f.give({ topicId: f.t.id, key: 'k3', text: 'x' })).status,
+        409,
+        'the topic takes no more digests',
+      );
+    } finally {
+      f.close();
+    }
+  });
 
 // Lets what does not wait for the topic's queue, which a test holds, go as far as it can.
 async function drain() {

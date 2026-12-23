@@ -4,7 +4,7 @@ import type { NormalizedMessage } from '@larksuite/channel';
 import type { TriggerMessage } from '../schedules/contracts.ts';
 import { Platforms } from '../feishu/platform.ts';
 import { ReceivedMessages } from '../feishu/received-messages.ts';
-import { allowed, assert, topicFixture, until } from '../testing/fixtures.ts';
+import { allowed, assert, notice, sticker, topicFixture, until } from '../testing/fixtures.ts';
 // The bot path for colleagues: a binding that is open to the members of its group lets them write to the bot, and only the owner decides.
 const member = { senderId: 'ou_member', senderName: '赵六' };
 const prompts = (f: { rt: FakeRuntimes }) => f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text);
@@ -169,6 +169,110 @@ test("another bot that @-mentions the bot in the thread of a topic reaches that 
       automations.map((m) => [m.messageId, m.senderId]),
       [['om_2', 'ou_review_bot']],
     );
+  } finally {
+    f.close();
+  }
+});
+// A group where only the owners open topics (access replies): what a member writes outside a topic is dropped as in a chat for the owners
+// only, and what a member writes in a topic that an owner opened is taken as in a group open to its members.
+test("in a group where only the owner opens topics, a member's @ that would open one is dropped without a word, and in the owner's topic it reaches the agent with the sender in front", async () => {
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'replies', requireMention: true } });
+  try {
+    await f.send({ ...member, messageId: 'om_1', content: '帮我开个话题', mentionedBot: true });
+    await f.settle();
+    assert.deepEqual([f.store.data.topics.length, prompts(f), f.replies, f.reacted], [0, [], [], []]);
+    // A quote of that message in the main flow would open a topic too, and is dropped the same way.
+    await f.send({ ...member, messageId: 'om_2', rootId: 'om_1', content: '再说一遍', mentionedBot: true });
+    await f.settle();
+    assert.deepEqual([f.store.data.topics.length, prompts(f), f.replies, f.reacted], [0, [], [], []]);
+    await f.send({ messageId: 'om_3', content: '看下这个告警', mentionedBot: true });
+    await f.settle();
+    await f.send({ ...member, messageId: 'om_4', rootId: 'om_3', content: '我补充一下日志', mentionedBot: true });
+    await f.settle();
+    assert.equal(f.store.data.topics.length, 1);
+    assert.deepEqual(f.store.data.topics[0].opener, { id: 'ou_user', owner: true });
+    assert.deepEqual(prompts(f), ['[所有者] 看下这个告警', '[赵六（群成员）] 我补充一下日志']);
+  } finally {
+    f.close();
+  }
+});
+test("in a group where only the owner opens topics, a member's message of a kind that Bridge cannot forward gets no notice outside a topic, and the usual one in the owner's topic", async () => {
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'replies' } });
+  try {
+    await f.send({ ...member, messageId: 'om_1', ...sticker });
+    await f.settle();
+    assert.deepEqual([f.store.data.topics.length, f.replies], [0, []]);
+    await f.send({ messageId: 'om_2', content: '看下这个告警' });
+    await f.settle();
+    f.replies.length = 0;
+    await f.send({ ...member, messageId: 'om_3', rootId: 'om_2', ...sticker });
+    await f.settle();
+    assert.deepEqual(f.replies, [['a', 'oc_1', 'om_2', notice('暂不支持这类消息，目前只能转发文字、图片和文件')]]);
+  } finally {
+    f.close();
+  }
+});
+test("another bot is held to the same rule in a group where only the owner opens topics: its @ opens nothing, and in the owner's topic it reaches the agent", async () => {
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'replies', requireMention: true } });
+  try {
+    await f.send({ ...reviewBot, messageId: 'om_1', content: '请 review 这个 MR' });
+    await f.settle();
+    assert.deepEqual([f.store.data.topics.length, prompts(f), f.replies], [0, [], []]);
+    await f.send({ messageId: 'om_2', content: '提交 MR', mentionedBot: true });
+    await f.settle();
+    await f.send({ ...reviewBot, messageId: 'om_3', rootId: 'om_2', content: '已修复' });
+    await f.settle();
+    assert.deepEqual(prompts(f), ['[所有者] 提交 MR', '[ou_review_bot（其他机器人）] 已修复']);
+  } finally {
+    f.close();
+  }
+});
+test('a topic that a member opened while the group was open to members goes on taking their messages once only the owner opens topics, while a new one of a member is dropped', async () => {
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'members' } });
+  try {
+    await f.send({ ...member, messageId: 'om_1', content: '成员开的' });
+    await f.settle();
+    f.b.access = 'replies';
+    await f.send({ ...member, messageId: 'om_2', rootId: 'om_1', content: '接着说' });
+    await f.settle();
+    await f.send({ ...member, messageId: 'om_3', content: '再开一个' });
+    await f.settle();
+    assert.equal(f.store.data.topics.length, 1);
+    assert.deepEqual(prompts(f), ['[赵六（群成员）] 成员开的', '[赵六（群成员）] 接着说']);
+  } finally {
+    f.close();
+  }
+});
+test("Platforms passes a member's @ in a group where only the owner opens topics on to the topics, which take it in the owner's topic and drop it at the top of the chat", async () => {
+  const f = topicFixture({ config: { openToMembers: true }, binding: { access: 'replies', requireMention: true } });
+  const platforms = new Platforms(f.store.feishu, {
+    onMessage: (a, b, msg) => f.topics.handle(a, b, msg),
+    onUnbound: () => {},
+    onCardAction: () => ({}),
+    received: new ReceivedMessages(':memory:'),
+  });
+  const fromMember = (msg: Partial<NormalizedMessage>) =>
+    ({
+      senderType: 'user',
+      ...member,
+      chatId: 'oc_1',
+      chatType: 'group',
+      rawContentType: 'text',
+      mentionedBot: true,
+      ...msg,
+    }) as NormalizedMessage;
+  try {
+    await f.send({ messageId: 'om_1', content: '提交 MR', mentionedBot: true });
+    await f.settle();
+    await platforms.receive(allowed, fromMember({ messageId: 'om_2', content: '另开一个' }));
+    await platforms.receive(
+      allowed,
+      fromMember({ messageId: 'om_3', rootId: 'om_1', threadId: 'omt_1', content: '我来补充' }),
+    );
+    await until(() => prompts(f).length === 2, "the member's message in the owner's topic reaches the agent");
+    await f.settle();
+    assert.deepEqual(prompts(f), ['[所有者] 提交 MR', '[赵六（群成员）] 我来补充']);
+    assert.equal(f.store.data.topics.length, 1);
   } finally {
     f.close();
   }

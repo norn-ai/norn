@@ -65,7 +65,7 @@ export class ApiSetup {
   }
 
   // Binds the group chat chatId of an app to the project projectId, with the options of the request, and resolves to {bindingId, name}.
-  // access (owner, the default, or members), requireMention (default true) and agentConfigId (default none) are the options of a binding
+  // access (owner, the default, members or replies), requireMention (default true) and agentConfigId (default none) are the options of a binding
   // (see normalizeBinding), whose checks apply. Nothing is posted into the chat, and the name is read from Feishu as for the binding card.
   // Rejects with the code invalid_request, unknown_project or binding_exists. A refused request leaves nothing behind.
   async createBinding(request: Record<string, unknown>) {

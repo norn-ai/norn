@@ -1,5 +1,6 @@
 import type { View } from '../store/core.ts';
 import type { App, Binding } from './contracts.ts';
+import { openToMembers } from '../topics/access.ts';
 import type { Project, AgentConfig } from '../capabilities/contracts.ts';
 export function feishuState() {
   return { apps: [] as App[], bindings: [] as Binding[] };
@@ -9,13 +10,18 @@ export type Store = View<
   { projects: readonly Readonly<Project>[]; agentConfigs: readonly Readonly<AgentConfig>[] }
 >;
 
+// Refuses change to agent configuration id while a binding or the unboundGroups default of an app fixes it. Closing it to members is
+// refused only where the group is open to its members (see openToMembers), since only there must the configuration be open to them (see
+// fixedAgentConfig in platform.ts).
 export function checkConfig(data: Store['data'], id: string, change: 'members' | 'apiOnly' | 'delete') {
   const members = change === 'members';
   const reason = members ? '取消对群成员开放' : change === 'apiOnly' ? '改成「只给接口运行用」' : '删除';
-  const bindings = data.bindings.filter((b) => b.agentConfigId === id && (!members || b.access === 'members'));
+  const bindings = data.bindings.filter((b) => b.agentConfigId === id && (!members || openToMembers(b)));
   if (bindings.length) throw Error(`${bindings.map((b) => b.name).join('、')} 固定用这个配置，不能${reason}`);
   const apps = data.apps.filter(
-    (a) => a.unboundGroups?.agentConfigId === id && (!members || a.unboundGroups.access === 'members'),
+    (a) =>
+      a.unboundGroups?.agentConfigId === id &&
+      (!members || openToMembers({ chatType: 'group', access: a.unboundGroups.access })),
   );
   if (apps.length)
     throw Error(`${apps.map((a) => a.name).join('、')} 的「未绑定的群」设置固定用这个配置，不能${reason}`);

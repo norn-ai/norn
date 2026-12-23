@@ -1716,7 +1716,8 @@ export function previewApiPlugin() {
           if (Object.hasOwn(body, 'defaultProjectId')) binding.defaultProjectId = body.defaultProjectId || undefined;
           if (Object.hasOwn(body, 'agentConfigId')) binding.agentConfigId = body.agentConfigId || undefined;
           if (Object.hasOwn(body, 'requireMention')) binding.requireMention = Boolean(body.requireMention);
-          if (Object.hasOwn(body, 'access')) binding.access = body.access === 'members' ? 'members' : undefined;
+          if (Object.hasOwn(body, 'access'))
+            binding.access = body.access === 'members' || body.access === 'replies' ? body.access : undefined;
           if (Object.hasOwn(body, 'resident')) binding.resident = body.resident || undefined;
           return sendJson(res, { ok: true });
         }

@@ -2,20 +2,28 @@ import type { App, Binding, Person } from '../feishu/contracts.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 // Who may do what on the bot path. The owners of an app are the people on its allowlist. They alone decide: they click the cards that ask for a
 // decision and use the commands /adopt, /release and /stop. Everyone else in a chat can at most write to the bot, and only where a binding
-// is open to the members of its group. Another bot that @-mentions the bot counts as one of those members, never as an owner.
+// is open to the members of its group: everywhere in the chat, or only in the topics that an owner opened. Another bot that @-mentions the
+// bot counts as one of those members, never as an owner.
 
 // Whether the user with open id userId is an owner of app a.
 export const isOwner = (a: Pick<App, 'allowedUsers'>, userId: string | undefined) =>
   Boolean(userId) && a.allowedUsers.includes(userId!);
-// Whether every member of the chat of binding b may write to the bot: only a group binding can be open, a direct chat never is.
+// Whether every member of the chat of binding b may write to the bot, so that the agents of its topics talk to them: in a group binding
+// whose members open topics and talk in them (members), and in one whose members talk in the topics that an owner opened (replies). A
+// direct chat never is open. Everything that exists because members talk to an agent follows this, whether or not they may open topics.
 export const openToMembers = (b: Pick<Binding, 'chatType' | 'access'>) =>
+  b.chatType === 'group' && (b.access === 'members' || b.access === 'replies');
+// Whether a message of a member of the chat of binding b may open a topic there: only in a group binding whose access is members. Where
+// only the owners open topics (replies), a member's message that no topic holds is dropped, as anyone's is in a chat for the owners only;
+// a topic that holds it was opened by an owner, or by a member before the binding changed, and takes it.
+export const membersOpenTopics = (b: Pick<Binding, 'chatType' | 'access'>) =>
   b.chatType === 'group' && b.access === 'members';
 // Whether the agents of the topics of binding b may get digests of the owner's Feishu messages (see ApiDigests). The owner's standing rule
 // (2026-12-09): a digest carries the owner's other chats and direct messages, and an agent in a binding that is open to the members of its
 // group answers those members, so none reaches such a binding until the owner decides otherwise. digestsRefused is what a refused caller
 // reads.
 export const takesDigests = (b: Pick<Binding, 'chatType' | 'access'>) => !openToMembers(b);
-export const digestsRefused = '这个群允许群里所有人 @ 机器人，摘要不会转交给这样的话题';
+export const digestsRefused = '这个群的成员能和话题的 Agent 说话，摘要不会转交给这样的话题';
 // Whether a message came from a bot or an app rather than a person (Feishu's events say 'bot' or 'app').
 export const isBotMessage = (msg: Partial<Pick<NormalizedMessage, 'senderType'>>) =>
   msg.senderType === 'bot' || msg.senderType === 'app';

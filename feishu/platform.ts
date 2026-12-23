@@ -11,7 +11,7 @@ import type {
 import { text, uuid, enqueue, isRecord } from '../store/core.ts';
 import type { Store } from './storage.ts';
 import { registerCommands } from '../topics/commands.ts';
-import { isBotMessage, isOwner, openToMembers } from '../topics/access.ts';
+import { isBotMessage, isOwner, membersOpenTopics, openToMembers } from '../topics/access.ts';
 import type { App, AppDomain, Binding, SeenBot } from './contracts.ts';
 import type { TriggerMessage } from '../schedules/contracts.ts';
 import type { Click } from './request-cards.ts';
@@ -165,16 +165,20 @@ function defaultProject(
   return { defaultProjectId: project.id };
 }
 // The access of a binding of a chat of chatType as the binding stores it, from what the caller gave: owner (or none) leaves it out, members
-// opens a group to its members. Anything else is refused, and so is opening a direct chat.
+// opens a group to its members, and replies lets them talk in the topics that an owner opened (see Binding.access). Anything else is
+// refused, and so is opening a direct chat either way.
 function accessOf(chatType: Binding['chatType'], access: unknown): Pick<Binding, 'access'> {
   if (access == null || access === 'owner') return {};
-  if (access !== 'members') throw Error('字段无效：access');
+  if (access !== 'members' && access !== 'replies') throw Error('字段无效：access');
   if (chatType === 'p2p') throw Error('私聊不能对群成员开放');
   return { access };
 }
+// What a refusal of a fixed configuration says a group with access lets its members do (see fixedAgentConfig).
+const memberSpeech = (access: Binding['access']) => (access === 'replies' ? '群成员在话题里说话' : '群成员说话');
 // The agent configuration that a binding of a chat of chatType fixes, once checked, given the access it will have: a group's may fix one
-// that exists, null or an empty id leaves it routed, and a direct chat cannot fix one. A group that its members write to only fixes a
-// configuration that is open to members, because a topic that a member opens never runs as another (see startableConfigs).
+// that exists, null or an empty id leaves it routed, and a direct chat cannot fix one. A group that its members write to (see
+// openToMembers) only fixes a configuration that is open to members: a topic that a member opens never runs as another (see
+// startableConfigs), and where only the owners open topics, the members still talk to every agent that runs as it.
 function fixedAgentConfig(
   chatType: Binding['chatType'],
   access: Binding['access'],
@@ -186,8 +190,8 @@ function fixedAgentConfig(
   const config = data.agentConfigs.find((c) => c.id === configId);
   if (!config) throw Error('Agent 配置不存在');
   if (config.apiOnly) throw Error('「只给接口运行用」的 Agent 配置不能固定给群');
-  if (access === 'members' && !config.openToMembers)
-    throw Error('这个群允许群成员说话，只能固定对群成员开放的 Agent 配置');
+  if (openToMembers({ chatType, access }) && !config.openToMembers)
+    throw Error(`这个群允许${memberSpeech(access)}，只能固定对群成员开放的 Agent 配置`);
   return { agentConfigId: config.id };
 }
 // The resident agent of a binding of a chat of chatType as the binding stores it (see Binding.resident), from what the caller gave: a
@@ -948,20 +952,21 @@ export class Platforms {
     if (isBotMessage(msg) && msg.messageId) return this.receiveFromBot(a, msg);
   }
   // A message of an owner goes to the chat's binding, or asks for one; a message of anyone else only to a binding that is open to the members
-  // of its group (see toTopics), or that triggers an app's unboundGroups default under the same access rule, which is checked before
-  // falling back to the binding card (see autoBind). Direct chats never get the automatic default: only a group can have a project, and
-  // only the owner talks in a direct chat anyway. Chats without a binding are otherwise the owners' alone.
+  // of its group (see toTopics), or triggers an app's unboundGroups default where members may open topics, which is checked before falling
+  // back to the binding card (see autoBind). Direct chats never get the automatic default: only a group can have a project, and only the
+  // owner talks in a direct chat anyway. Chats without a binding are otherwise the owners' alone.
   receiveFromPerson(a: App, msg: NormalizedMessage) {
     const owner = isOwner(a, msg.senderId),
       b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
     if (b) return this.toTopics(a, b, msg, owner);
     // An unbound group whose app has an unboundGroups default gets its binding the moment someone it allows mentions the bot, and the
-    // message that triggered it starts right away, like any message of a chat that was already bound.
+    // message that triggered it starts right away, like any message of a chat that was already bound. That message opens the first topic
+    // of the chat, so a member triggers it only where members open topics (see membersOpenTopics).
     if (
       msg.chatType === 'group' &&
       msg.mentionedBot &&
       a.unboundGroups &&
-      (owner || a.unboundGroups.access === 'members')
+      (owner || membersOpenTopics({ chatType: 'group', access: a.unboundGroups.access }))
     ) {
       // Returned, not fired and forgotten, so a caller that awaits receive (such as a test) sees the binding and the message land
       // before it goes on; the event handler that calls receive otherwise never awaits it.
@@ -974,7 +979,8 @@ export class Platforms {
   }
   // Passes message msg of bound chat b to its topics (see Topics.handle), the one way there for a person and another bot alike: when its
   // sender may write to the bot in the chat, which an owner always may and anyone else only where the binding is open to the members of its
-  // group (see openToMembers), and when the binding is on and the topics take the message (see takenByTopics).
+  // group (see openToMembers), and when the binding is on and the topics take the message (see takenByTopics). Where members talk only in
+  // the topics of the owners, the topics decide, since only they know whether the message opens a topic (see Topics.take).
   toTopics(a: App, b: Binding, msg: NormalizedMessage, owner: boolean) {
     if (!owner && !openToMembers(b)) return;
     if (b.enabled && takenByTopics(msg)) this.onMessage(a, b, msg);

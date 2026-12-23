@@ -4,6 +4,14 @@ import { ActionButton } from '../components/ActionButton.tsx';
 import { AppAvatar } from '../components/AppAvatar.tsx';
 import { StatusBadge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
+import {
+  fixableConfigs,
+  groupAccessOf,
+  groupAccessOptions,
+  GroupAccessNotes,
+  storedAccess,
+} from '../components/GroupAccess.tsx';
+import type { GroupAccess } from '../components/GroupAccess.tsx';
 import { Icon } from '../components/Icon.tsx';
 import {
   AutoTextarea,
@@ -35,14 +43,10 @@ const domainName = (domain: string) =>
   domain === 'lark' ? 'Lark 国际版' : domain.startsWith('https://') ? domain : '飞书开放平台';
 
 // Builds the unbound-group default payload without empty optional fields (automatic config and owner-only access are omitted).
-function buildUnboundGroups(next: {
-  projectId: string;
-  agentConfigId?: string;
-  access?: 'members';
-}): UnboundGroupDefault {
+function buildUnboundGroups(next: UnboundGroupDefault): UnboundGroupDefault {
   const value: UnboundGroupDefault = { projectId: next.projectId };
   if (next.agentConfigId) value.agentConfigId = next.agentConfigId;
-  if (next.access === 'members') value.access = 'members';
+  if (next.access) value.access = next.access;
   return value;
 }
 
@@ -168,13 +172,8 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
   const showError = (msg: string) => toast(msg, 'error');
   const bindingCount = state.bindings.filter((b) => b.appId === app.id).length;
   const unboundGroups = app.unboundGroups;
-  const unboundAccess = unboundGroups?.access === 'members' ? 'members' : 'owner';
-  const topicConfigs = state.agentConfigs.filter((c) => !c.apiOnly);
-  const memberConfigs = topicConfigs.filter((c) => c.openToMembers);
-  const selectableConfigs =
-    unboundAccess === 'members'
-      ? topicConfigs.filter((c) => c.openToMembers || c.id === unboundGroups?.agentConfigId)
-      : state.agentConfigs.filter((c) => !c.apiOnly || c.id === unboundGroups?.agentConfigId);
+  const unboundAccess = groupAccessOf(unboundGroups?.access);
+  const selectableConfigs = fixableConfigs(state.agentConfigs, unboundAccess, unboundGroups?.agentConfigId);
 
   useEffect(() => {
     setEditingCustom(false);
@@ -484,31 +483,16 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
                 <InlineSelect
                   ariaLabel="谁可以 @ 机器人"
                   value={unboundAccess}
-                  options={[
-                    { value: 'owner', label: '只有我' },
-                    { value: 'members', label: '群里所有人' },
-                  ]}
+                  options={groupAccessOptions}
                   onSave={(next) =>
                     saveUnboundGroups(
-                      buildUnboundGroups({
-                        ...unboundGroups,
-                        access: next === 'members' ? 'members' : undefined,
-                      }),
+                      buildUnboundGroups({ ...unboundGroups, access: storedAccess(next as GroupAccess) }),
                     )
                   }
                   onError={showError}
                 />
               </PropRow>
-              {unboundAccess === 'members' && (
-                <div className="prop-notes">
-                  <p className="dialog-note">群成员的消息会交给 Agent 处理，Agent 可能会修改代码。</p>
-                  <p className="dialog-note">
-                    {memberConfigs.length
-                      ? `成员开的话题只会用这些 Agent 配置：${memberConfigs.map((c) => c.name).join('、')}。`
-                      : '还没有对成员开放的 Agent 配置，成员开的话题不会启动。在「Agent 配置」里打开「成员开的话题可以用」。'}
-                  </p>
-                </div>
-              )}
+              <GroupAccessNotes access={unboundAccess} configs={state.agentConfigs} />
             </>
           )}
         </PropSection>

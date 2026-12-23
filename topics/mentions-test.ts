@@ -11,8 +11,12 @@ const chatMembers = [
   { openId: 'ou_a2', name: '李明' },
   { openId: 'ou_amy', name: 'Amy Wu' },
 ];
-async function mentioned(text: string, members: () => Promise<typeof chatMembers>, options: { limit?: number } = {}) {
-  const f = await readyTopic({ binding: { access: 'members' } });
+async function mentioned(
+  text: string,
+  members: () => Promise<typeof chatMembers>,
+  options: { limit?: number; access?: 'members' | 'replies' } = {},
+) {
+  const f = await readyTopic({ binding: { access: options.access ?? 'members' } });
   try {
     const sink = threadSink({
       store: f.store.topics,
@@ -31,6 +35,11 @@ async function mentioned(text: string, members: () => Promise<typeof chatMembers
 test('an @name in a reply that matches one member of the chat becomes a mention', async () => {
   assert.deepEqual(await mentioned('@赵六 请看一下，@孙小七 也看下', async () => chatMembers), [
     '<at id=ou_fan></at> 请看一下，<at id=ou_kai></at> 也看下',
+  ]);
+});
+test('in a group where only the owner opens topics, whose topics its members talk in, an @name in a reply becomes a mention too', async () => {
+  assert.deepEqual(await mentioned('@赵六 请看一下', async () => chatMembers, { access: 'replies' }), [
+    '<at id=ou_fan></at> 请看一下',
   ]);
 });
 test('a name with a space matches whole, and the name ends where the member name ends', async () => {

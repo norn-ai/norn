@@ -168,6 +168,51 @@ test('a binding is opened to the members of a group through its access, which a 
   assert.throws(() => changeBinding(direct, { access: 'members' }, bindingData()), /私聊不能对群成员开放/);
   assert.equal('access' in direct, false);
 });
+test('a group binding may also let only the owners open topics while its members talk in them (replies), which a direct chat cannot take either', () => {
+  const chat = { appId: 'a', chatId: 'oc_1', chatType: 'group' as const },
+    dm = { ...chat, chatType: 'p2p' as const },
+    input = { name: '产品群', defaultProjectId: 'p' };
+  assert.equal(normalizeBinding({ ...input, access: 'replies' }, chat, bindingData()).access, 'replies');
+  assert.throws(() => normalizeBinding({ name: '私聊', access: 'replies' }, dm, bindingData()), /私聊不能对群成员开放/);
+  const b = normalizeBinding(input, chat, bindingData());
+  changeBinding(b, { access: 'replies' }, bindingData());
+  assert.equal(b.access, 'replies');
+  changeBinding(b, { access: 'members' }, bindingData());
+  assert.equal(b.access, 'members');
+  changeBinding(b, { access: 'replies' }, bindingData());
+  changeBinding(b, { access: 'owner' }, bindingData());
+  assert.equal('access' in b, false);
+  const direct = normalizeBinding({ name: '私聊' }, dm, bindingData());
+  assert.throws(() => changeBinding(direct, { access: 'replies' }, bindingData()), /私聊不能对群成员开放/);
+  assert.equal('access' in direct, false);
+});
+test('a binding whose members talk only in the topics of the owners (replies) also fixes only a configuration that is open to members, and says why', () => {
+  const chat = { appId: 'a', chatId: 'oc_1', chatType: 'group' as const },
+    configs: AgentConfig[] = [
+      { id: 'c1', name: '私用', machineId: 'm', kind: 'claude' },
+      { id: 'c2', name: '成员可用', machineId: 'm', kind: 'claude', openToMembers: true },
+    ],
+    input = { name: '产品群', defaultProjectId: 'p' };
+  const data = () => bindingData([], configs);
+  const replies = /^Error: 这个群允许群成员在话题里说话，只能固定对群成员开放的 Agent 配置$/;
+  assert.throws(() => normalizeBinding({ ...input, access: 'replies', agentConfigId: 'c1' }, chat, data()), replies);
+  const b = normalizeBinding({ ...input, access: 'replies', agentConfigId: 'c2' }, chat, data());
+  assert.equal(b.agentConfigId, 'c2');
+  assert.throws(() => changeBinding(b, { agentConfigId: 'c1' }, data()), replies);
+  assert.deepEqual([b.access, b.agentConfigId], ['replies', 'c2']);
+  changeBinding(b, { access: 'owner', agentConfigId: 'c1' }, data());
+  assert.throws(() => changeBinding(b, { access: 'replies' }, data()), replies);
+  assert.deepEqual([b.access, b.agentConfigId], [undefined, 'c1']);
+  assert.deepEqual(normalizeUnboundGroups({ projectId: 'p', access: 'replies', agentConfigId: 'c2' }, data()), {
+    projectId: 'p',
+    agentConfigId: 'c2',
+    access: 'replies',
+  });
+  assert.throws(
+    () => normalizeUnboundGroups({ projectId: 'p', access: 'replies', agentConfigId: 'c1' }, data()),
+    replies,
+  );
+});
 test('a binding fixes an agent configuration of a group, which must exist, is left out for a chat that is routed, and is refused for a direct chat; a members binding only fixes one that is open to members, and null clears it', () => {
   const chat = { appId: 'a', chatId: 'oc_1', chatType: 'group' as const },
     dm = { ...chat, chatType: 'p2p' as const },
@@ -261,6 +306,7 @@ test('an agent configuration that a binding fixes cannot be removed, and one tha
       binding('1', '告警群', { agentConfigId: config.id, access: 'members' }),
       binding('2', '反馈群', { agentConfigId: config.id }),
       binding('3', '别的群', { agentConfigId: other.id }),
+      binding('4', '需求群', { agentConfigId: config.id, access: 'replies' }),
     ];
     saveAgentConfig(f.store.capabilities, {
       id: config.id,
@@ -272,14 +318,15 @@ test('an agent configuration that a binding fixes cannot be removed, and one tha
     });
     assert.throws(
       () => saveAgentConfig(f.store.capabilities, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
-      /^Error: 告警群 固定用这个配置，不能取消对群成员开放$/,
+      /^Error: 告警群、需求群 固定用这个配置，不能取消对群成员开放$/,
     );
     assert.equal(config.openToMembers, true);
     assert.throws(
       () => removeAgentConfig(f.store.capabilities, config.id),
-      /^Error: 告警群、反馈群 固定用这个配置，不能删除$/,
+      /^Error: 告警群、反馈群、需求群 固定用这个配置，不能删除$/,
     );
     delete f.store.data.bindings[0].access;
+    delete f.store.data.bindings[3].access;
     saveAgentConfig(f.store.capabilities, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' });
     assert.equal('openToMembers' in config, false);
     f.store.data.bindings = f.store.data.bindings.filter((b) => b.agentConfigId !== config.id);
@@ -319,6 +366,13 @@ test("an app's unboundGroups default that fixes a project or an agent configurat
       () => removeProject(f.store.capabilities, project.id),
       /^Error: 请先修改使用该项目的应用的「未绑定的群」设置$/,
     );
+    assert.throws(
+      () => saveAgentConfig(f.store.capabilities, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
+      /^Error: 示例协作助手 的「未绑定的群」设置固定用这个配置，不能取消对群成员开放$/,
+    );
+    assert.equal(config.openToMembers, true);
+    // A default whose members talk only in the topics of the owners holds it open to members the same way.
+    app.unboundGroups = { ...app.unboundGroups!, access: 'replies' };
     assert.throws(
       () => saveAgentConfig(f.store.capabilities, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
       /^Error: 示例协作助手 的「未绑定的群」设置固定用这个配置，不能取消对群成员开放$/,

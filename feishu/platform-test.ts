@@ -647,6 +647,29 @@ test('Platforms takes a message of a member only in a group binding that is open
     f.close();
   }
 });
+test('Platforms passes every message of a member of a group binding whose members talk only in the topics of the owners (replies) on to the topics, which decide whether it opens one', () => {
+  const f = platformFixture();
+  try {
+    f.store.data.bindings = [{ ...route, access: 'replies' }];
+    f.platforms.receive(allowed, { ...inbound, messageId: 'om_root', senderId: 'ou_member' } as NormalizedMessage);
+    f.platforms.receive(allowed, {
+      ...inbound,
+      messageId: 'om_thread',
+      rootId: 'om_1',
+      threadId: 'omt_1',
+      senderId: 'ou_member',
+    } as NormalizedMessage);
+    assert.deepEqual(
+      f.messages.map(([, , msg]) => [msg.messageId, msg.senderId]),
+      [
+        ['om_root', 'ou_member'],
+        ['om_thread', 'ou_member'],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
 // A message of another bot in the group of route, as the SDK makes it: a bot with an open id of its own, which does not mention the bot
 // unless msg says so.
 const fromBot = (msg: Partial<NormalizedMessage>) =>
@@ -899,6 +922,42 @@ test("an app's unboundGroups default that is open to the members of a group lets
     const binding = f.store.data.bindings[0];
     assert.deepEqual([binding.access, binding.agentConfigId], ['members', config.id]);
     assert.deepEqual(f.messages, [[app, binding, memberMentioned]]);
+  } finally {
+    f.close();
+  }
+});
+test("an app's unboundGroups default whose members talk only in the topics of the owners (replies) is triggered by an owner alone, since the message that triggers it opens a topic, and the binding it makes carries that access", async () => {
+  const f = platformFixture(),
+    config = { ...routeConfig, openToMembers: true as const },
+    app: App = {
+      ...allowed,
+      unboundGroups: { projectId: routeProject.id, agentConfigId: config.id, access: 'replies' },
+    };
+  f.store.data.projects = [routeProject];
+  f.store.data.agentConfigs = [config];
+  f.platforms.runtime.set(
+    'a',
+    runtimeOf({
+      getConnectionStatus: () => ({ state: 'connected' }),
+      getChatInfo: async () => ({ name: '需求群' }),
+    }),
+  );
+  try {
+    const memberMentioned: NormalizedMessage = {
+      ...inbound,
+      chatId: 'oc_colleague',
+      chatType: 'group',
+      mentionedBot: true,
+      senderId: 'ou_other',
+    };
+    await f.platforms.receive(app, memberMentioned);
+    assert.deepEqual([f.store.data.bindings, f.messages, f.unbound], [[], [], []]);
+    const ownerMentioned: NormalizedMessage = { ...memberMentioned, messageId: 'om_2', senderId: 'ou_user' };
+    await f.platforms.receive(app, ownerMentioned);
+    assert.equal(f.store.data.bindings.length, 1);
+    const binding = f.store.data.bindings[0];
+    assert.deepEqual([binding.access, binding.agentConfigId], ['replies', config.id]);
+    assert.deepEqual(f.messages, [[app, binding, ownerMentioned]]);
   } finally {
     f.close();
   }

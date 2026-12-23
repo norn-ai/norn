@@ -3,6 +3,8 @@ import { request } from '../api.ts';
 import { AppAvatar } from '../components/AppAvatar.tsx';
 import { Badge } from '../components/Badge.tsx';
 import { EmptyState } from '../components/EmptyState.tsx';
+import { fixableConfigs, groupAccessOf, groupAccessOptions, GroupAccessNotes } from '../components/GroupAccess.tsx';
+import type { GroupAccess } from '../components/GroupAccess.tsx';
 import { Icon } from '../components/Icon.tsx';
 import { InlineSelect, InlineSwitch, PropRow, PropSection } from '../components/InlineFields.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
@@ -18,7 +20,7 @@ type SavePatch = {
   defaultProjectId?: string;
   agentConfigId?: string | null;
   requireMention?: boolean;
-  access?: 'owner' | 'members';
+  access?: GroupAccess;
 };
 
 // The chat a binding is for, with per-field inline routing controls for groups and an inline resident agent setting for
@@ -35,15 +37,10 @@ function BindingDetail({
   const app = state.apps.find((a) => a.id === b.appId);
   const status = bindingStatus(b, state);
   const group = b.chatType === 'group';
-  const access = b.access ?? 'owner';
+  const access = groupAccessOf(b.access);
   const topics = state.topics.filter((t) => t.bindingId === b.id);
   const runningCount = topics.filter((t) => t.state === 'ready').length;
-  const topicConfigs = state.agentConfigs.filter((c) => !c.apiOnly);
-  const memberConfigs = topicConfigs.filter((c) => c.openToMembers);
-  const selectableConfigs =
-    access === 'members'
-      ? topicConfigs.filter((c) => c.openToMembers || c.id === b.agentConfigId)
-      : state.agentConfigs.filter((c) => !c.apiOnly || c.id === b.agentConfigId);
+  const selectableConfigs = fixableConfigs(state.agentConfigs, access, b.agentConfigId);
 
   const showError = (msg: string) => toast(msg, 'error');
 
@@ -169,24 +166,12 @@ function BindingDetail({
                 <InlineSelect
                   ariaLabel="谁可以 @ 机器人"
                   value={access}
-                  options={[
-                    { value: 'owner', label: '只有我' },
-                    { value: 'members', label: '群里所有人' },
-                  ]}
-                  onSave={(next) => saveField({ access: next as 'owner' | 'members' })}
+                  options={groupAccessOptions}
+                  onSave={(next) => saveField({ access: next as GroupAccess })}
                   onError={showError}
                 />
               </PropRow>
-              {access === 'members' && (
-                <div className="prop-notes">
-                  <p className="dialog-note">群成员的消息会交给 Agent 处理，Agent 可能会修改代码。</p>
-                  <p className="dialog-note">
-                    {memberConfigs.length
-                      ? `成员开的话题只会用这些 Agent 配置：${memberConfigs.map((c) => c.name).join('、')}。`
-                      : '还没有对成员开放的 Agent 配置，成员开的话题不会启动。在「Agent 配置」里打开「成员开的话题可以用」。'}
-                  </p>
-                </div>
-              )}
+              <GroupAccessNotes access={access} configs={state.agentConfigs} />
             </>
           ) : (
             <>
@@ -237,6 +222,9 @@ function BindingDetail({
   );
 }
 
+// What the list says of a group whose members may @ the bot: everywhere in it, or in the topics that the owner opened.
+const accessMarks: Record<GroupAccess, string> = { owner: '', replies: '话题里所有人可用', members: '群里所有人可用' };
+
 export function BindingsPage(props: Props) {
   const { state, selectedId, onSelect } = props;
   const active = state.bindings.find((b) => b.id === selectedId) ?? state.bindings[0];
@@ -246,10 +234,7 @@ export function BindingsPage(props: Props) {
         const app = state.apps.find((a) => a.id === b.appId);
         const project = state.projects.find((p) => p.id === b.defaultProjectId);
         const status = bindingStatus(b, state);
-        const meta = [
-          `${chatTypeLabel(b.chatType)} · ${app?.name ?? b.appId}`,
-          b.access === 'members' ? '群里所有人可用' : '',
-        ]
+        const meta = [`${chatTypeLabel(b.chatType)} · ${app?.name ?? b.appId}`, accessMarks[groupAccessOf(b.access)]]
           .filter(Boolean)
           .join(' · ');
         return (

@@ -5,7 +5,15 @@ import { bareMention, isRootWithdrawn, supported, transient } from '../feishu/pl
 import { titleOf } from '../feishu/attachments.ts';
 import { readTimeoutMs } from '../feishu/thread-context.ts';
 import { slash } from './commands.ts';
-import { digestsRefused, openToMembers, roleOf, senderOf, senderTag, takesDigests } from './access.ts';
+import {
+  digestsRefused,
+  membersOpenTopics,
+  openToMembers,
+  roleOf,
+  senderOf,
+  senderTag,
+  takesDigests,
+} from './access.ts';
 import { agentNameOf } from './agent-name.ts';
 import { brief } from './notices.ts';
 import { draftsWaiting } from '../messages/messages.ts';
@@ -383,12 +391,13 @@ export class Topics {
   // Message msg of binding b, or, when the owner replied to a card of topic drafted in a direct chat (see draftCardTopic and handleUnbound),
   // of that topic.
   async take(a: App, b: Binding, msg: Inbound, drafted?: Topic) {
+    const sender = senderOf(a, msg);
+    if (sender) msg = { ...msg, sender };
+    if (!drafted && this.opensForbiddenTopic(b, msg)) return;
     if (!supported(msg)) return this.unsupported(a, b, msg);
     // The agent is not given an empty message: a bare mention is a request to look at the thread, which the stand-in says.
     const bare = bareMention(msg);
     if (bare) msg = { ...msg, content: bareMentionText };
-    const sender = senderOf(a, msg);
-    if (sender) msg = { ...msg, sender };
     // The commands decide about topics and agents, which only an owner does.
     if (sender && !sender.owner && [slash.adopt, slash.release, slash.stop].includes(msg.content.trim())) {
       this.store.log(
@@ -419,6 +428,14 @@ export class Topics {
     // The commands mean nothing to a topic without a session.
     if (t.state !== 'open' && [slash.stop, slash.release].includes(text)) return;
     return this.deliver(a, b, t, msg, { reaction: msg.messageId });
+  }
+
+  // Whether message msg of binding b would open a topic that its sender may not open: no topic holds it, and the group lets only the owners
+  // open topics (see membersOpenTopics) while someone else sent it. take drops it without a word, before even the notice for a kind that
+  // Bridge cannot forward, as a chat for the owners only drops every message of anyone else (see Platforms.toTopics).
+  opensForbiddenTopic(b: Binding, msg: Inbound) {
+    if (!msg.sender || msg.sender.owner || membersOpenTopics(b)) return false;
+    return !this.workTopic(b, this.topicPlace(b, msg).rootId);
   }
 
   // Message msg of binding b, in place, which no topic has: a command of the chat, or the first message of a new topic.
