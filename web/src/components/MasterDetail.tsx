@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode, RefObject } from 'react';
 import { Icon } from './Icon.tsx';
 
 // Shared master-detail shell: a scrollable list column on the left and a full-height detail/editor area on the right.
@@ -10,6 +10,8 @@ export function MasterDetail({
   filters,
   list,
   listEmpty,
+  listRef,
+  onListScroll,
   detail,
 }: {
   title: string;
@@ -19,6 +21,8 @@ export function MasterDetail({
   filters?: ReactNode;
   list: ReactNode;
   listEmpty?: ReactNode;
+  listRef?: RefObject<HTMLDivElement | null>;
+  onListScroll?: () => void;
   detail: ReactNode;
 }) {
   return (
@@ -42,7 +46,9 @@ export function MasterDetail({
           </div>
         </div>
         {filters && <div className="md-list-filters">{filters}</div>}
-        <div className="md-items">{listEmpty ?? list}</div>
+        <div className="md-items" ref={listRef} onScroll={onListScroll}>
+          {listEmpty ?? list}
+        </div>
       </section>
       <section className="md-detail">{detail}</section>
     </div>
@@ -61,23 +67,31 @@ export function MasterItem({
   meta,
   aside,
   summary,
+  dataRootId,
 }: {
   active: boolean;
   muted?: boolean;
   problem?: boolean;
-  onClick: () => void;
+  onClick: (e: MouseEvent<HTMLButtonElement>) => void;
   icon?: ReactNode;
   title: ReactNode;
   badge?: ReactNode;
   meta?: ReactNode;
   aside?: ReactNode;
   summary?: ReactNode;
+  dataRootId?: string;
 }) {
   const classes = ['md-item', active && 'active', muted && 'md-item--muted', problem && 'md-item--problem']
     .filter(Boolean)
     .join(' ');
   return (
-    <button type="button" className={classes} aria-current={active ? 'true' : undefined} onClick={onClick}>
+    <button
+      type="button"
+      className={classes}
+      aria-current={active ? 'true' : undefined}
+      data-root-id={dataRootId}
+      onClick={onClick}
+    >
       {icon && <span className="md-item-icon">{icon}</span>}
       <span className="md-item-body">
         <span className="md-item-row">

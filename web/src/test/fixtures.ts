@@ -1,7 +1,52 @@
 import { vi } from 'vitest';
 import type { ConsoleState } from '../../../server/console-state.ts';
+import type { GraphRoot, GraphRootsResponse } from '../../../tasks/graph-types.ts';
 import type { ConsoleApp } from '../model.ts';
 import themeScript from '../../public/theme.js?raw';
+
+// Builds a /api/graph/roots response from a ConsoleState where every topic and ask is a standalone root.
+export function rootsFromState(state: Pick<ConsoleState, 'topics' | 'asks'>): GraphRootsResponse {
+  const roots: GraphRoot[] = [
+    ...state.topics.map((t): GraphRoot => ({
+      node: {
+        key: `topic:${t.id}`,
+        kind: 'topic',
+        id: t.id,
+        title: t.title,
+        bindingId: t.bindingId,
+        state: t.state,
+        status: t.status,
+        createdAt: t.createdAt,
+        activeAt: t.createdAt,
+        ...(t.state !== 'closed' ? { live: true as const } : {}),
+        ...(t.resident ? { resident: true as const } : {}),
+      },
+      descendants: 0,
+      running: 0,
+      lastActiveAt: t.createdAt,
+      bindingIds: t.bindingId ? [t.bindingId] : [],
+    })),
+    ...state.asks.map((a): GraphRoot => ({
+      node: {
+        key: `ask:${a.id}`,
+        kind: 'ask',
+        id: a.id,
+        title: a.title,
+        bindingId: a.bindingId,
+        state: a.state,
+        status: a.status,
+        createdAt: a.createdAt,
+        activeAt: a.lastActiveAt ?? a.createdAt,
+        ...(a.state === 'starting' || a.state === 'open' ? { live: true as const } : {}),
+      },
+      descendants: 0,
+      running: 0,
+      lastActiveAt: a.lastActiveAt ?? a.createdAt,
+      bindingIds: a.bindingId ? [a.bindingId] : [],
+    })),
+  ];
+  return { roots };
+}
 
 // Runs public/theme.js the way the pages' <head> does: as a classic script, before the app renders.
 export const runThemeScript = () => new Function(themeScript)();

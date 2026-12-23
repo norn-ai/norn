@@ -469,6 +469,21 @@ function createPreviewState() {
         createdAt: baseTime - 86_400_000,
       },
       {
+        id: 't-g-console-layout',
+        bindingId: 'b-1',
+        appId: 'app-1',
+        chatId: 'oc_demo_group_001',
+        rootId: 'om_demo_06',
+        machineId: 'm-1',
+        agent: 'w1:p4',
+        agentName: 'feishu-layout',
+        title: '实现纯函数树布局',
+        state: 'ready',
+        status: 'working',
+        error: '',
+        createdAt: baseTime - 3 * 86_400_000,
+      },
+      {
         id: 't-6',
         bindingId: 'b-3',
         appId: 'app-1',
@@ -1122,12 +1137,712 @@ function createPreviewSessionEvents(baseTime) {
   };
 }
 
+function createPreviewGraph() {
+  const now = Date.now();
+  const M = 60_000;
+  const H = 3_600_000;
+  const D = 86_400_000;
+
+  const nodes = [];
+  const edges = [];
+
+  const addNode = (node) => {
+    nodes.push(node);
+    return node.key;
+  };
+  const addEdge = (from, to, kind, tree = true) => {
+    edges.push({ from, to, kind, tree });
+  };
+
+  // --- Resident Agent root (always in list, kind label "常驻", never has descendants) ---
+  addNode({
+    key: 'topic:t-g-resident',
+    kind: 'topic',
+    id: 't-g-resident',
+    title: '日常协作常驻助手',
+    bindingId: 'b-2',
+    state: 'ready',
+    status: 'idle',
+    resident: true,
+    createdAt: now - 30 * D,
+    activeAt: now - 5 * M,
+    live: true,
+  });
+
+  // --- Tree 1 (4 levels deep, 14 nodes): 管理台会话关系图 (only opened/asked/delegated/continued) ---
+  const cRoot = addNode({
+    key: 'topic:t-g-console-root',
+    kind: 'topic',
+    id: 't-g-console-root',
+    title: '规划管理台会话关系图方案',
+    bindingId: 'b-1',
+    state: 'ready',
+    status: 'working',
+    outcome: 'open',
+    origin: 'message',
+    createdAt: now - 5 * D,
+    activeAt: now - 8 * M,
+    live: true,
+  });
+  const cSpec = addNode({
+    key: 'topic:t-g-console-spec',
+    kind: 'topic',
+    id: 't-g-console-spec',
+    title: '定义根列表与树接口类型',
+    bindingId: 'b-1',
+    state: 'closed',
+    outcome: 'achieved',
+    origin: 'agent',
+    createdAt: now - 4.5 * D,
+    activeAt: now - 2.8 * D,
+  });
+  const cLayout = addNode({
+    key: 'topic:t-g-console-layout',
+    kind: 'topic',
+    id: 't-g-console-layout',
+    title: '实现纯函数树布局',
+    bindingId: 'b-1',
+    state: 'ready',
+    status: 'working',
+    outcome: 'open',
+    origin: 'agent',
+    createdAt: now - 3.8 * D,
+    activeAt: now - 14 * M,
+    live: true,
+  });
+  const cUi = addNode({
+    key: 'topic:t-g-console-ui',
+    kind: 'topic',
+    id: 't-g-console-ui',
+    title: '会话页根列表与关系图切换',
+    bindingId: 'b-1',
+    state: 'ready',
+    status: 'working',
+    outcome: 'open',
+    origin: 'agent',
+    createdAt: now - 3.1 * D,
+    activeAt: now - 10 * M,
+    live: true,
+  });
+  const cUiCont = addNode({
+    key: 'topic:t-g-console-cont',
+    kind: 'topic',
+    id: 't-g-console-cont',
+    title: '接管既有列表筛选逻辑',
+    bindingId: 'b-3',
+    state: 'closed',
+    outcome: 'achieved',
+    origin: 'adopted',
+    createdAt: now - 2.9 * D,
+    activeAt: now - 1.5 * D,
+  });
+  addEdge(cRoot, cSpec, 'opened', true);
+  addEdge(cRoot, cLayout, 'opened', true);
+  addEdge(cRoot, cUi, 'opened', true);
+  addEdge(cUi, cUiCont, 'continued', true);
+
+  addEdge(
+    cSpec,
+    addNode({
+      key: 'ask:ask-g-c1',
+      kind: 'ask',
+      id: 'ask-g-c1',
+      title: '评审接口字段与边界错误码',
+      bindingId: 'b-2',
+      state: 'closed',
+      outcome: 'achieved',
+      createdAt: now - 4.2 * D,
+      activeAt: now - 3.5 * D,
+    }),
+    'asked',
+    true,
+  );
+
+  const cLayoutSub = addNode({
+    key: 'topic:t-g-console-zoom',
+    kind: 'topic',
+    id: 't-g-console-zoom',
+    title: '调整缩放分级与 100% 默认视图',
+    bindingId: 'b-1',
+    state: 'ready',
+    status: 'idle',
+    outcome: 'open',
+    origin: 'agent',
+    createdAt: now - 2.5 * D,
+    activeAt: now - 45 * M,
+    live: true,
+  });
+  const cLayoutBench = addNode({
+    key: 'ask:ask-g-c2',
+    kind: 'ask',
+    id: 'ask-g-c2',
+    title: '压测 300 节点零重叠布局',
+    bindingId: 'b-2',
+    state: 'open',
+    status: 'working',
+    delegated: true,
+    createdAt: now - 2 * D,
+    activeAt: now - 22 * M,
+    live: true,
+  });
+  addEdge(cLayout, cLayoutSub, 'opened', true);
+  addEdge(cLayout, cLayoutBench, 'delegated', true);
+
+  addEdge(
+    cLayoutSub,
+    addNode({
+      key: 'ask:ask-g-c3',
+      kind: 'ask',
+      id: 'ask-g-c3',
+      title: '核对暗色与亮色主题对比度',
+      bindingId: 'b-2',
+      state: 'closed',
+      outcome: 'achieved',
+      createdAt: now - 1.8 * D,
+      activeAt: now - 12 * H,
+    }),
+    'asked',
+    true,
+  );
+  addEdge(
+    cLayoutSub,
+    addNode({
+      key: 'ask:ask-g-c4',
+      kind: 'ask',
+      id: 'ask-g-c4',
+      title: '验证滚轮缩放中心点偏移',
+      bindingId: 'b-2',
+      state: 'open',
+      status: 'working',
+      createdAt: now - 1.2 * D,
+      activeAt: now - 18 * M,
+      live: true,
+    }),
+    'asked',
+    true,
+  );
+
+  const cUiA11y = addNode({
+    key: 'ask:ask-g-c5',
+    kind: 'ask',
+    id: 'ask-g-c5',
+    title: '补齐键盘聚焦与读屏标签',
+    bindingId: 'b-2',
+    state: 'open',
+    status: 'working',
+    delegated: true,
+    createdAt: now - 1.5 * D,
+    activeAt: now - 30 * M,
+    live: true,
+  });
+  const cUiCsp = addNode({
+    key: 'ask:ask-g-c6',
+    kind: 'ask',
+    id: 'ask-g-c6',
+    title: '检查 CSP 无内联样式表约束',
+    bindingId: 'b-2',
+    state: 'closed',
+    outcome: 'achieved',
+    createdAt: now - 2.1 * D,
+    activeAt: now - 16 * H,
+  });
+  const cUiReg = addNode({
+    key: 'ask:ask-g-c7',
+    kind: 'ask',
+    id: 'ask-g-c7',
+    title: '回归列表筛选与详情单测',
+    bindingId: 'b-2',
+    state: 'closed',
+    outcome: 'achieved',
+    createdAt: now - 1 * D,
+    activeAt: now - 2 * H,
+  });
+  addEdge(cUi, cUiCsp, 'asked', true);
+  addEdge(cUi, cUiA11y, 'delegated', true);
+  addEdge(cUiA11y, cUiReg, 'asked', true);
+
+  // --- Tree 2 (Largest tree: ~50 nodes, with one hub node having 37 direct children) ---
+  const hubKey = addNode({
+    key: 'topic:t-g-stability-hub',
+    kind: 'topic',
+    id: 't-g-stability-hub',
+    title: '季度稳定性专项巡检总控',
+    bindingId: 'b-1',
+    state: 'ready',
+    status: 'working',
+    outcome: 'open',
+    origin: 'message',
+    createdAt: now - 10 * D,
+    activeAt: now - 12 * M,
+    live: true,
+  });
+  const stabilityModules = [
+    '订单中心连接池上限核查',
+    '支付回调幂等键审计',
+    '库存扣减死锁重试检查',
+    '消息队列积压告警阈值复核',
+    '对象存储超时熔断配置',
+    '边缘节点证书自动续期检查',
+    '网关限流规则灰度验证',
+    '日志采集磁盘水位保护',
+    '核心接口降级开关演练',
+    '只读副本切换延迟核查',
+    '定时任务幂等锁过期时间审计',
+    '搜索索引热重建内存峰值检查',
+    '通知中心弱网重试退避策略',
+    '用户会话存储分片均衡检查',
+    '报表导出大查询超时隔离',
+    '文件上传断点续传校验',
+    '第三方 Webhook 失败队列清理',
+    '配置中心推送回滚演练',
+    '灰度分流规则冲突检查',
+    '指标上报批量压缩率评估',
+    '慢 SQL 自动拦截白名单复核',
+    '跨机房专线抖动容灾演练',
+    '缓存雪崩随机过期时间检查',
+    '工作流引擎卡死任务自愈',
+    '后台异步队列优先级隔离',
+    '账单对账任务断点恢复验证',
+    '权限缓存一致性刷新检查',
+    '国际区路由健康探测优化',
+    '容器探针超时参数统一',
+    '核心库主从延迟监控补齐',
+    '链路追踪采样率动态调整',
+    '静态资源 CDN 回源兜底验证',
+    '审批流超时提醒补偿机制',
+    '告警静默规则冲突审计',
+    '冷热数据归档切换演练',
+    '内部 RPC 超时传递链核查',
+    '多活机房流量回切预案验证',
+  ];
+  const hubChildKeys = [];
+  stabilityModules.forEach((title, idx) => {
+    const isTopic = idx % 3 === 0;
+    const isDelegated = !isTopic && idx % 4 === 1;
+    const id = isTopic ? `t-g-stab-${idx + 1}` : `ask-g-stab-${idx + 1}`;
+    const key = isTopic ? `topic:${id}` : `ask:${id}`;
+    const isLive = idx >= stabilityModules.length - 4;
+    const isFailed = idx === 31;
+    const cAgo = (8 - idx * 0.19) * D;
+    const aAgo = isLive ? (stabilityModules.length - idx) * 16 * M : (7.5 - idx * 0.18) * D;
+    addNode({
+      key,
+      kind: isTopic ? 'topic' : 'ask',
+      id,
+      title,
+      bindingId: isTopic ? 'b-1' : 'b-2',
+      state: isFailed ? 'failed' : isLive ? (isTopic ? 'ready' : 'open') : 'closed',
+      ...(isLive ? { status: 'working', live: true } : {}),
+      outcome: isFailed ? 'dropped' : isLive ? (isTopic ? 'open' : undefined) : 'achieved',
+      ...(isTopic ? { origin: 'agent' } : {}),
+      ...(isDelegated ? { delegated: true } : {}),
+      createdAt: now - cAgo,
+      activeAt: now - aAgo,
+    });
+    addEdge(hubKey, key, isTopic ? 'opened' : isDelegated ? 'delegated' : 'asked', true);
+    hubChildKeys.push(key);
+  });
+  // Add 12 grandchildren under the latest children so total nodes in this tree = 1 + 37 + 12 = 50.
+  for (let g = 0; g < 12; g += 1) {
+    const parent = hubChildKeys[hubChildKeys.length - 1 - (g % 4)];
+    const gId = `ask-g-stab-sub-${g + 1}`;
+    addEdge(
+      parent,
+      addNode({
+        key: `ask:${gId}`,
+        kind: 'ask',
+        id: gId,
+        title: `专项子项验证与回归 #${g + 1}`,
+        bindingId: 'b-2',
+        state: g < 2 ? 'open' : 'closed',
+        ...(g < 2 ? { status: 'working', live: true } : { outcome: 'achieved' }),
+        createdAt: now - (2 - g * 0.1) * D,
+        activeAt: now - (g < 2 ? (g + 1) * 20 * M : (1.5 - g * 0.08) * D),
+      }),
+      g % 3 === 0 ? 'delegated' : 'asked',
+      true,
+    );
+  }
+
+  // --- Tree 3 (Automation task root with daily spawned topics) ---
+  const autoRoot = addNode({
+    key: 'schedule:s-g-daily-probe',
+    kind: 'schedule',
+    id: 's-g-daily-probe',
+    title: '每日核心接口延迟与错误率巡检',
+    bindingId: 'b-3',
+    state: 'active',
+    outcome: 'done',
+    phrase: '每天 08:30',
+    createdAt: now - 14 * D,
+    activeAt: now - 25 * M,
+  });
+  const dailyRuns = [
+    ['t-g-probe-1', '12-18 华北节点超时波动排查', 'closed', undefined, 'achieved', false, 5 * D, 4.6 * D],
+    ['t-g-probe-2', '12-19 支付网关 502 尖刺定位', 'closed', undefined, 'achieved', false, 4 * D, 3.7 * D],
+    ['t-g-probe-3', '12-20 搜索索引重建慢查询分析', 'closed', undefined, 'achieved', false, 3 * D, 2.5 * D],
+    ['t-g-probe-4', '12-21 夜间缓存命中率下降复盘', 'closed', undefined, 'achieved', false, 2 * D, 1.8 * D],
+    ['t-g-probe-5', '12-22 跨区回调延迟升高排查', 'closed', undefined, 'achieved', false, 1 * D, 14 * H],
+    ['t-g-probe-6', '12-23 早高峰鉴权接口毛刺跟进', 'ready', 'working', 'open', true, 4 * H, 25 * M],
+  ];
+  let latestProbeKey = '';
+  for (const [id, title, state, status, outcome, live, cAgo, aAgo] of dailyRuns) {
+    const k = addNode({
+      key: `topic:${id}`,
+      kind: 'topic',
+      id,
+      title,
+      bindingId: 'b-3',
+      state,
+      ...(status ? { status } : {}),
+      outcome,
+      origin: 'schedule',
+      createdAt: now - cAgo,
+      activeAt: now - aAgo,
+      ...(live ? { live: true } : {}),
+    });
+    addEdge(autoRoot, k, 'continued', true);
+    latestProbeKey = k;
+  }
+  addEdge(
+    latestProbeKey,
+    addNode({
+      key: 'ask:ask-g-probe-1',
+      kind: 'ask',
+      id: 'ask-g-probe-1',
+      title: '比对近 3 天鉴权 P99 分布',
+      bindingId: 'b-2',
+      state: 'open',
+      status: 'working',
+      createdAt: now - 2 * H,
+      activeAt: now - 20 * M,
+      live: true,
+    }),
+    'asked',
+    true,
+  );
+
+  // --- Tree 4 (Gateway auth 401 investigation, linked to t-1) ---
+  const aRoot = addNode({
+    key: 'topic:t-1',
+    kind: 'topic',
+    id: 't-1',
+    title: '排查登录态刷新偶发 401 问题',
+    bindingId: 'b-1',
+    state: 'ready',
+    status: 'working',
+    outcome: 'open',
+    origin: 'message',
+    createdAt: now - 5.5 * D,
+    activeAt: now - 18 * M,
+    live: true,
+  });
+  const authSubs = [
+    ['t-g-auth-queue', '串行化令牌刷新并发队列', 'ready', 'working', 'open', true, 4.8 * D, 55 * M],
+    ['t-g-auth-reg', '补齐网关 401 回归用例', 'closed', undefined, 'achieved', false, 4.2 * D, 2.1 * D],
+    ['t-g-auth-old', '验证旧版本客户端刷新兼容', 'failed', undefined, 'dropped', false, 2.9 * D, 1.2 * D],
+    ['t-g-auth-canary', '灰度放量与错误率指标观察', 'ready', 'idle', 'open', true, 1.6 * D, 2.5 * H],
+  ];
+  for (const [id, title, state, status, outcome, live, cAgo, aAgo] of authSubs) {
+    const k = addNode({
+      key: `topic:${id}`,
+      kind: 'topic',
+      id,
+      title,
+      bindingId: 'b-1',
+      state,
+      ...(status ? { status } : {}),
+      outcome,
+      origin: 'agent',
+      createdAt: now - cAgo,
+      activeAt: now - aAgo,
+      ...(live ? { live: true } : {}),
+    });
+    addEdge(aRoot, k, 'opened', true);
+  }
+
+  // --- 18 more roots with descendants (total ~22 roots with descendants) ---
+  const treeTemplates = [
+    [
+      'b-1',
+      '排查检索服务 P99 延迟抖动',
+      ['优化热点词条二级缓存策略', '重平衡高负载索引分片路由', '对比 LRU 与 LFU 命中率'],
+      true,
+      0,
+    ],
+    [
+      'b-3',
+      '重构多区域发布打包与回滚流程',
+      ['统一构建产物校验和清单', '实现一键回滚前状态备份', '补充灰度后自动冒烟验证'],
+      true,
+      1,
+    ],
+    ['b-1', '设计知识库按项目自动预载', ['限制预载提示词字节预算', '优化关键词与标签混合排序'], true, 2],
+    ['b-1', '排查前端打包产物 sourcemap 泄漏', ['核查构建配置与环境变量', '验证线上静态资源响应头'], false, 3],
+    ['b-2', '整理本周研发例会技术议题', ['汇总各模块阻塞项与风险', '核对下周发布窗口排期'], true, 4],
+    ['b-3', '优化值班告警聚合与静默规则', ['统计近一周重复告警分布', '调整夜间低优先级通知策略'], false, 5],
+    ['b-4', '排查国际区登录回调偶发超时', ['比对边缘节点 DNS 解析耗时', '验证备用线路自动切换'], true, 6],
+    ['b-2', '评估新版 TypeScript 升级影响', ['统计不兼容类型报错清单', '验证构建耗时与内存占用'], false, 7],
+    ['b-4', '核查海外站静态资源缓存命中率', ['分析边缘回源日志分布', '验证缓存键归一化规则'], false, 8],
+    ['b-1', '重构异步任务重试退避策略', ['梳理幂等键冲突场景', '补充死信队列告警'], true, 9],
+    ['b-2', '梳理多区域灾备演练手册', ['核对主从切换 RTO 目标', '整理演练回滚检查项'], false, 10],
+    ['b-3', '优化镜像构建层缓存命中率', ['拆分基础依赖安装层', '清理冗余构建产物'], false, 11],
+    ['b-1', '排查大文件导出内存峰值', ['改为流式分批写入', '补充压测基准用例'], true, 12],
+    ['b-4', '统一海外站点多语言日期格式', ['梳理各区域时区配置', '回归报表展示用例'], false, 13],
+    ['b-2', '评估日志检索冷热分层存储', ['估算 30 天冷存成本', '验证历史查询延迟'], false, 14],
+    ['b-1', '修复长连接重连状态机竞态', ['补充断网重连单测', '核查心跳超时参数'], true, 15],
+    ['b-3', '规范灰度发布前自动冒烟检查', ['汇总核心业务探针接口', '接入发布阻断钩子'], false, 16],
+    ['b-1', '优化管理台表格与详情加载耗时', ['合并重复状态轮询请求', '验证弱网下骨架屏展示'], true, 17],
+  ];
+  treeTemplates.forEach(([bid, rootTitle, childTitles, live, idx]) => {
+    const rId = `t-g-tree-${idx + 1}`;
+    const aAgo = live ? (35 + idx * 14) * M : (1.2 + idx * 0.4) * D;
+    const cAgo = aAgo + 2 * D;
+    const rKey = addNode({
+      key: `topic:${rId}`,
+      kind: 'topic',
+      id: rId,
+      title: rootTitle,
+      bindingId: bid,
+      state: live ? 'ready' : 'closed',
+      ...(live ? { status: idx % 2 === 0 ? 'working' : 'idle', live: true } : {}),
+      outcome: live ? 'open' : 'achieved',
+      origin: 'message',
+      createdAt: now - cAgo,
+      activeAt: now - aAgo,
+    });
+    childTitles.forEach((cTitle, ci) => {
+      const aId = `ask-g-tree-${idx + 1}-${ci + 1}`;
+      const childLive = live && ci === 0 && idx % 3 !== 2;
+      addEdge(
+        rKey,
+        addNode({
+          key: `ask:${aId}`,
+          kind: 'ask',
+          id: aId,
+          title: cTitle,
+          bindingId: 'b-2',
+          state: childLive ? 'open' : 'closed',
+          ...(childLive ? { status: 'working', live: true } : { outcome: 'achieved' }),
+          ...(ci === 1 ? { delegated: true } : {}),
+          createdAt: now - (cAgo - (ci + 1) * 3 * H),
+          activeAt: now - (childLive ? aAgo : aAgo + (ci + 1) * H),
+        }),
+        ci === 1 ? 'delegated' : 'asked',
+        true,
+      );
+    });
+  });
+
+  // --- Standalone automation task roots (5) ---
+  const soloSchedules = [
+    ['s-g-duty-brief', 'b-3', '每日早间值班简报汇总', '每天 08:30', 'active', 'done', false, 20 * D, 6 * H],
+    ['s-g-eu-health', 'b-4', '海外节点健康状态巡检', '每 30 分钟', 'active', 'done', false, 18 * D, 22 * M],
+    ['s-g-cost-report', 'b-3', '每周资源水位与成本周报', '每周五 17:00', 'paused', 'skipped', false, 15 * D, 3 * D],
+    ['s-g-cert-audit', 'b-3', '每周证书有效期巡检', '每周一 09:00', 'active', 'done', false, 22 * D, 2 * D],
+    ['s-g-dep-scan', 'b-1', '每日依赖安全漏洞扫描', '每天 07:00', 'active', 'running', true, 16 * D, 11 * M],
+  ];
+  for (const [id, bid, title, phrase, state, outcome, live, cAgo, aAgo] of soloSchedules) {
+    addNode({
+      key: `schedule:${id}`,
+      kind: 'schedule',
+      id,
+      title,
+      bindingId: bid,
+      state,
+      outcome,
+      phrase,
+      createdAt: now - cAgo,
+      activeAt: now - aAgo,
+      ...(live ? { live: true } : {}),
+    });
+  }
+
+  // --- ~272 standalone topic & ask roots -> total ~300 roots ---
+  const soloTopicsSeed = [
+    ['b-1', '修复深色模式下代码块边框对比度', 'message'],
+    ['b-1', '补齐 webhook 签名校验单测', 'message'],
+    ['b-2', '整理季度架构评审会议纪要', 'message'],
+    ['b-3', '排查凌晨定时归档偶发超时', 'message'],
+    ['b-4', '排查欧洲区静态资源加载慢', 'message'],
+    ['b-1', '排查导出 CSV 中文乱码问题', 'message'],
+    ['b-1', '优化长列表虚拟滚动抖动', 'message'],
+    ['b-1', '更新本地开发容器基础镜像', 'message'],
+    ['b-1', '排查单测偶发端口冲突', 'message'],
+    ['b-1', '清理废弃的旧版统计埋点', 'message'],
+    ['b-1', '修复日期选择器时区偏移', 'message'],
+    ['b-1', '核对接口限流错误提示文案', 'message'],
+    ['b-2', '核对下季度容量规划草案', 'message'],
+    ['b-2', '梳理新成员开发环境搭建步骤', 'message'],
+    ['b-2', '检查常用脚本权限与过期密钥', 'message'],
+    ['b-2', '整理数据库索引优化建议清单', 'message'],
+    ['b-2', '汇总接口响应耗时周趋势', 'api'],
+    ['b-2', '核对灰度发布审批流程说明', 'message'],
+    ['b-3', '调整构建缓存清理保留天数', 'message'],
+    ['b-3', '核对值班交接清单自动生成', 'message'],
+    ['b-3', '修复告警卡片链接跳转路径', 'message'],
+    ['b-4', '修复多语言日期格式不一致', 'message'],
+    ['b-4', '核对国际区邮件发送限额', 'message'],
+    ['b-4', '检查海外短信通道回执延迟', 'api'],
+  ];
+  const modules = ['订单', '支付', '网关', '检索', '通知', '日志', '配置', '报表', '鉴权', '调度', '缓存', '存储'];
+  const actions = [
+    '排查偶发超时问题',
+    '核对监控告警阈值',
+    '补充边界场景单测',
+    '清理历史兼容逻辑',
+    '优化批处理内存占用',
+    '复核接口错误码文案',
+    '检查重试幂等保护',
+    '更新运维排障文档',
+  ];
+  const bindingsCycle = ['b-1', 'b-2', 'b-3', 'b-4'];
+
+  for (let i = 0; i < 272; i += 1) {
+    const seed = soloTopicsSeed[i];
+    const bid = seed ? seed[0] : bindingsCycle[i % bindingsCycle.length];
+    const title = seed
+      ? seed[1]
+      : `${modules[i % modules.length]}服务${actions[Math.floor(i / modules.length) % actions.length]} #${i - soloTopicsSeed.length + 1}`;
+    const origin = seed ? seed[2] : i % 7 === 0 ? 'api' : i % 11 === 0 ? 'adopted' : 'message';
+    const isAsk = i >= 24 && i % 19 === 0;
+    const isLive = i < 12;
+    const isFailed = i === 3 || i === 14;
+    const aAgo = isLive ? (28 + i * 17) * M : (6 + i * 2.1) * H;
+    const id = isAsk ? `ask-g-solo-${i + 1}` : `t-g-solo-${i + 1}`;
+    addNode({
+      key: isAsk ? `ask:${id}` : `topic:${id}`,
+      kind: isAsk ? 'ask' : 'topic',
+      id,
+      title,
+      bindingId: isAsk ? 'b-2' : bid,
+      state: isFailed ? 'failed' : isLive ? (isAsk ? 'open' : 'ready') : 'closed',
+      ...(isLive ? { status: i % 3 === 0 ? 'working' : 'idle', live: true } : {}),
+      outcome: isFailed ? 'dropped' : isLive ? (isAsk ? undefined : 'open') : 'achieved',
+      ...(isAsk ? {} : { origin }),
+      createdAt: now - aAgo - 4 * H,
+      activeAt: now - aAgo,
+    });
+  }
+
+  const byKey = new Map(nodes.map((n) => [n.key, n]));
+  const treeChildren = new Map();
+  const treeParent = new Map();
+  const hasTreeParent = new Set();
+  for (const e of edges) {
+    if (!e.tree || hasTreeParent.has(e.to)) continue;
+    hasTreeParent.add(e.to);
+    treeParent.set(e.to, e.from);
+    const list = treeChildren.get(e.from) || [];
+    list.push(e.to);
+    treeChildren.set(e.from, list);
+  }
+
+  const collectSubtree = (rootKey) => {
+    const keys = [];
+    const seen = new Set();
+    const queue = [rootKey];
+    while (queue.length > 0) {
+      const k = queue.shift();
+      if (seen.has(k) || !byKey.has(k)) continue;
+      seen.add(k);
+      keys.push(k);
+      for (const child of treeChildren.get(k) || []) {
+        if (!seen.has(child)) queue.push(child);
+      }
+    }
+    return keys.map((k) => byKey.get(k));
+  };
+
+  const getRoots = () => {
+    const roots = [];
+    for (const node of nodes) {
+      if (hasTreeParent.has(node.key)) continue;
+      if (node.resident) {
+        roots.push({
+          node,
+          descendants: 0,
+          running: 0,
+          lastActiveAt: node.activeAt,
+          bindingIds: [node.bindingId],
+        });
+        continue;
+      }
+      const sub = collectSubtree(node.key);
+      const descendants = sub.length - 1;
+      const running = sub.slice(1).filter((n) => Boolean(n.live)).length;
+      const lastActiveAt = Math.max(...sub.map((n) => n.activeAt));
+      const bindingSet = new Set();
+      if (node.bindingId) bindingSet.add(node.bindingId);
+      for (const n of sub.slice(1)) {
+        if (n.kind === 'topic' && n.bindingId) bindingSet.add(n.bindingId);
+      }
+      roots.push({
+        node,
+        descendants,
+        running,
+        lastActiveAt,
+        bindingIds: [...bindingSet],
+      });
+    }
+    roots.sort((a, b) => b.lastActiveAt - a.lastActiveAt || (a.node.key < b.node.key ? -1 : 1));
+    return { roots };
+  };
+
+  const getTree = (nodeKey) => {
+    if (!/^(topic|ask|schedule):.+/.test(nodeKey)) return { status: 400, body: { error: '无效的节点键' } };
+    const targetNode = byKey.get(nodeKey);
+    if (!targetNode) {
+      return { status: 404, body: { error: '没有这个会话' } };
+    }
+    if (targetNode.resident) {
+      return { status: 200, body: { nodes: [targetNode], edges: [], omitted: 0 } };
+    }
+    let rootKey = nodeKey;
+    const seenAncestors = new Set([rootKey]);
+    while (treeParent.has(rootKey)) {
+      const parentKey = treeParent.get(rootKey);
+      if (seenAncestors.has(parentKey)) break;
+      seenAncestors.add(parentKey);
+      rootKey = parentKey;
+    }
+    const rootNode = byKey.get(rootKey);
+    const sub = collectSubtree(rootNode.key);
+    let kept = sub;
+    let omitted = 0;
+    if (sub.length > 400) {
+      const keptSet = new Set([rootNode.key]);
+      const rest = sub.slice(1).sort((a, b) => b.activeAt - a.activeAt);
+      for (const candidate of rest) {
+        if (keptSet.size >= 400) break;
+        if (keptSet.has(candidate.key)) continue;
+        const chain = [];
+        let cur = candidate.key;
+        while (cur && !keptSet.has(cur)) {
+          chain.push(cur);
+          cur = treeParent.get(cur);
+        }
+        if (keptSet.size + chain.length <= 400) {
+          for (const k of chain) keptSet.add(k);
+        }
+      }
+      kept = [rootNode, ...sub.slice(1).filter((n) => keptSet.has(n.key))];
+      omitted = sub.length - kept.length;
+    }
+    const keptSet = new Set(kept.map((n) => n.key));
+    const treeEdges = edges.filter((e) => keptSet.has(e.from) && keptSet.has(e.to));
+    return { status: 200, body: { nodes: kept, edges: treeEdges, omitted } };
+  };
+
+  return { nodes, getRoots, getTree };
+}
 export function previewApiPlugin() {
   let authed = true;
   let previewMode = { empty: false, offline: false, delayMs: 0 };
   const state = createPreviewState();
   const baseTime = Date.UTC(2026, 9, 12, 2, 15, 0);
   const kb = createPreviewKnowledge(baseTime);
+  const graphStore = createPreviewGraph();
   const sessionEventsById = createPreviewSessionEvents(baseTime);
   const topicSessions = {
     't-1': ['a1b2c3d4-0001-4000-8000-000000000001', 'b2c3d4e5-0002-4000-8000-000000000002'],
@@ -1228,9 +1943,85 @@ export function previewApiPlugin() {
           return sendJson(res, { ...skill, files: skillFiles[name] || { 'SKILL.md': toBase64('') } });
         }
 
+        if (path === '/api/graph/roots' && req.method === 'GET') {
+          if (previewMode.empty) {
+            return sendJson(res, { roots: [] });
+          }
+          return sendJson(res, graphStore.getRoots());
+        }
+
+        if (path === '/api/graph/tree' && req.method === 'GET') {
+          const nodeKey = url.searchParams.get('node') || '';
+          const result = graphStore.getTree(nodeKey);
+          return sendJson(res, result.body, result.status);
+        }
+
+        if (path === '/api/asks/detail') {
+          const id = url.searchParams.get('id') || '';
+          const ask = state.asks.find((a) => a.id === id);
+          const gNode = graphStore.nodes.find((n) => n.kind === 'ask' && n.id === id);
+          if (!ask && !gNode) return sendJson(res, { error: '没有这个后台会话' }, 404);
+          const base = ask || {
+            id: gNode.id,
+            title: gNode.title,
+            askerTitle: '上游会话',
+            bindingId: gNode.bindingId,
+            state: gNode.state,
+            status: gNode.status,
+            report:
+              gNode.outcome === 'achieved'
+                ? { achieved: true, summary: `已完成「${gNode.title}」，所有检查项与回归测试均通过。` }
+                : gNode.outcome === 'dropped'
+                  ? { achieved: false, summary: `未能完成「${gNode.title}」，已记录阻断原因并通知发起方。` }
+                  : undefined,
+            createdAt: gNode.createdAt,
+            lastActiveAt: gNode.activeAt,
+            ...(gNode.state === 'closed' ? { closedAt: gNode.activeAt } : {}),
+          };
+          return sendJson(res, {
+            ...base,
+            sessions: [],
+            transcript: {
+              status: 'ok',
+              incomplete: false,
+              entries: [
+                {
+                  from: 'owner',
+                  at: new Date(base.createdAt).toISOString(),
+                  text: `请执行「${base.title}」并汇报结论。`,
+                },
+                {
+                  from: 'agent',
+                  at: new Date(base.lastActiveAt).toISOString(),
+                  text: `已核查相关代码与日志，${base.report?.summary || '正在整理最终结果。'}`,
+                },
+              ],
+            },
+          });
+        }
+
         if (path === '/api/topics/detail') {
           const id = url.searchParams.get('id') || '';
-          const topic = state.topics.find((t) => t.id === id);
+          const stateTopic = state.topics.find((t) => t.id === id);
+          const gNode = !stateTopic ? graphStore.nodes.find((n) => n.kind === 'topic' && n.id === id) : null;
+          const topic =
+            stateTopic ||
+            (gNode
+              ? {
+                  id: gNode.id,
+                  bindingId: gNode.bindingId,
+                  appId: 'app-1',
+                  chatId: 'oc_demo_group_001',
+                  rootId: `om_${gNode.id}`,
+                  machineId: 'm-1',
+                  agent: 'w1:p2',
+                  agentName: `feishu-${gNode.id.slice(-4)}`,
+                  title: gNode.title,
+                  state: gNode.state,
+                  error: gNode.state === 'failed' ? '验证步骤执行超时，请检查日志' : '',
+                  createdAt: gNode.createdAt,
+                }
+              : null);
           if (!topic) return sendJson(res, { error: '会话不存在' }, 404);
           const binding = state.bindings.find((b) => b.id === topic.bindingId);
           const project = state.projects.find((p) => p.id === (topic.projectId || binding?.defaultProjectId));

@@ -9,7 +9,7 @@ import type { ConsoleTopicDetail } from '../../topics/topic-detail.ts';
 import { topicExamples } from '../../testing/topic-examples.ts';
 import { App } from './App.tsx';
 import { assign } from './location.ts';
-import { base64, bodyOf, callsTo, deferred, reply, sampleState, stubFetch } from './test/fixtures.ts';
+import { base64, bodyOf, callsTo, deferred, reply, rootsFromState, sampleState, stubFetch } from './test/fixtures.ts';
 import { useBridge } from './useBridge.ts';
 
 // Navigation is replaced; reading and clearing the query string run against jsdom's real history.
@@ -244,7 +244,7 @@ test('empty pages show only a short status', async () => {
     skills: [],
     logs: [],
   };
-  stubFetch({ '/api/state': state });
+  stubFetch({ '/api/state': state, '/api/graph/roots': { roots: [] } });
   const user = userEvent.setup();
   render(<App />);
   await screen.findByRole('button', { name: '添加飞书' });
@@ -274,7 +274,7 @@ test('empty pages show only a short status', async () => {
   await user.click(
     within(document.querySelector<HTMLElement>('.sidebar')!).getByRole('button', { name: /^会话\s*\d*$/ }),
   );
-  expect(document.querySelector('.md-list .md-items-empty')!.textContent).toBe('没有未结束的会话');
+  expect(await screen.findByText('没有未结束的会话')).toBeTruthy();
   expect(document.querySelector('.md-detail-empty .empty-state')!.textContent).toBe('当前没有未结束的会话。');
   await user.click(nav('连接日志'));
   expect(document.querySelector('.stream-empty')!.textContent).toBe('暂无事件');
@@ -813,12 +813,13 @@ test('sessions page defaults to non-closed topics, switches to all, filters by s
       createdAt: Date.UTC(2026, 8, 26, 1, 0),
     },
   );
-  stubFetch({ '/api/state': state });
+  stubFetch({ '/api/state': state, '/api/graph/roots': () => rootsFromState(state) });
   const user = userEvent.setup();
   render(<App />);
 
   // Sidebar count reflects only non-closed topics (t-1 ready, t-2 failed).
   await user.click(await screen.findByRole('button', { name: '会话2' }));
+  await screen.findByRole('button', { name: /升级依赖/ });
   const items = () => [...document.querySelectorAll<HTMLElement>('.md-items .md-item')];
 
   // Default scope is 未结束: newest first, excluding closed topics.
@@ -901,6 +902,7 @@ test('sessions page lists background asks with source and status badges, filters
   );
   stubFetch({
     '/api/state': state,
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/asks/detail?id=ask-open': {
       ...state.asks[0],
       transcript: {
@@ -924,15 +926,15 @@ test('sessions page lists background asks with source and status badges, filters
   await user.click(await screen.findByRole('button', { name: '会话5' }));
 
   // Default 未结束 scope shows starting and open asks, and hides closed and failed asks.
+  const openItem = await screen.findByRole('button', { name: /评审登录改动/ });
   expect(screen.queryByRole('button', { name: /已结束的后台调用/ })).toBeNull();
   expect(screen.queryByRole('button', { name: /启动失败的后台调用/ })).toBeNull();
 
-  const openItem = screen.getByRole('button', { name: /评审登录改动/ });
-  expect(within(openItem).getByText('后台调用 · 由「修复登录页」发起')).toBeTruthy();
+  expect(within(openItem).getByText(/后台会话/)).toBeTruthy();
   expect(within(openItem).getByText('运行中').className).toBe('badge');
 
   const waitingItem = screen.getByRole('button', { name: /等待确认的后台调用/ });
-  expect(within(waitingItem).getByText('后台调用')).toBeTruthy();
+  expect(within(waitingItem).getByText(/后台会话/)).toBeTruthy();
   expect(within(waitingItem).getByText('等待处理').classList.contains('warn')).toBe(true);
 
   const startingItem = screen.getByRole('button', { name: /启动中的后台调用/ });
@@ -973,12 +975,13 @@ test('sessions page shows the server error when a background ask detail returns 
   });
   stubFetch({
     '/api/state': state,
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/asks/detail?id=ask-missing': reply({ error: '没有这个后台会话' }, 404),
   });
   const user = userEvent.setup();
   render(<App />);
   await user.click(await screen.findByRole('button', { name: /^会话\d/ }));
-  const item = screen.getByRole('button', { name: /已消失的后台调用/ });
+  const item = await screen.findByRole('button', { name: /已消失的后台调用/ });
   await user.click(item);
   const detail = document.querySelector<HTMLElement>('.md-detail')!;
   expect(await within(detail).findByText('没有这个后台会话')).toBeTruthy();
@@ -1060,6 +1063,7 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
   );
   stubFetch({
     '/api/state': state,
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/topics/detail?id=t-1': {
       id: 't-1',
       title: '修复登录页',
@@ -1142,7 +1146,7 @@ test('clicking a session opens its detail dialog with task, location, Feishu lin
 
   // Select t-1: full inline detail with transcript and Feishu link (no dialog).
   const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
-  await user.click(screen.getByRole('button', { name: /修复登录页/ }));
+  await user.click(await screen.findByRole('button', { name: /修复登录页/ }));
   expect(window.location.hash).toBe('#sessions/t-1');
   expect(document.querySelector('dialog')).toBeNull();
   expect(await within(detail()).findByText('修复登录页提交按钮无响应')).toBeTruthy();
@@ -1226,6 +1230,7 @@ test('sessions page shows topic session status in list and detail and displays a
   ];
   stubFetch({
     '/api/state': state,
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/topics/detail?id=t-wait': {
       id: 't-wait',
       title: '等待审批的话题',
@@ -1267,7 +1272,7 @@ test('sessions page shows topic session status in list and detail and displays a
   render(<App />);
   await user.click(await screen.findByRole('button', { name: '会话3' }));
 
-  const waitItem = screen.getByRole('button', { name: /等待审批的话题/ });
+  const waitItem = await screen.findByRole('button', { name: /等待审批的话题/ });
   expect(within(waitItem).getByText('等待处理').classList.contains('warn')).toBe(true);
   const workItem = screen.getByRole('button', { name: /正在执行的话题/ });
   expect(within(workItem).getByText('运行中').className).toBe('badge');
@@ -1280,7 +1285,8 @@ test('sessions page shows topic session status in list and detail and displays a
     return dt.parentElement?.querySelector('dd')?.textContent;
   };
 
-  // Waiting topic is selected first: detail header shows 等待处理 and Agent row shows agentName.
+  // Waiting topic: detail header shows 等待处理 and Agent row shows agentName.
+  await user.click(waitItem);
   expect(await within(detail()).findByText('这个会话没有对话记录')).toBeTruthy();
   expect(within(detail()).getByText('等待处理').classList.contains('warn')).toBe(true);
   expect(agentRowValue()).toBe('feishu-wait');
@@ -1323,6 +1329,7 @@ test('sessions page keeps task status independent from session status', async ()
   state.topics = [endedExample.topic, closedWithOpenTask.topic];
   stubFetch({
     '/api/state': state,
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/topics/detail?id=ended': endedExample.detail,
     '/api/topics/detail?id=closed-open-task': closedWithOpenTask.detail,
   });
@@ -1335,6 +1342,7 @@ test('sessions page keeps task status independent from session status', async ()
   const taskBadge = () => detail().querySelector<HTMLElement>('.detail-task .badge')!;
 
   // Open session with achieved task: session badge is 运行中, task badge is 已完成.
+  await user.click(await screen.findByRole('button', { name: /评审/ }));
   expect(await within(detail()).findByText('评审改动')).toBeTruthy();
   expect(headerBadge().textContent).toBe('运行中');
   expect(headerBadge().classList.contains('badge')).toBe(true);
@@ -1360,6 +1368,7 @@ test('sessions page shows no task badge and creates no task when opening a topic
   state.topics = [absent.topic, resident.topic];
   const fetch = stubFetch({
     '/api/state': state,
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/topics/detail?id=absent': absent.detail,
     '/api/topics/detail?id=resident': resident.detail,
   });
@@ -1372,7 +1381,7 @@ test('sessions page shows no task badge and creates no task when opening a topic
 
   // Both topics without a task show 暂无任务记录 and render no task badge.
   for (const title of ['未关联任务', '常驻 Agent']) {
-    await user.click(screen.getByRole('button', { name: new RegExp(title) }));
+    await user.click(await screen.findByRole('button', { name: new RegExp(title) }));
     expect(await within(taskSection()).findByText('暂无任务记录')).toBeTruthy();
     expect(taskSection().querySelector('.detail-task')).toBeNull();
     expect(taskSection().querySelector('.badge')).toBeNull();
@@ -1442,11 +1451,12 @@ test('task goals and resident displays survive reloading state and detail', asyn
   ];
   state.topics = topicExamples.map((e, i) => ({ ...e.topic, createdAt: e.topic.createdAt + i * 1000 }));
   const detailRoutes = Object.fromEntries(topicExamples.map((e) => [`/api/topics/detail?id=${e.topic.id}`, e.detail]));
-  const fetch = stubFetch({ '/api/state': state, ...detailRoutes });
+  const fetch = stubFetch({ '/api/state': state, '/api/graph/roots': () => rootsFromState(state), ...detailRoutes });
   const user = userEvent.setup();
 
   async function verifyDisplayed() {
     await user.click(await screen.findByRole('button', { name: '会话5' }));
+    await screen.findByRole('button', { name: /常驻 Agent/ });
     const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
     const itemByTitle = (title: string) =>
       [...document.querySelectorAll<HTMLElement>('.md-items .md-item')].find(
@@ -1512,10 +1522,11 @@ test('sessions page renders all topic examples without plugin-private fields', a
   const state = sampleState();
   state.topics = topicExamples.map((e, i) => ({ ...e.topic, createdAt: e.topic.createdAt + i * 1000 }));
   const detailRoutes = Object.fromEntries(topicExamples.map((e) => [`/api/topics/detail?id=${e.topic.id}`, e.detail]));
-  stubFetch({ '/api/state': state, ...detailRoutes });
+  stubFetch({ '/api/state': state, '/api/graph/roots': () => rootsFromState(state), ...detailRoutes });
   const user = userEvent.setup();
   render(<App />);
   await user.click(await screen.findByRole('button', { name: '会话5' }));
+  await screen.findByRole('button', { name: /常驻 Agent/ });
 
   const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
   const itemByTitle = (title: string) =>

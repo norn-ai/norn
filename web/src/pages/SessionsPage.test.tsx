@@ -2,7 +2,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { SessionEvent } from '../../../sessions/session-types.ts';
-import { reply, sampleState, stubFetch } from '../test/fixtures.ts';
+import { reply, rootsFromState, sampleState, stubFetch } from '../test/fixtures.ts';
 import { SessionsPage } from './SessionsPage.tsx';
 
 afterEach(() => {
@@ -25,6 +25,7 @@ const flush = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 test('reads session events when detail has sessions, shows messages even when machine is offline, and renders task goal as Markdown', async () => {
   const state = sampleState();
   const fetch = stubFetch({
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/topics/detail?id=t-1': {
       id: 't-1',
       title: '修复登录页',
@@ -91,6 +92,7 @@ test('loads older messages before the oldest cursor and prepends them', async ()
   const state = sampleState();
   const calls: string[] = [];
   stubFetch({
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/topics/detail?id=t-1': {
       id: 't-1',
       title: '修复登录页',
@@ -169,6 +171,7 @@ test('polls with after cursor every 4s while open, drains when more is true, and
   let pollStep = 0;
 
   stubFetch({
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/topics/detail?id=t-1': {
       id: 't-1',
       title: '修复登录页',
@@ -256,6 +259,7 @@ test('falls back to transcript with the 7-day hint only when sessions is empty, 
   });
 
   const fetch = stubFetch({
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/asks/detail?id=ask-1': {
       ...state.asks[0],
       sessions: [],
@@ -274,7 +278,7 @@ test('falls back to transcript with the 7-day hint only when sessions is empty, 
   render(<SessionsPage state={state} selectedId="ask-1" onSelect={vi.fn()} bindingId="" onBindingChange={vi.fn()} />);
 
   await user.click(screen.getByRole('button', { name: '全部' }));
-  await user.click(screen.getByRole('button', { name: /评审后台改动/ }));
+  await user.click(await screen.findByRole('button', { name: /评审后台改动/ }));
 
   const detail = document.querySelector<HTMLElement>('.md-detail')!;
   expect(
@@ -296,7 +300,13 @@ test('falls back to transcript with the 7-day hint only when sessions is empty, 
 
 test('shows empty state, error state, session divider, and truncated reply note', async () => {
   const state = sampleState();
+  state.topics.push({
+    ...state.topics[0],
+    id: 't-err',
+    title: '报错会话',
+  });
   stubFetch({
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/topics/detail?id=t-1': {
       id: 't-1',
       title: '修复登录页',
@@ -356,12 +366,8 @@ test('shows empty state, error state, session divider, and truncated reply note'
   expect(await within(detail).findByText('这个会话还没有消息')).toBeTruthy();
 
   // Error reading events
-  state.topics.push({
-    ...state.topics[0],
-    id: 't-err',
-    title: '报错会话',
-  });
   stubFetch({
+    '/api/graph/roots': () => rootsFromState(state),
     '/api/topics/detail?id=t-err': {
       id: 't-err',
       title: '报错会话',

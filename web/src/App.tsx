@@ -36,19 +36,36 @@ type DialogProps = {
   confirm?: ConfirmRequest;
 };
 
-// Resolves a console page and optional selected item ID from a URL hash (for example "#automations/abc" or "#machines/m-1").
+// Resolves a console page and optional selected item ID from a URL hash (for example "#automations/abc" or "#sessions/root/node").
 // The legacy "#schedules" hash is still accepted and opens the automation tasks page.
-function routeFromHash(hash: string): { page: Page; itemId: string } {
+function routeFromHash(hash: string): { page: Page; itemId: string; subId: string } {
   const raw = hash.replace(/^#/, '');
   const slash = raw.indexOf('/');
   const slug = slash >= 0 ? raw.slice(0, slash) : raw;
-  const itemId = slash >= 0 ? decodeURIComponent(raw.slice(slash + 1)) : '';
-  if (slug === 'automations') return { page: 'schedules', itemId };
-  return Object.hasOwn(pageInfo, slug) ? { page: slug as Page, itemId } : { page: 'platforms', itemId: '' };
+  const rest = slash >= 0 ? raw.slice(slash + 1) : '';
+  if (slug === 'automations') return { page: 'schedules', itemId: rest ? decodeURIComponent(rest) : '', subId: '' };
+  if (slug === 'sessions') {
+    const second = rest.indexOf('/');
+    if (second >= 0) {
+      return {
+        page: 'sessions',
+        itemId: decodeURIComponent(rest.slice(0, second)),
+        subId: decodeURIComponent(rest.slice(second + 1)),
+      };
+    }
+    return { page: 'sessions', itemId: rest ? decodeURIComponent(rest) : '', subId: '' };
+  }
+  const itemId = rest ? decodeURIComponent(rest) : '';
+  return Object.hasOwn(pageInfo, slug)
+    ? { page: slug as Page, itemId, subId: '' }
+    : { page: 'platforms', itemId: '', subId: '' };
 }
 
-const hashOfRoute = (page: Page, itemId = '') => {
+const hashOfRoute = (page: Page, itemId = '', subId = '') => {
   const slug = page === 'schedules' ? 'automations' : page;
+  if (page === 'sessions' && itemId && subId) {
+    return `#sessions/${encodeURIComponent(itemId)}/${encodeURIComponent(subId)}`;
+  }
   return itemId ? `#${slug}/${encodeURIComponent(itemId)}` : `#${slug}`;
 };
 
@@ -58,6 +75,7 @@ export function App() {
   const initialRoute = routeFromHash(window.location.hash);
   const [page, setPage] = useState<Page>(initialRoute.page);
   const [selectedId, setSelectedId] = useState(initialRoute.itemId);
+  const [selectedSubId, setSelectedSubId] = useState(initialRoute.subId);
   const [creating, setCreating] = useState(false);
   const [sessionBindingFilter, setSessionBindingFilter] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -65,8 +83,8 @@ export function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const sequence = useRef(0);
   const dirtyKeys = useRef(new Set<string>());
-  const currentRoute = useRef({ page, selectedId });
-  currentRoute.current = { page, selectedId };
+  const currentRoute = useRef({ page, selectedId, selectedSubId });
+  currentRoute.current = { page, selectedId, selectedSubId };
   const { state, online, authed, refresh } = useBridge({ fastPoll: dialog?.kind === 'registration' });
 
   const showToast = useCallback(
@@ -113,19 +131,21 @@ export function App() {
       const next = routeFromHash(window.location.hash);
       const cur = currentRoute.current;
       if (dirtyKeys.current.size > 0) {
-        const curHash = hashOfRoute(cur.page, cur.selectedId);
+        const curHash = hashOfRoute(cur.page, cur.selectedId, cur.selectedSubId);
         if (window.location.hash !== curHash) window.history.pushState(null, '', curHash);
         guardDirty(() => {
           setPage(next.page);
           setSelectedId(next.itemId);
+          setSelectedSubId(next.subId);
           setCreating(false);
-          const target = hashOfRoute(next.page, next.itemId);
+          const target = hashOfRoute(next.page, next.itemId, next.subId);
           if (window.location.hash !== target) window.history.replaceState(null, '', target);
         });
         return;
       }
       setPage(next.page);
       setSelectedId(next.itemId);
+      setSelectedSubId(next.subId);
       setCreating(false);
     }
     window.addEventListener('hashchange', syncFromHash);
@@ -136,8 +156,8 @@ export function App() {
     };
   }, [guardDirty]);
 
-  function pushRouteHash(nextPage: Page, nextId = '') {
-    const target = hashOfRoute(nextPage, nextId);
+  function pushRouteHash(nextPage: Page, nextId = '', nextSubId = '') {
+    const target = hashOfRoute(nextPage, nextId, nextSubId);
     if (window.location.hash !== target) window.history.pushState(null, '', target);
   }
 
@@ -151,6 +171,7 @@ export function App() {
       dirtyKeys.current.clear();
       setPage(next);
       setSelectedId('');
+      setSelectedSubId('');
       setCreating(false);
       pushRouteHash(next);
       setMenuOpen(false);
@@ -158,14 +179,27 @@ export function App() {
   }
 
   function selectItem(id: string) {
-    if (id === selectedId && !creating) return;
+    if (id === selectedId && !selectedSubId && !creating) return;
     guardDirty(() => {
       dirtyKeys.current.clear();
       setCreating(false);
       setSelectedId(id);
+      setSelectedSubId('');
       pushRouteHash(page, id);
     });
   }
+
+  const selectSession = useCallback((rootId: string, nodeId = '', opts?: { replace?: boolean }) => {
+    dirtyKeys.current.clear();
+    setCreating(false);
+    setSelectedId(rootId);
+    setSelectedSubId(nodeId);
+    const target = hashOfRoute('sessions', rootId, nodeId);
+    if (window.location.hash !== target) {
+      if (opts?.replace) window.history.replaceState(null, '', target);
+      else window.history.pushState(null, '', target);
+    }
+  }, []);
 
   function startCreate() {
     if (creating) return;
@@ -201,6 +235,7 @@ export function App() {
       setSessionBindingFilter(bindingId);
       setPage('sessions');
       setSelectedId('');
+      setSelectedSubId('');
       setCreating(false);
       pushRouteHash('sessions');
       setMenuOpen(false);
@@ -292,7 +327,9 @@ export function App() {
                 <SessionsPage
                   state={state}
                   selectedId={selectedId}
+                  selectedNodeId={selectedSubId}
                   onSelect={selectItem}
+                  onSelectSession={selectSession}
                   bindingId={sessionBindingFilter}
                   onBindingChange={setSessionBindingFilter}
                 />

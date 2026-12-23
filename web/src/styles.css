@@ -1202,3 +1202,456 @@ dialog h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .wire i { opacity: 0; }
 }
+
+/* ---------- session relation graph ---------- */
+.sessions-search-filter {
+  width: 100%;
+  height: 30px;
+  margin: 0;
+  padding: 0 10px;
+  font-size: var(--text-xs);
+}
+.root-tree-badge {
+  display: inline-block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--focus);
+}
+.roots-notice {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-dim);
+  color: var(--ink);
+  font-size: var(--text-xs);
+}
+.graph-back-btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: var(--text-xs);
+}
+.roots-error-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 14px;
+  text-align: center;
+  font-size: var(--text-xs);
+  color: var(--bad-ink);
+}
+.graph-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+.graph-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex: none;
+  min-height: 56px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.graph-toolbar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.graph-page-title {
+  margin: 0 4px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.graph-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 7px 16px;
+  font-size: var(--text-xs);
+  border-bottom: 1px solid var(--line);
+}
+.graph-banner--warn {
+  background: var(--warn-dim);
+  color: var(--ink);
+}
+.graph-banner--error {
+  background: var(--bad-dim);
+  color: var(--bad-ink);
+}
+.graph-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+}
+.graph-body--with-detail {
+  grid-template-columns: minmax(0, 1fr) minmax(420px, 480px);
+}
+@media (max-width: 1000px) {
+  .graph-body--with-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .graph-detail {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    z-index: 20;
+    border-left: 0;
+  }
+}
+.graph-detail .md-detail-head {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.graph-detail .prop-section-head h3 {
+  white-space: nowrap;
+  flex: none;
+}
+.graph-stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.graph-detail {
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+}
+.graph-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  padding: 24px;
+}
+.graph-canvas {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg);
+}
+.graph-canvas .react-flow {
+  background-color: var(--bg);
+}
+.graph-canvas .react-flow__node {
+  cursor: pointer;
+  outline: none;
+  border-radius: 8px;
+}
+.graph-canvas .react-flow__node:focus-visible .graph-node {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px var(--focus-dim);
+}
+.graph-handle {
+  opacity: 0;
+  pointer-events: none;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+}
+
+/* Edges */
+.graph-canvas .react-flow__edge .react-flow__edge-path {
+  fill: none;
+  transition: opacity 0.12s;
+}
+.graph-edge--tree .react-flow__edge-path {
+  stroke: var(--line-3);
+  stroke-width: 1.5;
+}
+.graph-edge--secondary .react-flow__edge-path {
+  stroke: var(--line-2);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 3;
+  opacity: 0.72;
+}
+.graph-edge--delegated .react-flow__edge-path {
+  stroke: var(--warn);
+  stroke-opacity: 0.65;
+}
+.graph-edge--continued .react-flow__edge-path {
+  stroke: var(--focus);
+  stroke-opacity: 0.55;
+}
+.graph-edge--highlighted .react-flow__edge-path {
+  stroke: var(--focus);
+  stroke-opacity: 1;
+  stroke-width: 2;
+  opacity: 1;
+}
+.graph-edge--dimmed .react-flow__edge-path {
+  opacity: 0.14;
+}
+.graph-canvas .react-flow__arrowhead polyline,
+.graph-canvas .react-flow__arrowhead path {
+  fill: var(--faint);
+  stroke: var(--faint);
+}
+
+/* Nodes */
+.graph-node {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  width: 224px;
+  height: 54px;
+  padding: 6px 10px 6px 12px;
+  border: 1.1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--panel-2);
+  box-sizing: border-box;
+  transition: opacity 0.12s, background-color 0.12s, border-color 0.12s;
+}
+.graph-node:hover {
+  background: var(--panel-3);
+  border-color: var(--line-3);
+}
+.graph-node-strip {
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3.5px;
+  border-radius: 2px;
+  background: var(--focus);
+}
+.graph-node--ask .graph-node-strip {
+  background: var(--muted);
+}
+.graph-node--delegated .graph-node-strip {
+  background: var(--warn);
+}
+.graph-node--schedule .graph-node-strip {
+  background: var(--ok);
+}
+.graph-node--live {
+  border-color: var(--focus-line);
+  border-width: 1.6px;
+}
+.graph-node--failed {
+  border-color: var(--bad);
+  border-width: 1.6px;
+}
+.graph-node--selected,
+.graph-node--selected:hover {
+  border-color: var(--focus);
+  border-width: 2.2px;
+  background: var(--panel-3);
+}
+.graph-node--closed {
+  opacity: 0.68;
+}
+.graph-node--dimmed {
+  opacity: 0.18;
+}
+.graph-node--highlighted {
+  opacity: 1;
+}
+.graph-node-content {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-width: 0;
+  flex: 1;
+}
+.graph-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.graph-node-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.graph-node-title {
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graph-node-meta {
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graph-node-time {
+  flex: none;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+.graph-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.graph-dot--ok {
+  background: var(--ok);
+}
+.graph-dot--warn {
+  background: var(--warn);
+}
+.graph-dot--error {
+  background: var(--bad);
+}
+.graph-dot--neutral {
+  background: var(--faint);
+}
+
+/* Zoom controls */
+.graph-controls {
+  display: inline-flex;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  box-shadow: 0 4px 16px var(--shadow-soft);
+}
+.graph-ctrl-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: var(--text-xs);
+}
+
+/* Collapsible legend */
+.graph-legend {
+  max-width: 340px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  box-shadow: 0 4px 16px var(--shadow-soft);
+  font-size: var(--text-xs);
+}
+.graph-legend-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.graph-legend--open .graph-legend-toggle .i {
+  transform: rotate(180deg);
+}
+.graph-legend-body {
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 10px;
+}
+.graph-legend-heading {
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.graph-legend-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.graph-legend-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+.graph-swatch {
+  display: inline-block;
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.graph-swatch--topic { background: var(--focus); }
+.graph-swatch--ask { background: var(--muted); }
+.graph-swatch--delegated { background: var(--warn); }
+.graph-swatch--schedule { background: var(--ok); }
+.graph-line-sample {
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  height: 0;
+  border-top: 2px solid var(--line-3);
+  transform: translateY(-3px);
+}
+.graph-line-sample--delegated {
+  border-top-color: var(--warn);
+}
+.graph-line-sample--continued {
+  border-top-color: var(--focus);
+}
+
+/* Hover tooltip */
+.graph-tooltip {
+  position: absolute;
+  z-index: 10;
+  max-width: 300px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-3);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  box-shadow: 0 8px 24px var(--shadow);
+  pointer-events: none;
+  font-size: var(--text-xs);
+}
+.graph-tooltip-title {
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 3px;
+  overflow-wrap: anywhere;
+}
+.graph-tooltip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: var(--muted);
+}
+.graph-tooltip-meta {
+  margin-top: 3px;
+  color: var(--ink-2);
+}
