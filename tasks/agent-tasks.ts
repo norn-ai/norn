@@ -5,6 +5,7 @@ import { clip } from '../feishu/request-cards.ts';
 import { postRoot, beginPrompted } from '../topics/api-topics.ts';
 import { chosenConfig, kinds, startableConfigs } from '../capabilities/agent-configs.ts';
 import { mayRead, openerTypes } from '../topics/opened-topics.ts';
+import { startsForMembers } from '../topics/access.ts';
 import { sameConsumer } from '../topics/lifecycle.ts';
 import { askerTag, delegateeTag, otherAgentTag, topicConsumer } from '../topics/topics.ts';
 import type { Store } from './storage.ts';
@@ -172,7 +173,7 @@ type Deps = {
     | 'task'
     | 'deliver'
     | 'post'
-    | 'openedByOwner'
+    | 'actsForMember'
     | 'takeOver'
     | 'receiving'
     | 'followsReplies'
@@ -305,11 +306,12 @@ export class AgentTasks {
   // has one, the new topic records it as openedBy, for norn task list, and the caller follows how the new topic goes (a topic whichever
   // session it has then, see Topic.subscribers): how its work ended,
   // and what keeps it from going on (see openerTypes), in brief when the chat of the caller may not read the chat of the new topic (see
-  // mayRead). The new topic has the opener of the caller, when it has one, so that what a member's agent opens stays a member's (see
-  // Topics.openedByOwner); otherwise it has none and counts as opened by the owner. Nothing is left behind when a check fails or the bot
-  // cannot post.
+  // mayRead). An agent that works for a member (see Topics.actsForMember) may not open one: a member's message would make the bot post and
+  // start an agent, in a chat where the member may not open a topic, or as the owner. The new topic has the opener of the caller, when it has
+  // one; otherwise it has none and counts as opened by the owner. Nothing is left behind when a check fails or the bot cannot post.
   async open(agent: CallerOf<'agent'>, request: Record<string, unknown>): Promise<OpenAnswer> {
     const caller = this.topicOrAskOf(agent);
+    if (caller && (await this.deps.topics.actsForMember(caller))) throw Error(memberOpenRefusal);
     const opener = caller?.opener;
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       prompt = promptOf(request.prompt);
@@ -342,7 +344,7 @@ export class AgentTasks {
   // The project and the agent configuration that request names for a topic of binding b that opener's agent opens or asks, checked under the
   // rules of routing, so that what the start of the topic would refuse is refused now, before anything is posted: the project must exist,
   // and a group whose binding has a project works only in that one; the configuration must be one that the start may run as (see
-  // chosenConfig). Each is left out when the request does not name it, for routing to decide.
+  // chosenConfig and startsForMembers). Each is left out when the request does not name it, for routing to decide.
   choice(b: Binding, opener: Person | undefined, request: Record<string, unknown>) {
     const chosen: { projectId?: string; agentConfigId?: string } = {};
     if (request.project != null) chosen.projectId = this.projectNamed(b, request.project);
@@ -374,7 +376,7 @@ export class AgentTasks {
     try {
       chosenConfig(this.store.data, this.deps.online, {
         id: config.id,
-        members: opener?.owner === false,
+        members: startsForMembers(opener, b),
         fixedConfigId: b.agentConfigId,
       });
     } catch (e) {
@@ -393,14 +395,16 @@ export class AgentTasks {
     return this.deps.views.openedBy(isAsk(caller) ? { ask: caller.id } : { topic: caller.id });
   }
   // targets: what open and ask can name. Every project can be named, though a group works only in its own; the agent configurations are
-  // those that can start a topic of the calling agent now, under the rules of routing, as the topics of a member's agent only get those
-  // open to members (see startableConfigs). None can start when no machine of them is online.
+  // those that can start a topic of the calling agent now, under the rules of routing, as the topics of a member's agent, and the agent of a
+  // topic in a group open to its members, only get those open to members (see startsForMembers). None can start when no machine of them is
+  // online.
   targets(caller: CallerOf<'agent'>): TargetsAnswer {
-    const opener = this.topicOrAskOf(caller)?.opener;
+    const own = this.topicOrAskOf(caller);
+    const members = startsForMembers(own?.opener, own && this.deps.topics.chats.of(own));
     const { projects, machines } = this.store.data;
     return {
       projects: projects.map((p) => ({ name: p.name, description: p.description ?? '' })),
-      configs: this.startableFor(opener).map((c) => ({
+      configs: this.startableFor(members).map((c) => ({
         name: c.name,
         machine: machines.find((x) => x.id === c.machineId)?.name ?? '?',
         kind: kinds[c.kind] ?? c.kind,
@@ -408,11 +412,11 @@ export class AgentTasks {
       })),
     };
   }
-  // The agent configurations that can start a topic that opener's agent opens now; none when no machine of them is online, or when a
-  // member's topic has none open to members.
-  startableFor(opener: Person | undefined) {
+  // The agent configurations that can start a topic now, only those open to members for members (see startsForMembers); none when no
+  // machine of them is online, or when none is open to members for members.
+  startableFor(members: boolean) {
     try {
-      return startableConfigs(this.store.data, this.deps.online, { members: opener?.owner === false });
+      return startableConfigs(this.store.data, this.deps.online, { members });
     } catch (e) {
       if (e.code === 'configs_offline' || e.code === 'no_member_configs') return [];
       throw e;
@@ -620,12 +624,12 @@ export class AgentTasks {
     }
   }
   // The topic or the background ask of the calling agent, which gets what comes of what it asks or delegates. An agent without either is told
-  // to bind a topic first; one that a member opened is refused: a member's message would make the bot post into another chat, or start an
-  // agent as the owner. refusals words both for the command.
+  // to bind a topic first; one that works for a member (see Topics.actsForMember) is refused: a member's message would make the bot post
+  // into another chat, or start an agent as the owner. refusals words both for the command.
   async askingCaller(agent: CallerOf<'session'>, refusals = askRefusals): Promise<Topic | Ask> {
     const caller = this.topicOrAskOf(agent);
     if (!caller) throw Error(refusals.noTopic);
-    if (!this.deps.topics.openedByOwner(caller)) throw Error(refusals.member);
+    if (await this.deps.topics.actsForMember(caller)) throw Error(refusals.member);
     return caller;
   }
   // The open topic or the background ask whose session holds the agent of caller, or nothing: the agent of a run, or one that Bridge has no
@@ -655,15 +659,17 @@ const consumerOf = (caller: Topic | Ask): Consumer =>
 // consumerOf), delegated.
 const delegatedBy = (caller: Topic | Ask, delegator: Consumer) =>
   isAsk(caller) && Boolean(caller.delegation && sameConsumer(caller.delegation.delegator, delegator));
-// What askingCaller tells an agent that has no topic or background ask, and one whose topic a member opened: for ask, and for delegate.
+// What askingCaller tells an agent that has no topic or background ask, and one that works for a member (see Topics.actsForMember): for ask,
+// and for delegate. What open tells the latter is memberOpenRefusal.
 const askRefusals = {
   noTopic: '这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 norn task bind 绑定一个话题，再提请求',
-  member: '群成员开的话题不能向别的聊天提请求',
+  member: '群成员开的话题、或者这一轮里有群成员的消息时，不能向别的聊天提请求',
 };
 const delegateRefusals = {
   noTopic: '这个 Agent 还没有飞书话题，汇报没有地方交给它：先用 norn task bind 绑定一个话题，再交办',
-  member: '群成员开的话题不能交办',
+  member: '群成员开的话题、或者这一轮里有群成员的消息时，不能交办',
 };
+const memberOpenRefusal = '群成员开的话题、或者这一轮里有群成员的消息时，不能另开话题';
 // The root message of a topic that an agent bound: it says that an agent works on title.
 const rootText = (title: string) => `Agent：${title}`;
 // The root message of an ask: the title, and under it the request, which everybody in the chat reads.

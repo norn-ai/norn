@@ -382,7 +382,7 @@ test('norn task ask refuses, with a reason the agent can act on and nothing left
     await assert.rejects(f.ask(), /机器人未能在这个聊天里发消息：机器人不在群里/);
     f.post.failing = null;
     f.t.opener = { id: 'ou_x', owner: false, name: '同事' };
-    await assert.rejects(f.ask(), /群成员开的话题不能向别的聊天提请求/);
+    await assert.rejects(f.ask(), /群成员开的话题、或者这一轮里有群成员的消息时，不能向别的聊天提请求/);
     assert.deepEqual(f.posted, []);
     assert.equal(f.store.data.topics.length, held);
     f.t.opener = undefined;
@@ -805,4 +805,34 @@ test('an asking topic that followed the replies and the confirmations of the ask
     inReviewChat(f).map((r) => r[3]),
     [replyOf('结论：通过')],
   );
+});
+// A turn that took a message of a member of a group open to members is on that member's behalf, as a topic that a member opened is: its
+// agent may neither ask nor delegate; a turn of the owner in the same topic may.
+test("the agent of the owner's topic in a group open to members may not ask or delegate in a turn that took a member's message, and may in the owner's own turn", async () => {
+  const f = await askFixture();
+  try {
+    const b = f.store.data.bindings.find((x) => x.id === f.t.bindingId)!;
+    b.access = 'replies';
+    for (const c of f.store.data.agentConfigs) c.openToMembers = true;
+    const delegate = () => f.api.run(f.m, 'delegate', { agent: 'a1', title: '修登录', text: '把登录页修好' });
+    await f.send({
+      senderId: 'ou_member',
+      senderName: '赵六',
+      messageId: 'om_m1',
+      rootId: f.t.rootId,
+      content: '请评审组看看',
+    });
+    await f.settle();
+    await assert.rejects(f.ask(), /^Error: 群成员开的话题、或者这一轮里有群成员的消息时，不能向别的聊天提请求$/);
+    await assert.rejects(delegate(), /^Error: 群成员开的话题、或者这一轮里有群成员的消息时，不能交办$/);
+    assert.deepEqual(f.posted, []);
+    f.endTurn('a1');
+    await f.commit();
+    await f.send({ messageId: 'om_o1', rootId: f.t.rootId, content: '请评审组看看' });
+    await f.settle();
+    assert.ok((await f.ask()).topicId);
+    assert.ok(((await delegate()) as { topicId: string }).topicId);
+  } finally {
+    f.close();
+  }
 });

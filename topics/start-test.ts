@@ -410,23 +410,28 @@ test('a topic of a binding that fixes an agent configuration fails, naming it, w
     f.close();
   }
 });
-test('a topic that a member opens in a members chat that fixes a configuration not open to members does not start and says so, without falling back to one that is open; an owner in the same chat gets the fixed configuration', async () => {
+test('a topic in a members chat that fixes a configuration not open to members does not start and says so, whoever opens it, without falling back to one that is open', async () => {
   const f = configsFixture({ binding: { access: 'members', agentConfigId: 'c2' } });
   f.store.data.agentConfigs.find((c) => c.id === 'c5')!.openToMembers = true;
   const member = { senderId: 'ou_member', senderName: '赵六' };
   try {
     await f.send({ messageId: 'om_1', content: '查一下报错', ...member });
     await f.settle();
-    const [refused] = f.store.data.topics;
-    const named = '这个群固定的 Agent 配置「machine-c · Codex」没有对群成员开放';
-    assert.deepEqual([refused.state, refused.error, f.naming.length], ['failed', named, 0]);
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice(`Agent 启动失败：${named}`)],
-    );
     await f.send({ messageId: 'om_2', content: '查一下报错' });
     await f.settle();
-    assert.deepEqual([f.store.data.topics[1].state, f.store.data.topics[1].agentConfigId], ['open', 'c2']);
+    const named = '这个群固定的 Agent 配置「machine-c · Codex」没有对群成员开放';
+    assert.deepEqual(
+      f.store.data.topics.map((t) => [t.state, t.error]),
+      [
+        ['failed', named],
+        ['failed', named],
+      ],
+    );
+    assert.equal(f.naming.length, 0);
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [notice(`Agent 启动失败：${named}`), notice(`Agent 启动失败：${named}`)],
+    );
     f.store.data.agentConfigs.find((c) => c.id === 'c2')!.openToMembers = true;
     await f.send({ messageId: 'om_3', content: '查一下报错', ...member });
     await f.settle();

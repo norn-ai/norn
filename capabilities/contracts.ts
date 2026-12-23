@@ -21,7 +21,7 @@ export type Project = {
 // An agent configuration (see agent-configs.ts): the kind of agent, its model and, for Claude, its permission mode and the commands it may
 // run, on one machine. The machine is what selects the model environment. A Claude configuration always has a permission mode. description
 // says what tasks it is for, which the model reads when it picks the configuration of a start (see routing.ts); openToMembers marks one that
-// a topic opened by a member of a group may run as. apiOnly marks one that only a run through the interface may use (see ApiRuns): routing,
+// a topic whose agent members of a group talk to may run as (one that a member opened, or any topic of a group open to its members). apiOnly marks one that only a run through the interface may use (see ApiRuns): routing,
 // norn task, bindings, the default and the resident agent never pick or fix it.
 export type AgentConfig = {
   id: string;

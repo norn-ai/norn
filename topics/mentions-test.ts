@@ -16,7 +16,7 @@ async function mentioned(
   members: () => Promise<typeof chatMembers>,
   options: { limit?: number; access?: 'members' | 'replies' } = {},
 ) {
-  const f = await readyTopic({ binding: { access: options.access ?? 'members' } });
+  const f = await readyTopic({ binding: { access: options.access ?? 'members' }, config: { openToMembers: true } });
   try {
     const sink = threadSink({
       store: f.store.topics,
@@ -87,7 +87,7 @@ test('a long reply with mentions still splits within the size limit', async () =
   const text = Array(600)
     .fill('@赵六 ' + '字'.repeat(40))
     .join('\n');
-  const f = await readyTopic({ binding: { access: 'members' } });
+  const f = await readyTopic({ binding: { access: 'members' }, config: { openToMembers: true } });
   try {
     const sink = threadSink({
       store: f.store.topics,
@@ -132,7 +132,7 @@ test('in a binding that is only for the owner an @name stays text and the member
   }
 });
 test('in a topic whose binding is gone an @name stays text and the members are not looked up', async () => {
-  const f = await readyTopic({ binding: { access: 'members' } });
+  const f = await readyTopic({ binding: { access: 'members' }, config: { openToMembers: true } });
   try {
     f.store.data.bindings = [];
     let lookups = 0;

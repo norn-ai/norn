@@ -629,7 +629,8 @@ test('norn task --help describes ask: both forms, that without a chat it asks a 
     '不要用读所有者飞书的 skill 去读',
     '3000',
     '还没有飞书话题',
-    '群成员开的话题不能向别的聊天提请求',
+    '群成员开的话题、或者这一轮里有群成员的消息时，不能向别的聊天提请求（ask）',
+    '群成员开的话题、或者这一轮里有群成员的消息时，不能另开话题（open）',
     '不能接着问',
     // The widened --topic: it can reach a topic the caller never asked, taking its id from agents or list; who may send follows the
     // same line as agents and history; the sender's own tag names its topic instead of claiming it opened the target; only the one
@@ -1182,7 +1183,7 @@ test('norn task --help describes delegate: both forms, that it is for work that 
     '没有这个交办出去的后台会话（delegate --topic）',
     '是用 norn task ask 提的请求，不是交办（delegate --topic）',
     '不是你交办的（delegate --topic）',
-    '群成员开的话题不能交办（delegate）',
+    '群成员开的话题、或者这一轮里有群成员的消息时，不能交办（delegate）',
   ])
     assert.ok(usage.includes(fact), fact);
 });

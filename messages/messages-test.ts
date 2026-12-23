@@ -111,7 +111,7 @@ function fixture(
     ownerError?: Error;
     prefix?: boolean;
     judge?: boolean;
-    memberOpened?: boolean;
+    forMember?: boolean;
   } = {},
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-messages-')),
@@ -201,7 +201,7 @@ function fixture(
       withTask,
       postFor,
       tellDraft,
-      openedByOwner: () => !options.memberOpened,
+      actsForMember: async () => Boolean(options.forMember),
     },
     app: () => app,
     owner: ownerOf,
@@ -1642,8 +1642,8 @@ test('with the judgment on, a draft is held: no card, nothing sent, and the agen
     [answer.delivery.id],
   );
 });
-test('a draft of a topic that a member opened is never held for the judgment: the owner gets the confirm card at once and the agent is not told that a judgment decides', async (t) => {
-  const f = fixture({ judge: true, memberOpened: true });
+test("a draft of an agent that works for a member (its topic was opened by one, or its turn took one's message) is never held for the judgment: the owner gets the confirm card at once and the agent is not told that a judgment decides", async (t) => {
+  const f = fixture({ judge: true, forMember: true });
   t.after(f.close);
   f.store.data.bindings.push(binding('dm', 'p2p'));
   const answer = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });

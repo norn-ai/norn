@@ -24,7 +24,7 @@
 这组接口自己的行为：
 
 - `/api/projects/save`：接管的目录不能经接口设置，只有改成带仓库或每个话题独立时才会放掉。
-- `/api/agent-configs/save`：改已有的配置时，没有给出的可选字段会去掉。`permissionMode` 可以是 `default`、`auto`、`bypassPermissions`，Claude 还可以是 `dontAsk`。`allowedCommands` 的每项是程序名或程序名加固定的词（`mkdir -p images`）。`apiOnly: true` 是「只给接口运行用」：这套配置不进入路由、`norn task targets`、`open` 和 `ask` 的候选，不能做默认配置，也不能被绑定、应用的 `unboundGroups` 和常驻 Agent 引用；已被它们引用的配置不能改成 `apiOnly`。
+- `/api/agent-configs/save`：改已有的配置时，没有给出的可选字段会去掉。`permissionMode` 可以是 `default`、`auto`、`bypassPermissions`，Claude 还可以是 `dontAsk`。`allowedCommands` 的每项是程序名或程序名加固定的词（`mkdir -p images`）。`openToMembers: true` 是「群成员能 @ 的话题可以用」：群成员开的话题，以及 `access` 是 `members` 或 `replies` 的群里的所有话题，只在这样的配置里选（见 [话题](topics.md) 的「Agent 配置的选择」）。`apiOnly: true` 是「只给接口运行用」：这套配置不进入路由、`norn task targets`、`open` 和 `ask` 的候选，不能做默认配置，也不能被绑定、应用的 `unboundGroups` 和常驻 Agent 引用；已被它们引用的配置不能改成 `apiOnly`。
 - `/api/apps/unbound-groups`：`unboundGroups` 是 `{projectId, agentConfigId?, access?}`（和 `Binding` 的同名字段一样检查，`projectId` 必填）或 `null`（改回给没有绑定的聊天发绑定卡片，即没有这个字段时的行为）。改动立即生效，不要求先停用应用，和 `/api/apps/save` 不同。见 [话题](topics.md) 的「在飞书里绑定聊天」。
 
 字段本身的限制（`access` 是 `owner`、`members` 或 `replies`，私聊不能设为 `members` 或 `replies`、不能固定 Agent 配置、不能设常驻 Agent；`access` 是 `members` 或 `replies` 的绑定和应用的 `unboundGroups` 只能固定对成员开放的配置，固定着它时不能取消这套配置的 `openToMembers`；被绑定、`unboundGroups` 固定的配置、被进行中话题使用的项目和配置不能删除等）和管理台共用，见 [话题](topics.md) 的「保存和删除时的检查」。

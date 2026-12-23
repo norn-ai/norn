@@ -417,8 +417,10 @@ export class Topics {
     if (!msg.messageId || t?.messageIds.includes(msg.messageId)) return;
     const text = msg.content.trim();
     if (!t) return this.open(a, b, msg, { place, bare });
-    // At most once: the id is on disk before anything is done with the message, and a message seen before is dropped.
+    // At most once: the id is on disk before anything is done with the message, and a message seen before is dropped. So is whether a
+    // member sent it, before its agent can have it (see actsForMember).
     t.messageIds = [...t.messageIds, msg.messageId].slice(-50);
+    if (sender && !sender.owner) t.memberMessages = [...(t.memberMessages ?? []), msg.messageId].slice(-50);
     this.store.save();
     if (t.adopted && t.state === 'open' && text === slash.release)
       return this.queue(t, () => this.adoption.release(a, b, t)).catch((e) =>
@@ -557,6 +559,7 @@ export class Topics {
       state: 'starting',
       error: '',
       messageIds: msg ? [msg.messageId] : [],
+      ...(msg?.sender && !msg.sender.owner && { memberMessages: [msg.messageId] }),
       reactions: [],
       cards: [],
       ...(msg && {
@@ -1142,10 +1145,35 @@ export class Topics {
     }
   }
 
-  // Whether topic t, or a background ask, which carries the opener of its asker, was opened by an owner: a draft in the owner's name that a
-  // member's topic produced is for the owner to confirm. One without an opener counts as opened by an owner.
+  // Whether topic t, or a background ask, which carries the opener of its asker, was opened by an owner. One without an opener counts as
+  // opened by an owner.
   openedByOwner(t: Pick<Topic, 'opener'>) {
     return t.opener?.owner !== false;
+  }
+
+  // Whether what the agent of topic t, or of a background ask, does now is on behalf of a member of the group rather than of an owner, so that
+  // what only an owner may have done waits for an owner or is refused: a draft in the owner's name goes to the owner's confirmation instead of
+  // the judgment (see Messages.held), and the agent may neither ask, delegate nor open a topic (see AgentTasks). It is when a member opened
+  // it, or when the turn under way of its session took a message that someone other than an owner sent (see memberMessages): the inputs
+  // that its agent works on (current) and those that are being typed into it or wait for it (queued, which the session layer lists together;
+  // a message that waits counts too, since it may join the turn before the agent is done). A turn that took only messages of an owner, or
+  // what Bridge gives the agent itself, is an owner's. A background ask has no members talking to it, and goes by its opener alone. When
+  // the session cannot be read, the turn counts as a member's.
+  async actsForMember(t: Pick<Topic, 'id' | 'opener'>) {
+    if (!this.openedByOwner(t)) return true;
+    const topic = this.find(t.id);
+    if (!topic?.memberMessages?.length || !topic.session) return false;
+    let state: SessionState;
+    try {
+      state = await this.deps.sessions.get(topic.session);
+    } catch {
+      return true;
+    }
+    const members = new Set(topic.memberMessages);
+    return [...state.current, ...state.queued].some((input) => {
+      const message = messageOfInput(input);
+      return message !== undefined && members.has(message);
+    });
   }
 
   // A message of a kind that Bridge cannot forward gets a notice in its thread, which opens no topic. Never rejects.

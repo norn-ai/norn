@@ -48,6 +48,8 @@ async function waitingFixture({ judge = false } = {}) {
   };
   const members: Binding = { ...route, id: 'open', name: '需求群', chatId: 'oc_open', access: 'members' };
   f.store.data.bindings.push(dm, members);
+  // The topics of 需求群 run only as a configuration open to its members, whoever opens them.
+  for (const c of f.store.data.agentConfigs) c.openToMembers = true;
   f.store.save();
   // The sessions of run-agent, api-agent and ask-agent, made up here so that no real run or ask has to be set up; the session layer of the
   // fixture holds every other agent.
@@ -481,6 +483,49 @@ test('each group lists the newest first, what has no time before the rest, at mo
     );
     assert.equal(view.ownerOn.more, 0);
     assert.equal(waitingLines(view, at(10)).split('\n')[21], '另外还有 3 项没有列出。');
+  } finally {
+    f.close();
+  }
+});
+
+test('the agent of a topic in a group where only the owner opens topics while every member talks in them is refused like one where every member may @ the bot', async () => {
+  const f = await waitingFixture();
+  try {
+    f.members.access = 'replies';
+    const t = await f.start(f.members, 'om_1', '需求评审');
+    assert.equal(
+      await f.refused(f.ref(t)),
+      '群成员都能 @机器人 的群的话题里的 Agent 不能用 norn task waiting：里面有以所有者身份起草的消息和同事的名字，可能被群里的每个成员看到',
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test("a draft of the agent of the owner's topic in a group open to members waits for the owner when its turn took a member's message, and is held for the judgment in the owner's own turn", async () => {
+  const f = await waitingFixture({ judge: true });
+  try {
+    f.members.access = 'replies';
+    const t = await f.start(f.members, 'om_1', '需求评审');
+    const byOwner = await f.draft(t, 'chat-wang', '需求今天定');
+    await f.finishTurn(t);
+    await f.topics.handle(allowed, f.members, {
+      senderType: 'user',
+      senderId: 'ou_member',
+      senderName: '赵六',
+      chatId: f.members.chatId,
+      rawContentType: 'text',
+      messageId: 'om_2',
+      rootId: 'om_1',
+      content: '帮我跟王五说一声',
+    } as NormalizedMessage);
+    await f.settle();
+    const forMember = await f.draft(t, 'chat-wang', '赵六让我跟你说一声');
+    assert.deepEqual(
+      f.messages.holding().map((r) => r.delivery),
+      [byOwner.id],
+    );
+    assert.ok(forMember.id);
   } finally {
     f.close();
   }

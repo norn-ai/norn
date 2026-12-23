@@ -223,7 +223,11 @@ function BindingDetail({
 }
 
 // What the list says of a group whose members may @ the bot: everywhere in it, or in the topics that the owner opened.
-const accessMarks: Record<GroupAccess, string> = { owner: '', replies: '话题里所有人可用', members: '群里所有人可用' };
+const accessMarks: Record<GroupAccess, string> = {
+  owner: '',
+  replies: '我开的话题里所有人可用',
+  members: '群里所有人可用',
+};
 
 export function BindingsPage(props: Props) {
   const { state, selectedId, onSelect } = props;

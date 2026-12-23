@@ -73,7 +73,7 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // is the clock; prefix says whether the text of a draft goes out behind the agent prefix (see agentPrefixFrom).
 type Deps = {
   tasks: Tasks;
-  topics: Pick<Topics, 'callerId' | 'withTask' | 'openedByOwner' | 'postFor' | 'tellDraft'>;
+  topics: Pick<Topics, 'callerId' | 'withTask' | 'actsForMember' | 'postFor' | 'tellDraft'>;
   judgments: Judgments;
   judge?: { timeoutMs: number };
   app: (id: string) => App;
@@ -261,9 +261,9 @@ export class Messages {
         case 'attach':
           return this.attach(task, request as MessageRequest, owner);
         case 'reply':
-          return this.reply(task, t, request as MessageRequest);
+          return this.reply(task, { ...t, id }, request as MessageRequest);
         case 'send':
-          return this.send(task, t, request as MessageRequest, owner);
+          return this.send(task, { ...t, id }, request as MessageRequest, owner);
         case 'withdraw':
           return this.withdraw(task, request as MessageRequest);
       }
@@ -286,7 +286,7 @@ export class Messages {
   // Drafts a reply to input messageId of the task of topic t, in the chat of that message, and inside its thread when it is a reply in one.
   async reply(
     task: string,
-    t: Readonly<Pick<Topic, 'title' | 'opener'>>,
+    t: Readonly<Pick<Topic, 'id' | 'title' | 'opener'>>,
     request: MessageRequest,
   ): Promise<Answers['reply']> {
     const messageId = this.id(request.messageId, '消息'),
@@ -302,12 +302,12 @@ export class Messages {
       files,
       quoted,
     );
-    return { delivery, ...this.heldNote(t) };
+    return { delivery, ...(await this.heldNote(t)) };
   }
   // Drafts a message to chat chatId, which it reads through the owner's channel.
   async send(
     task: string,
-    t: Readonly<Pick<Topic, 'title' | 'opener'>>,
+    t: Readonly<Pick<Topic, 'id' | 'title' | 'opener'>>,
     request: MessageRequest,
     owner: Machine,
   ): Promise<Answers['send']> {
@@ -319,7 +319,8 @@ export class Messages {
     } catch (e) {
       throw Error(failure(owner, e));
     }
-    return { delivery: await this.draft(task, chat, body, t.title, files), ...this.heldNote(t) };
+    const delivery = await this.draft(task, chat, body, t.title, files);
+    return { delivery, ...(await this.heldNote(t)) };
   }
   // Takes back draft draftId of the task while it waits for the owner and the owner is not changing its text. Its card is redrawn
   // from the journal, which records the decision as withdrawn. A draft that was sent, is being sent, failed after the owner's 发送, or was not
@@ -487,7 +488,8 @@ export class Messages {
       if (this.store.cards.primary(t.id, d.id)) return this.draw(t, d, 'pending');
       // The first time the draft awaits, it is held for a judgment; a retry of a draft that failed never is, and neither is a draft that
       // the judgment already has (a record that is seen again after a restart).
-      if (this.held(t) && this.isFirstAwaiting(r, d)) return this.deps.judgments.hold(d.id, d.task, d.createdAt);
+      if (this.isFirstAwaiting(r, d) && (await this.held(t)))
+        return this.deps.judgments.hold(d.id, d.task, d.createdAt);
       if (judged) return;
       try {
         await this.postPending(t, d);
@@ -515,14 +517,16 @@ export class Messages {
     }
   }
   // What reply and send add to their answer when the draft of topic t is held for the judgment, which tells the agent that a judge decides
-  // what happens to it. A draft is held when the judgment is on and an owner opened its topic: what a member's topic drafts in the owner's name
-  // always goes to the owner's confirmation (see held).
-  heldNote(t: Pick<Topic, 'opener'>): { judging?: true } {
-    return this.held(t) ? { judging: true } : {};
+  // what happens to it (see held).
+  async heldNote(t: Pick<Topic, 'id' | 'opener'>): Promise<{ judging?: true }> {
+    return (await this.held(t)) ? { judging: true } : {};
   }
-  // Whether the drafts of topic t wait for the judgment before they wait for the owner.
-  held(t: Pick<Topic, 'opener'>): boolean {
-    return Boolean(this.deps.judge) && this.deps.topics.openedByOwner(t);
+  // Whether a draft that the agent of topic t makes now waits for the judgment before it waits for the owner: when the judgment is on and the
+  // agent does not work for a member (see Topics.actsForMember). What a member's topic, or a turn that took a member's message, drafts in the
+  // owner's name always goes to the owner's confirmation. It is decided while the agent drafts: the first time the draft awaits comes before
+  // the command answers (see draft).
+  async held(t: Pick<Topic, 'id' | 'opener'>): Promise<boolean> {
+    return Boolean(this.deps.judge) && !(await this.deps.topics.actsForMember(t));
   }
   // Whether record r is the first time that delivery d awaits, as opposed to a retry of a draft that failed.
   isFirstAwaiting(r: JournalRecord, d: Delivery): boolean {

@@ -15,6 +15,7 @@ import {
   chosenConfig,
 } from '../capabilities/agent-configs.ts';
 import { brief } from './notices.ts';
+import { startsForMembers } from './access.ts';
 import type { Store } from './storage.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
 import type { Pending, Subscriber, Topic } from './contracts.ts';
@@ -438,16 +439,16 @@ export class Lifecycle {
   }
 
   // Decides, once, the project of topic t, the branch of its worktrees and the agent configuration that runs it, among those that can run it
-  // now (see startableConfigs: a topic that a member opened only gets one that the owner opened to members, and the one that the binding
-  // fixes is the only one there is); the topic is routed then, and keeps them: a start that failed later, and the start of a topic that
-  // ended, do not decide again. A topic that has a configuration before it is routed got it from the agent that opened it, which is then the
-  // only candidate (see chosenConfig). Resolves to what it decided, or to nothing for a topic that was decided before. Fails when the project
-  // of the topic is gone or no configuration can run it, with configs_not_ready when one could once its machine is back, which the topic
-  // waits for (see failed).
+  // now (see startableConfigs: a topic that a member opened, and any topic of a group whose members talk to its agents, only gets one that
+  // the owner opened to members, see startsForMembers; and the one that the binding fixes is the only one there is); the topic is routed
+  // then, and keeps them: a start that failed later, and the start of a topic that ended, do not decide again. A topic that has a
+  // configuration before it is routed got it from the agent that opened it, which is then the only candidate (see chosenConfig). Resolves to
+  // what it decided, or to nothing for a topic that was decided before. Fails when the project of the topic is gone or no configuration can
+  // run it, with configs_not_ready when one could once its machine is back, which the topic waits for (see failed).
   async route(b: Binding, t: Topic) {
     if (t.projectId && !this.#store.data.projects.some((p) => p.id === t.projectId)) throw Error('项目不存在');
     if (t.routed) return;
-    const members = !this.#topics.openedByOwner(t);
+    const members = startsForMembers(t.opener, b);
     const data = this.#store.data;
     const choose = (online: Topics['deps']['online']) =>
       t.agentConfigId

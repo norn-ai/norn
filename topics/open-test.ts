@@ -62,25 +62,18 @@ test("norn task open in a group posts the root as 'Agent：<title>' and begins a
     f.close();
   }
 });
-test('norn task open gives the new topic the opener of the topic that the calling agent works in, so a topic of a member has only member-opened offspring, and the prompt is not signed', async () => {
+test('norn task open gives the new topic the opener of the topic that the calling agent works in, and the prompt is not signed', async () => {
   const f = await selfBindFixture();
   try {
     const caller = f.store.data.topics[0];
     f.rt.calls.length = 0;
-    // A caller in a topic that a member opened; its offspring runs as a configuration open to members, like the member's own topics.
-    caller.opener = { id: 'ou_member', name: '赵六', owner: false };
-    f.store.data.agentConfigs[0].openToMembers = true;
-    await f.open({ agent: 'a1', prompt: '把登录页的报错修掉' });
-    const byMember = f.store.data.topics.at(-1)!;
-    assert.deepEqual(byMember.opener, { id: 'ou_member', name: '赵六', owner: false });
-    assert.equal(f.topics.openedByOwner(byMember), false);
-    assert.equal(byMember.task?.content, '把登录页的报错修掉');
-    await f.settle();
-    assert.deepEqual(promptsOf(f), ['把登录页的报错修掉']);
     // A caller in a topic that the owner opened.
     caller.opener = { id: 'ou_user', owner: true };
-    await f.open({ agent: 'a1' });
+    await f.open({ agent: 'a1', prompt: '把登录页的报错修掉' });
     const byOwner = f.store.data.topics.at(-1)!;
+    assert.equal(byOwner.task?.content, '把登录页的报错修掉');
+    await f.settle();
+    assert.deepEqual(promptsOf(f), ['把登录页的报错修掉']);
     assert.deepEqual(byOwner.opener, { id: 'ou_user', owner: true });
     assert.equal(f.topics.openedByOwner(byOwner), true);
     // A caller whose topic has no opener, and one that has no topic.
@@ -210,9 +203,6 @@ test('norn task open refuses a project or an agent configuration that routing wo
       [{ agentConfig: ' ' }, /需要 agentConfig/],
     ];
     for (const [request, error] of cases) await assert.rejects(f.open(request), error, JSON.stringify(request));
-    // A topic that a member opened only gets a configuration that is open to members, like the topics of the member.
-    f.t.opener = { id: 'ou_member', name: '赵六', owner: false };
-    await assert.rejects(f.open({ agentConfig: '评审用' }), /指定的 Agent 配置「评审用」没有对群成员开放/);
     assert.deepEqual(f.posted, []);
     assert.equal(f.store.data.topics.length, count);
   } finally {
@@ -587,6 +577,66 @@ test('norn task targets lists the projects that open can name and the agent conf
     );
     delete f.store.data.agentConfigs[1].openToMembers;
     assert.deepEqual((await f.api.run(f.m, 'targets', { agent: 'a1' })).configs, []);
+  } finally {
+    f.close();
+  }
+});
+// In a group whose members talk to the agents of its topics, a turn that took a message of a member is on that member's behalf: it may not
+// open a topic, as a topic that a member opened may not, while a turn of the owner in the same topic may.
+test("the agent of the owner's topic in a group open to members may not open a topic in a turn that took a member's message, and may in the owner's own turn", async () => {
+  const f = await openerFixture();
+  try {
+    const b = f.store.data.bindings.find((x) => x.id === f.t.bindingId)!;
+    b.access = 'replies';
+    for (const c of f.store.data.agentConfigs) c.openToMembers = true;
+    const count = f.store.data.topics.length;
+    await f.send({
+      senderId: 'ou_member',
+      senderName: '赵六',
+      messageId: 'om_m1',
+      rootId: f.t.rootId,
+      content: '另开个话题修登录',
+    });
+    await f.settle();
+    await assert.rejects(f.open(), /^Error: 群成员开的话题、或者这一轮里有群成员的消息时，不能另开话题$/);
+    assert.deepEqual([f.posted, f.store.data.topics.length], [[], count]);
+    f.endTurn('a1');
+    await f.commit();
+    await f.send({ messageId: 'om_o1', rootId: f.t.rootId, content: '另开个话题修登录' });
+    await f.settle();
+    const opened = await f.open();
+    assert.deepEqual(opened.opener, f.t.opener);
+    assert.equal(f.store.data.topics.length, count + 1);
+  } finally {
+    f.close();
+  }
+});
+test('the agent of a topic that a member opened may not open a topic', async () => {
+  const f = await openerFixture();
+  try {
+    f.t.opener = { id: 'ou_member', name: '赵六', owner: false };
+    await assert.rejects(f.open(), /^Error: 群成员开的话题、或者这一轮里有群成员的消息时，不能另开话题$/);
+    assert.deepEqual(f.posted, []);
+  } finally {
+    f.close();
+  }
+});
+// Routing takes only configurations open to members in a group open to them, whoever opened the topic; so do the configurations that an
+// agent names for a topic there, and those that targets lists to an agent whose topic is there.
+test('norn task open into a group open to members refuses a configuration that is not open to members, and targets lists to the agent of a topic there only those that are', async () => {
+  const f = await openerFixture();
+  try {
+    const b = f.store.data.bindings.find((x) => x.id === f.t.bindingId)!;
+    b.access = 'replies';
+    await assert.rejects(
+      f.open({ chat: b.name, agentConfig: 'machine-b · Claude' }),
+      /指定的 Agent 配置「machine-b · Claude」没有对群成员开放/,
+    );
+    const listed = () =>
+      f.api.run(f.m, 'targets', { agent: 'a1' }).then((x) => x.configs.map((c: { name: string }) => c.name));
+    assert.deepEqual(await listed(), []);
+    f.store.data.agentConfigs.find((c) => c.name === '评审用')!.openToMembers = true;
+    assert.deepEqual(await listed(), ['评审用']);
   } finally {
     f.close();
   }
