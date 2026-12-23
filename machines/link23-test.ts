@@ -345,7 +345,7 @@ test('checked names each missing local operation', () => {
   assert.throws(() => checked(local), /缺少 retry/);
 });
 
-test('a blocked kind preserves inputs and lists one machine wait, of which no consumer hears, while other processes can run', async () => {
+test('a blocked kind preserves inputs, of which no consumer hears, while other processes can run', async () => {
   const source = new FakeAgentRuntime();
   const s = new Sessions({ database: ':memory:', runtime: () => source });
   const { session } = await s.open(spec);
@@ -364,10 +364,8 @@ test('a blocked kind preserves inputs and lists one machine wait, of which no co
   await s.settled();
   assert.deepEqual((await s.get(session)).queued, ['i']);
   assert.deepEqual(notices, []);
-  assert.deepEqual(
-    s.machineWaits().map((w) => [w.reason, w.sessions.map((x) => x.kind)]),
-    [['kind_unavailable', ['codex']]],
-  );
+  // The machine waits list it only once it held the inputs for 30 seconds, which this test does not wait for.
+  assert.deepEqual(s.machineWaits(), []);
   assert.equal(s.paused('m'), false);
   await s.tick();
   await s.settled();
@@ -903,7 +901,7 @@ test('machine recovery checks a newly paused journal and backs off while work is
   await s.tick();
   await s.settled();
   assert.equal(r.retries.length, 2);
-  // The journal that pauses as the machine comes back belongs to the outage that the owner was told of, not a wait of its own.
+  // The journal that pauses as the machine comes back is a wait of its own, listed only once it held the inputs for 30 seconds.
   assert.deepEqual([notices, waits(s)], [[], []]);
   r.emit('p1', { type: 'journal', status: 'paused', reason: 'session_mismatch' });
   await s.settled();
@@ -1116,7 +1114,7 @@ test('only an initial missing process permits requeue', async (t) => {
     [['p2', 'one']],
   );
 });
-test('a transport outage under a persistent kind wait lists only the kind wait, of which no consumer hears', async (t) => {
+test('a transport outage under a persistent kind wait lists only the kind wait, once it held the inputs for 30 seconds, and no consumer hears of it', async (t) => {
   let now = 0;
   const r = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
@@ -1132,7 +1130,7 @@ test('a transport outage under a persistent kind wait lists only the kind wait, 
   for (let i = 0; i < 2; i++) r.startFailures.push(Object.assign(Error('kind'), { code: 'kind_unavailable' }));
   await s.send(session, { id: 'one', text: 'one' });
   await s.settled();
-  assert.deepEqual(waits(s), [['kind_unavailable', 0]]);
+  assert.deepEqual(waits(s), []);
   s.unavailable('m', 'runtime_unreachable', 'down');
   now += 31000;
   await s.tick();

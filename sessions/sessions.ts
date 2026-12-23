@@ -104,6 +104,10 @@ function sleep(ms: number, signal: AbortSignal) {
   });
 }
 
+// How long the inputs of a session wait on its machine before the wait is told, for an outage (see notify) as for a journal or an
+// integration (see machineWaits): a machine that comes back sooner, as one whose client restarts for an update, is nobody's concern.
+const graceMs = 30000;
+
 // Whether the inputs of a session that wait on reason, with journalReason for a paused journal, wait on the session's own agent, which its
 // consumers hear of, rather than on its machine, which they do not (see AgentWaitReason and MachineWaitReason).
 function ownWait(reason: StuckReason, journalReason?: string): reason is AgentWaitReason {
@@ -806,11 +810,11 @@ export class Sessions {
   }
 
   // What the sessions wait on of their machines, by machine and reason (see MachineWait): an outage of the machine or its runtime once a
-  // session in a turn or with inputs waited on it for 30 seconds (see notify), and a journal or a kind of agent that holds the inputs of an
-  // open session once it was told so. The consumers of the sessions hear none of it; the plugins tell the owner from this, and take a wait
+  // session in a turn or with inputs waited on it for 30 seconds (see notify), and a journal or a kind of agent that has held the inputs of
+  // an open session for 30 seconds. The consumers of the sessions hear none of it; the plugins tell the owner from this, and take a wait
   // that is no longer listed for one that ended. So an outage of the whole machine stays listed until the machine is back, also when the
-  // sessions that waited on it closed meanwhile, as a run of a schedule does when it times out. A journal that stayed paused after an
-  // outage that was told is not listed again, as before the owner decided this.
+  // sessions that waited on it closed meanwhile, as a run of a schedule does when it times out. A journal or an integration that holds the
+  // inputs after an outage recovered is a wait of its own, listed like any other: the owner was told that the outage ended.
   machineWaits(): MachineWait[] {
     const waits: MachineWait[] = [];
     const add = (s: SessionRecord, reason: MachineWaitReason, since: number) => {
@@ -834,10 +838,10 @@ export class Sessions {
       for (const s of this.#store.sessionsOn(machine, { open: !paused })) {
         const open = s.closedAt === undefined;
         if (s.outage?.notified && (open || !s.outage.local)) add(s, s.outage.reason, s.outage.since);
-        else if (open && s.stuck && !ownWait(s.stuck, s.journalReason) && !s.lastOutage?.notified) {
-          // A journal that pauses for a while waits from the pause; the other waits from when they were told.
+        else if (open && s.stuck && !ownWait(s.stuck, s.journalReason)) {
+          // A journal that pauses for a while waits from the pause; the other waits from when they held the inputs.
           const since = (s.stuck === s.journal ? s.journalSince : undefined) ?? s.stuckSince ?? s.lastActiveAt;
-          add(s, s.stuck, since);
+          if (this.#now() - since >= graceMs) add(s, s.stuck, since);
         }
       }
     }
@@ -856,7 +860,7 @@ export class Sessions {
         s.outage = {
           since: Math.min(
             s.outage?.since ?? previous?.since ?? this.#now(),
-            this.#now() - (Number.isFinite(unavailableMs) ? Math.min(30000, Math.max(0, unavailableMs)) : 0),
+            this.#now() - (Number.isFinite(unavailableMs) ? Math.min(graceMs, Math.max(0, unavailableMs)) : 0),
           ),
           reason,
           message,
@@ -895,7 +899,7 @@ export class Sessions {
     let delay = Infinity;
     for (const s of this.#store.sessionsOn(machine, { open: true })) {
       if (s.journal && s.journalSince !== undefined && !s.outage && s.stuck !== s.journal) {
-        const left = s.journalSince + 30000 - this.#now();
+        const left = s.journalSince + graceMs - this.#now();
         if (left > 0) delay = Math.min(delay, left);
         else if (s.inTurn || this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length)
           this.#change(() => {
@@ -905,7 +909,7 @@ export class Sessions {
       }
       const wait = s.outage;
       if ((s.journal && s.stuck === s.journal) || s.stuck === 'kind_unavailable' || !wait || wait.notified) continue;
-      const left = Math.max(wait.since, this.#boot) + 30000 - this.#now();
+      const left = Math.max(wait.since, this.#boot) + graceMs - this.#now();
       if (left > 0) {
         delay = Math.min(delay, left);
         continue;
@@ -979,10 +983,7 @@ export class Sessions {
           if (s.outage) s.lastOutage = { since: s.outage.since, notified: s.outage.notified, recovered: this.#now() };
           delete s.outage;
           if (s.stuck === 'machine_offline') delete s.stuck;
-          if (s.journal) {
-            s.retryJournal = { at: 0, delay: 0 };
-            if (s.lastOutage?.notified) s.stuck = s.journal;
-          }
+          if (s.journal) s.retryJournal = { at: 0, delay: 0 };
           this.#store.saveSession(s);
         }
         if (s.closedAt === undefined) open.push(s.id);

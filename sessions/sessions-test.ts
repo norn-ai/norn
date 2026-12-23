@@ -3477,3 +3477,92 @@ test('a session that closes while its machine is offline stays in the machine wa
     f.close();
   }
 });
+
+// The waits of the sessions of fixture f on their machines, by reason and start.
+const listedWaits = (f: Fixture) =>
+  f
+    .sessions()
+    .machineWaits()
+    .map((w) => [w.reason, w.since]);
+
+test('a journal or an integration that holds inputs is listed in the machine waits only once it held them for 30 seconds', async () => {
+  for (const reason of ['journal_paused', 'kind_unavailable'] as const) {
+    const f = sessionFixture();
+    try {
+      const session = await opened(f);
+      const start = f.clock.now;
+      if (reason === 'journal_paused') {
+        // A pause that does not heal by itself holds the inputs once a retry failed.
+        f.runtime.retryFailures.push(Error('still paused'), Error('still paused'), Error('still paused'));
+        f.runtime.emit('p1', { type: 'journal', status: 'paused', reason: 'invalid_record' });
+        await f.settle();
+      } else {
+        f.runtime.exit('p1');
+        await f.settle();
+        for (let i = 0; i < 3; i++) f.runtime.startFailures.push(coded('kind_unavailable', 'claude missing'));
+      }
+      await f.sessions().send(session, { id: 'i1', text: '看一下' });
+      await f.settle();
+      assert.equal((await f.sessions().get(session)).stuck, reason, reason);
+      f.clock.now += 29000;
+      await f.sessions().tick();
+      await f.settle();
+      assert.deepEqual(listedWaits(f), [], reason);
+      f.clock.now += 1000;
+      await f.sessions().tick();
+      await f.settle();
+      assert.deepEqual(listedWaits(f), [[reason, start]], reason);
+    } finally {
+      f.close();
+    }
+  }
+});
+
+test('a journal or an integration that holds inputs after an outage that was told recovered is a wait of its own, listed again', async () => {
+  for (const reason of ['journal_paused', 'kind_unavailable'] as const) {
+    const f = sessionFixture();
+    try {
+      const session = await opened(f);
+      await f.sessions().send(session, { id: 'i1', text: '看一下' });
+      await f.settle();
+      f.sessions().unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+      f.clock.now += 30000;
+      await f.sessions().tick();
+      await f.settle();
+      assert.deepEqual(
+        listedWaits(f).map(([r]) => r),
+        ['machine_offline'],
+        reason,
+      );
+      await back(f);
+      endTurn(f, 'p1', '好了');
+      await f.settle();
+      assert.deepEqual(listedWaits(f), [], reason);
+
+      f.clock.now += 60000;
+      const start = f.clock.now;
+      if (reason === 'journal_paused') {
+        f.runtime.retryFailures.push(Error('still paused'), Error('still paused'), Error('still paused'));
+        f.runtime.emit('p1', {
+          type: 'journal',
+          status: 'paused',
+          reason: 'continuity_unverified',
+          recovery: 'review',
+        });
+        await f.settle();
+      } else {
+        f.runtime.exit('p1');
+        await f.settle();
+        for (let i = 0; i < 3; i++) f.runtime.startFailures.push(coded('kind_unavailable', 'claude missing'));
+      }
+      await f.sessions().send(session, { id: 'i2', text: '再看一下' });
+      await f.settle();
+      f.clock.now += 30000;
+      await f.sessions().tick();
+      await f.settle();
+      assert.deepEqual(listedWaits(f), [[reason, start]], reason);
+    } finally {
+      f.close();
+    }
+  }
+});
