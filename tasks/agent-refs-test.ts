@@ -227,6 +227,23 @@ test('a topic of a group where every member may @ the bot holds no link, nor doe
   }
 });
 
+// In a group where only the owner opens topics, every member still talks in the owner's topics and reads their threads, so its topics count
+// as open to the members (see Chats.ownersOnly) and hold no link either.
+test('a topic of a group where only the owner opens topics while every member talks in them holds no link, and one that it held before stops matching', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    await refs.attach('a1', { url: mr });
+    assert.equal(refs.holdersOf([mr]).length, 1);
+    const group = f.store.data.bindings.find((b) => b.id === f.t.bindingId)!;
+    group.access = 'replies';
+    assert.deepEqual(refs.holdersOf([mr]), []);
+    await assert.rejects(refs.attach('a1', { url: mr + '/commits' }), /群里所有人都能 @ 机器人/);
+  } finally {
+    f.close();
+  }
+});
+
 test('a task holds at most 20 links; attaching a link that it holds, however it is written, only changes its label; unref takes one link or all of them', async () => {
   const f = await readyTopic();
   const refs = refsOf(f);
