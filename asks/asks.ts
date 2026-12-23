@@ -3,14 +3,14 @@ import { handoffText, replyText } from '../sessions/handoff.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import { chosenConfig, chosenConfigText, startableConfigs } from '../capabilities/agent-configs.ts';
 import { withoutAttachments } from '../feishu/attachments.ts';
-import { askerTag } from '../topics/topics.ts';
+import { askerTag, sessionRefOf } from '../topics/topics.ts';
 import { idleExitMs } from '../topics/lifecycle.ts';
 import { sessionWords, statusWords, taskWords } from '../topics/opened-topics.ts';
 import type { Store } from './storage.ts';
 import type { Ask, Delegation } from './contracts.ts';
 import type { Binding, Person } from '../feishu/contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
-import type { Topic } from '../topics/contracts.ts';
+import type { SessionRef, Topic } from '../topics/contracts.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type {
   AgentRequest,
@@ -491,8 +491,8 @@ export class Asks {
     return waits;
   }
 
-  // The asks as the console shows them: the title and who asked, how it stands, and the status and the latest report of its session, which
-  // the ask keeps once it closed (see closed).
+  // The asks as the console shows them: the title, who asked and whether it delegated, how it stands, and the status and the latest report of
+  // its session, which the ask keeps once it closed (see closed).
   async view() {
     const views = [];
     for (const ask of this.#store.data.asks) {
@@ -501,7 +501,8 @@ export class Asks {
       views.push({
         id: ask.id,
         title: ask.title,
-        askerTitle: this.#askerTitle(ask.asker),
+        ...this.#askerOf(ask),
+        ...(ask.delegation && { delegated: true as const }),
         bindingId: ask.bindingId,
         state: ask.state,
         ...(ask.error && { error: ask.error }),
@@ -515,11 +516,11 @@ export class Asks {
     return views;
   }
 
-  // The title of the ask or the topic that asker is, while it is there.
-  #askerTitle(asker: Consumer | undefined) {
-    if (!asker) return undefined;
-    if ('external' in asker) return this.#deps.topics.topicOfConsumer(asker)?.title;
-    return this.find(asker.session)?.title;
+  // The topic or the ask that asked or delegated ask, and its title, while it is there.
+  #askerOf({ asker }: Ask): { asker?: SessionRef; askerTitle?: string } {
+    if (!asker) return {};
+    const there = 'external' in asker ? this.#deps.topics.topicOfConsumer(asker) : this.find(asker.session);
+    return there ? { asker: sessionRefOf(asker), askerTitle: there.title } : {};
   }
 
   // Every 10 seconds: closes the asks whose session saw nothing for askLifetimeMs, reminds the agents of delegations that sit idle without a

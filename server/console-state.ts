@@ -12,6 +12,7 @@ import type { Platforms } from '../feishu/platform.ts';
 import type { Registrations } from '../feishu/registration.ts';
 import type { UpdateRecord } from '../releases/updates.ts';
 import type { ConsoleTopic } from '../topics/console-topics.ts';
+import type { SessionRef } from '../topics/contracts.ts';
 import type { TopicTranscript } from '../topics/topic-detail.ts';
 import type { ConsoleSchedule } from '../schedules/schedules.ts';
 // What the console reads from /api/state (see state in server.ts, and web/src). Types only: the server builds it and the console reads it,
@@ -29,12 +30,15 @@ export type RuntimeStatus = {
 };
 // A machine without the hash of its token, with whether it has one, and the status of its client and of its runtime.
 export type ConsoleMachine = Omit<Machine, 'tokenHash'> & { hasToken: boolean; client: ClientStatus } & RuntimeStatus;
-// A background ask (see asks/asks.ts) as the console lists it: its title and the title of who asked it, while that is there, how it stands
-// (state, and while it is open the status of its session), the latest report of its session, and when it began and last did something.
+// A background ask (see asks/asks.ts) as the console lists it: its title, who asked it and the title of that, while it is there, whether it
+// was delegated, how it stands (state, and while it is open the status of its session), the latest report of its session, and when it began
+// and last did something.
 export type ConsoleAsk = {
   id: string;
   title: string;
+  asker?: SessionRef;
   askerTitle?: string;
+  delegated?: true;
   bindingId: string;
   state: Ask['state'];
   error?: string;

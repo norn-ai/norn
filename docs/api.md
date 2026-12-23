@@ -416,7 +416,9 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | 字段 | 说明 |
 | --- | --- |
 | `id`、`title` | 后台会话的 ID 和标题。ID 也是它的会话和工作目录的 ID，`norn task ask --topic` 和 `norn task history` 用的就是它。 |
-| `askerTitle` | 先提请求的一方（一个话题，或者另一个后台会话）的标题。那一方已经不在了，或者从后台话题升级来的没有提请求的一方，就没有这一项。 |
+| `asker` | 先提请求的一方：`{topic: <话题 ID>}` 或 `{ask: <后台会话 ID>}`。那一方已经不在了（话题的绑定被移除），或者从后台话题升级来的没有提请求的一方，就没有这一项。 |
+| `askerTitle` | 那一方的标题，和 `asker` 同时有或者同时没有。 |
+| `delegated` | 用 `norn task delegate` 交办的为 `true`，`norn task ask` 请求的没有这一项。 |
 | `bindingId` | 它路由用的绑定，即所有者的单聊。 |
 | `state` | `starting`（会话还没开好）、`open`、`failed`（会话开好之前失败了）或 `closed`。 |
 | `error` | `failed` 时的原因。 |

@@ -956,6 +956,36 @@ test('the console lists a background ask with the title of its asker, how it sta
   }
 });
 
+test('the console reads who asked each background ask, a topic or another background ask, while that is there, and which of them were delegated', async () => {
+  const f = await askFixture();
+  try {
+    const relationsOf = async (id: string) => {
+      const { asker, askerTitle, delegated } = (await f.asks.view()).find((a) => a.id === id)!;
+      return { asker, askerTitle, delegated };
+    };
+    const byTopic = { asker: { topic: f.t.id }, askerTitle: f.t.title };
+    const asked = await askAway(f);
+    assert.deepEqual(await relationsOf(asked), { ...byTopic, delegated: undefined });
+    const { topicId: delegated } = await f.api.run(f.m, 'delegate', {
+      agent: 'a1',
+      title: '修登录',
+      text: '修好登录页',
+    });
+    await f.settle();
+    assert.deepEqual(await relationsOf(delegated), { ...byTopic, delegated: true });
+    const { topicId: nested } = await f.ask({ agent: 'a2', chat: undefined, title: '查日志', text: '查一下登录日志' });
+    await f.settle();
+    const byAsk = { asker: { ask: asked }, askerTitle: '评审 MR', delegated: undefined };
+    assert.deepEqual(await relationsOf(nested), byAsk);
+    // The topic of a removed binding is not there any more, while the record of an ask stays.
+    f.t.going = true;
+    assert.deepEqual(await relationsOf(asked), { asker: undefined, askerTitle: undefined, delegated: undefined });
+    assert.deepEqual(await relationsOf(nested), byAsk);
+  } finally {
+    f.close();
+  }
+});
+
 test('norn task waiting lists the agent of a background ask that waits in its terminal or on a request as waiting on the owner, naming the background session and what it waits on, until it goes on', async () => {
   const onOwner = async (f: Fixture) => {
     const view = await f.api.run(f.m, 'waiting', { agent: 'a1' });
