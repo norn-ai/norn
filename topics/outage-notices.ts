@@ -27,6 +27,9 @@ type Subject = 'machine' | Exclude<MachineWaitReason, PauseReason>;
 // them to it, which is tried again.
 export type OutageNotice = {
   machine: string;
+  // The name of the machine as the message first named it, which the message keeps also once the machine is gone. A record of a release
+  // before it has none, and goes by the machine as the state has it.
+  name?: string;
   subject: Subject;
   reason: MachineWaitReason;
   since: number;
@@ -139,8 +142,9 @@ export class OutageNotices {
   // that waits on a machine that is neither is under way again and tells nothing. A pause that was told goes on while the machine is paused,
   // also once nothing waits on it any more, as the sessions of a paused machine that closed stay listed (see Sessions.machineWaits): a topic
   // that stopped waiting on the machine, as one that started on another machine, failed or lost its binding, says nothing of the machine,
-  // whose message says that it is back only once its pause ends. A machine that the owner disabled or removed has nothing to wait for, and
-  // nothing on it is told.
+  // whose message says that it is back only once its pause ends. Only an enabled machine is waited for by a start, which fails on one that
+  // the owner disabled (see Lifecycle.failed), and only its pause is kept; the sessions that already run on a disabled machine wait for it,
+  // and are told with what they wait on (see waitingText). Nothing on a machine that the owner removed is told.
   #current(): Current[] {
     const current: Current[] = [];
     const add = (
@@ -149,7 +153,7 @@ export class OutageNotices {
       kinds: (string | undefined)[],
       agents: string[] = [],
     ) => {
-      if (!this.#enabled(wait.machine)) return;
+      if (!this.#machine(wait.machine)) return;
       const subject = subjectOf(wait.reason);
       let c = current.find((x) => x.machine === wait.machine && x.subject === subject);
       if (!c) {
@@ -185,6 +189,7 @@ export class OutageNotices {
     for (const { appId, wait } of this.#deps.starts()) {
       if (now - wait.since < graceMs) continue;
       for (const machine of wait.machines) {
+        if (!this.#machine(machine)?.enabled) continue;
         // A machine that is paused is the cause, told once it was paused for 30 seconds: a pause that is younger is no reason to name the
         // integration instead, which may only fail because the machine is away.
         const pause = this.#deps.sessions.pause(machine);
@@ -194,16 +199,16 @@ export class OutageNotices {
       }
     }
     for (const n of this.#store.data.outageNotices) {
-      if (n.endedAt !== undefined || n.subject !== 'machine') continue;
+      if (n.endedAt !== undefined || n.subject !== 'machine' || !this.#machine(n.machine)?.enabled) continue;
       const pause = this.#deps.sessions.pause(n.machine);
       if (pause) add({ machine: n.machine, reason: pause.reason, since: n.since }, [], []);
     }
     return current;
   }
 
-  // Whether machine is one that the owner has, enabled.
-  #enabled(machine: string) {
-    return Boolean(this.#store.data.machines.find((m) => m.id === machine)?.enabled);
+  // The machine with id machine, while the owner has it.
+  #machine(machine: string) {
+    return this.#store.data.machines.find((m) => m.id === machine);
   }
 
   // The message of wait c: the one under way, or the one of a wait that ended with the same start, which goes on; else a new one.
@@ -215,6 +220,7 @@ export class OutageNotices {
     if (!n) {
       n = {
         machine: c.machine,
+        name: this.#machine(c.machine)?.name ?? c.machine,
         subject: c.subject,
         reason: c.reason,
         since: c.since,
@@ -231,7 +237,7 @@ export class OutageNotices {
     else delete n.detail;
     if (c.subject === 'kind_unavailable') n.kinds = [...new Set([...(n.kinds ?? []), ...c.kinds])].sort();
     if (c.subject === 'delivery_failed') n.agents = [...new Set([...(n.agents ?? []), ...c.agents])];
-    const text = waitingText(this.#name(n.machine), n, now);
+    const text = waitingText(this.#name(n), n, now, Boolean(this.#machine(n.machine)?.enabled));
     if (text !== n.text) {
       n.text = text;
       await this.#update(n);
@@ -243,7 +249,7 @@ export class OutageNotices {
   // The wait of n ended at now: as the machine came back, or as the owner disabled or removed it, which is no coming back.
   async #ended(n: OutageNotice, now: number) {
     n.endedAt = now;
-    n.text = endedText(this.#name(n.machine), n, now, this.#enabled(n.machine));
+    n.text = endedText(this.#name(n), n, now, Boolean(this.#machine(n.machine)?.enabled));
     await this.#update(n);
   }
 
@@ -257,12 +263,11 @@ export class OutageNotices {
       try {
         a = this.#deps.app(appId);
       } catch (e) {
-        this.#refusedOnce(key(''), `${this.#name(n.machine)}：没能告诉所有者，${brief(e)}`);
+        this.#refusedOnce(key(''), `${this.#name(n)}：没能告诉所有者，${brief(e)}`);
         continue;
       }
       const chats = this.#store.ownerChats(a);
-      if (!chats.length)
-        this.#refusedOnce(key(''), `${a.name}：应用没有所有者，没能告诉 ${this.#name(n.machine)} 的情况`);
+      if (!chats.length) this.#refusedOnce(key(''), `${a.name}：应用没有所有者，没能告诉 ${this.#name(n)} 的情况`);
       for (const chat of chats) {
         if (n.messages.some((m) => m.appId === appId && m.chat === chat)) continue;
         try {
@@ -270,7 +275,7 @@ export class OutageNotices {
           n.messages.push({ appId, chat, id });
           this.#refused.delete(key(chat));
         } catch (e) {
-          const text = `${a.name}：没能告诉一位所有者 ${this.#name(n.machine)} 的情况，${brief(e)}`;
+          const text = `${a.name}：没能告诉一位所有者 ${this.#name(n)} 的情况，${brief(e)}`;
           if (!mayHaveSent(e)) this.#refusedOnce(key(chat), text + '，之后再发');
           else {
             n.messages.push({ appId, chat });
@@ -298,21 +303,25 @@ export class OutageNotices {
       } catch (e) {
         n.stale = true;
         // A message is logged once, not at every try again.
-        if (!retried)
-          this.#store.log('机器通知', `${this.#name(n.machine)}：没能更新给所有者的消息，${brief(e)}`, 'error');
+        if (!retried) this.#store.log('机器通知', `${this.#name(n)}：没能更新给所有者的消息，${brief(e)}`, 'error');
       }
     }
   }
 
-  #name(machine: string) {
-    return this.#store.data.machines.find((m) => m.id === machine)?.name ?? machine;
+  // The name of the machine of n as its message names it (see OutageNotice.name).
+  #name(n: Pick<OutageNotice, 'machine' | 'name'>) {
+    return n.name ?? this.#machine(n.machine)?.name ?? n.machine;
   }
 }
 
 // What the message of n says while the wait goes on: what is disconnected from what, or what stopped, since when, and that the messages
-// are queued. The owner reads it, so it states the fact in the terms of the machine and asks for nothing.
-function waitingText(name: string, n: OutageNotice, now: number) {
+// are queued. The owner reads it, so it states the fact in the terms of the machine and asks for nothing. A machine that the owner disabled
+// (enabled false) pauses as one whose client is gone, while it is the owner's doing and lasts until the owner enables it: that is what its
+// message says.
+function waitingText(name: string, n: OutageNotice, now: number, enabled: boolean) {
   const since = wallTime(n.since, now);
+  if (n.subject === 'machine' && !enabled)
+    return `${name} 已停用。发往 ${name} 上 Agent 的消息在排队，机器重新启用、连接恢复后投递，不用重发。`;
   switch (n.reason) {
     case 'machine_offline':
       return `${name} 的 norn 客户端 ${since} 起与控制面断开连接。发往 ${name} 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;

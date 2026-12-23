@@ -268,8 +268,9 @@ test('a topic that waits on its machine writes the state file only when what it 
 });
 
 // A binding that the owner disabled while a topic of it waited on its machine takes no more work, as a binding that the owner removed: the
-// topic does not start once the machine is back, and the thread hears that it did not start.
-test('a topic whose binding is disabled while it waits on its machine fails at the next tick with a notice in the thread, and does not start once the machine is back', async (t) => {
+// topic does not start once the machine is back. The thread hears nothing of it, as the resident of a chat whose binding was disabled ends
+// without a word: the owner disabled it, and the bot no longer serves the chat. The reason stays on the topic for the console.
+test('a topic whose binding is disabled while it waits on its machine fails at the next tick without a word in the thread, keeps the reason, and does not start once the machine is back', async (t) => {
   let now = Date.parse('2026-12-23T15:52:00+08:00');
   const f = topicFixture({ now: () => now, binding: { agentConfigId: 'c' } });
   t.after(f.close);
@@ -282,13 +283,68 @@ test('a topic whose binding is disabled while it waits on its machine fails at t
   f.store.data.bindings[0].enabled = false;
   now += 10000;
   await f.tick();
-  assert.deepEqual(
-    [topic.state, f.replies.map((r) => r[3])],
-    ['failed', [notice('启动失败，请在 Bridge 管理台查看原因')]],
-  );
+  assert.deepEqual([topic.state, topic.error, f.replies], ['failed', '会话绑定已停用', []]);
   delete f.rt.down;
   now += 10000;
   await f.tick();
   await f.tick();
-  assert.deepEqual([topic.state, f.rt.calls.filter((c) => c[0] === 'start')], ['failed', []]);
+  assert.deepEqual([topic.state, f.rt.calls.filter((c) => c[0] === 'start'), f.replies], ['failed', [], []]);
+});
+
+// Only a machine that is enabled is waited for: one that the owner disabled does not come back by itself. A topic whose start waits on the
+// machine that it was routed to fails at the next tick once the owner disabled that machine, and the thread says so as for any failed
+// start; before, it waited unheard, and the message to the owner said that the wait ended.
+test('a topic whose start waits on the machine that it was routed to fails at the next tick once the owner disables that machine, and the thread says so', async (t) => {
+  let now = Date.parse('2026-12-23T15:52:00+08:00');
+  const f = topicFixture({ now: () => now });
+  t.after(f.close);
+  // The machine is there for the choice of the configuration, and its client drops as the topic prepares its workspace.
+  f.fake.fail.prepare = offline;
+  await f.send({ messageId: 'om_1', content: 'one' });
+  await f.settle();
+  f.rt.down = offline;
+  f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+  const topic = f.store.data.topics[0];
+  assert.deepEqual([topic.state, topic.routed, topic.startWait?.machines], ['starting', true, ['m']]);
+  f.store.data.machines[0].enabled = false;
+  now += 10000;
+  await f.tick();
+  assert.deepEqual(
+    [topic.state, f.replies.map((r) => r[3])],
+    ['failed', [notice('启动失败，请在 Bridge 管理台查看原因')]],
+  );
+});
+
+// An agent that already runs on a machine that the owner disables keeps its session: the messages for it wait until the machine is enabled
+// and its client is back, as disabling is also what the owner does to rename a machine. The owner hears once, in person, that they wait on
+// a disabled machine; before, nothing told anyone.
+test('messages for an agent whose machine the owner disabled wait for it, and the owner hears once in person that they wait on a disabled machine', async () => {
+  const f = await idleTopic();
+  try {
+    f.posted.length = 0;
+    // What the control plane does as the owner disables the machine (see machines/disconnect in server.ts).
+    f.store.data.machines[0].enabled = false;
+    f.rt.down = offline;
+    f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    await f.settle();
+    await f.waitForNotice();
+    await f.tick();
+    await f.tick();
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(f.posted, [
+      [
+        'a',
+        'ou_user',
+        notice('machine-b 已停用。发往 machine-b 上 Agent 的消息在排队，机器重新启用、连接恢复后投递，不用重发。'),
+      ],
+    ]);
+    f.store.data.machines[0].enabled = true;
+    await machineBack(f);
+    await f.tick();
+    assert.deepEqual(textsIn(f.prompts('a1').at(-1)!), ['two']);
+    assert.equal(f.posted.length, 1);
+  } finally {
+    f.close();
+  }
 });

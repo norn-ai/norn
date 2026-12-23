@@ -471,7 +471,8 @@ for (const how of ['disabled', 'removed'])
     if (how === 'disabled') f.store.data.machines[0].enabled = false;
     else f.store.data.machines.length = 0;
     await f.notices.tick();
-    const name = how === 'disabled' ? 'machine-b' : 'm';
+    // The message names the machine as it did while the wait went on, also once the machine is gone.
+    const name = 'machine-b';
     assert.deepEqual(f.updated, [
       [
         'a',

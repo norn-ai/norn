@@ -39,8 +39,8 @@ function residentDownReason(e: Error & { code?: string }) {
 }
 
 // Whether a start of the resident that failed with code met the machine of its configuration away or not ready, as for a topic (see
-// machineWaitCodes), or with fixed_config_offline, with which its configuration says so before the start reaches the machine: the resident
-// keeps starting, tries again at each tick, and the owner hears of the machine in person once the start waited 30 seconds (see
+// machineWaitCodes), or with fixed_config_offline, with which its configuration says so before the start reaches the machine: while the
+// machine is enabled (see start), the resident keeps starting, tries again at each tick, and the owner hears of the machine in person once the start waited 30 seconds (see
 // OutageNotices), as for the sessions on it. Before 2026-12-23 the direct chat heard at once that the client of the machine had lost the
 // control plane, also when it was herdr that the machine had lost. machineWaitCodes is read only when this is called: lifecycle.ts imports
 // this module through topics.ts, so its constants are not there yet while this one loads.
@@ -352,7 +352,9 @@ export class ResidentSessions {
       session = await this.#topics.lifecycle.openSession(t, spec);
     } catch (e) {
       const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
-      if (config && waitsOnMachine(e.code)) {
+      // Only a machine that is enabled comes back by itself: a start on one that the owner disabled or removed fails, and is told.
+      const machine = config && this.#store.data.machines.find((m) => m.id === config.machineId);
+      if (config && machine?.enabled && waitsOnMachine(e.code)) {
         await this.#topics.queue(t, async () => {
           if (!this.#wants(t)) return;
           const kind = e.code === 'kind_unavailable' ? config.kind : undefined;

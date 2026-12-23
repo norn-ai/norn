@@ -89,16 +89,23 @@ export class Lifecycle {
   }
 
   // Every 10 seconds: starts again the topics whose start waits for the machine of their agent configuration, once it is online, and goes on
-  // with cleanups that a machine kept from finishing. A topic whose binding was disabled meanwhile starts at once too, whatever its machine
-  // does, and the start fails and says so (see start).
+  // with cleanups that a machine kept from finishing. Only a machine that is enabled is waited for: a topic whose machine the owner disabled
+  // or removed starts at once too, as does one whose binding was disabled meanwhile, and the start fails (see start and failed).
   async tick() {
     for (const t of this.#store.data.topics) {
       if (t.going) {
         if (this.#machineOnline(t)) void this.#topics.track(this.cleanUp(t));
       } else if (t.state === 'starting' && !this.#store.residents.has(t.id)) {
-        if (!t.routed || this.#machineOnline(t) || !this.#bindingOf(t)?.enabled) this.#ensureStarted(t);
+        if (!this.#awaitsMachine(t) || !this.#bindingOf(t)?.enabled) this.#ensureStarted(t);
       }
     }
+  }
+
+  // Whether routed topic t waits for its machine to come back: the machine is enabled, and its client is not ready.
+  #awaitsMachine(t: Topic) {
+    if (!t.routed) return false;
+    const m = this.#store.data.machines.find((x) => x.id === t.machineId);
+    return Boolean(m?.enabled && !this.#deps.online(m));
   }
 
   #bindingOf(t: Topic) {
@@ -356,13 +363,15 @@ export class Lifecycle {
     }
   }
 
-  // In the queue of topic t, whose start failed with e. A machine that is offline or not ready keeps the topic starting with its messages,
-  // and the start runs again once the machine is back (see tick); the thread hears nothing of it, and the owner hears of the machine in person
-  // once the start waited 30 seconds (see OutageNotices), as for the sessions on the machine. Any other failure fails the topic: the thread
-  // says why, the messages that waited lose their reactions, and the agents that wait for the topic hear that it could not start (see
-  // tellUnstarted); the next message starts it again.
+  // In the queue of topic t, whose start failed with e. A machine that is enabled while offline or not ready keeps the topic starting with
+  // its messages, and the start runs again once the machine is back (see tick); the thread hears nothing of it, and the owner hears of the
+  // machine in person once the start waited 30 seconds (see OutageNotices), as for the sessions on the machine. Any other failure fails the
+  // topic: the thread says why, unless the owner disabled its binding, the messages that waited lose their reactions, and the agents that
+  // wait for the topic hear that it could not start (see tellUnstarted); the next message starts it again.
   async #failed(b: Binding, t: Topic, e: Error & { code?: string; machines?: string[] }) {
-    const machines = t.machineId ? [t.machineId] : e.machines;
+    // Only a machine that is enabled comes back by itself: one that the owner disabled or removed fails the start.
+    const enabled = (id: string) => Boolean(this.#store.data.machines.find((m) => m.id === id)?.enabled);
+    const machines = (t.machineId ? [t.machineId] : e.machines)?.filter(enabled);
     if (machineWaitCodes.includes(e.code!) && machines?.length) {
       const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
       const kind = e.code === 'kind_unavailable' ? config?.kind : undefined;
@@ -382,7 +391,9 @@ export class Lifecycle {
     const text = fixedConfigCodes.includes(e.code!)
       ? `Agent 启动失败：${e.message}`
       : (unstartedNotices[e.code!] ?? '启动失败，请在 Bridge 管理台查看原因');
-    await this.#topics.notify(t, text);
+    // A binding that the owner disabled hears nothing in its chat, which the bot no longer serves, as a resident ends without a word there
+    // (see ResidentSessions.retire); the reason stays on the topic for the console.
+    if (b.enabled) await this.#topics.notify(t, text);
     for (const msg of pending) await this.#topics.reactions.dropOf(t, msg.messageId);
     await this.#tellUnstarted(t, pending, text);
   }

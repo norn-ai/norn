@@ -359,6 +359,27 @@ for (const [down, pause, cause] of [
       f.close();
     }
   });
+// Only a machine that is enabled is waited for. A resident that waits on its machine, which the owner then disables, does not start, and
+// the owner hears it in the direct chat once, as for any start of the resident that fails.
+test('a resident that waits on its machine is told down to the owner once the owner disables that machine', async () => {
+  const f = residentFixture();
+  try {
+    f.rt.down = coded('client_offline', '机器 machine-b 不能用');
+    f.sessions.unavailable('m', 'machine_offline', '机器 machine-b 不能用');
+    await f.send({ messageId: 'om_1', content: '早' });
+    await f.settle();
+    await f.tick();
+    assert.deepEqual([postedOf(f), residentOf(f).startWait?.machines], [[], ['m']]);
+    f.store.data.machines[0].enabled = false;
+    f.clock.now += 10000;
+    await f.tick();
+    await f.tick();
+    assert.deepEqual(postedOf(f), [down(`常驻 Agent 的配置「${f.config.name}」所在的机器不在线`)]);
+    assert.equal(residentOf(f).startWait, undefined);
+  } finally {
+    f.close();
+  }
+});
 test('when the resident agent cannot start, the owner is told once, not on every message or tick', async () => {
   const f = residentFixture();
   try {
