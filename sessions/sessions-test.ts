@@ -3598,6 +3598,7 @@ test('an outage of one session that an older release recorded when a delivery fo
     assert.equal((await f.sessions().get(session)).stuck, undefined);
   } finally {
     await f.sessions().stop();
+    f.close();
   }
 });
 
@@ -3620,6 +3621,7 @@ test('a paused machine is given with its reason and its start, and no longer onc
     assert.deepEqual(f.sessions().pause('m'), { reason: 'machine_offline', since: again });
   } finally {
     await f.sessions().stop();
+    f.close();
   }
 });
 
