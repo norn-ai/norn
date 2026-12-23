@@ -68,6 +68,8 @@
 
 详情的 `sessions` 是这个话题在会话层还有记录的会话 ID，最早的在前，已经结束的也在：话题在会话结束以后再收到消息会开新的会话，会话层在会话结束 7 天后删掉它的记录。话题插件按话题的标签（`{plugin: 'topic', topic: <话题 ID>}`）用 `Sessions.list` 找出它们，会话层只认标签。管理台用这些 ID 读会话的事件（见下面「会话的事件」）。
 
+详情的 `transcript` 只在 `sessions` 为空时有：会话层已经删掉这个话题的全部会话，控制面才调话题所在机器的客户端的 `readTranscript` 读 Agent 对话里最近的 100 条（最多等 15 秒），按话题记下的机器、Agent 类型、对话 ID 和目录读，结果的几种形式和后台会话的一样（见下面「后台会话」）。`sessions` 不为空时详情里没有 `transcript`，控制面也不向机器读：管理台这时读的是会话的事件，再读对话文件只会让打开详情多等，结果用不上。
+
 ## 经接口开话题
 
 `POST /api/topics/open`（实现是 `topics/api-topics.ts` 的 `ApiTopics`）让受信任的调用方在一个聊天里开话题。例如一个助手服务判断所有者加入的新群是一个由所有者来做的需求、所有者点了「交给 Agent」之后，在这个群里开始工作。它和其他 `/api/*` 一样要求登录或访问密钥，程序调用时带 `Authorization: Bearer <访问密钥>`。
@@ -202,7 +204,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `adopted` | 是否接管来的。 |
 | `pending` | 话题的会话收件箱里在等 Agent 的输入份数：摘要、别的会话交回的结果、草稿的结果等，都算。 |
 | `machine` | Agent 所在机器的名称。 |
-| `agent` | Agent 的名字：`feishu-` 加话题 ID 的前 8 位（`topics/agent-name.ts`）。它不再是 Agent 在机器运行时里的引用；要读 Agent 的对话，用话题 ID 调 `GET /api/topics/detail`。 |
+| `agent` | Agent 的名字：`feishu-` 加话题 ID 的前 8 位（`topics/agent-name.ts`）。它不再是 Agent 在机器运行时里的引用；要读 Agent 的对话，用话题 ID 调 `GET /api/topics/detail` 拿到 `sessions`，再用 `GET /api/sessions/events` 读会话的事件，会话的记录都删掉以后详情里直接带 `transcript`。 |
 | `running` | Agent 现在是否在运行：会话层因为 Agent 空闲 2 小时把它关掉以后是 false，话题仍是打开的，下一条输入（例如一份摘要）会接着原来的对话把它再启动起来，之后又是 true。 |
 | `sources` | 从任务里读出的来源，最近 10 个 attach 进来的：所有者通道的消息 ID、聊天 ID 和名称、发送人、时间，是 thread 里的回复时有 `inThread`。 |
 | `drafts` | 最近 10 份以所有者身份起草的消息：聊天、回复的消息 `replyTo`、`thread`、交付状态、时间；发出去了的有 `sent`，内容是发出的消息、它所在 thread 的根和附件的所有者通道 ID；多一个 `sentBy`（`judge` 或 `owner`），调用方能看出是不是判断方判断后发的，见 [以所有者身份发消息](messages.md)。 |
@@ -388,7 +390,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `lastActiveAt` | `open` 时是会话最近一次活动的时间；结束了的是结束的时间；还在启动的是最近一次交给它输入的时间。 |
 | `closedAt` | 结束（`failed` 或 `closed`）的时间。 |
 
-`GET /api/asks/detail?id=<后台会话 ID>` 回答 200 和上表的字段，再加 `sessions` 和 `transcript`。`sessions` 在会话层还有这个后台会话时是 `[后台会话 ID]`（后台会话的会话 ID 就是它的 ID），会话的记录删掉以后是空列表；管理台用它读会话的事件（见「会话的事件」）。`transcript` 是 Agent 对话里最近的 100 条，由控制面调它所在机器的客户端的 `readTranscript` 读（最多等 15 秒），和管理台读话题的对话（`GET /api/topics/detail`）一样。会话还在时按会话记下的机器、Agent 类型、对话 ID 和目录读，会话的记录删掉以后按后台会话自己记下的读，所以结束了的后台会话也读得到。读的结果是下面之一：
+`GET /api/asks/detail?id=<后台会话 ID>` 回答 200 和上表的字段，再加 `sessions`，会话的记录删掉以后还加 `transcript`。`sessions` 在会话层还有这个后台会话时是 `[后台会话 ID]`（后台会话的会话 ID 就是它的 ID），会话的记录删掉以后是空列表；管理台用它读会话的事件（见「会话的事件」）。`transcript` 只在 `sessions` 为空时有，和话题的详情一样（见「管理台话题列表和详情」）：会话还在时管理台读它的事件，控制面不向机器读对话。会话的记录删掉以后，控制面按后台会话自己记下的机器、Agent 类型、对话 ID 和目录，调那台机器的客户端的 `readTranscript` 读 Agent 对话里最近的 100 条（最多等 15 秒），所以结束了的后台会话也读得到。读的结果是下面之一：
 
 - `{status: 'ok', entries, incomplete}`：`entries` 最旧的在前；`incomplete` 为真时对话记录太长，只读了文件末尾的一部分。
 - `{status: 'no_session'}`：Agent 还没有对话。
@@ -456,8 +458,8 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `Topics.tell`（常驻 Agent 用 `ResidentSessions.tell`）。 |
 | `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，会话层通过 `machines/machine-runtime.ts` 的代理按游标读取机器事件流（见 [会话层](sessions.md)）。 |
-| `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`（`sessions` 用 `Sessions.get` 看会话还在不在）；读对话用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
-| `GET /api/topics/detail` | `topics/topic-detail.ts` 的 `TopicDetail`，`sessions` 用 `Sessions.list` 按话题的标签找；字段的类型是同一个文件的 `ConsoleTopicDetail`。 |
+| `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`（`sessions` 用 `Sessions.get` 看会话还在不在）；会话不在了才读对话，用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
+| `GET /api/topics/detail` | `topics/topic-detail.ts` 的 `TopicDetail`，`sessions` 用 `Sessions.list` 按话题的标签找，找不到时才用 `TopicDetail.readTranscript` 读 `transcript`；字段的类型是同一个文件的 `ConsoleTopicDetail`。 |
 | `GET /api/sessions/events` | `server/server.ts` 的 `sessionEvents`：检查会话 ID 的个数和 `limit`，按 2,000,000 个字符的上限裁剪；读事件和其余参数的检查在 `sessions/sessions.ts` 的 `Sessions.events`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），交给会话用 `ResidentSessions.notice`（`topics/resident-sessions.ts`）。 |
 

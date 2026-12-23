@@ -1818,7 +1818,7 @@ test('removing a machine preserves runtime cursors for retained sessions', async
   }
 });
 
-test('the console reads the events of sessions a page at a time, with the full text of each input whether its agent has it or not, and at most 2,000,000 characters of them in one answer; the detail of a background ask lists its session while the session layer keeps it', async () => {
+test('the console reads the events of sessions a page at a time, with the full text of each input whether its agent has it or not, and at most 2,000,000 characters of them in one answer; the detail of a background ask lists its session while the session layer keeps it, and reads its conversation on its machine only once the session is gone', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),
     port = await freePort();
@@ -1837,6 +1837,7 @@ test('the console reads the events of sessions a page at a time, with the full t
         unanswered: [],
         machineId: 'm',
         kind: 'claude',
+        conversation: `conversation-of-${id}`,
         createdAt: 1,
         lastInputAt: 1,
         closedAt: 2,
@@ -1964,13 +1965,16 @@ test('the console reads the events of sessions a page at a time, with the full t
       assert.equal(typeof refused.body.error, 'string', query);
     }
 
-    // The detail of a background ask lists its session while the session layer keeps it, and none once it is gone.
+    // The detail of a background ask lists its session while the session layer keeps it, and reads no transcript from its machine then;
+    // once the session is gone it lists none and reads the conversation that the ask kept, here from a machine whose client is not in.
     const keptAsk = await get('asks/detail?id=ask-kept');
     assert.equal(keptAsk.status, 200);
     assert.deepEqual(keptAsk.body.sessions, ['ask-kept']);
+    assert.equal('transcript' in keptAsk.body, false);
     const goneAsk = await get('asks/detail?id=ask-gone');
     assert.equal(goneAsk.status, 200);
     assert.deepEqual(goneAsk.body.sessions, []);
+    assert.deepEqual(goneAsk.body.transcript, { status: 'offline', machineName: 'machine-b' });
   } finally {
     await server.stop();
     removeDir(dir);

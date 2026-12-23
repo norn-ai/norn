@@ -45,8 +45,9 @@ export type ConsoleAsk = {
   closedAt?: number;
 };
 // Full detail of a background ask returned by GET /api/asks/detail?id=<ask id>: what the list shows of it, its session while the session
-// layer keeps it, whose events the console reads (see Sessions.events), and the latest of its conversation, read from its machine.
-export type ConsoleAskDetail = ConsoleAsk & { sessions: SessionId[]; transcript: TopicTranscript };
+// layer keeps it, whose events the console reads (see Sessions.events), and only once that session is gone the latest of its conversation,
+// read from its machine.
+export type ConsoleAskDetail = ConsoleAsk & { sessions: SessionId[]; transcript?: TopicTranscript };
 // A project tells whether it adopted a directory (a migrated project), never which: the machines decide where a project's files are.
 export type ConsoleProject = Omit<Project, 'adopted'> & { adopted: boolean };
 export type ConsoleRun = Run;

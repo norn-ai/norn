@@ -1238,6 +1238,8 @@ export function previewApiPlugin() {
             (c) => c.id === (topic.agentConfigId || binding?.agentConfigId || 'c-1'),
           );
           const machine = state.machines.find((m) => m.id === topic.machineId);
+          // Like the control plane, the detail carries the transcript of the machine only when the session layer keeps no session of it.
+          const sessions = topicSessions[topic.id] || [];
           const transcript =
             topic.state === 'failed'
               ? { status: 'no_session' }
@@ -1281,8 +1283,8 @@ export function previewApiPlugin() {
             },
             feishuUrl: `https://applink.feishu.cn/client/thread/open?open_chat_id=${encodeURIComponent(topic.chatId)}&open_thread_id=omt_demo_${encodeURIComponent(topic.id)}`,
             feishuUrlKind: 'thread',
-            sessions: topicSessions[topic.id] || [],
-            transcript,
+            sessions,
+            ...(sessions.length === 0 && { transcript }),
           });
         }
 

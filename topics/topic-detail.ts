@@ -16,8 +16,9 @@ import type { ConsoleTopicState } from './console-topics.ts';
 
 // Builds the read-only detail payload for GET /api/topics/detail?id=<topicId>: task goal/state from tasks.db,
 // where the session runs, a Feishu/Lark link to the thread (falling back to the chat), the sessions of the topic that
-// the session layer keeps, whose events the console reads (see Sessions.events), and the recent transcript read from
-// the topic's machine client. Failures in external lookups degrade their own section only.
+// the session layer keeps, whose events the console reads (see Sessions.events), and, only once the session layer
+// deleted them all, the recent transcript read from the topic's machine client. Failures in external lookups degrade
+// their own section only.
 
 // Task summary returned in /api/topics/detail when the topic has a record in tasks.db.
 export type TopicTaskInfo = {
@@ -54,7 +55,9 @@ export type ConsoleTopicDetail = {
   feishuUrlKind?: 'thread' | 'chat';
   // The ids of the sessions of the topic that the session layer still keeps, the oldest first, those that ended among them.
   sessions: string[];
-  transcript: TopicTranscript;
+  // The latest of the conversation on the machine, there only when sessions is empty: the console shows the events of the sessions
+  // while the session layer keeps them, and the transcript only once it deleted them 7 days after they ended.
+  transcript?: TopicTranscript;
 };
 
 const TRANSCRIPT_LIMIT = 100;
@@ -118,12 +121,14 @@ export class TopicDetail {
     }
     const { kind, sessionId } = sessionOf(topic, await this.deps.topics.conversationOf(topic), agentConfig?.kind);
 
-    const [feishu, transcript] = await Promise.all([
-      this.feishuLink(app, topic),
-      this.readTranscript(machine, kind, sessionId, topic.cwd),
-    ]);
     // The session layer knows the sessions of the topic by their labels alone; it deletes each 7 days after it ended.
     const sessions = (await this.deps.sessions.list({ labels: topicLabels(topic.id) })).map((s) => s.session);
+    // While it keeps any of them the console reads their events, so the transcript on the machine, which can take up to 15 seconds to
+    // read, would go unused: it is read only once the sessions are gone.
+    const [feishu, transcript] = await Promise.all([
+      this.feishuLink(app, topic),
+      sessions.length === 0 ? this.readTranscript(machine, kind, sessionId, topic.cwd) : undefined,
+    ]);
 
     return {
       status: 200,
@@ -147,7 +152,7 @@ export class TopicDetail {
         ...(task && { task }),
         ...(feishu && { feishuUrl: feishu.url, feishuUrlKind: feishu.kind }),
         sessions,
-        transcript,
+        ...(transcript && { transcript }),
       },
     };
   }

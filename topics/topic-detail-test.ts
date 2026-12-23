@@ -13,6 +13,7 @@ import type { ConsoleTopicDetail } from './topic-detail.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { TopicDetail } from './topic-detail.ts';
 import { topicFixture } from '../testing/fixtures.ts';
+import { retentionMs } from '../sessions/sessions.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-topic-detail-test-'));
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -88,7 +89,8 @@ function setup(name: string) {
 
   // The topics of the detail, which know the conversation of a topic's agent from its session: here it is the one that the record kept.
   const topics = { conversationOf: async (t: Topic) => t.conversation };
-  // The session layer, which keeps no session of these topics.
+  // The session layer, which keeps no session of these topics, as once it deleted them 7 days after they ended: their details read the
+  // transcript on the machine.
   const sessions = { list: async () => [] };
 
   return { dir, store, tasks, machine, app, addTopic, topics, sessions, close: () => tasks.close() };
@@ -267,8 +269,9 @@ test('handles no session, missing transcript file, offline machine, read errors,
   }
 });
 
-test('the transcript of a topic is read from the conversation that its session reports, and from the one the topic kept after its session closed', async () => {
-  const f = topicFixture();
+test('the detail of a topic reads no transcript from its machine while the session layer keeps its session, open or ended, and reads it from the conversation that the topic kept once the session layer deleted the session', async () => {
+  const clock = { at: Date.parse('2026-03-01T08:00:00Z') };
+  const f = topicFixture({ now: () => clock.at });
   try {
     await f.send({ messageId: 'om_1', content: 'one' });
     await f.settle();
@@ -284,17 +287,29 @@ test('the transcript of a topic is read from the conversation that its session r
       },
     });
     const t = f.store.data.topics[0];
-    await detail.get(t.id);
-    assert.deepEqual(read, [], 'no conversation yet');
+    const session = t.session!;
     f.rt.stream('a1').emit({ type: 'resume', resume: 's-1' });
     await f.commit();
-    await detail.get(t.id);
-    assert.deepEqual(read, ['s-1']);
-    await f.sessions.close(t.session!);
+    const running = (await detail.get(t.id)).body as ConsoleTopicDetail;
+    assert.deepEqual(running.sessions, [session]);
+    assert.equal('transcript' in running, false);
+
+    await f.sessions.close(session);
     await f.settle();
     assert.equal(t.state, 'closed');
-    await detail.get(t.id);
-    assert.deepEqual(read, ['s-1', 's-1']);
+    const ended = (await detail.get(t.id)).body as ConsoleTopicDetail;
+    assert.deepEqual(ended.sessions, [session]);
+    assert.equal('transcript' in ended, false);
+    assert.deepEqual(read, [], 'the console reads the events of the session instead');
+
+    // The session layer deletes a session 7 days after it ended.
+    clock.at += retentionMs + 1;
+    await f.tick();
+    await assert.rejects(f.sessions.get(session), { code: 'session_not_found' });
+    const gone = (await detail.get(t.id)).body as ConsoleTopicDetail;
+    assert.deepEqual(gone.sessions, []);
+    assert.deepEqual(gone.transcript, { status: 'ok', incomplete: false, entries: [] });
+    assert.deepEqual(read, ['s-1']);
   } finally {
     f.close();
   }
@@ -348,16 +363,22 @@ test('the detail of a topic lists the sessions that the session layer keeps of i
     await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
     await f.settle();
     assert.notEqual(t.session, first);
+    let reads = 0;
     const detail = new TopicDetail(f.store.topics, {
       tasks: f.tasks,
       topics: f.topics,
       sessions: f.sessions,
       getMessage: async () => undefined,
-      readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
+      readTranscript: async () => {
+        reads += 1;
+        return { found: false, entries: [], incomplete: false };
+      },
     });
     const answer = await detail.get(t.id);
     assert.equal(answer.status, 200);
     assert.deepEqual((answer.body as ConsoleTopicDetail).sessions, [first, t.session]);
+    assert.equal('transcript' in answer.body, false);
+    assert.equal(reads, 0);
   } finally {
     f.close();
   }

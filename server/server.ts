@@ -470,21 +470,26 @@ async function state(): Promise<ConsoleState> {
   };
 }
 // The detail of the background ask with id id for the console (see ConsoleAskDetail), read as the detail of a topic is. The session of an
-// ask has the id of the ask (see Ask), until the session layer deletes it 7 days after it ended.
+// ask has the id of the ask (see Ask), until the session layer deletes it 7 days after it ended. While it is there the console reads its
+// events, so the conversation on the machine is read only once it is gone.
 async function askDetail(id: string | null): Promise<{ status: number; body: ConsoleAskDetail | { error: string } }> {
   const view = (await asks.view()).find((a) => a.id === id);
   if (!id || !view) return { status: 404, body: { error: '没有这个后台会话' } };
+  if (await sessionKept(id)) return { status: 200, body: { ...view, sessions: [id] } };
   const where = (await asks.transcriptOf(id))!;
   const m = store.data.machines.find((x) => x.id === where.machineId);
   const transcript = await topicDetail.readTranscript(m, where.kind, where.conversation, where.cwd);
-  let kept = true;
+  return { status: 200, body: { ...view, sessions: [], transcript } };
+}
+// Whether the session layer still keeps the session with id id.
+async function sessionKept(id: string) {
   try {
     await sessions.get(id);
+    return true;
   } catch (e) {
     if (e.code !== 'session_not_found') throw e;
-    kept = false;
+    return false;
   }
-  return { status: 200, body: { ...view, sessions: kept ? [id] : [], transcript } };
 }
 // How many sessions and events the console reads of at once (see sessionEvents), and how many characters of events one answer carries at
 // most: a few long replies would make the answer large, while one reply is cut at 64 KiB on its machine already.
@@ -756,12 +761,14 @@ const server = http.createServer(async (req, res) => {
     // A skill with its files, which the console edits and norn skill exports; the state has only the index of the skills.
     if (p === '/api/skills/read' && req.method === 'GET')
       return json(res, 200, skills.read(url.searchParams.get('name')));
-    // Full detail of a single topic for the console: task, location, Feishu link, and recent transcript read from its machine.
+    // Full detail of a single topic for the console: task, location, Feishu link, its sessions, and, once they are gone, the recent
+    // transcript read from its machine.
     if (p === '/api/topics/detail' && req.method === 'GET') {
       const { status, body: answer } = await topicDetail.get(url.searchParams.get('id'));
       return json(res, status, answer);
     }
-    // Full detail of a background ask for the console: what the list shows of it, and the latest of its conversation.
+    // Full detail of a background ask for the console: what the list shows of it, its session, and, once that is gone, the latest of its
+    // conversation.
     if (p === '/api/asks/detail' && req.method === 'GET') {
       const { status, body: answer } = await askDetail(url.searchParams.get('id'));
       return json(res, status, answer);
