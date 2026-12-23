@@ -4,6 +4,7 @@ import type { Ask } from '../asks/contracts.ts';
 import type { OpenedBy, SessionRef, Topic } from './contracts.ts';
 import type { Consumer, SessionState } from '../sessions/session-types.ts';
 import type { Asks } from '../asks/asks.ts';
+import type { TaskState } from '../tasks/task-types.ts';
 import type { BlockedWait, OpenTopic, UnansweredAsk } from '../tasks/waiting.ts';
 import type { OpenedTopic } from './opened-topics.ts';
 import type { Topics } from './topics.ts';
@@ -56,16 +57,14 @@ export class TopicViews {
   // and when it last did something. The resident is the owner's conversation with it, not work that the owner waits on.
   async openInDirectChats(): Promise<OpenTopic[]> {
     const direct = new Set(this.#store.data.bindings.filter((b) => b.chatType === 'p2p').map((b) => b.id));
+    const tasks = this.#taskFacts();
     const open = this.#store.data.topics.filter(
       (t) =>
-        direct.has(t.bindingId) &&
-        !this.#topics.store.residents.has(t.id) &&
-        !t.going &&
-        this.#topics.taskState(t) === 'open',
+        direct.has(t.bindingId) && !this.#topics.store.residents.has(t.id) && !t.going && tasks.stateOf(t) === 'open',
     );
     const items: OpenTopic[] = [];
     for (const t of open)
-      items.push({ kind: 'topic', topic: t, status: await this.statusOf(t), activeAt: this.#activeAt(t) });
+      items.push({ kind: 'topic', topic: t, status: await this.statusOf(t), activeAt: tasks.activeAt(t) });
     return items;
   }
 
@@ -101,11 +100,20 @@ export class TopicViews {
     return Math.max(t.createdAt, last?.at ?? 0);
   }
 
-  // When topic t last did something: the latest record of its task, or its creation when it has none.
-  #activeAt(t: Topic) {
-    const taskId = this.#store.links.idFor(t.id);
-    const last = taskId ? this.#topics.tasks.journal(taskId).at(-1) : undefined;
-    return Math.max(t.createdAt, last?.at ?? 0);
+  // What the task log says of any topic now, read once for all topics, since a view asks for many of them:
+  // - stateOf: how its task stands; a topic that has no task yet counts as open.
+  // - activeAt: when it last did something: the latest record of its task, or its creation when it has none.
+  #taskFacts() {
+    const states = new Map(this.#topics.tasks.list().map((task) => [task.id, task.state]));
+    const recorded = this.#topics.tasks.lastRecordTimes();
+    const ofTask = <T>(facts: Map<string, T>, t: Topic) => {
+      const id = this.#store.links.idFor(t.id);
+      return id ? facts.get(id) : undefined;
+    };
+    return {
+      stateOf: (t: Topic): TaskState => ofTask(states, t) ?? 'open',
+      activeAt: (t: Topic) => Math.max(t.createdAt, ofTask(recorded, t) ?? 0),
+    };
   }
 
   // The topics that opener, a topic or a background ask, opened with norn task open, as norn task list shows them: those whose task is open,
@@ -113,9 +121,10 @@ export class TopicViews {
   // agent that has opened topics for months.
   async openedBy(opener: SessionRef): Promise<{ topics: OpenedTopic[]; earlier: number }> {
     const opened = this.#store.data.topics.filter((t) => !t.going && t.openedBy && sameOpener(t.openedBy, opener));
-    const listed = opened.filter((t) => this.#topics.taskState(t) === 'open' || this.#endedRecently(t));
+    const tasks = this.#taskFacts();
+    const listed = opened.filter((t) => tasks.stateOf(t) === 'open' || this.#endedRecently(t));
     const topics: OpenedTopic[] = [];
-    for (const t of listed) topics.push(await this.#describe(t));
+    for (const t of listed) topics.push(await this.#describe(t, tasks.stateOf(t)));
     return { topics, earlier: opened.length - listed.length };
   }
 
@@ -125,15 +134,16 @@ export class TopicViews {
     return ended != null && this.#topics.now() - ended.at < listedAfterEndMs;
   }
 
-  // Opened topic t as the agent that opened it reads it: its title, its id and its chat, what its agent is doing and how its task stands.
-  async #describe(t: Topic): Promise<OpenedTopic> {
+  // Opened topic t, whose task stands at task, as the agent that opened it reads it: its title, its id and its chat, what its agent is doing
+  // and how its task stands.
+  async #describe(t: Topic, task: TaskState): Promise<OpenedTopic> {
     const chat = this.#store.data.bindings.find((b) => b.id === t.bindingId)?.name ?? '';
     return {
       title: t.title,
       topicId: t.id,
       chat,
       status: await this.statusOf(t),
-      task: taskWords[this.#topics.taskState(t)],
+      task: taskWords[task],
     };
   }
 }

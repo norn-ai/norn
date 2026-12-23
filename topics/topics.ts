@@ -55,7 +55,6 @@ import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import type { Tasks } from '../tasks/task-core.ts';
-import type { TaskState } from '../tasks/task-types.ts';
 import type { WaitingView } from '../tasks/waiting.ts';
 
 // One Feishu topic = one session of the session layer at a time (see docs/topics.md): the people of the thread talk to its agent through the
@@ -500,11 +499,6 @@ export class Topics {
     return this.store.data.topics.find(
       (x) => x.bindingId === b.id && x.rootId === rootId && !this.store.residents.has(x.id) && !x.going,
     );
-  }
-
-  // How the task of topic t stands; a topic that has no task yet counts as open.
-  taskState(t: Topic): TaskState {
-    return this.store.links.viewFor(t.id, this.tasks)?.state ?? 'open';
   }
 
   // The topic of app a one of whose draft cards, or a copy of it, is the message that msg replies to in a direct chat of an owner (see

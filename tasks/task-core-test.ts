@@ -73,6 +73,21 @@ test('an output is read back by its id, with its task and body; an unknown id is
   assert.throws(() => tasks.output('nope'), code('not_found'));
 });
 
+test('the times of the latest records are those of every task, whatever its state, and move with each record', () => {
+  const { tasks } = fixture();
+  assert.deepEqual(tasks.lastRecordTimes(), new Map());
+  const a = tasks.create('a'),
+    b = tasks.create('b', [{ body: 'x' }]);
+  const last = (id: string) => tasks.journal(id).at(-1)!.at;
+  assert.deepEqual(tasks.lastRecordTimes(), new Map([a.id, b.id].map((id) => [id, last(id)])));
+  const before = last(a.id);
+  tasks.end(a.id, 'achieved', 'done');
+  const times = tasks.lastRecordTimes();
+  assert.equal(times.get(a.id), last(a.id));
+  assert.ok(times.get(a.id)! > before);
+  assert.equal(times.get(b.id), last(b.id));
+});
+
 test('addInput with a ref already in the task returns the existing input and journals nothing', async () => {
   const { tasks } = fixture();
   const t = tasks.create('g'),

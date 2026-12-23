@@ -328,6 +328,10 @@ export class Tasks {
     this.#task(id);
     return this.#store.journal(id, after);
   }
+  // When each task recorded something last, by the id of the task, for a view of many tasks.
+  lastRecordTimes(): Map<string, number> {
+    return this.#store.lastRecordTimes();
+  }
   // The tasks, optionally of one state.
   list(state?: TaskState): Task[] {
     return this.#store.tasks(state);

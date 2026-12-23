@@ -187,6 +187,14 @@ export class TaskStore {
   journal(taskId: string, after = 0): JournalRecord[] {
     return this.#all('select * from journal where task=? and seq>? order by seq', taskId, after).map(record);
   }
+  // When each task recorded something last, by task, read in one statement: the index on task and seq finds each last record without reading
+  // the ones before it. Every task has a record, that of its creation.
+  lastRecordTimes(): Map<string, number> {
+    const rows = this.#all(
+      'select id, (select at from journal where task=tasks.id order by seq desc limit 1) as at from tasks',
+    );
+    return new Map(rows.map((r) => [r.id, r.at]));
+  }
   // The seq of the latest record, 0 when empty.
   lastSeq(): number {
     return Number((this.#one('select coalesce(max(seq),0) as n from journal') as Row).n);
