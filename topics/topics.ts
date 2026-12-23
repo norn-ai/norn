@@ -49,7 +49,7 @@ import type {
 } from '../sessions/session-types.ts';
 import type { AskModel } from '../capabilities/model.ts';
 import type { App, Binding, Person } from '../feishu/contracts.ts';
-import type { Given, OpenedBy, Topic } from './contracts.ts';
+import type { Given, OpenedBy, SessionRef, Topic } from './contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
@@ -95,7 +95,15 @@ const repliedIds = (msg: Inbound) => [msg.replyToMessageId, msg.rootId].filter((
 // sessions hand it: the consumer that the topic names when its agent asks something of another session or follows another topic, so that
 // what comes for it reaches whichever session the topic has then, or opens one (see Topics.handOff).
 export const pluginLabel = 'topic';
-export const topicConsumer = (topicId: string) => 'topic:' + topicId;
+const consumerPrefix = 'topic:';
+export const topicConsumer = (topicId: string) => consumerPrefix + topicId;
+// The topic or the background ask that consumer is, by its id, whether it is still there or not: the session of a background ask has the id
+// of the ask. Nothing for an external consumer that is no topic.
+export function sessionRefOf(consumer: Consumer): SessionRef | undefined {
+  if ('session' in consumer) return { ask: consumer.session };
+  if (!consumer.external.startsWith(consumerPrefix)) return undefined;
+  return { topic: consumer.external.slice(consumerPrefix.length) };
+}
 export const topicLabels = (topicId: string) => ({ plugin: pluginLabel, topic: topicId });
 // The input of a message of the thread, by its id, and the message of such an input.
 export const messageInput = (messageId: string) => 'msg:' + messageId;
@@ -731,8 +739,8 @@ export class Topics {
 
   // The topic whose consumer consumer is (see topicConsumer), while its binding is there; nothing for any other consumer.
   topicOfConsumer(consumer: Consumer) {
-    if (!('external' in consumer)) return undefined;
-    return this.store.data.topics.find((t) => topicConsumer(t.id) === consumer.external && !t.going);
+    const ref = sessionRefOf(consumer);
+    return ref && 'topic' in ref ? this.find(ref.topic) : undefined;
   }
 
   // Hands input to the agent of the topic whose consumer consumer is (see topicConsumer), in the queue of that topic (see relay); the thread

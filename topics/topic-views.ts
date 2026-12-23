@@ -1,9 +1,12 @@
+import { consoleState } from './console-topics.ts';
+import { sessionRefOf } from './topics.ts';
 import { sessionWords, statusWords, taskWords } from './opened-topics.ts';
 import type { Store } from './storage.ts';
 import type { Ask } from '../asks/contracts.ts';
 import type { OpenedBy, SessionRef, Topic } from './contracts.ts';
 import type { Consumer, SessionState } from '../sessions/session-types.ts';
 import type { Asks } from '../asks/asks.ts';
+import type { TopicFacts } from '../tasks/graph.ts';
 import type { TaskState } from '../tasks/task-types.ts';
 import type { BlockedWait, OpenTopic, UnansweredAsk } from '../tasks/waiting.ts';
 import type { OpenedTopic } from './opened-topics.ts';
@@ -114,6 +117,34 @@ export class TopicViews {
       stateOf: (t: Topic): TaskState => ofTask(states, t) ?? 'open',
       activeAt: (t: Topic) => Math.max(t.createdAt, ofTask(recorded, t) ?? 0),
     };
+  }
+
+  // What the graph of root sessions and their trees needs of each topic (see tasks/graph.ts), apart from those of removed bindings, which
+  // wait for their cleanup. A topic that took over the session of a run keeps the workspace of that run (see Topics.takeOver).
+  async graphFacts(): Promise<TopicFacts[]> {
+    const tasks = this.#taskFacts();
+    const facts: TopicFacts[] = [];
+    for (const t of this.#store.data.topics) {
+      if (t.going) continue;
+      facts.push({
+        id: t.id,
+        title: t.title,
+        bindingId: t.bindingId,
+        state: consoleState(t.state),
+        status: await this.#topics.statusOf(t),
+        taskState: tasks.stateOf(t),
+        createdAt: t.createdAt,
+        activeAt: tasks.activeAt(t),
+        resident: this.#topics.store.residents.has(t.id),
+        adopted: t.adopted !== undefined,
+        viaApi: t.openKey !== undefined,
+        openedBy: t.openedBy,
+        tookOverRun: t.workspace !== undefined,
+        askers: this.#topics.replyFollowers(t).flatMap((follower) => sessionRefOf(follower) ?? []),
+        taskId: this.#store.links.idFor(t.id),
+      });
+    }
+    return facts;
   }
 
   // The topics that opener, a topic or a background ask, opened with norn task open, as norn task list shows them: those whose task is open,
