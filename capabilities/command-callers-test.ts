@@ -236,7 +236,9 @@ async function world() {
     await commands.run(f.m, 'tasks', 'ask', { agent: 'a1', title: '后台评审', text: '看一下这个改动' });
     await f.settle();
     refs.ask = newest();
-    f.rt.agents.push(listed('w9:p9', { kind: 'claude', name: 'terminal', status: 'idle' }));
+    f.rt.agents.push(listed('w9:p9', { kind: 'claude', name: 'terminal', status: 'idle', session: 's-terminal' }));
+    // An agent that has just started has reported no session, so there is no conversation to read (see task history below).
+    f.rt.agents.push(listed('w9:p8', { kind: 'claude', name: 'fresh', status: 'idle' }));
     refs.outside = 'w9:p9';
     refs.unknown = undefined;
     refs.disconnected = 'a1';
@@ -267,7 +269,7 @@ const commands = (w: World): [string, string, string, Record<string, unknown>][]
   ['task targets', 'tasks', 'targets', {}],
   ['task list', 'tasks', 'list', {}],
   ['task agents', 'tasks', 'agents', {}],
-  ['task history', 'tasks', 'history', { target: 'machine-b/w9:p9' }],
+  ['task history', 'tasks', 'history', { target: 'machine-b/w9:p8' }],
   ['task waiting', 'tasks', 'waiting', {}],
   ['task open', 'tasks', 'open', { title: '修登录', prompt: '把登录页的报错修掉' }],
   ['task open --chat', 'tasks', 'open', { chat: '评审群', title: '修登录', prompt: '把登录页的报错修掉' }],
@@ -402,7 +404,7 @@ const answers: Record<string, [string[], string][]> = {
     [['disconnected'], disconnected],
   ],
   'task history': [
-    [['direct', 'resident', 'api', 'outside', 'unknown'], 'machine-b/w9:p9 还没有会话，没有对话可读'],
+    [['direct', 'resident', 'api', 'outside', 'unknown'], 'machine-b/w9:p8 还没有会话，没有对话可读'],
     [['group'], '群聊的话题里的 Agent 不能用 agents 和 history：读到的内容可能被发到群里'],
     [['run'], '自动化任务运行里的 Agent 不能用 agents 和 history：读到的内容可能被发到自动化任务的聊天里'],
     [['ask'], '后台会话里的 Agent 不能用 agents 和 history：读到的内容可能被交给提请求的 Agent'],

@@ -71,7 +71,7 @@ const checks = [
   ],
   [
     runtime,
-    "if (manual && !manual.agent_session?.value) throw failure('start_failed', 'session_required');",
+    "if (manual && !manual.agent_session?.value) throw failure('start_failed', conversationRequired);",
     '',
     'takeover requires',
   ],

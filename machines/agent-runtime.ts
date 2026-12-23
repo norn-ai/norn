@@ -214,6 +214,9 @@ export const runtimeErrorCodes = [
   'invalid_params',
 ] as const;
 export type RuntimeErrorCode = (typeof runtimeErrorCodes)[number];
+// The message of the start_failed with which attach refuses an agent that has not reported its native conversation, the one that resume in
+// ProcessInfo names: without it the runtime cannot tell which records are the agent's. Clients of earlier releases send the same text.
+export const conversationRequired = 'session_required';
 
 export type AgentRuntime = {
   // The caller supplies a unique operationId before it knows the process ID. If a start or attach loses its

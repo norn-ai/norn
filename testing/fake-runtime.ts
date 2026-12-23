@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FakeAgentRuntime } from './fake-agent-runtime.ts';
+import { conversationRequired } from '../machines/agent-runtime.ts';
 import type { AgentRuntime, ProcessInfo, StartSpec, RuntimeEventBody } from '../machines/agent-runtime.ts';
 import type { Machine } from '../machines/contracts.ts';
 import type { LaunchOptions } from '../runtimes/herdr/launch.ts';
@@ -50,6 +51,7 @@ export function fakeRuntimeConfig() {
 //   or rejects with request_not_found.
 // - interrupt only succeeds, close removes the agent, claim marks it claimed or rejects with agent_not_found when there is none, and
 //   release drops the claim.
+// - an attach of an agent that has no session is refused before the claim, as the client of a machine refuses it (see DurableRuntime.attach).
 // - on[operation] replaces the next call of that operation: it gets the params and run, which does what the runtime does otherwise.
 // - a runtime with down rejects every operation with that message, or with down itself when it is an Error, such as the error of a client
 //   that is offline.
@@ -248,8 +250,11 @@ export function fakeRuntimes() {
       let ref: string;
       let resume: string | undefined;
       const attach = typeof target === 'string';
-      if (attach) ref = target;
-      else {
+      if (attach) {
+        ref = target;
+        const taken = host(id).agents.find((a) => a.ref === ref);
+        if (taken && !taken.session) throw coded('start_failed', conversationRequired);
+      } else {
         if (fake.started > 0 && host(id).agents.length === 0)
           await new Promise<void>((resolve) => setImmediate(resolve));
         const { kind, cwd, model, permissionMode, allowedCommands, instructions } = target;

@@ -1001,7 +1001,7 @@ export async function requestTopic(...requests: AgentRequest[]) {
 export const promptsOf = (f: { rt: FakeRuntimes }) =>
   f.rt.calls.filter((c) => c[0] === 'prompt').map((c) => c[1].text as string);
 // Adoption. On machine-b (machine m), besides the open topic om_1 in a1 with its open COT c1, the runtime holds: a Claude with the name
-// review, a session and two retained replies, labelled 示例重构; a Codex without a session or replies, labelled 出题; and an agent of no
+// review, a session and two retained replies, labelled 示例重构; a Codex with a session and no replies, labelled 出题; and an agent of no
 // kind. machine-a cannot be reached, machine-c runs no agent and the disconnected machine-d is left out.
 // Two agents of another machine's runtime that a topic can adopt, each with the labels that people gave where it runs, the most specific
 // first (see ListedAgent).
@@ -1020,6 +1020,7 @@ const codexAgent = listed('w2:p2', {
   cwd: '/srv/app',
   status: 'working',
   stateSeq: 7,
+  session: 's-codex',
   labels: ['出题', '客户端'],
 });
 // What a submission of the picker form holds: the value of the chosen option, a raw string as is, or nothing when no option was chosen.

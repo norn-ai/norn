@@ -911,7 +911,13 @@ test('takeover requires a native session before claiming', async (t) => {
   const a = agent(1);
   a.agent_session.value = '';
   f.state.agents.push(a);
-  await assert.rejects(f.runtime.attach(await select(f.runtime, a.pane_id), 'op'), /session_required/);
+  // The list shows the agent without a conversation, so that nothing offers what attach refuses.
+  const row = (await f.runtime.processes()).find((x) => x.displayRef === a.pane_id);
+  assert.ok(row && !row.resume);
+  await assert.rejects(f.runtime.attach(await select(f.runtime, a.pane_id), 'op'), {
+    code: 'start_failed',
+    message: 'session_required',
+  });
   assert.equal(f.runtime.store.get('operation', 'op'), undefined);
   assert.equal(
     f.api.requests.some((r) => r.method === 'agent.control'),

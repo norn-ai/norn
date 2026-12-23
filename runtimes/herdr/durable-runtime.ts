@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { local } from '../../machines/machine-tools.ts';
 import { isRecord } from '../../store/core.ts';
+import { conversationRequired } from '../../machines/agent-runtime.ts';
 import { agentKinds } from '../../machines/contracts.ts';
 import type { Kind } from '../../machines/contracts.ts';
 import type {
@@ -1127,7 +1128,7 @@ export class DurableRuntime implements AgentRuntime {
         throw failure('start_failed', 'Agent 已更换或已被接管');
       const kind = (typeof target === 'string' ? manual?.agent : target.kind) as Kind;
       requireIntegration(health, kind);
-      if (manual && !manual.agent_session?.value) throw failure('start_failed', 'session_required');
+      if (manual && !manual.agent_session?.value) throw failure('start_failed', conversationRequired);
       // Herdr silently falls back to home for an absent directory. Use the
       // same expanded path for launch preparation, the socket and replay.
       let cwd: string;
@@ -1210,7 +1211,7 @@ export class DurableRuntime implements AgentRuntime {
     // Only a real resume or takeover has an existing conversation. Fresh starts
     // let the journal capture its boundary even if the CLI already shows an ID.
     if (p.name) p.session = p.session ?? p.resume;
-    else if (!p.session) throw failure('start_failed', 'session_required');
+    else if (!p.session) throw failure('start_failed', conversationRequired);
     if (p.state === 'creating' && p.launchUntil && Date.now() >= p.launchUntil) {
       p.state = 'cleanup';
       p.failure = 'launch_timeout';

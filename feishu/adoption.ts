@@ -15,34 +15,40 @@ const statuses: { [status: string]: string } = {
   done: '已完成',
   unknown: '未知',
 };
-// An agent that a topic can adopt: one with a kind.
-export type Offered = ProcessInfo & { kind: string; attached: false };
-export const isOffered = (x: ProcessInfo): x is Offered => !x.attached && Boolean(x.kind);
+// An agent that the picker shows: one with a kind, which no process of norn holds.
+export type Candidate = ProcessInfo & { kind: string; attached: false };
+export const isCandidate = (x: ProcessInfo): x is Candidate => !x.attached && Boolean(x.kind);
+// A candidate that a topic can adopt: one that has reported its conversation, whose id people know as 会话 ID. The machine refuses to take
+// over any other. An agent that just started may report it only with its first message, and a Codex that runs in the background service it
+// shares with others reports it for another terminal.
+export type Offered = Candidate & { resume: string };
+export const isOffered = (x: Candidate): x is Offered => Boolean(x.resume);
 // A path under a home directory starts with ~. Display only: the machine's home is not known, so the usual home locations count, also
 // below a mount point such as /mnt/disk/home/user.
 export const home = (path: string) => path.replace(/^(?:.*?\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/, '~');
-const kind = (x: Offered) => kinds[x.kind] || x.kind;
+const kind = (x: Candidate) => kinds[x.kind] || x.kind;
 // What a person calls agent x of the list agents: its first label, the most specific one, else its reference. Agents of the list that would
-// share a name are told apart by their references; the list may hold only some of the machine's agents, such as those a picker offers.
+// share a name are told apart by their references; the list may hold only some of the machine's agents, such as those a picker shows.
 export function nameOf(agents: ProcessInfo[], x: ProcessInfo) {
   const base = (y: ProcessInfo) => clip(y.labels[0] ?? y.displayRef, 40);
   const name = base(x);
   return agents.some((y) => y.displayRef !== x.displayRef && base(y) === name) ? `${name} (${x.displayRef})` : name;
 }
-// Agent x of machine m, called name, as the picker offers it and the adopted picker shows it.
-const summary = (m: Machine, x: Offered, name: string) =>
+// Agent x of machine m, called name, as the picker and the adopted picker show it.
+const summary = (m: Machine, x: Candidate, name: string) =>
   [m.name, name, kind(x), statuses[x.status] || x.status].join(' · ');
 // What an option of the picker carries: the agent of machine m as the picker saw it, by its reference. stillChosen tells whether agent x
 // of a newer list with that reference is still that agent: the same kind, and the same terminal instance and session where the picker saw them.
+// The pickers of earlier releases offered agents without a session too, so a choice may lack one.
 export type Choice = { machine: string; agent: string; kind: string; instance?: string; session?: string };
 const choiceOf = (m: Machine, x: Offered): Choice => ({
   machine: m.id,
   agent: x.ref,
   kind: x.kind,
   ...(x.instance && { instance: x.instance }),
-  ...(x.resume && { session: x.resume }),
+  session: x.resume,
 });
-export const stillChosen = (v: Choice, x: ProcessInfo): x is Offered =>
+export const stillChosen = (v: Choice, x: ProcessInfo): x is Candidate =>
   !x.attached &&
   x.kind === v.kind &&
   (v.instance ? x.instance === v.instance : x.ref === v.agent) &&
@@ -57,15 +63,27 @@ export function chosen(form: Form | undefined): Choice | null {
     return null;
   }
 }
-// The picker: a dropdown with an option per agent that no topic holds, over all machines, and a 接管 button that submits the chosen one;
-// then the machines whose list failed. groups is [{machine, failed, agents:[{agent, name}]}] in machine order. notice, when given, first
-// says why a selection failed. Every drawing needs its own render number (see pending in request-cards.ts): the channel drops a submission
-// that repeats the card, person and button value of an earlier one, whatever it chose.
-export type Group = { machine: Machine; failed: boolean; agents: { agent: Offered; name: string }[] };
+// What the owner does about an agent that has reported no conversation. The picker lists it only when it is drawn again, so the owner sends
+// /adopt anew.
+const reportFirst = `在 Agent 的终端里发一条消息后，重新发送 ${slash.adopt}。Codex 要用 codex --no-daemon 启动，已有的会话用 codex resume --no-daemon <会话 ID> 接着做。`;
+// The notice of a selection whose agent turned out to have reported no conversation.
+export const unreportedNotice = '所选的 Agent 没有上报会话 ID，不能接管。' + reportFirst;
+// The picker: a dropdown with an option per agent that a topic can adopt, over all machines, and a 接管 button that submits the chosen one;
+// then the agents that cannot be adopted because they have reported no conversation, with what to do about it unless the notice has said
+// that already; then the machines whose list failed. groups is [{machine, failed, agents:[{agent, name}]}] in machine order. notice, when
+// given, first says why a selection failed. Every drawing needs its own render number (see pending in request-cards.ts): the channel drops
+// a submission that repeats the card, person and button value of an earlier one, whatever it chose.
+export type Group = { machine: Machine; failed: boolean; agents: { agent: Candidate; name: string }[] };
 export function picker(groups: Group[], render: number, notice?: string) {
-  const options = groups.flatMap(({ machine, agents }) =>
-    agents.map(({ agent, name }) => option(summary(machine, agent, name), JSON.stringify(choiceOf(machine, agent)))),
-  );
+  const options: object[] = [];
+  const unreported: string[] = [];
+  for (const { machine, agents } of groups) {
+    for (const { agent, name } of agents) {
+      const shown = summary(machine, agent, name);
+      if (isOffered(agent)) options.push(option(shown, JSON.stringify(choiceOf(machine, agent))));
+      else unreported.push(shown);
+    }
+  }
   const choices = !groups.length
     ? [plain('没有已连接的机器')]
     : options.length
@@ -74,6 +92,17 @@ export function picker(groups: Group[], render: number, notice?: string) {
   return card('接管 Agent', 'blue', [
     ...(notice ? [plain(notice)] : []),
     ...choices,
+    ...(unreported.length
+      ? [
+          plain(
+            [
+              '以下 Agent 没有上报会话 ID，不能接管：',
+              ...unreported,
+              ...(notice === unreportedNotice ? [] : [reportFirst]),
+            ].join('\n'),
+          ),
+        ]
+      : []),
     ...groups.filter((g) => g.failed).map((g) => plain(g.machine.name + ' · 连接失败')),
   ]);
 }
@@ -86,10 +115,6 @@ export function intro(machine: Machine, x: Offered, name: string, latest: unknow
     `已接管 ${machine.name} 上的 ${kind(x)} · ${name}`,
     `工作目录：${x.cwd ? home(x.cwd) : '未知'}`,
     `话题里的消息会发给这个 Agent，它的回复会转到这里。发送 ${slash.release} 结束接管，Agent 会继续在终端里运行。`,
-    // herdr keeps the replies of the session an agent reports; a Codex attached to its background app-server reports none in its pane.
-    ...(x.resume
-      ? []
-      : ['这个 Agent 没有上报自己的会话（例如使用后台 app-server 的 Codex），它的回复可能无法转发到飞书。']),
     ...(latest ? ['最近一条回复：'] : []),
   ].join('\n');
 }

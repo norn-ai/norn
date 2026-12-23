@@ -1,5 +1,16 @@
 import { uuid } from '../store/core.ts';
-import { picker, adoptedPicker, intro, nameOf, stillChosen, chosen, isOffered } from '../feishu/adoption.ts';
+import {
+  picker,
+  adoptedPicker,
+  intro,
+  nameOf,
+  stillChosen,
+  chosen,
+  isCandidate,
+  isOffered,
+  unreportedNotice,
+} from '../feishu/adoption.ts';
+import { lacksConversation } from '../capabilities/machine-agents.ts';
 import { latest } from './task-routing.ts';
 import { slash } from './commands.ts';
 import { threadSinkName } from './thread-sink.ts';
@@ -12,17 +23,27 @@ import type { Machine } from '../capabilities/contracts.ts';
 import type { Topic } from './contracts.ts';
 import type { AgentReply, ProcessInfo } from '../capabilities/machine-agents.ts';
 import type { Click } from '../feishu/request-cards.ts';
-import type { Choice, Offered, Group } from '../feishu/adoption.ts';
+import type { Choice, Candidate, Offered, Group } from '../feishu/adoption.ts';
 import type { Inbound } from './inbound.ts';
 import type { Topics } from './topics.ts';
 
 const unchosen = '请选择要接管的 Agent';
+const replaced = '所选的 Agent 已退出或已被替换，请重新选择';
+// Why a takeover of the chosen agent failed with e, as the picker says it.
+function failureNotice(e: Error & { code?: unknown }) {
+  if (lacksConversation(e)) return unreportedNotice;
+  return e.message.includes('已更换') ? replaced : '接管失败，请稍后重试';
+}
 
 // What norn task bind links its agent to: the title of the topic, and post, which posts the root message of the topic in its chat and
 // resolves to its id.
 export type Bind = { title: string; post: () => Promise<string> };
 // What norn task bind tells an agent that a topic holds already, or that another bind or an adoption from a card is taking over now.
 export const inTopicAlready = '这个 Agent 已经属于一个飞书话题，不用再绑定';
+// What it tells an agent that has reported no conversation (see isOffered in feishu/adoption.ts). The agent that runs the command has had a
+// message already, so for a Codex only starting it anew helps, which it cannot do itself.
+const unreportedBind =
+  '这个 Agent 没有上报会话 ID，不能绑定话题。如果是 Codex，请所有者在终端里退出它，用 codex resume --no-daemon <会话 ID> 接着这个会话，再绑定；其他 Agent 收到第一条消息后才上报，稍后再试一次';
 
 // /adopt and norn task bind from an agent outside any session: a topic takes over an agent that runs in a terminal, which the topics plugin
 // did not start, as an adopted session (see Sessions.open). The picker offers the agents of the machines that nothing holds; the owner's
@@ -119,7 +140,7 @@ export class Adoption {
       state: 'open',
       session,
       ...(x.cwd && { cwd: x.cwd }),
-      ...(x.resume && { conversation: x.resume }),
+      conversation: x.resume,
       adopted: { ...(picker && { picker }), kind: x.kind },
     });
     this.#store.log('话题接管', `${binding}：已接管 ${m.name} 上的 ${name}${earlier ? '，延续此前话题的任务' : ''}`);
@@ -147,14 +168,15 @@ export class Adoption {
   // whose root post makes, takes it over (see link). The plugins refuse the agents of their sessions before (see Commands.guard). Another
   // bind or an adoption from a card may take the agent while this one waits for the list of agents, so once the list is there this refuses
   // an agent that is being taken over now or that a session holds by then, as the adoption from a card does; and an agent that cannot be
-  // taken over. The root is posted only once the agent can be taken over. Resolves to the topic.
+  // taken over, saying why. The root is posted only once the agent can be taken over. Resolves to the topic.
   async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
     const agents = await this.#deps.agents.list(m);
     if (this.#held(m.id, agent)) throw Error(inTopicAlready);
     const x = agents.find((y) => (y.attached ? y.displayRef : y.ref) === agent);
     if (x?.attached) throw Error(inTopicAlready);
-    if (!x || !isOffered(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
-    const called = nameOf(this.#adoptable(m, agents), x);
+    if (!x || !isCandidate(x)) throw Error(`${agent} 不是能绑定的 Agent：只支持 Claude、Codex 和 Antigravity`);
+    if (!isOffered(x)) throw Error(unreportedBind);
+    const called = nameOf(this.#shown(m, agents), x);
     const hold = m.id + ' ' + agent;
     this.#claims.add(hold);
     try {
@@ -166,7 +188,7 @@ export class Adoption {
         await this.#topics.queue(t, () => this.#link(a, t, m, x, { name: called, title }));
       } catch (e) {
         this.#topics.update(t, { state: 'closed' });
-        throw e;
+        throw lacksConversation(e) ? Error(unreportedBind) : e;
       }
       return t;
     } finally {
@@ -174,7 +196,7 @@ export class Adoption {
     }
   }
 
-  // The agents of each enabled machine that can be adopted, with a machine whose agents could not be read marked as failed.
+  // The agents of each enabled machine that the picker shows, with a machine whose agents could not be read marked as failed.
   candidates(): Promise<Group[]> {
     return Promise.all(
       this.#store.data.machines
@@ -187,15 +209,16 @@ export class Adoption {
             this.#store.log('话题接管', `${machine.name}：${brief(e)}`, 'error');
             return { machine, failed: true, agents: [] };
           }
-          const offered = this.#adoptable(machine, agents);
-          return { machine, failed: false, agents: offered.map((x) => ({ agent: x, name: nameOf(offered, x) })) };
+          const shown = this.#shown(machine, agents);
+          return { machine, failed: false, agents: shown.map((x) => ({ agent: x, name: nameOf(shown, x) })) };
         }),
     );
   }
 
-  // The agents among agents of machine m that can be taken over: of a known kind, shown, and held by nothing.
-  #adoptable(m: Machine, agents: ProcessInfo[]) {
-    return agents.filter((x): x is Offered => isOffered(x) && !x.hidden && !this.#held(m.id, x.ref));
+  // The agents among agents of machine m that the picker shows: of a known kind, not hidden, and held by nothing. It offers those of them
+  // that can be taken over (see isOffered) and says why the others cannot be.
+  #shown(m: Machine, agents: ProcessInfo[]) {
+    return agents.filter((x): x is Candidate => isCandidate(x) && !x.hidden && !this.#held(m.id, x.ref));
   }
 
   // Whether the agent ref of machine m is being taken over now or a session holds it.
@@ -245,7 +268,6 @@ export class Adoption {
   async #adopt(a: App, t: Topic, v: Choice | null, operator: Click['operator']) {
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
     const name = b?.name || a.name;
-    let hold;
     try {
       if (t.state !== 'choosing') return;
       if (!v) return await this.#redraw(a, t, unchosen);
@@ -256,18 +278,24 @@ export class Adoption {
         !y.attached && v.instance ? y.instance === v.instance : (y.attached ? y.displayRef : y.ref) === v.agent,
       );
       if (x?.attached) return await this.#redraw(a, t, '所选的 Agent 已被其他话题接管，请重新选择');
-      if (!x || !stillChosen(v, x)) return await this.#redraw(a, t, '所选的 Agent 已退出或已被替换，请重新选择');
+      if (!x || !stillChosen(v, x)) return await this.#redraw(a, t, replaced);
       if (this.#held(m.id, x.ref)) return await this.#redraw(a, t, '所选的 Agent 已被其他话题接管，请重新选择');
-      const called = nameOf(this.#adoptable(m, agents), x);
-      hold = m.id + ' ' + x.ref;
+      if (!isOffered(x)) return await this.#redraw(a, t, unreportedNotice);
+      const called = nameOf(this.#shown(m, agents), x);
+      const hold = m.id + ' ' + x.ref;
       this.#claims.add(hold);
-      await this.#link(
-        a,
-        t,
-        m,
-        { ...x, ref: v.agent },
-        { name: called, title: '接管 · ' + called, picker: t.adopted!.picker },
-      );
+      try {
+        await this.#link(
+          a,
+          t,
+          m,
+          { ...x, ref: v.agent },
+          { name: called, title: '接管 · ' + called, picker: t.adopted!.picker },
+        );
+      } finally {
+        // Before the picker is drawn again, so that an agent that could not be taken over is on it.
+        this.#claims.delete(hold);
+      }
       try {
         await this.#deps.updateCard(a, t.adopted!.picker!, adoptedPicker(m, x, called, operator.openId));
       } catch (e) {
@@ -275,20 +303,12 @@ export class Adoption {
       }
     } catch (e) {
       this.#store.log('话题接管', `${name}：接管失败，${brief(e)}`, 'error');
-      if (t.state === 'choosing')
-        await this.#redraw(
-          a,
-          t,
-          e.message.includes('已更换') ? '所选的 Agent 已退出或已被替换，请重新选择' : '接管失败，请稍后重试',
-        );
-    } finally {
-      if (hold) this.#claims.delete(hold);
+      if (t.state === 'choosing') await this.#redraw(a, t, failureNotice(e));
     }
   }
 
   // The task of the latest other topic that took over the same agent session x of machine machineId, while that task is still open.
   #continued(t: Topic, machineId: string, x: Offered): string | undefined {
-    if (!x.resume) return;
     const same = this.#store.data.topics.filter(
       (o) => o !== t && o.machineId === machineId && o.adopted?.kind === x.kind && o.conversation === x.resume,
     );

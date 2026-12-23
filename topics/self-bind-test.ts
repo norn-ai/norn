@@ -167,6 +167,9 @@ test('two binds for one pane at once make one topic and one root message: the ot
     f.close();
   }
 });
+// What norn task bind tells an agent that has reported no session id.
+const sessionMissing =
+  '这个 Agent 没有上报会话 ID，不能绑定话题。如果是 Codex，请所有者在终端里退出它，用 codex resume --no-daemon <会话 ID> 接着这个会话，再绑定；其他 Agent 收到第一条消息后才上报，稍后再试一次';
 // The agent list of the next bind waits until release is called, so that another bind or an adoption from a card takes the agent while
 // that bind waits for the list.
 function delayNextList(f: Awaited<ReturnType<typeof selfBindFixture>>) {
@@ -234,7 +237,33 @@ test('a bind whose list of agents comes back after the owner adopted the agent f
   }
 });
 
-test("norn task bind in a pane whose agent session an earlier topic adopted continues that topic's task if it is open, and gives a task of its own when it ended or the session is not reported", async () => {
+test('norn task bind of an agent that has reported no session id is refused with the reason and what to do, posts no root and leaves no topic', async () => {
+  const f = await selfBindFixture();
+  try {
+    delete f.rt.agents.find((a) => a.ref === 'w2:p1')!.session;
+    assert.deepEqual(await refusedBind(f, f.bind({})), { refusal: sessionMissing, posted: 0, topics: 0 });
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
+  } finally {
+    f.close();
+  }
+});
+
+test('a bind whose agent turns out to have reported no session id only as it is taken over is refused with the same reason, and its topic is closed', async () => {
+  const f = await selfBindFixture();
+  try {
+    f.rt.on.replies = (params, run) => {
+      delete f.rt.agents.find((a) => a.ref === 'w2:p1')!.session;
+      return run(params);
+    };
+    assert.equal((await refusedBind(f, f.bind({}))).refusal, sessionMissing);
+    assert.equal(f.topic('om_root_1')!.state, 'closed');
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
+  } finally {
+    f.close();
+  }
+});
+
+test("norn task bind in a pane whose agent session an earlier topic adopted continues that topic's task if it is open, and gives a task of its own when it ended or the session is another one", async () => {
   const f = await selfBindFixture();
   try {
     const one = await f.adopt('om_cmd', claudeChoice),

@@ -31,7 +31,7 @@ const callsOn = (f: { rt: FakeRuntimes }) => f.rt.calls.map((c, i) => [f.rt.mach
 const preUpgradeEndedNotice = notice('该话题所在的 Agent 会话已退出，请发起新话题'),
   adoptedGone = notice('被接管的 Agent 已退出、已被替换或所在的终端已关闭，话题已结束接管');
 const claudeChoice = { machine: 'm', agent: 'w2:p1', kind: 'claude', session: 's-claude' },
-  codexChoice = { machine: 'm', agent: 'w2:p2', kind: 'codex' };
+  codexChoice = { machine: 'm', agent: 'w2:p2', kind: 'codex', session: 's-codex' };
 // The picker: a form whose dropdown offers an option per agent and whose 接管 button submits the chosen one; machines that cannot be reached
 // follow it. Each option carries what the agent is checked against when it is chosen.
 const option = (content: string, choice: object) => ({
@@ -129,7 +129,9 @@ test('/adopt as a root message replies in its thread with a picker whose dropdow
   try {
     // An open topic of another binding holds w2:p4, which is labelled 出题 like the Codex: only the agents offered are told apart by their
     // references. A topic that let the Codex go no longer holds it.
-    f.rt.agents.push(listed('w2:p4', { kind: 'claude', name: 'other', labels: ['出题', '客户端'] }));
+    f.rt.agents.push(
+      listed('w2:p4', { kind: 'claude', name: 'other', session: 's-other', labels: ['出题', '客户端'] }),
+    );
     await holdAs(f, 'other', 'w2:p4');
     await f.sessions.close(await holdAs(f, 'old', 'w2:p2'), 'release');
     f.rt.calls.length = 0;
@@ -335,7 +337,7 @@ test('submitting an agent claims it, links the topic to its machine and referenc
     f.close();
   }
 });
-test('an agent without a reported session gets a warning in the intro; an agent without replies gets no reply', async () => {
+test('an agent without replies gets the intro and no reply', async () => {
   const f = await adopting();
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
@@ -348,12 +350,7 @@ test('an agent without a reported session gets a warning in the intro; an agent 
       f.replies.map((r) => r[3]),
       [
         notice(
-          [
-            '已接管 machine-b 上的 Codex · 出题',
-            '工作目录：/srv/app',
-            ...introLines,
-            '这个 Agent 没有上报自己的会话（例如使用后台 app-server 的 Codex），它的回复可能无法转发到飞书。',
-          ].join('\n'),
+          ['已接管 machine-b 上的 Codex · 出题', '工作目录：/srv/app', ...introLines].join('\n'),
           '已接管 machine-b 上的 Codex · 出题 工作目录：/srv/app 话题里的消息会发给这个 Agent，它的回复会转到这里。发送 /release 结束接管，Agent 会继续在终端…',
         ),
       ],
@@ -361,8 +358,154 @@ test('an agent without a reported session gets a warning in the intro; an agent 
     const t = f.topic('om_cmd')!;
     assert.deepEqual(
       [refOf(f, t), t!.title, t!.conversation, t!.adopted],
-      ['w2:p2', '接管 · 出题', undefined, { picker: 'om_bot_1', kind: 'codex' }],
+      ['w2:p2', '接管 · 出题', 's-codex', { picker: 'om_bot_1', kind: 'codex' }],
     );
+  } finally {
+    f.close();
+  }
+});
+// Takes its session from the agent ref of machine-b, as of an agent that has reported none: one that just started, or a Codex that runs in
+// the background service it shares with others.
+const loseSession = (f: Awaited<ReturnType<typeof adopting>>, ref: string) =>
+  delete f.rt.agents.find((a) => a.ref === ref)!.session;
+// What the card says of the agents that it cannot offer because they have reported no session id: which they are, and what to do.
+const sessionRemedy =
+  '在 Agent 的终端里发一条消息后，重新发送 /adopt。Codex 要用 codex --no-daemon 启动，已有的会话用 codex resume --no-daemon <会话 ID> 接着做。';
+const withoutSession = (...agents: string[]) => ['以下 Agent 没有上报会话 ID，不能接管：', ...agents];
+const chosenWithoutSession = '所选的 Agent 没有上报会话 ID，不能接管。' + sessionRemedy;
+test('/adopt does not offer an agent that has reported no session id; it names the agent below the dropdown with the reason and what to do', async () => {
+  const f = await adopting();
+  try {
+    loseSession(f, 'w2:p2');
+    // The only agent of machine-c has reported none either. A hidden agent, one that a topic holds and one of no kind stay out.
+    f.rt.hosts.m3.agents = [listed('w3:p1', { kind: 'claude', labels: ['新开的'] })];
+    f.rt.agents.push(listed('w2:p5', { kind: 'codex', labels: ['后台任务'], hidden: true }));
+    await f.send({ messageId: 'om_cmd', content: '/adopt' });
+    assert.deepEqual(f.replies, [
+      [
+        'a',
+        'oc_1',
+        'om_cmd',
+        {
+          card: cardOf('接管 Agent', 'blue', [
+            pickerForm(1, claudeOption),
+            plainText(
+              [
+                ...withoutSession('machine-b · 出题 · Codex · 运行中', 'machine-c · 新开的 · Claude · 空闲'),
+                sessionRemedy,
+              ].join('\n'),
+            ),
+            machineADown,
+          ]),
+        },
+      ],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('when no agent of any machine has reported a session id the card says that none can be adopted, and which agents lack one', async () => {
+  const f = await adopting();
+  try {
+    loseSession(f, 'w2:p1');
+    loseSession(f, 'w2:p2');
+    await f.send({ messageId: 'om_cmd', content: '/adopt' });
+    assert.deepEqual(
+      f.pickers()[0],
+      cardOf('接管 Agent', 'blue', [
+        plainText('没有可以接管的 Agent'),
+        plainText(
+          [
+            ...withoutSession('machine-b · 示例重构 · Claude · 空闲', 'machine-b · 出题 · Codex · 运行中'),
+            sessionRemedy,
+          ].join('\n'),
+        ),
+        machineADown,
+      ]),
+    );
+  } finally {
+    f.close();
+  }
+});
+test('an agent that is offered and one without a session id that share a name are told apart by their references', async () => {
+  const f = await adopting();
+  try {
+    f.rt.agents.push(listed('w2:p5', { kind: 'codex', labels: ['出题', '客户端'] }));
+    await f.send({ messageId: 'om_cmd', content: '/adopt' });
+    assert.deepEqual(
+      f.pickers()[0],
+      cardOf('接管 Agent', 'blue', [
+        pickerForm(1, claudeOption, option('machine-b · 出题 (w2:p2) · Codex · 运行中', codexChoice)),
+        plainText([...withoutSession('machine-b · 出题 (w2:p5) · Codex · 空闲'), sessionRemedy].join('\n')),
+        machineADown,
+      ]),
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a selection of an agent that turns out to have reported no session id takes nothing over, and the card says why and what to do; the topic still takes another choice', async () => {
+  const f = await adopting();
+  try {
+    await f.send({ messageId: 'om_cmd', content: '/adopt' });
+    const t = f.topic('om_cmd')!;
+    // It has none when the click arrives. The cards of earlier releases offered such an agent, without a session in the choice.
+    loseSession(f, 'w2:p2');
+    f.pick('om_bot_1', { machine: 'm', agent: 'w2:p2', kind: 'codex' });
+    await f.settled();
+    // The notice says what to do, so the list below does not say it again.
+    assert.deepEqual(
+      f.updated.at(-1)![2],
+      cardOf('接管 Agent', 'blue', [
+        plainText(chosenWithoutSession),
+        pickerForm(2, claudeOption),
+        plainText(withoutSession('machine-b · 出题 · Codex · 运行中').join('\n')),
+        machineADown,
+      ]),
+    );
+    assert.deepEqual([t.state, t.session], ['choosing', undefined]);
+    // The Claude loses its own between the list that the selection is checked against and the takeover.
+    f.rt.on.replies = (params, run) => {
+      loseSession(f, 'w2:p1');
+      return run(params);
+    };
+    f.pick('om_bot_1', claudeChoice, 2);
+    await f.settled();
+    assert.deepEqual(
+      f.updated.at(-1)![2],
+      cardOf('接管 Agent', 'blue', [
+        plainText(chosenWithoutSession),
+        plainText('没有可以接管的 Agent'),
+        plainText(
+          withoutSession('machine-b · 示例重构 · Claude · 空闲', 'machine-b · 出题 · Codex · 运行中').join('\n'),
+        ),
+        machineADown,
+      ]),
+    );
+    assert.deepEqual([t.state, t.session], ['choosing', undefined]);
+    assert.equal(
+      f.rt.agents.some((a) => a.ref.startsWith('w2:') && a.claimed),
+      false,
+    );
+    f.rt.agents.find((a) => a.ref === 'w2:p2')!.session = 's-codex';
+    f.pick('om_bot_1', codexChoice, 3);
+    await f.settled();
+    assert.deepEqual([t.state, refOf(f, t)], ['open', 'w2:p2']);
+  } finally {
+    f.close();
+  }
+});
+test('when the machine refuses a takeover for want of a session id although its list still shows one, the card says the same reason and what to do', async () => {
+  const f = await adopting();
+  try {
+    await f.send({ messageId: 'om_cmd', content: '/adopt' });
+    f.rt.on.claim = () => {
+      throw Object.assign(Error('session_required'), { code: 'start_failed' });
+    };
+    f.pick('om_bot_1', codexChoice);
+    await f.settled();
+    assert.deepEqual(f.updated.at(-1)![2], pickerCard(2, chosenWithoutSession));
+    assert.equal(f.topic('om_cmd')!.state, 'choosing');
   } finally {
     f.close();
   }
@@ -408,7 +551,19 @@ test('a selection whose agent exited or changed meanwhile, that cannot be claime
     };
     f.pick('om_bot_1', codexChoice, 3);
     await f.settled();
-    assert.deepEqual(f.updated.at(-1)![2].body.elements[0], plainText('接管失败，请稍后重试'));
+    // The agent that could not be taken over stays among the options, for another try.
+    assert.deepEqual(
+      f.updated.at(-1)![2],
+      cardOf('接管 Agent', 'blue', [
+        plainText('接管失败，请稍后重试'),
+        pickerForm(
+          4,
+          codexOption,
+          option('machine-b · 示例重构 · Claude · 空闲', { ...claudeChoice, session: 's-other' }),
+        ),
+        machineADown,
+      ]),
+    );
     assert.deepEqual([t!.state, t!.session], ['choosing', undefined]);
     // A machine disconnected meanwhile is left out of the redrawn picker.
     f.m.enabled = false;
@@ -461,8 +616,8 @@ test('agents offered under the same name on one machine are told apart by their 
   try {
     // A second Codex labelled 出题 like the first, and a Claude labelled so too that an open topic of another binding holds.
     f.rt.agents.push(
-      listed('w2:p5', { kind: 'codex', stateSeq: 2, labels: ['出题', '客户端'] }),
-      listed('w2:p4', { kind: 'claude', labels: ['出题', '客户端'] }),
+      listed('w2:p5', { kind: 'codex', stateSeq: 2, session: 's-second', labels: ['出题', '客户端'] }),
+      listed('w2:p4', { kind: 'claude', session: 's-held', labels: ['出题', '客户端'] }),
     );
     await holdAs(f, 'other', 'w2:p4');
     const offered = (card: Card) =>
@@ -473,7 +628,7 @@ test('agents offered under the same name on one machine are told apart by their 
       'machine-b · 出题 (w2:p2) · Codex · 运行中',
       'machine-b · 出题 (w2:p5) · Codex · 空闲',
     ]);
-    f.pick('om_bot_1', { machine: 'm', agent: 'w2:p5', kind: 'codex' });
+    f.pick('om_bot_1', { machine: 'm', agent: 'w2:p5', kind: 'codex', session: 's-second' });
     await f.settled();
     assert.equal(f.topic('om_a')!.title, '接管 · 出题 (w2:p5)');
     // Once a topic holds w2:p5, the Codex left goes by its label alone.
@@ -888,8 +1043,8 @@ test('an adopted topic writes attachments under the working directory that the r
     assert.deepEqual(f.prompts('w2:p1').at(-1), `[图片 1：${root}/${t!.id}/om_2-1.png]`);
     assert.equal(t!.attachmentDir, `${root}/${t!.id}`);
     // An agent that does not report its directory has none to write into: the images fail, and the owner is told.
-    f.rt.agents.push(listed('w2:p6', { kind: 'claude', name: 'nowhere', labels: ['无目录'] }));
-    const bare = await adoptTopic(f, 'om_bare', { machine: 'm', agent: 'w2:p6', kind: 'claude' });
+    f.rt.agents.push(listed('w2:p6', { kind: 'claude', name: 'nowhere', session: 's-nowhere', labels: ['无目录'] }));
+    const bare = await adoptTopic(f, 'om_bare', { machine: 'm', agent: 'w2:p6', kind: 'claude', session: 's-nowhere' });
     f.replies.length = 0;
     await f.send({ messageId: 'om_4', rootId: 'om_bare', ...imageOf('img_c') });
     await f.settle();
@@ -972,7 +1127,7 @@ test("adopting an agent session that an earlier topic adopted continues that top
     f.close();
   }
 });
-test('an agent session whose earlier task has ended, that no earlier topic adopted, that is another one, or that is not reported gets a task of its own', async () => {
+test('an agent session whose earlier task has ended, that no earlier topic adopted, or that is another one gets a task of its own', async () => {
   const f = await adopting();
   try {
     const one = await adoptTopic(f, 'om_cmd', claudeChoice);
@@ -988,10 +1143,7 @@ test('an agent session whose earlier task has ended, that no earlier topic adopt
     const other = await readopt(f, 'om_cmd3', 'om_cmd4', { ...claudeChoice, session: 's-new' });
     assert.notEqual(f.store.links.idFor(other!.id), f.store.links.idFor(third!.id));
     const codex = await adoptTopic(f, 'om_cmd5', codexChoice);
-    await f.send({ messageId: 'om_c1', rootId: 'om_cmd5', content: 'hi' });
-    assert.ok(f.store.links.idFor(codex!.id));
-    const again = await readopt(f, 'om_cmd5', 'om_cmd6', codexChoice);
-    assert.notEqual(f.store.links.idFor(again!.id), f.store.links.idFor(codex!.id));
+    assert.notEqual(f.store.links.idFor(codex!.id), f.store.links.idFor(other!.id));
   } finally {
     f.close();
   }
