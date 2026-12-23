@@ -7,6 +7,9 @@ import net from 'node:net';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { skillLimit } from '../skill-platform/skills.ts';
+import { Sessions } from '../sessions/sessions.ts';
+import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
+import type { SessionSpec } from '../sessions/session-types.ts';
 import type { AddressInfo } from 'node:net';
 const scripted = (settings: object) => ({ module: path.join(bridgeDir, 'testing/scripted-runtime.ts'), settings });
 function script(dir: string) {
@@ -1809,6 +1812,165 @@ test('removing a machine preserves runtime cursors for retained sessions', async
     } finally {
       db.close();
     }
+  } finally {
+    await server.stop();
+    removeDir(dir);
+  }
+});
+
+test('the console reads the events of sessions a page at a time, with the full text of each input whether its agent has it or not, and at most 2,000,000 characters of them in one answer; the detail of a background ask lists its session while the session layer keeps it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    port = await freePort();
+  fs.mkdirSync(state);
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({
+      machines: [{ id: 'm', name: 'machine-b', enabled: true }],
+      asks: ['ask-kept', 'ask-gone'].map((id) => ({
+        id,
+        title: id,
+        bindingId: 'b',
+        appId: 'x',
+        state: 'closed',
+        askers: {},
+        unanswered: [],
+        machineId: 'm',
+        kind: 'claude',
+        createdAt: 1,
+        lastInputAt: 1,
+        closedAt: 2,
+      })),
+    }),
+  );
+  // What the control plane left when it stopped: the session of an ask, whose agent has the first input and then waits on a request, so
+  // that the second input waits; and two sessions with long inputs.
+  const runtime = new FakeAgentRuntime();
+  const left = new Sessions({ runtime: () => runtime, database: path.join(state, 'tasks.db') });
+  left.start();
+  const spec: SessionSpec = {
+    title: '后台',
+    agent: { machine: 'm', start: { kind: 'claude', cwd: '/w', title: '后台' } },
+  };
+  const first = '先看看登录为什么超时：\n- 日志在 /var/log/app\n- 只读，不要改';
+  await left.open(spec, { id: 'ask-kept' });
+  await left.send('ask-kept', { id: 'i1', text: first });
+  await left.settled();
+  const request = { id: 'q1', kind: 'permission' as const, toolName: 'Bash', inputPreview: 'ls' };
+  runtime.emit('p1', { type: 'request.opened', request });
+  await left.settled();
+  await left.send('ask-kept', { id: 'i2', text: '再看看注册' });
+  await left.settled();
+  assert.deepEqual(
+    runtime.typed.map(([, input]) => input.text),
+    [first],
+  );
+  await left.open(spec, { id: 'long' });
+  for (const n of [1, 2, 3, 4]) await left.send('long', { id: `l${n}`, text: String(n).repeat(700000) });
+  await left.open(spec, { id: 'huge' });
+  for (const n of [1, 2]) await left.send('huge', { id: `h${n}`, text: String(n).repeat(2100000) });
+  await left.settled();
+  await left.stop();
+
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const get = async (query: string, token = key): Promise<Answer> => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/${query}`, {
+        headers: { ...(token && { authorization: 'Bearer ' + token }) },
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    // The inputs of an answer, each by its session and id, and whether there is more.
+    const inputs = ({ body }: Answer) => ({
+      inputs: body.events.map((e: Json) => `${e.session} ${e.input}`),
+      more: body.more,
+    });
+    const cursorOf = ({ body }: Answer, input: string) => body.events.find((e: Json) => e.input === input).cursor;
+
+    assert.deepEqual(await get('sessions/events?session=ask-kept', ''), { status: 401, body: { error: '请先登录' } });
+    const kept = await get('sessions/events?session=ask-kept&types=input');
+    assert.equal(kept.status, 200);
+    assert.deepEqual(kept.body, {
+      events: [
+        {
+          session: 'ask-kept',
+          at: kept.body.events[0].at,
+          cursor: cursorOf(kept, 'i1'),
+          type: 'input',
+          input: 'i1',
+          text: first,
+        },
+        {
+          session: 'ask-kept',
+          at: kept.body.events[1].at,
+          cursor: cursorOf(kept, 'i2'),
+          type: 'input',
+          input: 'i2',
+          text: '再看看注册',
+        },
+      ],
+      more: false,
+    });
+    const every = await get('sessions/events?session=ask-kept');
+    assert.deepEqual(
+      every.body.events.map((e: Json) => e.type),
+      ['input', 'turn.started', 'request.opened', 'input'],
+    );
+
+    // A page at a time, back from the latest and on after a cursor.
+    assert.deepEqual(inputs(await get('sessions/events?session=ask-kept&types=input&limit=1')), {
+      inputs: ['ask-kept i2'],
+      more: true,
+    });
+    const before = `sessions/events?session=ask-kept&types=input&limit=1&before=${cursorOf(kept, 'i2')}`;
+    assert.deepEqual(inputs(await get(before)), { inputs: ['ask-kept i1'], more: false });
+    const after = `sessions/events?session=ask-kept&types=input&after=${cursorOf(kept, 'i1')}`;
+    assert.deepEqual(inputs(await get(after)), { inputs: ['ask-kept i2'], more: false });
+
+    // At most 2,000,000 characters of events: fewer from the end away from where the reading starts, and at least one, however long.
+    const long = await get('sessions/events?session=long&types=input');
+    assert.deepEqual(inputs(long), { inputs: ['long l3', 'long l4'], more: true });
+    assert.equal(long.body.events[0].text, '3'.repeat(700000));
+    const l2 = await get(`sessions/events?session=long&types=input&limit=1&before=${cursorOf(long, 'l3')}`);
+    const l1 = await get(`sessions/events?session=long&types=input&limit=1&before=${cursorOf(l2, 'l2')}`);
+    assert.deepEqual(inputs(l1), { inputs: ['long l1'], more: false });
+    const afterFirst = await get(`sessions/events?session=long&types=input&after=${cursorOf(l1, 'l1')}`);
+    assert.deepEqual(inputs(afterFirst), { inputs: ['long l2', 'long l3'], more: true });
+    const huge = await get('sessions/events?session=huge&types=input');
+    assert.deepEqual(inputs(huge), { inputs: ['huge h2'], more: true });
+    assert.equal(huge.body.events[0].text.length, 2100000);
+
+    // Sessions that are gone are left out; when none of them is there, there is no such session.
+    assert.deepEqual(inputs(await get('sessions/events?session=gone&session=ask-kept&types=input')), {
+      inputs: ['ask-kept i1', 'ask-kept i2'],
+      more: false,
+    });
+    assert.deepEqual(await get('sessions/events?session=gone'), { status: 404, body: { error: '没有这个会话' } });
+    const tooMany = Array.from({ length: 21 }, (_, n) => `session=s${n}`).join('&');
+    for (const query of [
+      '',
+      tooMany,
+      'session=ask-kept&types=input,nothing',
+      'session=ask-kept&before=1&after=2',
+      'session=ask-kept&before=x',
+      'session=ask-kept&after=1.5',
+      'session=ask-kept&limit=0',
+      'session=ask-kept&limit=501',
+      'session=ask-kept&limit=abc',
+    ]) {
+      const refused = await get('sessions/events?' + query);
+      assert.equal(refused.status, 400, query);
+      assert.equal(typeof refused.body.error, 'string', query);
+    }
+
+    // The detail of a background ask lists its session while the session layer keeps it, and none once it is gone.
+    const keptAsk = await get('asks/detail?id=ask-kept');
+    assert.equal(keptAsk.status, 200);
+    assert.deepEqual(keptAsk.body.sessions, ['ask-kept']);
+    const goneAsk = await get('asks/detail?id=ask-gone');
+    assert.equal(goneAsk.status, 200);
+    assert.deepEqual(goneAsk.body.sessions, []);
   } finally {
     await server.stop();
     removeDir(dir);

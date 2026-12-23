@@ -26,6 +26,7 @@ function example(id: string, title: string, task?: TopicTaskInfo, resident = fal
     agent: '',
     adopted: false,
     chatName: '示例',
+    sessions: [],
     transcript: { status: 'no_session' },
     ...(task && { task }),
   };

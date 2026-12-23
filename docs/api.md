@@ -1,6 +1,6 @@
 # HTTP 接口
 
-这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
+这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
 
 所有 `/api/*` 接口都要求登录（管理台的会话）或访问密钥，请求体必须是 JSON 对象。程序调用时带 `Authorization: Bearer <访问密钥>`。有几个接口只接受访问密钥，管理台的登录会话得到 401，文中会逐个写明。这些接口背后的行为在各自的模块文档里：话题见 [话题](topics.md)，常驻 Agent 见 [常驻 Agent](resident.md)，自动化任务见 [自动化任务](automation.md)，skill 见 [Skill 平台](skills.md)。
 
@@ -65,6 +65,8 @@
 `GET /api/state` 的 `topics` 列表用 `resident: true` 标记常驻 Agent，不包含插件的私有记录。话题的 `status` 表示会话状态。
 
 `GET /api/topics/detail?id=<话题 ID>` 在能读到任务时返回 `task`，其中 `goal` 是任务目标，`state` 为 `open`、`achieved` 或 `dropped`。多个话题可以共享同一个任务。没有任务时省略 `task`，查询不会创建任务。
+
+详情的 `sessions` 是这个话题在会话层还有记录的会话 ID，最早的在前，已经结束的也在：话题在会话结束以后再收到消息会开新的会话，会话层在会话结束 7 天后删掉它的记录。话题插件按话题的标签（`{plugin: 'topic', topic: <话题 ID>}`）用 `Sessions.list` 找出它们，会话层只认标签。管理台用这些 ID 读会话的事件（见下面「会话的事件」）。
 
 ## 经接口开话题
 
@@ -386,7 +388,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `lastActiveAt` | `open` 时是会话最近一次活动的时间；结束了的是结束的时间；还在启动的是最近一次交给它输入的时间。 |
 | `closedAt` | 结束（`failed` 或 `closed`）的时间。 |
 
-`GET /api/asks/detail?id=<后台会话 ID>` 回答 200 和上表的字段，再加 `transcript`：Agent 对话里最近的 100 条，由控制面调它所在机器的客户端的 `readTranscript` 读（最多等 15 秒），和管理台读话题的对话（`GET /api/topics/detail`）一样。会话还在时按会话记下的机器、Agent 类型、对话 ID 和目录读，会话的记录删掉以后按后台会话自己记下的读，所以结束了的后台会话也读得到。`transcript` 是下面之一：
+`GET /api/asks/detail?id=<后台会话 ID>` 回答 200 和上表的字段，再加 `sessions` 和 `transcript`。`sessions` 在会话层还有这个后台会话时是 `[后台会话 ID]`（后台会话的会话 ID 就是它的 ID），会话的记录删掉以后是空列表；管理台用它读会话的事件（见「会话的事件」）。`transcript` 是 Agent 对话里最近的 100 条，由控制面调它所在机器的客户端的 `readTranscript` 读（最多等 15 秒），和管理台读话题的对话（`GET /api/topics/detail`）一样。会话还在时按会话记下的机器、Agent 类型、对话 ID 和目录读，会话的记录删掉以后按后台会话自己记下的读，所以结束了的后台会话也读得到。读的结果是下面之一：
 
 - `{status: 'ok', entries, incomplete}`：`entries` 最旧的在前；`incomplete` 为真时对话记录太长，只读了文件末尾的一部分。
 - `{status: 'no_session'}`：Agent 还没有对话。
@@ -395,6 +397,22 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 - `{status: 'error', message}`：别的错误，包括机器已经删掉。
 
 没有 `id`、或者没有这个后台会话时回答 404 和 `{error: '没有这个后台会话'}`。反过来，`GET /api/topics/detail` 只认话题，对后台会话的 ID 回答 404。
+
+## 会话的事件
+
+`GET /api/sessions/events` 按会话 ID 读会话层记下的事件，管理台用它显示话题和后台会话收到的输入和 Agent 每一轮的回复，会话 ID 来自 `GET /api/topics/detail` 和 `GET /api/asks/detail` 的 `sessions`。它和别的 `/api/*` 一样要求登录或访问密钥，只读，背后是会话层的 `Sessions.events`（见 [会话层](sessions.md) 的「读会话的事件」）。参数：
+
+- `session`：会话 ID，可以重复写，1 到 20 个。
+- `types`：逗号分隔的事件类型，只返回这些类型；不写时返回全部类型。类型见 [会话层](sessions.md) 的「消费方」一节的事件表，其中 `input` 是会话收下的一条输入和它的全文。
+- `before` 或 `after`：一个事件的 `cursor`。`before` 返回它之前最近的 `limit` 个，`after` 返回它之后最早的 `limit` 个，都不写时返回最近的 `limit` 个。
+- `limit`：1 到 500，默认 200。
+
+回答 200 和 `{events, more}`。`events` 从旧到新，几个会话的事件按序号合在一起，每个和会话层的事件同形（`session`、`at`、`cursor`、`type` 和这一类事件的字段），不带只给外部消费方的 `for`，也不含复述；`more` 说读的方向上还有没给出的事件（不写或写 `before` 时是更早的，写 `after` 时是更新的）。一次回答里事件的 JSON 加起来不超过 2,000,000 个字符：超出时从远离起点的一端少给（往前读时去掉最旧的，往后读时去掉最新的），`more` 为真；单个事件超过这个大小时仍然给出这一个，不截断。这个上限让一次回答不会因为几段特别长的回复变得很大，而单个回复在机器上已经截在 64 KiB。
+
+拒绝：
+
+- 参数不对时回答 400 和 `{error}`：没有 `session` 或超过 20 个，类型不认识，`before` 和 `after` 同时写，`cursor` 不是事件的序号，`limit` 不是 1 到 500 的整数。
+- 给出的会话一个都不存在时回答 404 和 `{error: '没有这个会话'}`。有一部分不存在时只读存在的那些：会话层的记录随时可能按结束 7 天的规则删掉，所以这不算错误。
 
 ## 更新
 
@@ -438,7 +456,9 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `POST /api/bindings/add`、`POST /api/schedules/add` | `server/api-setup.ts` 的 `ApiSetup`，复用 `normalizeBinding`、`addBinding` 和 `Schedules.add`。 |
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `Topics.tell`（常驻 Agent 用 `ResidentSessions.tell`）。 |
 | `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，会话层通过 `machines/machine-runtime.ts` 的代理按游标读取机器事件流（见 [会话层](sessions.md)）。 |
-| `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`；读对话用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
+| `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`（`sessions` 用 `Sessions.get` 看会话还在不在）；读对话用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
+| `GET /api/topics/detail` | `topics/topic-detail.ts` 的 `TopicDetail`，`sessions` 用 `Sessions.list` 按话题的标签找；字段的类型是同一个文件的 `ConsoleTopicDetail`。 |
+| `GET /api/sessions/events` | `server/server.ts` 的 `sessionEvents`：检查会话 ID 的个数和 `limit`，按 2,000,000 个字符的上限裁剪；读事件和其余参数的检查在 `sessions/sessions.ts` 的 `Sessions.events`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），交给会话用 `ResidentSessions.notice`（`topics/resident-sessions.ts`）。 |
 
 设计上的几个选择，原因已经写在各节里：

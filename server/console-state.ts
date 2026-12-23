@@ -5,7 +5,7 @@ import type { Project, AgentConfig } from '../capabilities/contracts.ts';
 import type { Skill } from '../skill-platform/contracts.ts';
 import type { Log } from '../store/core.ts';
 import type { Run } from '../schedules/contracts.ts';
-import type { SessionReport, SessionStatus } from '../sessions/session-types.ts';
+import type { SessionId, SessionReport, SessionStatus } from '../sessions/session-types.ts';
 import type { ProcessInfo } from '../machines/agent-runtime.ts';
 import type { ClientStatus } from '../machines/clients.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -44,9 +44,9 @@ export type ConsoleAsk = {
   lastActiveAt: number;
   closedAt?: number;
 };
-// Full detail of a background ask returned by GET /api/asks/detail?id=<ask id>: what the list shows of it, and the latest of its
-// conversation, read from its machine.
-export type ConsoleAskDetail = ConsoleAsk & { transcript: TopicTranscript };
+// Full detail of a background ask returned by GET /api/asks/detail?id=<ask id>: what the list shows of it, its session while the session
+// layer keeps it, whose events the console reads (see Sessions.events), and the latest of its conversation, read from its machine.
+export type ConsoleAskDetail = ConsoleAsk & { sessions: SessionId[]; transcript: TopicTranscript };
 // A project tells whether it adopted a directory (a migrated project), never which: the machines decide where a project's files are.
 export type ConsoleProject = Omit<Project, 'adopted'> & { adopted: boolean };
 export type ConsoleRun = Run;

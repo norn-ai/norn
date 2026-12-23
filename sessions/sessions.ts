@@ -8,6 +8,7 @@ import type {
   Answer,
   CloseHow,
   Consumer,
+  Cursor,
   FailureReason,
   FinalReply,
   Input,
@@ -60,6 +61,7 @@ const inputSeparator = '\n\n';
 const maxTurnChars = 24000;
 
 const eventTypes: SessionEventType[] = [
+  'input',
   'turn.started',
   'reply',
   'reply.confirmed',
@@ -214,6 +216,12 @@ function checkedTypes(types: SessionEventType[]) {
   if (!Array.isArray(types) || !types.every((type) => eventTypes.includes(type)))
     throw coded('invalid_params', '事件类型不对');
   return types;
+}
+
+// The seq that cursor, the cursor of an event, stands for.
+function checkedCursor(cursor: Cursor) {
+  if (typeof cursor !== 'string' || !/^\d+$/.test(cursor)) throw coded('invalid_params', `不是事件的位置：${cursor}`);
+  return Number(cursor);
 }
 
 // Whether session s took over an agent that runs rather than starting one (see SessionSpec).
@@ -811,6 +819,35 @@ export class Sessions {
       .map((s) => this.#stateOf(s));
   }
 
+  // At most limit events of the sessions ids, the oldest first, merged by when they happened (their seqs): of types, or of every type, and
+  // without the retellings, which are copies of events for the external consumers that they are handed to (see retell). before and after
+  // are the cursors of events: the page is the events right before before, right after after, or the latest when neither is given; more
+  // says whether there are more that way, earlier ones without after and later ones with it. It only reads. The sessions that are gone are
+  // left out, since a session goes with its events 7 days after it ended (see tick); none of them there rejects with session_not_found.
+  // No ids, both cursors, a cursor that is none, an unknown type or a limit that is not a positive integer reject with invalid_params.
+  async events(
+    ids: SessionId[],
+    options: { types?: SessionEventType[]; before?: Cursor; after?: Cursor; limit: number },
+  ): Promise<{ events: SessionEvent[]; more: boolean }> {
+    if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === 'string'))
+      throw coded('invalid_params', '要给出会话 ID');
+    const types = options.types === undefined ? undefined : checkedTypes(options.types);
+    if (options.before !== undefined && options.after !== undefined)
+      throw coded('invalid_params', 'before 和 after 只能给一个');
+    const before = options.before === undefined ? undefined : checkedCursor(options.before);
+    const after = options.after === undefined ? undefined : checkedCursor(options.after);
+    const limit = options.limit;
+    if (!Number.isInteger(limit) || limit < 1) throw coded('invalid_params', 'limit 要是正整数');
+    const present = [...new Set(ids)].filter((id) => this.#store.session(id));
+    if (present.length === 0) throw coded('session_not_found', `没有这些会话：${ids.join('、')}`);
+    // The page of all the sessions is among the pages of each, and one event past the page tells whether there is more.
+    const read = present.flatMap((id) => this.#store.sessionEvents(id, { types, before, after, limit: limit + 1 }));
+    read.sort((a, b) => Number(a.cursor) - Number(b.cursor));
+    // The page is the events nearest to where the reading starts: the first ones reading on, the last ones reading back.
+    const page = after === undefined ? read.slice(-limit) : read.slice(0, limit);
+    return { events: page, more: read.length > limit };
+  }
+
   caller(machine: string, process: string): SessionCaller {
     const s = this.#store.sessionByProcess(machine, process);
     if (!s) throw coded('process_not_found', 'Agent 进程已失效');
@@ -1301,8 +1338,13 @@ export class Sessions {
   // requests that are open, tells its consumers what keeps it waiting at once (see retell), so that the input does not wait unseen behind a
   // wait that was told before it came. A new input also tries again at once a start that failed (see startFailed), so that someone who
   // writes does not wait out the time before the next try.
-  #addInput(s: SessionRecord, input: InputRecord) {
+  //
+  // Every input that the session takes comes this way, and the session records it with its text as an input event, which nobody is handed
+  // (see the input event): the inbox keeps the text only while the input waits (see settle), and the event keeps it for whoever reads what
+  // the session was given, until the session goes.
+  #addInput(s: SessionRecord, input: InputRecord & { text: string }) {
     this.#store.addInput(input);
+    this.#emit(s, { type: 'input', input: input.id, text: input.text });
     if (s.journal) s.retryJournal = { at: 0, delay: 0 };
     delete s.startRetryAt;
     const waits: { seq: number; event: SessionEventBody }[] = [];

@@ -8,13 +8,16 @@ import type { Topic } from './contracts.ts';
 import type { TranscriptEntry } from '../capabilities/machine-files.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { Topics } from './topics.ts';
+import type { Sessions } from '../sessions/sessions.ts';
+import { topicLabels } from './topics.ts';
 import { agentNameOf } from './agent-name.ts';
 import { consoleState } from './console-topics.ts';
 import type { ConsoleTopicState } from './console-topics.ts';
 
 // Builds the read-only detail payload for GET /api/topics/detail?id=<topicId>: task goal/state from tasks.db,
-// where the session runs, a Feishu/Lark link to the thread (falling back to the chat), and the recent transcript
-// read from the topic's machine client. Failures in external lookups degrade their own section only.
+// where the session runs, a Feishu/Lark link to the thread (falling back to the chat), the sessions of the topic that
+// the session layer keeps, whose events the console reads (see Sessions.events), and the recent transcript read from
+// the topic's machine client. Failures in external lookups degrade their own section only.
 
 // Task summary returned in /api/topics/detail when the topic has a record in tasks.db.
 export type TopicTaskInfo = {
@@ -49,6 +52,8 @@ export type ConsoleTopicDetail = {
   task?: TopicTaskInfo;
   feishuUrl?: string;
   feishuUrlKind?: 'thread' | 'chat';
+  // The ids of the sessions of the topic that the session layer still keeps, the oldest first, those that ended among them.
+  sessions: string[];
   transcript: TopicTranscript;
 };
 
@@ -60,6 +65,7 @@ export type TopicDetailDeps = {
   getMessage: (app: App, messageId: string) => Promise<{ thread_id?: string } | undefined>;
   readTranscript: MachineFiles['readTranscript'];
   topics: Pick<Topics, 'conversationOf'>;
+  sessions: Pick<Sessions, 'list'>;
 };
 
 export type TopicDetailAnswer =
@@ -116,6 +122,8 @@ export class TopicDetail {
       this.feishuLink(app, topic),
       this.readTranscript(machine, kind, sessionId, topic.cwd),
     ]);
+    // The session layer knows the sessions of the topic by their labels alone; it deletes each 7 days after it ended.
+    const sessions = (await this.deps.sessions.list({ labels: topicLabels(topic.id) })).map((s) => s.session);
 
     return {
       status: 200,
@@ -138,6 +146,7 @@ export class TopicDetail {
         adopted: Boolean(topic.adopted),
         ...(task && { task }),
         ...(feishu && { feishuUrl: feishu.url, feishuUrlKind: feishu.kind }),
+        sessions,
         transcript,
       },
     };

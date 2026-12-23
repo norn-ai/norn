@@ -76,6 +76,9 @@ export type MachineWait = {
 export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_failed' | 'not_delivered' | 'withdrawn';
 
 // What happens in a session:
+// - input: the session took an input into its inbox (see Sessions.send): input is its id and text all of it, which the inbox keeps only
+//   while the input waits. It is what the console shows of what the session was given (see Sessions.events); it is the outcome of no
+//   input, and a consumer session that subscribed to it gets nothing for it (see handoffText).
 // - turn.started: a turn of the agent started; inputs are those that it took as it started, the first among them first.
 // - reply: what the agent said. Only the readers of the session's own events get it: it is the outcome of no input, and a consumer session
 //   that subscribed to it gets nothing for it (see handoffText). The consumers of the inputs get the final reply with the end of the turn.
@@ -99,6 +102,7 @@ export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_fa
 //   Sessions.renew).
 // - closed: the session ended, closed or released (see Sessions.close); nothing comes after it.
 export type SessionEventBody =
+  | { type: 'input'; input: string; text: string }
   | { type: 'turn.started'; inputs: string[]; turnId?: string; continuesTurnId?: string }
   | {
       type: 'reply';

@@ -96,7 +96,8 @@ function againId(id: string) {
   const counted = /^(.*)~(\d+)$/.exec(id);
   return counted ? `${counted[1]}~${Number(counted[2]) + 1}` : `${id}~2`;
 }
-// Every event of its session goes to the topic.
+// Every event of its session goes to the topic but input: the topic knows what it gave its session, and the event of each input that the
+// session took is for the console, which reads it from the session layer (see Sessions.events).
 export const allEventTypes: SessionEventType[] = [
   'turn.started',
   'reply',

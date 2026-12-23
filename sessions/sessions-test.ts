@@ -432,7 +432,7 @@ test('the consumers that open names get every event of the session from its firs
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-2',
-        final: '3',
+        final: '4',
         inputs: ['i1'],
         replied: true,
         interrupted: false,
@@ -533,7 +533,7 @@ test('an external consumer gets the events of the types it asked for, from its s
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-5',
-        final: '5',
+        final: '7',
         inputs: ['i1'],
         replied: true,
         interrupted: false,
@@ -547,7 +547,7 @@ test('an external consumer gets the events of the types it asked for, from its s
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-5',
-        final: '5',
+        final: '7',
         inputs: ['i1'],
         replied: true,
         interrupted: false,
@@ -601,7 +601,7 @@ test('each event of the runtime counts once across a restart: none is taken twic
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-1',
-        final: '3',
+        final: '4',
         inputs: ['i1'],
         replied: true,
         interrupted: false,
@@ -682,7 +682,7 @@ test('a report of a session is kept, the latest in get, and each one reaches the
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-1',
-        final: '4',
+        final: '5',
         inputs: ['i1'],
         replied: true,
         interrupted: false,
@@ -1101,7 +1101,7 @@ test('an external consumer named by inputs reads their outcomes with the inputs 
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-3',
-        final: '4',
+        final: '7',
         inputs: ['i1', 'i2'],
         replied: true,
         interrupted: false,
@@ -1112,7 +1112,7 @@ test('an external consumer named by inputs reads their outcomes with the inputs 
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-6',
-        final: '8',
+        final: '13',
         inputs: ['i3', 'i4'],
         replied: true,
         interrupted: false,
@@ -1124,7 +1124,7 @@ test('an external consumer named by inputs reads their outcomes with the inputs 
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-3',
-        final: '4',
+        final: '7',
         inputs: ['i1', 'i2'],
         replied: true,
         interrupted: false,
@@ -1267,7 +1267,7 @@ test('an agent that sits idle for idleExitAfter is closed and the session says s
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-2',
-        final: '2',
+        final: '3',
         inputs: ['i1'],
         replied: true,
         interrupted: false,
@@ -1277,7 +1277,7 @@ test('an agent that sits idle for idleExitAfter is closed and the session says s
         type: 'turn.ended',
         reason: 'completed',
         turnId: 'turn-7',
-        final: '6',
+        final: '8',
         inputs: ['i2'],
         replied: true,
         interrupted: false,
@@ -3620,5 +3620,147 @@ test('a paused machine is given with its reason and its start, and no longer onc
     assert.deepEqual(f.sessions().pause('m'), { reason: 'machine_offline', since: again });
   } finally {
     await f.sessions().stop();
+  }
+});
+
+// The inputs that a session took, as the console reads them (see Sessions.events): the id and the full text of each input event.
+const takenIn = (events: SessionEvent[]) => events.flatMap((e) => (e.type === 'input' ? [[e.input, e.text]] : []));
+
+test('each input that a session takes has an input event with its full text, whichever way it came: sent, handed over by another session, the handoff of a renew, or the reply carried into the new context; the same input sent again adds none, and the text stays in the event once the agent has it', async () => {
+  const f = await consumerFixture();
+  try {
+    await toConsumer(f, '看一下');
+    await f.settle();
+    assert.equal(await f.sessions().send(f.source, { id: 'i1', text: '又看一下' }), false);
+    endTurn(f, 'p1', '原因是缓存过期');
+    await f.settle();
+    await f.sessions().renew(f.source, { handoff: { id: 'h1', text: '写交接' } });
+    await f.settle();
+    endTurn(f, 'p1', '答应了所有者明天发布');
+    await f.settle();
+
+    // The agent has the inputs, and the session keeps their text in its events all the same.
+    const typed = f.runtime.typed.filter(([process]) => process === 'p1').map(([, input]) => input.text);
+    assert.deepEqual(typed, ['看一下', '写交接']);
+    const read = async (session: string) =>
+      takenIn((await f.sessions().events([session], { types: ['input'], limit: 10 })).events);
+    assert.deepEqual(await read(f.source), [
+      ['i1', '看一下'],
+      ['h1', '写交接'],
+      [
+        'renewed:h1',
+        `[Bridge] 会话「修复登录」（ID ${f.source}）换了一个新的上下文。上一个上下文交接时说：\n答应了所有者明天发布`,
+      ],
+    ]);
+    // The ids of what another session hands over say nothing to the layers above; the text is what its agent reads.
+    assert.deepEqual(
+      (await read(f.consumer)).map(([, text]) => text),
+      [fact(f.source, '最终回复：\n原因是缓存过期')],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('an input event goes to nobody: an external consumer of the other types and a consumer session that subscribed to every type get nothing more for it', async () => {
+  const f = await consumerFixture();
+  try {
+    const everyType: SessionEventType[] = [...allTypes, 'reply.confirmed', 'journal.rebound', 'input'];
+    await f.sessions().subscribe(f.source, { session: f.consumer }, everyType);
+    await f.sessions().send(f.source, { id: 'i1', text: '写周报' });
+    await f.sessions().send(f.source, { id: 'i2', text: '顺便看看日报' }, { replyTo: { external: 'asker' } });
+    await f.settle();
+    endTurn(f, 'p1', '周报在 docs/weekly.md');
+    await f.settle();
+    assert.deepEqual(await f.handed(), [fact(f.source, '最终回复：\n周报在 docs/weekly.md')]);
+    assert.deepEqual(
+      (await f.events('run')).filter((e) => e.type === 'input'),
+      [],
+    );
+    assert.deepEqual(
+      (await f.events('asker')).map((e) => e.type),
+      ['turn.ended'],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('the events of sessions are read a page at a time, oldest first and merged across the sessions by their seqs: the latest page, the pages before and after a cursor, each saying whether that way has more, of the types asked for and without retellings', async () => {
+  const f = sessionFixture();
+  try {
+    const a = await opened(f);
+    const b = await opened(f);
+    for (const [session, text] of [
+      [a, 'a1'],
+      [b, 'b1'],
+      [a, 'a2'],
+      [b, 'b2'],
+      [a, 'a3'],
+    ]) {
+      await f.sessions().send(session, { id: text, text });
+      await f.settle();
+    }
+    const read = async (sessions: string[], options: Omit<Parameters<Sessions['events']>[1], 'types'>) => {
+      const { events, more } = await f.sessions().events(sessions, { types: ['input'], ...options });
+      return { texts: takenIn(events).map(([, text]) => text), more };
+    };
+    const inputs = (await f.sessions().events([a, b], { types: ['input'], limit: 5 })).events;
+    const cursor = (text: string) => inputs.find((e) => e.type === 'input' && e.text === text)!.cursor;
+
+    assert.deepEqual(await read([a, b], { limit: 5 }), { texts: ['a1', 'b1', 'a2', 'b2', 'a3'], more: false });
+    assert.deepEqual(await read([a, b], { limit: 2 }), { texts: ['b2', 'a3'], more: true });
+    assert.deepEqual(await read([a, b], { before: cursor('b2'), limit: 2 }), { texts: ['b1', 'a2'], more: true });
+    assert.deepEqual(await read([a, b], { before: cursor('b1'), limit: 2 }), { texts: ['a1'], more: false });
+    assert.deepEqual(await read([a, b], { after: cursor('a1'), limit: 3 }), { texts: ['b1', 'a2', 'b2'], more: true });
+    assert.deepEqual(await read([a, b], { after: cursor('b2'), limit: 3 }), { texts: ['a3'], more: false });
+    assert.deepEqual(await read([a], { limit: 10 }), { texts: ['a1', 'a2', 'a3'], more: false });
+
+    // Without types, every type; each event as the session layer has it, without the inputs of a consumer that it answers.
+    const { events } = await f.sessions().events([b], { limit: 10 });
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ['input', 'turn.started', 'input'],
+    );
+    assert.deepEqual(events[0], {
+      session: b,
+      at: f.clock.now,
+      cursor: cursor('b1'),
+      type: 'input',
+      input: 'b1',
+      text: 'b1',
+    });
+
+    // An input that comes while the session is stuck in the terminal tells its consumer of the wait in a retelling, which is the consumer's
+    // copy of the event: a read of the session has the event once.
+    const c = await opened(f);
+    await f.sessions().send(c, { id: 'c1', text: 'c1' });
+    await f.settle();
+    f.runtime.emit('p3', { type: 'stuck' });
+    await f.settle();
+    await f.sessions().send(c, { id: 'c2', text: 'c2' }, { replyTo: { external: 'late' } });
+    await f.settle();
+    assert.equal((await f.events('late')).filter((e) => e.type === 'stuck').length, 1);
+    assert.deepEqual(
+      (await f.sessions().events([c], { types: ['stuck'], limit: 10 })).events.map((e) => e.type),
+      ['stuck'],
+    );
+
+    // Sessions that are gone are left out, as the session layer deletes them 7 days after they ended; when none is there, there is nothing to
+    // read.
+    assert.deepEqual(await read(['no-such-session', a], { limit: 10 }), { texts: ['a1', 'a2', 'a3'], more: false });
+    await assert.rejects(f.sessions().events(['no-such-session'], { limit: 10 }), { code: 'session_not_found' });
+    const invalid = [
+      { sessions: [], options: { limit: 10 } },
+      { sessions: [a], options: { types: ['nothing' as SessionEventType], limit: 10 } },
+      { sessions: [a], options: { before: cursor('b2'), after: cursor('a1'), limit: 10 } },
+      { sessions: [a], options: { before: 'x', limit: 10 } },
+      { sessions: [a], options: { after: '1.5', limit: 10 } },
+      { sessions: [a], options: { limit: 0 } },
+    ];
+    for (const { sessions, options } of invalid)
+      await assert.rejects(f.sessions().events(sessions, options), { code: 'invalid_params' }, JSON.stringify(options));
+  } finally {
+    f.close();
   }
 });

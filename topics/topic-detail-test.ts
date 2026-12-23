@@ -88,8 +88,10 @@ function setup(name: string) {
 
   // The topics of the detail, which know the conversation of a topic's agent from its session: here it is the one that the record kept.
   const topics = { conversationOf: async (t: Topic) => t.conversation };
+  // The session layer, which keeps no session of these topics.
+  const sessions = { list: async () => [] };
 
-  return { dir, store, tasks, machine, app, addTopic, topics, close: () => tasks.close() };
+  return { dir, store, tasks, machine, app, addTopic, topics, sessions, close: () => tasks.close() };
 }
 
 test('returns task, location, Feishu thread link, and transcript for a running topic', async () => {
@@ -101,6 +103,7 @@ test('returns task, location, Feishu thread link, and transcript for a running t
     const detail = new TopicDetail(f.store.topics, {
       tasks: f.tasks,
       topics: f.topics,
+      sessions: f.sessions,
       getMessage: async (_app, messageId) => {
         assert.equal(messageId, 'om_root1');
         return { thread_id: 'omt_thread1' };
@@ -144,6 +147,7 @@ test('returns task, location, Feishu thread link, and transcript for a running t
       feishuUrl:
         'https://applink.feishu.cn/client/thread/open?open_chat_id=oc_chat1&open_thread_id=omt_thread1&openchatid=oc_chat1&openthreadid=omt_thread1&thread_position=-1',
       feishuUrlKind: 'thread',
+      sessions: [],
       transcript: {
         status: 'ok',
         incomplete: false,
@@ -183,6 +187,7 @@ test('reads transcript for closed topics and adopted topics via session id', asy
     const detail = new TopicDetail(f.store.topics, {
       tasks: f.tasks,
       topics: f.topics,
+      sessions: f.sessions,
       getMessage: async () => undefined,
       readTranscript: async (_m, params): Promise<TranscriptResult> => {
         seen.push([params.kind, params.sessionId]);
@@ -220,6 +225,7 @@ test('handles no session, missing transcript file, offline machine, read errors,
     const detail = new TopicDetail(f.store.topics, {
       tasks: f.tasks,
       topics: f.topics,
+      sessions: f.sessions,
       getMessage: async () => {
         throw Error('feishu api down');
       },
@@ -270,6 +276,7 @@ test('the transcript of a topic is read from the conversation that its session r
     const detail = new TopicDetail(f.store.topics, {
       tasks: f.tasks,
       topics: f.topics,
+      sessions: f.sessions,
       getMessage: async () => undefined,
       readTranscript: async (_m, params): Promise<TranscriptResult> => {
         read.push(params.sessionId);
@@ -311,6 +318,7 @@ test('topic detail keeps the task optional and independent of the open session a
   const api = new TopicDetail(store.topics, {
     tasks: f.tasks,
     topics: f.topics,
+    sessions: f.sessions,
     getMessage: async () => undefined,
     readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
   });
@@ -320,7 +328,37 @@ test('topic detail keeps the task optional and independent of the open session a
     assert.equal(answer.body.state, topic.state);
     assert.deepEqual(answer.body.task, detail.task);
     assert.equal('task' in answer.body, 'task' in detail);
+    assert.deepEqual(answer.body.sessions, detail.sessions);
     assert.equal(store.residents.has(topic.id), Boolean(topic.resident));
   }
   assert.equal(store.links.idFor('absent'), undefined);
+});
+
+test('the detail of a topic lists the sessions that the session layer keeps of it, the oldest first, those that ended among them', async () => {
+  const f = topicFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '修复登录页' });
+    await f.settle();
+    const t = f.store.data.topics[0];
+    const first = t.session!;
+    await f.sessions.close(first);
+    await f.settle();
+    assert.equal(t.state, 'closed');
+    // A reply in the thread starts the topic again on a new session.
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+    await f.settle();
+    assert.notEqual(t.session, first);
+    const detail = new TopicDetail(f.store.topics, {
+      tasks: f.tasks,
+      topics: f.topics,
+      sessions: f.sessions,
+      getMessage: async () => undefined,
+      readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
+    });
+    const answer = await detail.get(t.id);
+    assert.equal(answer.status, 200);
+    assert.deepEqual((answer.body as ConsoleTopicDetail).sessions, [first, t.session]);
+  } finally {
+    f.close();
+  }
 });

@@ -215,17 +215,17 @@ function inputOf(row: Row): InputRecord {
   };
 }
 
+// An event as the session recorded it.
+function eventOf(row: Row): SessionEvent {
+  return { session: row.session, at: row.at, cursor: String(row.seq), type: row.type, ...JSON.parse(row.body) };
+}
+
 // An event as an external consumer reads it: with the inputs of the consumer that it answers (answers), when it was handed to the consumer
 // as their outcome.
-function eventOf(row: Row): SessionEvent {
-  const body = JSON.parse(row.body);
+function consumerEventOf(row: Row): SessionEvent {
   const answers: string[] | undefined = row.answers === null ? undefined : JSON.parse(row.answers);
   return {
-    session: row.session,
-    at: row.at,
-    cursor: String(row.seq),
-    type: row.type,
-    ...body,
+    ...eventOf(row),
     // What was handed to an external consumer as the default consumer of the session answers none of its inputs (see Sessions.consumersOf).
     ...(answers && answers.length > 0 && { for: answers }),
   };
@@ -560,7 +560,34 @@ export class SessionStore {
       after,
       limit,
     );
-    return rows.map(eventOf);
+    return rows.map(consumerEventOf);
+  }
+
+  // At most limit events of session of types, or of every type, without the retellings, which are copies for external consumers (see
+  // retell): those right before seq before, or the latest when neither before nor after is given, the latest first; or those right after
+  // seq after, the oldest first. The query walks the index of the events of the session from where it starts and stops once it has limit
+  // of them, so that a page costs about the events that it skips, not every event of the session.
+  sessionEvents(
+    session: string,
+    { types, before, after, limit }: { types?: SessionEventType[]; before?: number; after?: number; limit: number },
+  ): SessionEvent[] {
+    const conditions = ['session = ?', 'retells is null'];
+    const params: SQLInputValue[] = [session];
+    if (types) {
+      conditions.push('type in (select value from json_each(?))');
+      params.push(JSON.stringify(types));
+    }
+    if (before !== undefined) {
+      conditions.push('seq < ?');
+      params.push(before);
+    }
+    if (after !== undefined) {
+      conditions.push('seq > ?');
+      params.push(after);
+    }
+    const order = after === undefined ? 'desc' : 'asc';
+    const sql = `select * from session_events where ${conditions.join(' and ')} order by seq ${order} limit ?`;
+    return this.#all(sql, ...params, limit).map(eventOf);
   }
 
   // Subscribes consumer to the events of types of session after seq fromSeq; a consumer that subscribed to it before stays as it was.

@@ -65,6 +65,7 @@ import type { Call } from '../machines/operations.ts';
 import type { Machine } from '../machines/contracts.ts';
 import type { Policy } from '../tasks/task-types.ts';
 import type { RuntimeStatus, ConsoleState, ConsoleAskDetail } from './console-state.ts';
+import type { SessionEventType } from '../sessions/session-types.ts';
 // A machine that stages a release checks that its control plane loads (see check in release.ts) by starting it with --check: by this line
 // every module that the control plane runs has loaded, and it stops before it reads its settings, touches its state directory or listens.
 if (process.argv.includes('--check')) process.exit(0);
@@ -374,6 +375,7 @@ const apiTopics = new ApiTopics(store.topics, {
   topicDetail = new TopicDetail(store.topics, {
     tasks,
     topics,
+    sessions,
     getMessage: (app, messageId) => platforms.getMessage(app, messageId),
     readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
   });
@@ -467,14 +469,65 @@ async function state(): Promise<ConsoleState> {
     logs: store.data.logs.slice(-60),
   };
 }
-// The detail of the background ask with id id for the console (see ConsoleAskDetail), read as the detail of a topic is.
+// The detail of the background ask with id id for the console (see ConsoleAskDetail), read as the detail of a topic is. The session of an
+// ask has the id of the ask (see Ask), until the session layer deletes it 7 days after it ended.
 async function askDetail(id: string | null): Promise<{ status: number; body: ConsoleAskDetail | { error: string } }> {
   const view = (await asks.view()).find((a) => a.id === id);
   if (!id || !view) return { status: 404, body: { error: '没有这个后台会话' } };
   const where = (await asks.transcriptOf(id))!;
   const m = store.data.machines.find((x) => x.id === where.machineId);
   const transcript = await topicDetail.readTranscript(m, where.kind, where.conversation, where.cwd);
-  return { status: 200, body: { ...view, transcript } };
+  let kept = true;
+  try {
+    await sessions.get(id);
+  } catch (e) {
+    if (e.code !== 'session_not_found') throw e;
+    kept = false;
+  }
+  return { status: 200, body: { ...view, sessions: kept ? [id] : [], transcript } };
+}
+// How many sessions and events the console reads of at once (see sessionEvents), and how many characters of events one answer carries at
+// most: a few long replies would make the answer large, while one reply is cut at 64 KiB on its machine already.
+const eventReads = { sessions: 20, limit: 500, defaultLimit: 200, chars: 2000000 };
+// GET /api/sessions/events: the events of the sessions that the request names, a page at a time, as Sessions.events reads them. The page
+// is cut to eventReads.chars characters of JSON from the end away from where the reading starts (the oldest when it reads back, the
+// newest when it reads on), which then says there is more; it keeps one event, however long.
+async function sessionEvents(params: URLSearchParams): Promise<{ status: number; body: unknown }> {
+  const ids = params.getAll('session');
+  if (ids.length < 1 || ids.length > eventReads.sessions)
+    return { status: 400, body: { error: `session 要有 1 到 ${eventReads.sessions} 个` } };
+  const limitText = params.get('limit') ?? String(eventReads.defaultLimit);
+  const limit = Number(limitText);
+  if (!/^\d+$/.test(limitText) || limit < 1 || limit > eventReads.limit)
+    return { status: 400, body: { error: `limit 应为 1 到 ${eventReads.limit} 的整数` } };
+  const types = params.get('types');
+  const before = params.get('before');
+  const after = params.get('after');
+  let page: Awaited<ReturnType<Sessions['events']>>;
+  try {
+    page = await sessions.events(ids, {
+      ...(types !== null && { types: types.split(',') as SessionEventType[] }),
+      ...(before !== null && { before }),
+      ...(after !== null && { after }),
+      limit,
+    });
+  } catch (e) {
+    if (e.code === 'invalid_params') return { status: 400, body: { error: e.message } };
+    if (e.code === 'session_not_found') return { status: 404, body: { error: '没有这个会话' } };
+    throw e;
+  }
+  const forward = after !== null;
+  const fromStart = forward ? page.events : [...page.events].reverse();
+  let kept = 0;
+  let chars = 0;
+  for (const event of fromStart) {
+    chars += JSON.stringify(event).length;
+    if (kept > 0 && chars > eventReads.chars) break;
+    kept += 1;
+  }
+  if (kept === page.events.length) return { status: 200, body: page };
+  const taken = fromStart.slice(0, kept);
+  return { status: 200, body: { events: forward ? taken : taken.reverse(), more: true } };
 }
 // Whether the Host of a request is one the console answers to; the clients' WebSocket checks it too (see Clients). A client passes on the
 // requests of norn schedule and norn skill on its machine (see client.ts), which are answered for the machine of its connection: the
@@ -711,6 +764,11 @@ const server = http.createServer(async (req, res) => {
     // Full detail of a background ask for the console: what the list shows of it, and the latest of its conversation.
     if (p === '/api/asks/detail' && req.method === 'GET') {
       const { status, body: answer } = await askDetail(url.searchParams.get('id'));
+      return json(res, status, answer);
+    }
+    // The events of sessions for the console, a page at a time: what a topic or an ask was given and replied.
+    if (p === '/api/sessions/events' && req.method === 'GET') {
+      const { status, body: answer } = await sessionEvents(url.searchParams);
       return json(res, status, answer);
     }
     if (p === '/api/knowledge/bases' && req.method === 'GET') return json(res, 200, apiKnowledge.listBases());
