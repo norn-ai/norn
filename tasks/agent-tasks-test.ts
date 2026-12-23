@@ -12,6 +12,7 @@ import {
   readyTopic,
   requestTopic,
   taskView,
+  wholeReads,
 } from '../testing/fixtures.ts';
 
 // norn task end: the agent reports on the session of its topic, and the task of the topic ends when that turn ends.
@@ -110,6 +111,21 @@ test('a reported end is applied only after the turn that reported it has ended, 
     f.close();
   }
 });
+test('a reported end is taken and applied without reading the task whole', async () => {
+  const f = await readyTopic();
+  try {
+    const read = wholeReads(f.tasks);
+    await taskRequests(f).run(f.m, 'end', endAsk);
+    f.endTurn('a1', '最后一句');
+    await f.commit();
+    await f.tasks.settled();
+    assert.equal(f.tasks.state(f.store.links.idFor(f.t.id)!), 'achieved');
+    assert.deepEqual(read, []);
+  } finally {
+    f.close();
+  }
+});
+
 test('a reported end waits while the agent still waits for the answer to a request, and is applied once the agent is done with no request left', async () => {
   const f = await requestTopic(bash);
   try {

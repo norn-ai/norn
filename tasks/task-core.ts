@@ -30,8 +30,10 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 // A registered observer: its handler and whether a drain of the journal is running for it.
 type Observer = { name: string; handler: Handler; running: Promise<void> | null };
 
+// The states of a delivery that is still on its way.
+export const unsettled: DeliveryState[] = ['awaiting', 'sending'];
+
 // The task core over one database.
-export const unsettled = (d: Delivery) => d.state === 'awaiting' || d.state === 'sending';
 export class Tasks {
   #store: TaskStore;
   #options: Options;
@@ -236,23 +238,22 @@ export class Tasks {
 
   // Throw pending when an output of the task is still on its way.
   #settledOrThrow(id: string) {
-    if (this.#store.deliveries(id).some(unsettled)) throw fail('pending', '还有交付没有完成');
+    if (this.#store.deliveries(id, unsettled).length) throw fail('pending', '还有交付没有完成');
   }
   // End a task inside the caller's transaction: achieved needs no unsettled delivery, dropped rejects the awaiting ones.
   #finish(t: Task, outcome: Outcome, reason: string, data: Record<string, unknown> = {}) {
     if (outcome === 'achieved') this.#settledOrThrow(t.id);
     if (outcome === 'dropped')
-      for (const d of this.#store.deliveries(t.id))
-        if (d.state === 'awaiting') {
-          d.state = 'rejected';
-          this.#store.saveDelivery(d);
-          this.#log(t.id, 'delivery.rejected', {
-            delivery: d.id,
-            output: d.output,
-            target: d.target,
-            reason: 'dropped',
-          });
-        }
+      for (const d of this.#store.deliveries(t.id, ['awaiting'])) {
+        d.state = 'rejected';
+        this.#store.saveDelivery(d);
+        this.#log(t.id, 'delivery.rejected', {
+          delivery: d.id,
+          output: d.output,
+          target: d.target,
+          reason: 'dropped',
+        });
+      }
     t.state = outcome;
     t.pendingEnd = null;
     this.#store.saveTask(t);
@@ -308,6 +309,14 @@ export class Tasks {
     });
   }
 
+  // The input of a task with this ref, or nothing when it has none.
+  inputByRef(id: string, ref: string): Input | undefined {
+    return this.#store.inputByRef(id, ref);
+  }
+  // The latest input of a task, or nothing when it has none.
+  lastInput(id: string): Input | undefined {
+    return this.#store.lastInput(id);
+  }
   // One output, or not_found.
   output(id: string): Output {
     const output = this.#store.output(id);
@@ -318,6 +327,10 @@ export class Tasks {
   delivery(id: string): Delivery | undefined {
     return this.#store.delivery(id);
   }
+  // The deliveries of a task that are in one of states.
+  deliveries(id: string, states: DeliveryState[]): Delivery[] {
+    return this.#store.deliveries(id, states);
+  }
   // The deliveries of every task to a sink, only those in one of states when given, for a view of many tasks.
   deliveriesTo(sink: string, states?: DeliveryState[]): Delivery[] {
     return this.#store.deliveriesTo(sink, states);
@@ -327,7 +340,8 @@ export class Tasks {
     return this.#task(id).state;
   }
   // One task with its inputs, outputs and deliveries, of which a task that goes on for weeks has thousands. What looks at many tasks, or is
-  // done for every message and reply, asks for the part that it needs instead (see state, delivery and deliveriesTo).
+  // done for every message, reply, turn or click, asks for the part that it needs instead: how the task stands (state), one of its inputs,
+  // outputs or deliveries, or the few deliveries in a state.
   get(id: string): TaskView {
     return {
       ...this.#task(id),
@@ -340,6 +354,11 @@ export class Tasks {
   journal(id: string, after = 0): JournalRecord[] {
     this.#task(id);
     return this.#store.journal(id, after);
+  }
+  // The journal of a task from the latest record back, or from the one before a seq, for a caller that looks for a recent record: it reads
+  // only as far as the caller goes. The caller stops or gets to the end before it does anything else.
+  journalBack(id: string, before?: number): Generator<JournalRecord, void> {
+    return this.#store.journalBack(id, before);
   }
   // When each task recorded something last, by the id of the task, for a view of many tasks.
   lastRecordTimes(): Map<string, number> {

@@ -19,6 +19,7 @@ import type { Address, Attachment, Body, DraftView, DocRole, Receipt } from '../
 import { ownerRef } from '../capabilities/owner-channel.ts';
 import type { OwnerMessage, Sent } from '../capabilities/owner-channel.ts';
 import type { Outbox, Progress } from './outbox.ts';
+import { unsettled } from '../tasks/task-core.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { DraftWait } from '../tasks/waiting.ts';
 import type { Delivery, Input, JournalRecord, Sink } from '../tasks/task-types.ts';
@@ -354,11 +355,10 @@ export class Messages {
     const channel = this.deps.channel();
     return channel ? ownerRef(channel, messageId) : '';
   }
-  // The message that input messageId of task is, if it is one.
-  quoted(task: string, messageId: string): OwnerMessage | undefined {
-    const ref = this.refOf(messageId);
-    if (!ref) return undefined;
-    return this.deps.tasks.get(task).inputs.find((i) => i.ref === ref)?.body as OwnerMessage | undefined;
+  // The message that input messageId of task is, if it is one. A draft that answers no message has no messageId.
+  quoted(task: string, messageId: string | undefined): OwnerMessage | undefined {
+    const ref = messageId && this.refOf(messageId);
+    return ref ? (this.deps.tasks.inputByRef(task, ref)?.body as OwnerMessage | undefined) : undefined;
   }
   // Adds body as an output of task, with files as its attachments, and delivers it to as-owner at address, whose policy leaves it awaiting;
   // its card, which shows the title of topic, is drawn from the journal: held for the judgment first when judging says so (see held). A card
@@ -425,7 +425,7 @@ export class Messages {
       this.refused.delete(delivery.id);
       throw Error(`确认卡片没有发出去：${reason}，请稍后重试`);
     }
-    return tasks.get(task).deliveries.find((d) => d.id === delivery.id)!;
+    return tasks.delivery(delivery.id)!;
   }
   // The observer thread-cards: draws one record of a task of a topic in the topic's thread, then lets go of the attachments that it settles
   // (see clean), after the card that may still show what of them went out. A record that cannot be drawn is logged and skipped, never thrown,
@@ -447,9 +447,7 @@ export class Messages {
   clean(r: JournalRecord) {
     const one = r.type === 'delivery.delivered' || r.type === 'delivery.rejected';
     if (!one && r.type !== 'task.ended') return;
-    const settled = one
-      ? [this.recorded(r)]
-      : this.deps.tasks.get(r.task).deliveries.filter((d) => d.state === 'failed');
+    const settled = one ? [this.recorded(r)] : this.deps.tasks.deliveries(r.task, ['failed']);
     for (const d of settled)
       if (d && 'sink' in d.target && d.target.sink === sinkName)
         this.deps.outbox.remove(
@@ -481,7 +479,7 @@ export class Messages {
     if (r.type === 'input.added') {
       const prefix = this.refOf('');
       if (!prefix || typeof r.data.ref !== 'string' || !r.data.ref.startsWith(prefix)) return;
-      const input = this.deps.tasks.get(r.task).inputs.find((i) => i.id === r.data.input);
+      const input = this.deps.tasks.inputByRef(r.task, r.data.ref);
       if (input)
         await this.deps.topics.postFor(latest.id, { card: sourceCard(input.body as OwnerMessage, this.deps.now()) });
       return;
@@ -537,12 +535,14 @@ export class Messages {
   async held(t: Pick<Topic, 'id' | 'opener'>): Promise<boolean> {
     return Boolean(this.deps.judge) && !(await this.deps.topics.actingMember(t));
   }
-  // Whether record r is the first time that delivery d awaits, as opposed to a retry of a draft that failed.
+  // Whether record r is the first time that delivery d awaits, as opposed to a retry of a draft that failed. Every time comes after the record
+  // of the output that d hands over, so what is before that one need not be read.
   isFirstAwaiting(r: JournalRecord, d: Delivery): boolean {
-    const first = this.deps.tasks
-      .journal(d.task)
-      .find((x) => x.type === 'delivery.awaiting' && x.data.delivery === d.id);
-    return first?.seq === r.seq;
+    for (const earlier of this.deps.tasks.journalBack(d.task, r.seq)) {
+      if (earlier.type === 'delivery.awaiting' && earlier.data.delivery === d.id) return false;
+      if (earlier.type === 'output.added' && earlier.data.output === d.output) return true;
+    }
+    return true;
   }
   // The delivery of draft row, if it is still there.
   deliveryOf(row: DraftRow): Delivery | undefined {
@@ -677,8 +677,7 @@ export class Messages {
   }
   // Whether the owner changed the text of draft d before it went out.
   edited(d: Delivery): boolean {
-    const output = this.deps.tasks.get(d.task).outputs.find((o) => o.id === d.output);
-    return (d.body as Body).text !== (output?.body as Body | undefined)?.text;
+    return (d.body as Body).text !== (this.deps.tasks.output(d.output).body as Body).text;
   }
   // Tells the agent of topic t how draft d ended, with the judgment on: an input of its session under draft-<how>:<delivery id>, which the
   // agent gets at once, without a word in the thread: that Bridge told the agent tells the owner nothing to do, and what the agent
@@ -739,7 +738,7 @@ export class Messages {
         const d = this.deps.tasks.delivery(id);
         if (d?.state !== 'awaiting') continue;
         try {
-          const quoted = this.quoted(d.task, (d.target as { to: Address }).to.replyTo ?? '');
+          const quoted = this.quoted(d.task, (d.target as { to: Address }).to.replyTo);
           await this.post(
             t,
             d.id,
@@ -770,7 +769,7 @@ export class Messages {
       topic: t.title,
       render: ++this.renders,
       now: this.deps.now(),
-      quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo ?? ''),
+      quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
       prefix: this.deps.prefix,
       progress: this.progress(d),
       ...(failure && { failure }),
@@ -927,20 +926,20 @@ export function judgeFrom(env: NodeJS.ProcessEnv): { timeoutMs: number } | undef
 }
 
 // Only a draft produced after the input can stand in for its reply. Use journal order because an input and
-// an output can share a timestamp. A retry of an earlier draft still belongs to the earlier output.
+// an output can share a timestamp. A retry of an earlier draft still belongs to the earlier output. The input is that of
+// the turn that ended, so reading back from the latest record gets to it soon.
 export function draftsWaiting(tasks: Tasks, task: string, inputRef: string) {
   const pending = new Set(
     tasks
-      .get(task)
-      .deliveries.filter(
-        (d) => 'sink' in d.target && d.target.sink === sinkName && (d.state === 'awaiting' || d.state === 'sending'),
-      )
+      .deliveries(task, unsettled)
+      .filter((d) => 'sink' in d.target && d.target.sink === sinkName)
       .map((d) => d.output),
   );
   if (!pending.size) return false;
-  const journal = tasks.journal(task);
-  const input = journal.findIndex((r) => r.type === 'input.added' && r.data.ref === inputRef);
-  return (
-    input >= 0 && journal.some((r, i) => i > input && r.type === 'output.added' && pending.has(String(r.data.output)))
-  );
+  let drafted = false;
+  for (const r of tasks.journalBack(task)) {
+    if (r.type === 'input.added' && r.data.ref === inputRef) return drafted;
+    if (r.type === 'output.added' && pending.has(String(r.data.output))) drafted = true;
+  }
+  return false;
 }

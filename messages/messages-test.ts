@@ -2196,6 +2196,71 @@ test('the drafts that wait for the owner, those that wait for the judgment and a
   assert.deepEqual(read, [waiting.task]);
 });
 
+test('drafting a reply, showing its card and every click on it read no task whole', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  f.store.data.bindings.push(binding('dm', 'p2p'));
+  const read = wholeReads(f.tasks);
+  await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
+  const drafted = async () =>
+    (await invoke(f, 'reply', { pane: 'pane', messageId: 'message-1', text: '收到', mentions: [] })).delivery;
+  const asked = await drafted(),
+    dropped = await drafted(),
+    direct = await drafted();
+  for (const d of [asked, dropped]) await judge(f, d, { send: false });
+  await judge(f, direct);
+  await f.flush();
+  assert.equal(f.sends.length, 3);
+  // The card of a draft that the owner decides names the message that it answers; the record of one that went out already does not.
+  const quotes = (card: object) => json(card).includes('引用 赵六');
+  assert.deepEqual(
+    f.sends.map((x) => quotes(x.card)),
+    [true, true, false],
+  );
+
+  const press = async (...[d, action, text, card]: Parameters<typeof click>) => {
+    f.messages.click(app, click(d, action, text, card));
+    await f.flush();
+  };
+  await press(asked, 'edit', undefined, 'om_dm_1');
+  await press(asked, 'cancel', undefined, 'om_dm_1');
+  await press(asked, 'edit', undefined, 'om_dm_1');
+  await press(asked, 'send', '收到，今天改', 'om_dm_1');
+  await press(dropped, 'drop', undefined, 'om_dm_2');
+  await press(direct, 'correct', undefined, 'om_dm_3');
+  // A card is redrawn for each click, and once more for how a sending ends.
+  assert.deepEqual(
+    f.updates.map((u) => u.messageId),
+    ['om_dm_1', 'om_dm_1', 'om_dm_1', 'om_dm_1', 'om_dm_2', 'om_dm_3'],
+  );
+  assert.deepEqual(
+    f.updates.map((u) => quotes(u.card)),
+    [true, true, true, true, true, false],
+  );
+  assert.deepEqual(
+    f.held.map((h) => h.key).sort(),
+    [`draft-dropped:${dropped.id}`, `draft-edited:${asked.id}`, `draft-judge:${direct.id}`].sort(),
+  );
+  assert.deepEqual(read, []);
+  assert.deepEqual(
+    [asked, dropped, direct].map((d) => current(f, d).state),
+    ['delivered', 'rejected', 'delivered'],
+  );
+});
+
+test('a sweep that hands a draft to the owner once its time for the judgment is up reads no task whole', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  f.store.data.bindings.push(binding('dm', 'p2p'));
+  await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
+  await invoke(f, 'reply', { pane: 'pane', messageId: 'message-1', text: '收到', mentions: [] });
+  f.advance(300000);
+  const read = wholeReads(f.tasks);
+  await f.messages.sweep();
+  assert.equal(f.sends.length, 1);
+  assert.deepEqual(read, []);
+});
+
 test('the start reads no task whole when no card has to move', async (t) => {
   const f = fixture();
   t.after(f.close);

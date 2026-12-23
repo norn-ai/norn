@@ -679,15 +679,21 @@ test("in a topic where a member talked, a turn that the control plane has not he
   }
 });
 
-test('the view reads no task whole', async () => {
+test('the view reads no task whole, also with a draft and an unanswered request to list', async () => {
   const f = await waitingFixture();
   try {
     const t = await f.start(f.b, 'om_1', '排查告警');
-    await f.start(f.dm, 'om_2', '整理周报');
+    const asker = await f.start(f.dm, 'om_2', '整理周报');
     await f.draft(t, 'chat-wang', '周报今天发');
+    await f.commands.run(f.m, 'ask', { agent: f.ref(asker), chat: '个人助手', title: '评审改动', text: '看一下' });
+    await f.settle();
     const read = wholeReads(f.tasks);
     const view = await f.waiting.view();
-    assert.deepEqual([view.onOwner.items.length, view.ownerOn.items.length], [1, 1]);
+    assert.deepEqual([...view.onOwner.items, ...view.ownerOn.items].map((item) => item.kind).sort(), [
+      'ask',
+      'draft',
+      'topic',
+    ]);
     assert.deepEqual(read, []);
   } finally {
     f.close();

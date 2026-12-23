@@ -99,8 +99,9 @@ export class TopicViews {
 
   // When something was last given to the agent of topic t: the latest input of its task, or its creation when it has none.
   #lastGiven(t: Topic) {
-    const last = this.#store.links.viewFor(t.id, this.#topics.tasks)?.inputs.at(-1);
-    return Math.max(t.createdAt, last?.at ?? 0);
+    const task = this.#store.links.idFor(t.id);
+    const last = task && this.#topics.tasks.lastInput(task);
+    return Math.max(t.createdAt, last ? last.at : 0);
   }
 
   // What the task log says of any topic now, read once for all topics, since a view asks for many of them:

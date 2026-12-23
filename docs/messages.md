@@ -189,7 +189,7 @@ norn message withdraw <草稿 ID>
 
 ### 存储
 
-判断记在 `tasks.db` 的 `draft_judgments` 表里：草稿 ID、任务、创建时间、状态（judging、asking、asked、sent）、判断的内容和时间、纠正的时间。历史接口从这张表和任务核心一起读出：草稿是交给 `as-owner` 的交付，用一次查询读出（`Tasks.deliveriesTo`），再把有关的每个任务的日志读一遍。`norn task waiting` 列出的草稿、启动时要移到私聊的卡片也用这个查询；点卡片时按草稿的 ID 找到那一份（`Tasks.delivery`）。
+判断记在 `tasks.db` 的 `draft_judgments` 表里：草稿 ID、任务、创建时间、状态（judging、asking、asked、sent）、判断的内容和时间、纠正的时间。历史接口从这张表和任务核心一起读出：草稿是交给 `as-owner` 的交付，用一次查询读出（`Tasks.deliveriesTo`），再把有关的每个任务的日志读一遍。`norn task waiting` 列出的草稿、启动时要移到私聊的卡片也用这个查询，只取还在等的。起草、画卡片、点卡片和定时检查等判断的草稿时不读整个任务：按草稿的 ID 读那一份交付，要引用时按消息的 ID 读被回复的那条来源，要看正文改没改过时读那一个输出。
 
 ## 结果通知 Agent
 

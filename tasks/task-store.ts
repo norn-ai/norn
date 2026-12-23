@@ -58,6 +58,7 @@ create index if not exists inputs_task on inputs(task);
 create index if not exists outputs_task on outputs(task);
 create index if not exists deliveries_task on deliveries(task);
 create index if not exists deliveries_output on deliveries(output);
+create index if not exists deliveries_state on deliveries(state);
 create table if not exists cursors(name text primary key,seq integer not null);`;
 
 // The database of the task core.
@@ -131,6 +132,11 @@ export class TaskStore {
     const r = this.#one('select * from inputs where task=? and ref=?', taskId, ref);
     return r && input(r);
   }
+  // The latest input of a task, if it has one.
+  lastInput(taskId: string): Input | undefined {
+    const r = this.#one('select * from inputs where task=? order by rowid desc limit 1', taskId);
+    return r && input(r);
+  }
   // The inputs of a task.
   inputs(taskId: string): Input[] {
     return this.#all('select * from inputs where task=? order by rowid', taskId).map(input);
@@ -169,9 +175,17 @@ export class TaskStore {
     const r = this.#one('select * from deliveries where id=?', id);
     return r && delivery(r);
   }
-  // The deliveries of a task.
-  deliveries(taskId: string): Delivery[] {
-    return this.#all('select * from deliveries where task=? order by rowid', taskId).map(delivery);
+  // The deliveries of a task, only those in one of states when given. These are found by their state, since almost every delivery of a long
+  // task is delivered: the + keeps SQLite from going through all that the task has.
+  deliveries(taskId: string, states?: DeliveryState[]): Delivery[] {
+    const rows = states
+      ? this.#all(
+          'select * from deliveries where +task=? and state in (select value from json_each(?)) order by rowid',
+          taskId,
+          JSON.stringify(states),
+        )
+      : this.#all('select * from deliveries where task=? order by rowid', taskId);
+    return rows.map(delivery);
   }
   // The deliveries of one output to one target (target compared as JSON text).
   deliveriesOf(outputId: string, target: unknown): Delivery[] {
@@ -179,8 +193,8 @@ export class TaskStore {
       delivery,
     );
   }
-  // The deliveries of every task to a sink, only those in one of states when given. It is one read of the table, which leaves the deliveries
-  // to other sinks unparsed.
+  // The deliveries of every task to a sink, only those in one of states when given. Without states it is one read of the table, which leaves
+  // the deliveries to other sinks unparsed.
   deliveriesTo(sink: string, states?: DeliveryState[]): Delivery[] {
     const rows = states
       ? this.#all(
@@ -203,6 +217,11 @@ export class TaskStore {
   // The journal of a task after a seq.
   journal(taskId: string, after = 0): JournalRecord[] {
     return this.#all('select * from journal where task=? and seq>? order by seq', taskId, after).map(record);
+  }
+  // The records of a task before a seq, or all of them, from the latest back, each read as the caller asks for the next one.
+  *journalBack(taskId: string, before = Number.MAX_SAFE_INTEGER): Generator<JournalRecord, void> {
+    const rows = this.#db.prepare('select * from journal where task=? and seq<? order by seq desc');
+    for (const r of rows.iterate(taskId, before)) yield record(r as Row);
   }
   // When each task recorded something last, by task, read in one statement: the index on task and seq finds each last record without reading
   // the ones before it. Every task has a record, that of its creation.

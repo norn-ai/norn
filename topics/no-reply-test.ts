@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { assert, coded, notice, readyTopic, replyOf, taskView, topicFixture } from '../testing/fixtures.ts';
+import { assert, coded, notice, readyTopic, replyOf, taskView, topicFixture, wholeReads } from '../testing/fixtures.ts';
 
 type Fixture = ReturnType<typeof topicFixture>;
 const reminder = notice('这一轮没有最终回复。你可以在话题里追问处理结果。');
@@ -22,6 +22,23 @@ test('an unanswered turn with a new draft awaiting approval needs no reminder', 
     await draft(f);
     await finish(f);
     assert.deepEqual(cards(f), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('whether a turn without a reply drafted something is told without reading the task whole', async () => {
+  const f = await readyTopic();
+  try {
+    await draft(f);
+    const read = wholeReads(f.tasks);
+    await finish(f);
+    assert.deepEqual(cards(f), []);
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '还有别的结果吗？' });
+    await f.settle();
+    await finish(f);
+    assert.deepEqual(cards(f), [reminder]);
+    assert.deepEqual(read, []);
   } finally {
     f.close();
   }

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Tasks } from './task-core.ts';
-import type { Verdict, Target, JournalRecord } from './task-types.ts';
+import type { DeliveryState, Verdict, Target, JournalRecord } from './task-types.ts';
 // A sink that records its calls; fail makes the next calls reject, receipt numbers them.
 function fakeSink() {
   const calls: { to: unknown; body: unknown; key: string }[] = [];
@@ -626,7 +626,7 @@ function planOf(file: string, table: string, column: string) {
   }
 }
 
-test('the records of a task and the deliveries of an output are found by index, also in a database from before the indexes, which gets them as it opens', async (t) => {
+test('the records of a task, the deliveries of an output and the deliveries in a state are found by index, also in a database from before the indexes, which gets them as it opens', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tasks-'));
   t.after(() => fs.rmSync(dir, { recursive: true }));
   const file = path.join(dir, 'tasks.db');
@@ -640,6 +640,7 @@ test('the records of a task and the deliveries of an output are found by index, 
     ['outputs', 'task'],
     ['deliveries', 'task'],
     ['deliveries', 'output'],
+    ['deliveries', 'state'],
   ];
   const old = new DatabaseSync(file);
   for (const [table, column] of found) old.exec(`drop index if exists ${table}_${column}`);
@@ -689,4 +690,51 @@ test('the deliveries to a sink are those of every task, whatever its state, of t
   assert.deepEqual(ids(['delivered']), [first]);
   assert.deepEqual(new Set(ids(['delivered', 'rejected'])), new Set([first, second]));
   assert.deepEqual(ids(['awaiting']), []);
+});
+
+test('the deliveries of a task in some states are its own only', async () => {
+  const { tasks, policy } = fixture();
+  policy.deliveries.s1 = 'approve';
+  const a = tasks.create('a'),
+    b = tasks.create('b');
+  const to = async (task: string, sink: string) =>
+    (await tasks.deliver(tasks.addOutput(task, 'x').id, { sink, to: 'r1' })).id;
+  const waiting = await to(a.id, 's1'),
+    sent = await to(a.id, 's2');
+  await to(b.id, 's1');
+  const ids = (states: DeliveryState[]) => tasks.deliveries(a.id, states).map((d) => d.id);
+  assert.deepEqual(ids(['awaiting', 'sending']), [waiting]);
+  assert.deepEqual(ids(['awaiting', 'delivered']), [waiting, sent]);
+  assert.deepEqual(ids(['failed']), []);
+});
+
+test('an input is read by its ref in its own task, and the latest input of a task by itself', () => {
+  const { tasks } = fixture();
+  const a = tasks.create('a', [{ body: 'first', ref: 'm1' }]),
+    b = tasks.create('b', [{ body: 'other', ref: 'm2' }]);
+  const last = tasks.addInput(a.id, 'last');
+  assert.equal(tasks.inputByRef(a.id, 'm1')?.body, 'first');
+  assert.equal(tasks.inputByRef(a.id, 'm2'), undefined);
+  assert.equal(tasks.inputByRef('nope', 'm1'), undefined);
+  assert.deepEqual(tasks.lastInput(a.id), last);
+  assert.equal(tasks.lastInput(b.id)?.body, 'other');
+  assert.equal(tasks.lastInput(tasks.create('empty').id), undefined);
+});
+
+test('the journal of a task is read from the latest record back, or from the one before a seq, and a reader that stops early leaves the task open to changes', () => {
+  const { tasks } = fixture();
+  const { id } = tasks.create('report', [{ body: 'a', ref: 'm1' }]);
+  tasks.create('another');
+  tasks.addOutput(id, 'x');
+  const back = tasks.journal(id).reverse();
+  assert.deepEqual([...tasks.journalBack(id)], back);
+  assert.deepEqual([...tasks.journalBack(id, back[0].seq)], back.slice(1));
+  const seen: string[] = [];
+  for (const r of tasks.journalBack(id)) {
+    seen.push(r.type);
+    if (r.type === 'input.added') break;
+  }
+  assert.deepEqual(seen, ['output.added', 'input.added']);
+  tasks.setGoal(id, 'the report');
+  assert.equal(tasks.journalBack(id).next().value?.type, 'goal.changed');
 });

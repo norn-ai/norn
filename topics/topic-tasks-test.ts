@@ -14,6 +14,7 @@ import {
   scheduleFixture,
   taskView,
   topicFixture,
+  wholeReads,
 } from '../testing/fixtures.ts';
 test('a topic has a task from the moment it begins: its goal and first input are its first message, and the title is the goal of a message without content', async () => {
   const f = topicFixture();
@@ -250,6 +251,7 @@ test('where the agent of a topic works, as the commands of agents read it: the t
       return { ...rest, times: ['om_1', 'om_2', 'om_other'].map(messageTime) };
     };
     const opened = Date.parse('2026-11-06T09:00:00+08:00');
+    const read = wholeReads(f.tasks);
     assert.deepEqual(place(), {
       topic: t.id,
       title: '请整理周报',
@@ -259,6 +261,7 @@ test('where the agent of a topic works, as the commands of agents read it: the t
       opener: { id: 'ou_user', owner: true },
       times: [opened, opened + 60000, undefined],
     });
+    assert.deepEqual(read, []);
     // A record without a chat of its own has the chat of its binding; one with a chat of its own keeps it.
     b.chatId = 'oc_moved';
     assert.equal(place().chatId, 'oc_1');

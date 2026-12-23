@@ -1062,12 +1062,7 @@ export class Topics {
   // The input of the task of topic t with ref ref, if the topic has a task and the task has it.
   #inputOf(t: Topic, ref: string) {
     const id = this.store.links.idFor(t.id);
-    if (!id) return undefined;
-    try {
-      return this.deps.tasks.get(id).inputs.find((input) => input.ref === ref);
-    } catch {
-      return undefined;
-    }
+    return id ? this.deps.tasks.inputByRef(id, ref) : undefined;
   }
 
   // The topics' rules for commands that other modules register, for the agents of topics: such an agent cannot bind itself to another topic,

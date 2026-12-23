@@ -181,7 +181,7 @@ type Deps = {
   >;
   adoption: Pick<Adoption, 'bind'>;
   views: Pick<TopicViews, 'openedBy'>;
-  tasks: Pick<Tasks, 'get'>;
+  tasks: Pick<Tasks, 'state' | 'deliveries'>;
   history: Pick<AgentHistory, 'allowCaller'>;
   runs: Pick<Schedules, 'runOf' | 'handOver'>;
   sessions: Pick<Sessions, 'end'>;
@@ -257,10 +257,10 @@ export class AgentTasks {
   // report of a turn wins. A task that has ended cannot end again, and an achieved task has no draft waiting for the owner or still being
   // sent.
   async end(t: Topic, outcome: Outcome, reason: string): Promise<EndAnswer> {
-    const task = this.deps.topics.task(t),
-      view = this.deps.tasks.get(task);
-    if (view.state !== 'open') throw Error('任务已经结束，不用再结束');
-    if (outcome === 'achieved' && view.deliveries.some(unsettled))
+    const { tasks } = this.deps;
+    const task = this.deps.topics.task(t);
+    if (tasks.state(task) !== 'open') throw Error('任务已经结束，不用再结束');
+    if (outcome === 'achieved' && tasks.deliveries(task, unsettled).length)
       throw Error('还有草稿在等所有者确认：等所有者处理完再以 achieved 结束，或者所有者说不要了就用 dropped');
     await this.report(t.session!, outcome, reason);
     return { task, outcome, reason };
