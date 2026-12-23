@@ -14,6 +14,7 @@ import { Schedules } from './schedules.ts';
 import { ScheduleEvents, eventBodyLimit } from './events.ts';
 import { scheduleSecretsState } from './storage.ts';
 import { eventsEnd } from './event-text.ts';
+import { readScheduleCard } from '../testing/schedule-cards.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
 import type { Machine } from '../machines/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
@@ -44,7 +45,8 @@ const pipeline = 'https://ci.example/pipelines/7';
 // is a prefix of one of the links asked for once, with every such link of its own. deliver records every attempt with the holder's links
 // and the id of the input, and in given what each holder took. A holder in gone takes nothing any more, as one whose task ended since
 // holdersOf found it; one in blocked does not answer an attempt until release answers every attempt that waits, as a slow one, or one
-// whose answer a restart of the control plane cuts short.
+// whose answer a restart of the control plane cuts short; and for one in failing deliver throws, as when tasks/ fails on the way, so that
+// nobody knows whether the holder got it.
 function fakeHolders() {
   const refs: { holder: string; url: string; label?: string }[] = [];
   const given: { holder: string; urls: readonly string[]; id: string; text: string }[] = [];
@@ -52,6 +54,7 @@ function fakeHolders() {
   const asked: (readonly string[])[] = [];
   const gone = new Set<string>();
   const blocked = new Set<string>();
+  const failing = new Set<string>();
   const waiting: (() => void)[] = [];
   return {
     refs,
@@ -60,6 +63,7 @@ function fakeHolders() {
     asked,
     gone,
     blocked,
+    failing,
     holdersOf(links: readonly string[]) {
       asked.push(links);
       const found = new Map<string, { holder: string; refs: { url: string; label?: string }[] }>();
@@ -73,6 +77,7 @@ function fakeHolders() {
     async deliver(holder: string, urls: readonly string[], input: { id: string; text: string }) {
       attempts.push({ holder, urls, id: input.id });
       if (blocked.has(holder)) await new Promise<void>((resolve) => waiting.push(resolve));
+      if (failing.has(holder)) throw Error('连接已断开');
       if (gone.has(holder)) return false;
       given.push({ holder, urls, ...input });
       return true;
@@ -670,7 +675,13 @@ test('when the topic of the fallback does not take the events, the owners are to
   await f.settle();
   assert.equal(f.sent.length, 1);
   assert.equal(f.sent[0].chatId, 'oc_dm1');
-  assert.match(JSON.stringify(f.sent[0].card), /兜底的话题没有收下外部事件/);
+  // No run failed: the card says that events were not handed over, and why.
+  const card = readScheduleCard(f.sent[0].card);
+  assert.deepEqual(
+    [card.title, card.subtitle, card.template],
+    ['外部事件没有交出去', 'CI 通知 · 收到外部事件时', 'red'],
+  );
+  assert.match(JSON.stringify(card.body), /兜底的话题没有收下/);
 
   f.restart();
   await f.post(s.id, secret, { id: 'evt-2' });
@@ -691,6 +702,34 @@ test('when the topic of the fallback does not take the events, the owners are to
       ['evt-2', 'undelivered'],
       ['evt-3', 'fallback'],
       ['evt-4', 'undelivered'],
+    ],
+  );
+});
+
+test('an input that tasks/ failed to deliver, which may or may not have reached its holder, stays and goes again at the next check with the same id, before what came for that holder after it, and never to the fallback', async () => {
+  const f = setup('failing');
+  f.holders.refs.push({ holder: 'h1', url: mr });
+  f.holders.failing.add('h1');
+  const { s, secret } = f.add({ mode: 'into', topicId: 't_dm', task: '看看', cooldown: 0 });
+  await f.post(s.id, secret, { id: 'evt-1', url: mr });
+  await f.settle();
+  await f.post(s.id, secret, { id: 'evt-2', url: mr });
+  await f.settle();
+  assert.equal(f.holders.given.length, 0);
+  assert.equal(f.handedOff.length, 0);
+
+  f.holders.failing.clear();
+  await f.events.tick();
+  await f.settle();
+  const eventOf = (x: { text: string }) => x.text.match(/事件 ID (\S+)/)![1];
+  assert.deepEqual(f.holders.given.map(eventOf), ['evt-1', 'evt-2']);
+  assert.equal(f.holders.given[0].id, f.holders.attempts[0].id);
+  assert.equal(f.handedOff.length, 0);
+  assert.deepEqual(
+    f.schedules.eventsOf(s.id).map((e) => [e.id, e.result]),
+    [
+      ['evt-1', 'matched'],
+      ['evt-2', 'matched'],
     ],
   );
 });
@@ -835,6 +874,27 @@ test('a secret that the control plane did not finish giving to the agent before 
   await f.events.tick();
   await f.settle();
   assert.equal(f.handedOff.length, 2);
+});
+
+test('a secret that the control plane went down with between dropping secretFor and dropping the plain secret is dropped at the next check, without being given again', async () => {
+  const f = setup('secret-between');
+  const s = submitted(f);
+  f.topicAnswer.blocked = true;
+  void f.events.tick();
+  await turns();
+  const secret = secretIn(f.handedOff[0].text);
+  assert.ok(secretFile(f).includes(secret));
+  // What the first of the two writes left: the schedule no longer waits for its secret, while the secret is still kept in plain.
+  delete f.store.data.schedules.find((x) => x.id === s.id)!.secretFor;
+  f.store.save();
+
+  f.topicAnswer.blocked = false;
+  f.restart();
+  await f.events.tick();
+  await f.settle();
+  assert.ok(!secretFile(f).includes(secret));
+  assert.equal(f.handedOff.length, 1);
+  assert.equal((await f.post(s.id, secret, { id: 'evt-1' })).status, 202);
 });
 
 test('a secret that waits to be given to the agent is not given once the owner reset it: only the new one works', async () => {

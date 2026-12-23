@@ -2,7 +2,7 @@ import { failureWords } from '../sessions/handoff.ts';
 import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
 import { replyCards } from '../feishu/message-cards.ts';
-import { runCard, failureCard } from '../feishu/schedule-cards.ts';
+import { runCard, failureCard, undeliveredCard } from '../feishu/schedule-cards.ts';
 import { eventText } from './event-text.ts';
 import { checkName, named, scheduleName, short } from './names.ts';
 import { backgroundFallback, runResult, type Conclusion } from '../sessions/run-result.ts';
@@ -1478,10 +1478,7 @@ export class Schedules {
     await this.notifyFailure(s, b, n, due, reason);
   }
 
-  // Notifies the owners of the app of binding b of a failed run of schedule s with a card (see failureCard) in their direct chats with its
-  // bot (see ownerChats), and never in a group, whose people must not read why it failed. A notice that Feishu refuses, as for an owner
-  // outside the availability of the app, is logged and goes nowhere else. Schedules keeps notices by topic even after schedule removal, so
-  // that a reply to one in a direct chat without a binding reaches it (see Topics.handleUnbound).
+  // Notifies the owners of the app of binding b of a failed run of schedule s with a card (see failureCard and notifyOwners).
   async notifyFailure(s: Schedule, b: Binding | undefined, n: number | undefined, due: number, reason: string) {
     if (!b) return;
     const card = failureCard({
@@ -1494,15 +1491,38 @@ export class Schedules {
       time: runTimeText(s, due),
       reason,
     });
+    await this.#notifyOwners(s, b, card, { what: '运行失败', reason });
+  }
+
+  // Notifies the owners of the app of event schedule s that events of it were not handed over at time at, for reason, with a card (see
+  // undeliveredCard and notifyOwners).
+  async notifyUndelivered(s: Schedule, at: number, reason: string) {
+    const b = this.binding(s.bindingId);
+    if (!b) return;
+    const card = undeliveredCard({
+      name: scheduleName(s),
+      task: s.task,
+      chat: b.name,
+      time: runTimeText(s, at),
+      reason,
+    });
+    await this.#notifyOwners(s, b, card, { what: '的外部事件没有交出去', reason });
+  }
+
+  // Sends card about schedule s, of binding b, to the owners of the app of b in their direct chats with its bot (see ownerChats), and never
+  // in a group, whose people must not read what went wrong. A notice that Feishu refuses, as for an owner outside the availability of the
+  // app, is logged and goes nowhere else. Schedules keeps notices by topic even after schedule removal, so that a reply to one in a direct
+  // chat without a binding reaches it (see Topics.handleUnbound). what says what went wrong in the log, and reason why.
+  async #notifyOwners(s: Schedule, b: Binding, card: object, { what, reason }: { what: string; reason: string }) {
     let a: App;
     try {
       a = this.app(b.appId);
     } catch (e) {
-      this.log(s, `定时任务 ${short(s)} 运行失败，但未能通知所有者，${brief(e)}：${reason}`, 'error');
+      this.log(s, `定时任务 ${short(s)} ${what}，但未能通知所有者，${brief(e)}：${reason}`, 'error');
       return;
     }
     const chats = this.store.ownerChats(a);
-    if (!chats.length) this.log(s, `定时任务 ${short(s)} 运行失败，但应用没有所有者，未能通知：${reason}`, 'error');
+    if (!chats.length) this.log(s, `定时任务 ${short(s)} ${what}，但应用没有所有者，未能通知：${reason}`, 'error');
     // The topic that a notice about s belongs to: the topic that it goes into, else the one whose agent submitted it; none for a schedule
     // that was made through the interface.
     const topicId = s.topicId ?? s.createdBy.topicId;
@@ -1511,7 +1531,7 @@ export class Schedules {
         const id = await this.send(a, to, { card });
         if (topicId) this.store.routing.keepNotice(topicId, id);
       } catch (e) {
-        this.log(s, `定时任务 ${short(s)} 的失败通知未能发给所有者，${brief(e)}`, 'error');
+        this.log(s, `定时任务 ${short(s)} 的通知未能发给所有者（${what}），${brief(e)}`, 'error');
       }
     }
   }

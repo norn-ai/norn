@@ -336,14 +336,33 @@ export function failureCard(f: Failure) {
       template: 'red',
       summary: `${f.name} 运行失败：${f.reason}`,
     },
-    [
-      ...fieldRows([{ label: '原因', value: f.reason }]),
-      ...fieldRows([
-        { label: '任务', value: taskLine(f.task) },
-        { label: '聊天', value: f.chat },
-        ...(f.n != null ? [{ label: '运行', value: `第 ${f.n} 次` }] : []),
-        { label: '时间', value: f.time },
-      ]),
-    ],
+    failureRows(f),
   );
+}
+// What an event schedule did not hand over (see ScheduleEvents.fallbackAnswered): its name, task and chat, when, and why.
+export type Undelivered = Pick<Failure, 'name' | 'task' | 'chat' | 'time' | 'reason'>;
+// The card that tells the owners in their direct chats that events of event schedule f were not handed over, which is no failed run: no
+// run took place. Laid out like the card of a failed run.
+export function undeliveredCard(f: Undelivered) {
+  return headed(
+    {
+      title: '外部事件没有交出去',
+      subtitle: `${f.name} · ${triggerWords('event', '')}`,
+      template: 'red',
+      summary: `${f.name} 的外部事件没有交出去：${f.reason}`,
+    },
+    failureRows(f),
+  );
+}
+// The rows of a card about a failure: the reason first, then the task, the chat, the run when there was one, and the time.
+function failureRows(f: Undelivered & { n?: number }) {
+  return [
+    ...fieldRows([{ label: '原因', value: f.reason }]),
+    ...fieldRows([
+      { label: '任务', value: taskLine(f.task) },
+      { label: '聊天', value: f.chat },
+      ...(f.n != null ? [{ label: '运行', value: `第 ${f.n} 次` }] : []),
+      { label: '时间', value: f.time },
+    ]),
+  ];
 }

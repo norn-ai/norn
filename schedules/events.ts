@@ -130,10 +130,11 @@ export class ScheduleEvents {
   #timer: NodeJS.Timeout | null = null;
   #stopped = false;
   // In memory: the delivery queues, one for each target of a schedule (see queueKey), and the round that waits in each behind the one under
-  // way; when each schedule took its events of the last hour; the failures to authenticate since the last line of the log about them, by
+  // way; the ids of the inputs whose delivery failed and was logged; when each schedule took its events of the last hour; the failures to authenticate since the last line of the log about them, by
   // schedule ('' for an address of no event schedule); the schedules whose secret is being handed to their agent; and the work under way.
   #delivery = new Map<string, Promise<unknown>>();
   #queued = new Map<string, Promise<unknown>>();
+  #failed = new Set<string>();
   #taken = new Map<string, number[]>();
   #refusals = new Map<string, { count: number; from: Set<string>; loggedAt: number }>();
   #handing = new Set<string>();
@@ -170,7 +171,9 @@ export class ScheduleEvents {
   }
 
   // Ends the cooldowns that are over: what one held goes as one input, which starts the next cooldown, and one that held nothing ends.
-  // Hands the secrets that are still to be handed, and drops those of schedules that are gone. Resolves once the inputs are given.
+  // Gives again what failed before (see giveAll). Hands the secrets that are still to be handed, drops the plain secrets that were handed
+  // and those of schedules that are gone. Resolves once the inputs are given. What it resolves to is not tracked as work under way: each
+  // round of a delivery queue is already, and a target that never answers would add one more of these every check until a restart.
   tick() {
     const now = this.#now();
     const given: Promise<unknown>[] = [];
@@ -184,8 +187,9 @@ export class ScheduleEvents {
       if (s.outbox?.length) given.push(this.#deliver(s));
     }
     this.#handSecrets();
+    this.#dropHandedSecrets();
     this.#dropSecretsOfGone();
-    return this.#track(Promise.all(given));
+    return Promise.all(given);
   }
 
   // Gives schedule id, which is triggered by events, a new secret, which stops the one it had at once, and returns it with the address.
@@ -351,21 +355,27 @@ export class ScheduleEvents {
   // Gives the inputs that wait in schedule s for target to, each as the text of its events: to a holder through tasks/, with the links of
   // the holder that they matched, and to the topic of the fallback through Topics.handOff. Nothing gives up on a target that is slow to
   // answer: one that answers after Bridge gave up may have taken the input, which it would then get twice. An input leaves once it was
-  // taken or refused; one that a restart cuts short stays and goes again with its id.
+  // taken or refused. One that a restart cuts short, or whose delivery failed, which leaves unknown whether the target got it, stays and
+  // goes again with its id, which the session and the topic take only once: after a restart, or at the next check (see tick), before what
+  // came for the same target after it. A failure is logged once for each input.
   async #giveAll(s: Schedule, to: EventTarget) {
     for (;;) {
       const input = !this.#stopped && this.#live(s) ? s.outbox?.find((x) => sameTarget(x.to, to)) : undefined;
       if (!input) return;
       const message = { id: inputIdOf(s, input.seq), text: eventText(s, input.events, { holder: 'holder' in to }) };
-      let taken = false;
+      let taken: boolean;
       try {
         taken =
           'holder' in to
             ? await this.#holders.deliver(to.holder, urlsOf(input.events), message)
             : await this.#topics.handOff({ external: topicConsumer(to.topic) }, message);
       } catch (e) {
-        this.#schedules.log(s, `自动化任务 ${short(s)} 的外部事件没有交出去，${brief(e)}`, 'error');
+        if (!this.#failed.has(message.id))
+          this.#schedules.log(s, `自动化任务 ${short(s)} 的外部事件没有交出去，下一次检查时再交：${brief(e)}`, 'error');
+        this.#failed.add(message.id);
+        return;
       }
+      this.#failed.delete(message.id);
       if (this.#stopped || !this.#live(s)) return;
       s.outbox = s.outbox?.filter((x) => x !== input);
       if (!s.outbox?.length) delete s.outbox;
@@ -404,7 +414,7 @@ export class ScheduleEvents {
   }
 
   // The topic of the fallback of schedule s took the input of events or did not. What it did not take is lost, which is recorded and
-  // logged, and the owners are told the first time with the card of a failure (see Schedules.notifyFailure); not again until the topic took
+  // logged, and the owners are told the first time with a card (see Schedules.notifyUndelivered); not again until the topic took
   // an input since, so that a topic that ended does not send them a card for every event.
   #fallbackAnswered(s: Schedule, events: ExternalEvent[], taken: boolean) {
     if (taken) {
@@ -415,8 +425,8 @@ export class ScheduleEvents {
     this.#schedules.log(s, `自动化任务 ${short(s)} 的外部事件没能交给兜底的话题`, 'error');
     if (s.fallbackRefused) return;
     s.fallbackRefused = true;
-    const reason = '兜底的话题没有收下外部事件，这些事件没有交出去；话题再收下一次之前，不再重复通知';
-    this.#track(this.#schedules.notifyFailure(s, this.#schedules.binding(s.bindingId), undefined, this.#now(), reason));
+    const reason = '兜底的话题没有收下，这些事件已丢弃；话题再收下一次事件之前，不再重复通知';
+    this.#track(this.#schedules.notifyUndelivered(s, this.#now(), reason));
   }
 
   // Records what became of events among the recent events of schedule s.
@@ -474,7 +484,10 @@ export class ScheduleEvents {
   // Hands the address and the secret of schedule s to the agent of topic topicId. Until the hand-off returns, the row of the secret keeps it
   // in plain (see ScheduleSecret.unhanded): a control plane that went down before then hands the same secret again, as the same input,
   // which the topic takes once. Once it returned, also while the control plane stops, the row keeps only the digest and the schedule no
-  // longer waits for its secret, so that the agent is never handed a second secret that stopped the first.
+  // longer waits for its secret, so that the agent is never handed a second secret that stopped the first. The schedule is written first:
+  // the records of the schedules and of the secrets are two collections, and a control plane that went down between the two writes left a
+  // plain secret that the next check drops (see dropHandedSecrets), where the other order would leave a schedule that waits for a secret
+  // whose plain form is gone, which would then be handed a new one.
   async #handSecret(s: Schedule, topicId: string) {
     const kept = this.#secrets.data.scheduleSecrets.find((r) => r.scheduleId === s.id && r.unhanded);
     const row: ScheduleSecret = kept ?? this.#newSecret(s, true).row;
@@ -496,6 +509,20 @@ export class ScheduleEvents {
         `自动化任务 ${short(s)} 的接收地址和密钥没能交给提交它的话题，所有者要用 norn schedule secret 重置密钥`,
         'error',
       );
+  }
+
+  // Drops the plain secret of each schedule that no longer waits for its secret to be handed: what a control plane left that went down
+  // between the two writes after a hand-off (see handSecret), which would otherwise stay in plain for good.
+  #dropHandedSecrets() {
+    const waiting = new Set(
+      this.#eventSchedules()
+        .filter((s) => s.secretFor)
+        .map((s) => s.id),
+    );
+    const handed = this.#secrets.data.scheduleSecrets.filter((r) => r.unhanded && !waiting.has(r.scheduleId));
+    if (!handed.length) return;
+    for (const row of handed) delete row.unhanded;
+    this.#secrets.save();
   }
 
   // Drops the secrets of the schedules that are gone, which nothing may post with any more.
