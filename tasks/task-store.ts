@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
-import type { Task, Input, Output, Delivery, JournalRecord, TaskState } from './task-types.ts';
+import type { Task, Input, Output, Delivery, DeliveryState, JournalRecord, TaskState } from './task-types.ts';
 // The SQLite storage of the task core: tasks, inputs, outputs, deliveries, the journal and observer cursors. Content is stored as JSON text.
 // It only reads and writes; every rule lives in task-core.ts. The path is given by the caller (':memory:' for tests).
 
@@ -178,6 +178,18 @@ export class TaskStore {
     return this.#all('select * from deliveries where output=? and target=? order by rowid', outputId, json(target)).map(
       delivery,
     );
+  }
+  // The deliveries of every task to a sink, only those in one of states when given. It is one read of the table, which leaves the deliveries
+  // to other sinks unparsed.
+  deliveriesTo(sink: string, states?: DeliveryState[]): Delivery[] {
+    const rows = states
+      ? this.#all(
+          `select * from deliveries where json_extract(target,'$.sink')=? and state in (select value from json_each(?)) order by rowid`,
+          sink,
+          JSON.stringify(states),
+        )
+      : this.#all(`select * from deliveries where json_extract(target,'$.sink')=? order by rowid`, sink);
+    return rows.map(delivery);
   }
   // Every delivery in a state, for crash recovery.
   inState(state: string): Delivery[] {

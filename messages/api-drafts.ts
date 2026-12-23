@@ -51,14 +51,13 @@ type Past = {
 };
 
 type Deps = {
-  tasks: Pick<Tasks, 'list' | 'get' | 'journal'>;
+  tasks: Pick<Tasks, 'delivery' | 'deliveriesTo' | 'output' | 'journal'>;
   judgments: Pick<Judgments, 'get'>;
   messages: Pick<Messages, 'holding' | 'judge' | 'quoted'>;
   now?: () => number;
 };
 
 const chatOf = (to: Address): Chat => ({ id: to.chatId, name: to.chatName, type: to.chatType });
-const isDraft = (d: Delivery) => 'sink' in d.target && d.target.sink === sinkName;
 
 export class ApiDrafts {
   declare store: Store;
@@ -77,8 +76,7 @@ export class ApiDrafts {
   judging(): { drafts: Held[] } {
     const drafts: Held[] = [];
     for (const row of this.deps.messages.holding()) {
-      const task = this.deps.tasks.get(row.task),
-        d = task.deliveries.find((x) => x.id === row.delivery);
+      const d = this.deps.tasks.delivery(row.delivery);
       if (!d) continue;
       const to = (d.target as { to: Address }).to,
         body = d.body as Body,
@@ -102,22 +100,22 @@ export class ApiDrafts {
   history(chat?: string | null, limit?: string | null): { drafts: Past[] } {
     const asked = Number(limit);
     const most = Math.min(Number.isInteger(asked) && asked > 0 ? asked : historyDefault, historyMost);
-    const found: { d: Delivery; outputText: string }[] = [];
-    for (const task of this.deps.tasks.list().reverse()) {
-      const view = this.deps.tasks.get(task.id);
-      for (const d of view.deliveries.filter(isDraft).reverse()) {
-        if (chat && (d.target as { to: Address }).to.chatId !== chat) continue;
-        const output = view.outputs.find((o) => o.id === d.output);
-        found.push({ d, outputText: (output?.body as Body).text });
-      }
-    }
-    found.sort((a, b) => b.d.createdAt - a.d.createdAt);
-    return { drafts: found.slice(0, most).map(({ d, outputText }) => this.pastOf(d, outputText)) };
+    const newest = this.deps.tasks
+      .deliveriesTo(sinkName)
+      .filter((d) => !chat || (d.target as { to: Address }).to.chatId === chat)
+      .reverse()
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, most);
+    // Most drafts share their task with others, so the journal of each task is read once.
+    const journals = new Map([...new Set(newest.map((d) => d.task))].map((id) => [id, this.deps.tasks.journal(id)]));
+    return { drafts: newest.map((d) => this.pastOf(d, journals.get(d.task)!)) };
   }
 
-  pastOf(d: Delivery, outputText: string): Past {
+  // What the history says of draft d, whose task has journal records.
+  pastOf(d: Delivery, records: JournalRecord[]): Past {
     const row = this.deps.judgments.get(d.id),
-      journal = this.deps.tasks.journal(d.task).filter((r) => r.data.delivery === d.id),
+      outputText = (this.deps.tasks.output(d.output).body as Body).text,
+      journal = records.filter((r) => r.data.delivery === d.id),
       decided = d.state !== 'awaiting' && d.state !== 'sending';
     const past: Past = {
       id: d.id,

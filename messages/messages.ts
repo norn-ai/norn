@@ -447,15 +447,19 @@ export class Messages {
   clean(r: JournalRecord) {
     const one = r.type === 'delivery.delivered' || r.type === 'delivery.rejected';
     if (!one && r.type !== 'task.ended') return;
-    const settled = this.deps.tasks
-      .get(r.task)
-      .deliveries.filter((d) => (one ? d.id === r.data.delivery : d.state === 'failed'));
+    const settled = one
+      ? [this.recorded(r)]
+      : this.deps.tasks.get(r.task).deliveries.filter((d) => d.state === 'failed');
     for (const d of settled)
-      if ('sink' in d.target && d.target.sink === sinkName)
+      if (d && 'sink' in d.target && d.target.sink === sinkName)
         this.deps.outbox.remove(
           ((d.body as Body).attachments ?? []).map((a) => a.id),
           [d.key],
         );
+  }
+  // The delivery that journal record r is about, as it is now, if it is about one.
+  recorded(r: JournalRecord): Delivery | undefined {
+    return typeof r.data.delivery === 'string' ? this.deps.tasks.delivery(r.data.delivery) : undefined;
   }
   // What of the send of delivery d already went out, for a draft with attachments, the only kind that can go out in part.
   progress(d: Delivery): Progress | undefined {
@@ -475,13 +479,14 @@ export class Messages {
           : '';
     if (ended) return void (await this.deps.topics.postFor(latest.id, { card: notice(ended) }));
     if (r.type === 'input.added') {
-      const input = this.deps.tasks.get(r.task).inputs.find((i) => i.id === r.data.input);
       const prefix = this.refOf('');
-      if (prefix && typeof input?.ref === 'string' && input.ref.startsWith(prefix))
+      if (!prefix || typeof r.data.ref !== 'string' || !r.data.ref.startsWith(prefix)) return;
+      const input = this.deps.tasks.get(r.task).inputs.find((i) => i.id === r.data.input);
+      if (input)
         await this.deps.topics.postFor(latest.id, { card: sourceCard(input.body as OwnerMessage, this.deps.now()) });
       return;
     }
-    const d = this.deps.tasks.get(r.task).deliveries.find((x) => x.id === r.data.delivery);
+    const d = this.recorded(r);
     if (!d || !('sink' in d.target) || d.target.sink !== sinkName) return;
     // A card that an earlier topic of the task posted stays in its own thread, which is where it is redrawn; a new one goes to the latest topic.
     const t =
@@ -539,9 +544,9 @@ export class Messages {
       .find((x) => x.type === 'delivery.awaiting' && x.data.delivery === d.id);
     return first?.seq === r.seq;
   }
-  // The delivery of draft row, if its task still has it.
+  // The delivery of draft row, if it is still there.
   deliveryOf(row: DraftRow): Delivery | undefined {
-    return this.deps.tasks.get(row.task).deliveries.find((d) => d.id === row.delivery);
+    return this.deps.tasks.delivery(row.delivery);
   }
   // The topic that shows delivery id of task: the one that holds its card, else the latest topic of the task (see show).
   topicOf(task: string, id: string): TopicRoute | undefined {
@@ -568,28 +573,22 @@ export class Messages {
   // it waits: when the agent drafted it.
   waitingDrafts(): DraftWait[] {
     const judging = new Set(this.holding().map((row) => row.delivery));
-    const taskIds = new Set(this.store.routes().flatMap((t) => this.store.links.idFor(t.id) ?? []));
     const drafts: DraftWait[] = [];
-    for (const taskId of taskIds) {
-      const task = this.deps.tasks.get(taskId);
-      if (task.state !== 'open') continue;
-      for (const d of task.deliveries) {
-        const asOwner = 'sink' in d.target && d.target.sink === sinkName;
-        if (!asOwner || !['awaiting', 'failed'].includes(d.state) || judging.has(d.id)) continue;
-        const topic = this.topicOf(taskId, d.id);
-        if (!topic) continue;
-        const to = (d.target as { to: Address }).to;
-        drafts.push({
-          kind: 'draft',
-          topic,
-          draftId: d.id,
-          to: to.chatName,
-          direct: to.chatType === 'p2p',
-          text: clip((d.body as Body).text, draftTextShown),
-          ...(d.state === 'failed' && { failure: d.error ?? '' }),
-          since: d.createdAt,
-        });
-      }
+    for (const d of this.deps.tasks.deliveriesTo(sinkName, ['awaiting', 'failed'])) {
+      if (judging.has(d.id) || this.deps.tasks.state(d.task) !== 'open') continue;
+      const topic = this.topicOf(d.task, d.id);
+      if (!topic) continue;
+      const to = (d.target as { to: Address }).to;
+      drafts.push({
+        kind: 'draft',
+        topic,
+        draftId: d.id,
+        to: to.chatName,
+        direct: to.chatType === 'p2p',
+        text: clip((d.body as Body).text, draftTextShown),
+        ...(d.state === 'failed' && { failure: d.error ?? '' }),
+        since: d.createdAt,
+      });
     }
     return drafts;
   }
@@ -609,15 +608,10 @@ export class Messages {
     await this.ask(this.deps.judgments.get(id)!);
     return 'awaiting';
   }
-  // Whether delivery id is a draft that was made as the owner, found the slow way, since a draft from before the judgment has no row.
+  // Whether delivery id is a draft that was made as the owner; a draft from before the judgment has no row.
   known(id: string): boolean {
-    return this.deps.tasks
-      .list()
-      .some((task) =>
-        this.deps.tasks
-          .get(task.id)
-          .deliveries.some((d) => d.id === id && 'sink' in d.target && d.target.sink === sinkName),
-      );
+    const d = this.deps.tasks.delivery(id);
+    return d !== undefined && 'sink' in d.target && d.target.sink === sinkName;
   }
   // Posts the confirm card of the draft in row, which needs the owner, and records that it is posted. A card that cannot be posted is logged
   // once and tried again by the next sweep; the draft stays as it is. A call for a draft whose card is being posted returns at once: the card
@@ -735,13 +729,17 @@ export class Messages {
   // later start. Running it again moves nothing, since a card that moved is recorded in the owner chat list. Never rejects.
   async moveCards(a: App): Promise<void> {
     if (!this.store.ownerChats(a).length) return;
-    for (const t of this.store.routes().filter((x) => x.appId === a.id && this.store.links.idFor(x.id))) {
-      for (const d of this.deps.tasks.get(this.store.links.idFor(t.id)!).deliveries) {
-        const old = this.store.cards.primary(t.id, d.id);
-        if (!old || this.store.cards.ownerChat(t.id).includes(d.id) || d.state !== 'awaiting') continue;
-        if (!('sink' in d.target) || d.target.sink !== sinkName) continue;
+    const waiting = this.deps.tasks.deliveriesTo(sinkName, ['awaiting']);
+    for (const t of this.store.routes().filter((x) => x.appId === a.id)) {
+      const task = this.store.links.idFor(t.id);
+      for (const { id } of waiting.filter((d) => d.task === task)) {
+        const old = this.store.cards.primary(t.id, id);
+        if (!old || this.store.cards.ownerChat(t.id).includes(id)) continue;
+        // Moving the cards before this one took a while, in which the owner may have decided the draft.
+        const d = this.deps.tasks.delivery(id);
+        if (d?.state !== 'awaiting') continue;
         try {
-          const quoted = this.quoted(d.task, (d.target.to as Address).replyTo ?? '');
+          const quoted = this.quoted(d.task, (d.target as { to: Address }).to.replyTo ?? '');
           await this.post(
             t,
             d.id,
@@ -799,22 +797,13 @@ export class Messages {
   // else (the click came before the post that posted it returned) the topic of the task (see latestForTask). A click on a card of before the
   // task core, or of another app, finds none.
   find(a: App, id: string, messageId: string): { topic: TopicRoute; delivery: Delivery } | undefined {
-    const held = this.store
-      .routes()
-      .filter(
-        (x) =>
-          x.appId === a.id &&
-          this.store.links.idFor(x.id) &&
-          this.deps.tasks.get(this.store.links.idFor(x.id)!).deliveries.some((d) => d.id === id),
-      );
+    const delivery = this.deps.tasks.delivery(id);
+    if (!delivery) return;
+    const held = this.store.routes().filter((x) => x.appId === a.id && this.store.links.idFor(x.id) === delivery.task);
     const topic =
       held.find((x) => this.store.cards.ids(x.id, id).includes(messageId)) ??
-      (held[0] && latestForTask(held, this.store.links, this.store.links.idFor(held[0].id)!));
-    if (!topic) return;
-    return {
-      topic,
-      delivery: this.deps.tasks.get(this.store.links.idFor(topic.id)!).deliveries.find((d) => d.id === id)!,
-    };
+      latestForTask(held, this.store.links, delivery.task);
+    return topic && { topic, delivery };
   }
   // A click on a draft card from someone on the app's allowlist (see Platforms.cardAction), answered at once: send, edit, drop or cancel
   // (see draftCard in outbound-cards.ts). The delivery's own state, which the core changes synchronously, guards against a second click.

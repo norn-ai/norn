@@ -661,3 +661,32 @@ test('the state of a task is read by itself; an unknown id is not_found', () => 
   assert.equal(tasks.state(id), 'dropped');
   assert.throws(() => tasks.state('nope'), code('not_found'));
 });
+
+test('a delivery is read by its id, and an id of none gives nothing', async () => {
+  const { tasks } = fixture();
+  const { id } = tasks.create('report');
+  const d = await tasks.deliver(tasks.addOutput(id, 'a').id, { sink: 's1', to: 'r1' });
+  assert.deepEqual(tasks.delivery(d.id), d);
+  assert.equal(tasks.delivery('nope'), undefined);
+});
+
+test('the deliveries to a sink are those of every task, whatever its state, of the states asked for, and none to another sink or to a task', async () => {
+  const { tasks, policy } = fixture();
+  policy.deliveries.s1 = 'approve';
+  const a = tasks.create('a'),
+    b = tasks.create('b');
+  const to = async (task: string, target: Target) => (await tasks.deliver(tasks.addOutput(task, 'x').id, target)).id;
+  const first = await to(a.id, { sink: 's1', to: 'r1' }),
+    second = await to(b.id, { sink: 's1', to: 'r1' });
+  await to(a.id, { sink: 's2', to: 'r1' });
+  await to(a.id, { task: b.id });
+  const ids = (states?: ('awaiting' | 'delivered' | 'rejected')[]) => tasks.deliveriesTo('s1', states).map((d) => d.id);
+  assert.deepEqual(ids(), [first, second]);
+  assert.deepEqual(tasks.deliveriesTo('s1')[0], tasks.delivery(first));
+  await tasks.decide(first, true);
+  tasks.end(b.id, 'dropped', 'not needed');
+  assert.deepEqual(new Set(ids()), new Set([first, second]));
+  assert.deepEqual(ids(['delivered']), [first]);
+  assert.deepEqual(new Set(ids(['delivered', 'rejected'])), new Set([first, second]));
+  assert.deepEqual(ids(['awaiting']), []);
+});

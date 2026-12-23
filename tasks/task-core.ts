@@ -314,12 +314,20 @@ export class Tasks {
     if (!output) throw fail('not_found', '没有这个输出：' + id);
     return output;
   }
+  // One delivery, or nothing when there is none with this id.
+  delivery(id: string): Delivery | undefined {
+    return this.#store.delivery(id);
+  }
+  // The deliveries of every task to a sink, only those in one of states when given, for a view of many tasks.
+  deliveriesTo(sink: string, states?: DeliveryState[]): Delivery[] {
+    return this.#store.deliveriesTo(sink, states);
+  }
   // How a task stands, or not_found.
   state(id: string): TaskState {
     return this.#task(id).state;
   }
   // One task with its inputs, outputs and deliveries, of which a task that goes on for weeks has thousands. What looks at many tasks, or is
-  // done for every message and reply, and needs only how a task stands asks for that instead (see state).
+  // done for every message and reply, asks for the part that it needs instead (see state, delivery and deliveriesTo).
   get(id: string): TaskView {
     return {
       ...this.#task(id),

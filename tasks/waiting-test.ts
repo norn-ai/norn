@@ -18,6 +18,7 @@ import {
   refOf,
   route,
   topicViewsOf,
+  wholeReads,
 } from '../testing/fixtures.ts';
 import type { Call } from '../machines/operations.ts';
 import type { Binding } from '../feishu/contracts.ts';
@@ -673,6 +674,48 @@ test("in a topic where a member talked, a turn that the control plane has not he
     await assert.rejects(ask(), askRefusal);
     topic.turns = recorded;
     assert.ok((await ask()).topicId);
+  } finally {
+    f.close();
+  }
+});
+
+test('the view reads no task whole', async () => {
+  const f = await waitingFixture();
+  try {
+    const t = await f.start(f.b, 'om_1', '排查告警');
+    await f.start(f.dm, 'om_2', '整理周报');
+    await f.draft(t, 'chat-wang', '周报今天发');
+    const read = wholeReads(f.tasks);
+    const view = await f.waiting.view();
+    assert.deepEqual([view.onOwner.items.length, view.ownerOn.items.length], [1, 1]);
+    assert.deepEqual(read, []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a message of the owner and the reply to it are recorded and posted without reading the task whole', async () => {
+  const f = await waitingFixture();
+  try {
+    const t = await f.start(f.b, 'om_1', '排查告警');
+    await f.finishTurn(t);
+    const read = wholeReads(f.tasks);
+    await f.topics.handle(allowed, f.b, {
+      senderType: 'user',
+      senderId: 'ou_user',
+      chatId: f.b.chatId,
+      rawContentType: 'text',
+      messageId: 'om_2',
+      rootId: 'om_1',
+      content: '再看看磁盘',
+    } as NormalizedMessage);
+    await f.settle();
+    f.rt.stream(f.ref(t)).emit({ type: 'reply', text: '磁盘正常', phase: 'final' });
+    await f.commit();
+    await f.tasks.settled();
+    assert.deepEqual(read, []);
+    const { inputs, outputs, deliveries } = f.store.links.viewFor(t.id, f.tasks)!;
+    assert.deepEqual([inputs.length, outputs.length, deliveries.map((d) => d.state)], [2, 1, ['delivered']]);
   } finally {
     f.close();
   }

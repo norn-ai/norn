@@ -12,6 +12,7 @@ import { Outbox } from './outbox.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { Store } from '../server/storage.ts';
 import { Tasks } from '../tasks/task-core.ts';
+import { wholeReads } from '../testing/fixtures.ts';
 import { sourceCard, draftCard } from '../feishu/outbound-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import type { Call } from '../machines/operations.ts';
@@ -2156,4 +2157,70 @@ test('card destinations follow the app, replacement and physical removal of one 
   f.store.save();
   assert.deepEqual(new Store(f.dir).data.messageCards, []);
   assert.equal(f.store.links.idFor(other.id), d.task);
+});
+
+// ---- what is read of the tasks
+
+test('the drafts that wait for the owner, those that wait for the judgment and an unknown draft are found without reading any task whole, and the history reads only the journal of a task with drafts, once', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  f.store.data.bindings.push(binding('dm', 'p2p'));
+  const waiting = await draftOfSend(f);
+  f.advance(1000);
+  const dropped = await draftOfSend(f);
+  f.advance(1000);
+  const judged = await draftOfSend(f);
+  for (const d of [waiting, dropped]) await judge(f, d, { send: false });
+  f.messages.click(app, click(dropped, 'drop', undefined, 'om_dm_2'));
+  await f.flush();
+  // The task of another topic, which has replies and no draft.
+  const other = f.tasks.create('另一件事');
+  f.store.data.topics.push({ ...f.topic, id: 'other' });
+  f.store.links.link('other', other.id);
+
+  const read = wholeReads(f.tasks);
+  assert.deepEqual(
+    f.messages.waitingDrafts().map((x) => x.draftId),
+    [waiting.id],
+  );
+  assert.deepEqual(
+    f.api.judging().drafts.map((x) => x.id),
+    [judged.id],
+  );
+  assert.equal((await judge(f, { ...waiting, id: 'nope' })).status, 404);
+  assert.deepEqual(read, []);
+  assert.deepEqual(
+    f.api.history().drafts.map((x) => x.outcome),
+    ['awaiting', 'rejected', 'awaiting'],
+  );
+  assert.deepEqual(read, [waiting.task]);
+});
+
+test('the start reads no task whole when no card has to move', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.store.data.bindings.push(binding('dm', 'p2p'));
+  await draftOfSend(f);
+  const read = wholeReads(f.tasks);
+  await f.messages.moveCards(app);
+  assert.equal(f.sends.length, 1);
+  assert.deepEqual(read, []);
+});
+
+test('a draft that the owner decides while the card before it moves keeps its card where it is', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  f.store.data.bindings.push(binding('dm', 'p2p'));
+  const first = await draftOfSend(f),
+    second = await draftOfSend(f);
+  inThread(f, first, 'om_card_1');
+  inThread(f, second, 'om_card_2');
+  const release = f.holdSends();
+  const moving = f.messages.moveCards(app);
+  f.messages.click(app, click(second, 'drop', undefined, 'om_card_2'));
+  await f.flush();
+  release();
+  await moving;
+  assert.equal(f.store.messages.cards.primary(f.topic.id, first.id), 'om_dm_3');
+  assert.equal(f.store.messages.cards.primary(f.topic.id, second.id), 'om_card_2');
 });
