@@ -1,4 +1,3 @@
-import { openToMembers } from '../topics/access.ts';
 import type { Ask } from '../asks/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
@@ -127,10 +126,9 @@ export class Waiting {
     if (!this.counts(topic)) throw refusal('群成员都能 @机器人 的群的话题里', '群里的每个成员看到');
   }
 
-  // Whether topic or background ask t is a source of the view: its chat is there and lets only the owners @ the bot.
+  // Whether topic or background ask t is a source of the view: its chat is there and lets only the owners @ the bot (see Chats.ownersOnly).
   counts(t: { bindingId: string }) {
-    const chat = this.deps.topics.chats.of(t);
-    return Boolean(chat) && !openToMembers(chat!);
+    return this.deps.topics.chats.ownersOnly(t);
   }
 
   // The items of sources whose topics all count, the newest first and those without a time before the rest (what holds an agent now), at

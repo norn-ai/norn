@@ -1,4 +1,5 @@
 import { directBindings } from '../feishu/owner-chat.ts';
+import { openToMembers } from './access.ts';
 import type { Store } from './storage.ts';
 import type { Binding } from '../feishu/contracts.ts';
 
@@ -35,6 +36,14 @@ export class Chats {
   // The binding of record, a topic or a background ask, while it is there.
   of(record: { bindingId: string }): Binding | undefined {
     return this.#store.data.bindings.find((b) => b.id === record.bindingId);
+  }
+
+  // Whether record, a topic or a background ask, may get what is the owner's alone, such as the drafts and the names in norn task waiting or
+  // the events on the links that a task holds: its chat is there and lets only the owners @ the bot. In a group open to its members (see
+  // openToMembers), every member reads what the agent of a topic there writes.
+  ownersOnly(record: { bindingId: string }) {
+    const chat = this.of(record);
+    return chat !== undefined && !openToMembers(chat);
   }
 
   // The owner's direct chat with the bot of app appId, in which an agent opens a topic without naming a chat and on which a background ask
