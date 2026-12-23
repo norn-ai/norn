@@ -44,22 +44,26 @@ export type CloseHow = 'close' | 'release';
 // start that failed and is tried again (start_failed, see SessionSpec.startRetryAfter), or a terminal that refuses what is typed into it, as
 // one whose composer holds a draft (journal_paused with journalReason agent_busy); or the machine under it (see MachineWaitReason).
 export type StuckReason = 'terminal' | 'start_failed' | MachineWaitReason;
-// What keeps the inputs of the sessions of a machine waiting when the fault is the machine's, not any one agent's: its client is not
-// connected (machine_offline), its runtime cannot reach the agents (runtime_unreachable), the journal of an agent paused or has a gap
-// (journal_paused, journal_gap), or the runtime cannot run a kind of agent for now (kind_unavailable). The owner decided on 2026-12-23 that
-// these are told to the owner in person, by the machine (see Sessions.machineWaits), never to the consumers of the sessions.
-export type MachineWaitReason =
-  'machine_offline' | 'runtime_unreachable' | 'journal_gap' | 'journal_paused' | 'kind_unavailable';
+// Why the sessions of a machine wait on the whole machine, which is paused (see Sessions.unavailable): its client is not connected
+// (machine_offline), its runtime cannot reach herdr (runtime_unreachable), or herdr's server answers while its journal does not advance
+// (journal_stalled).
+export type PauseReason = 'machine_offline' | 'runtime_unreachable' | 'journal_stalled';
+// What keeps the inputs of the sessions of a machine waiting when the fault is the machine's, not any one agent's: a pause of the whole
+// machine (see PauseReason), the journal of an agent that paused or has a gap (journal_paused, journal_gap), or a kind of agent that the
+// runtime cannot run for now (kind_unavailable). The owner decided on 2026-12-23 that these are told to the owner in person, by the machine
+// (see Sessions.machineWaits), never to the consumers of the sessions.
+export type MachineWaitReason = PauseReason | 'journal_gap' | 'journal_paused' | 'kind_unavailable';
 // The waits that a stuck event tells (see StuckReason): those of the session's own agent. journal_paused is one only with journalReason
 // agent_busy.
 export type AgentWaitReason = 'terminal' | 'start_failed' | 'journal_paused';
-// A wait of the sessions of a machine on reason (see MachineWaitReason) that went on long enough to be told: since when it holds them, and
-// the sessions whose work waited on it, the oldest first, each with its labels and the kind of its agent (none for an adopted one), by
-// which the layers above know whose work it is (see Sessions.machineWaits).
+// A wait of the sessions of a machine on reason (see MachineWaitReason) that went on long enough to be told: since when it holds them, the
+// failure that herdr answers with for journal_stalled (detail), and the sessions whose work waited on it, the oldest first, each with its
+// labels and the kind of its agent (none for an adopted one), by which the layers above know whose work it is (see Sessions.machineWaits).
 export type MachineWait = {
   machine: string;
   reason: MachineWaitReason;
   since: number;
+  detail?: string;
   sessions: { session: SessionId; labels: Record<string, string>; kind?: string }[];
 };
 

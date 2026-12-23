@@ -127,7 +127,10 @@ function status(m: Machine, update: import('../machines/link.ts').ControlApi['ru
   const error = (message: string, elapsed?: number) => {
     sessions.unavailable(m.id, 'runtime_unreachable', message, elapsed);
   };
-  if ('error' in update) error(update.error, update.unavailableMs);
+  // herdr whose server answers while its journal does not advance is no runtime out of reach (see DurableRuntime.stalled).
+  if ('error' in update && update.journal)
+    sessions.unavailable(m.id, 'journal_stalled', update.error, update.unavailableMs, update.journal);
+  else if ('error' in update) error(update.error, update.unavailableMs);
   else {
     const snapshot = { agents: update.agents, unavailable: update.unavailable, checkedAt: Date.now() };
     if (ready(m)) live.set(m.id, { state: 'connected', ...snapshot });

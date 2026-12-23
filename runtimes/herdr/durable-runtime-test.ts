@@ -29,7 +29,12 @@ import { databasePath } from './runtime-store.ts';
 import { Sessions } from '../../sessions/sessions.ts';
 import type { SessionEvent } from '../../sessions/session-types.ts';
 
-async function setup(t: test.TestContext, automatic = false, changed?: (error?: string) => void, session = 'default') {
+async function setup(
+  t: test.TestContext,
+  automatic = false,
+  changed?: (error?: string, unavailableMs?: number, journal?: string) => void,
+  session = 'default',
+) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'events-'));
   const env = { HOME: root, XDG_CONFIG_HOME: root, CLAUDE_CONFIG_DIR: root };
   const { state, api } = await journalServer(env, session);
@@ -3624,28 +3629,72 @@ test('a journal handoff of herdr suspends head publication at once until it is d
 });
 // 2026-12-23 a test run saturated the disk of a machine: herdr's journal reads took longer than the 5 seconds that herdr gives its own
 // answers, and it answered them server_unavailable, while its server answered and the agents worked on. The runtime took each such answer
-// for a lost connection, and the control plane told every topic of the machine that its runtime was unavailable.
-test('journal reads that herdr answers too late for minutes report nothing unavailable while its server answers, and lose no events', async (t) => {
-  const status: (string | undefined)[] = [];
-  const f = await setup(t, false, (e) => status.push(e));
+// for a lost connection, and the control plane told every topic of the machine that its runtime was unavailable. herdr that answers a ping
+// is there; what does not advance is its journal, which is what the machine says once nothing else came for a minute.
+const stalled = (code: string) => ['herdr 的事件流没有推进（' + code + '）', code];
+for (const code of ['server_unavailable', 'writer_lock_stalled', 'journal_checking'])
+  test(
+    'herdr whose server answers a ping while it answers nothing else but ' +
+      code +
+      ' for a minute is reported once as a journal that does not advance, never as out of reach, and as back once it answers; no event is lost',
+    async (t) => {
+      const status: unknown[] = [];
+      const f = await setup(t, false, (e, ms, journal) => status.push(journal ? [e, journal] : e));
+      await f.runtime.start(f.spec, 'op');
+      status.length = 0;
+      let now = Date.now();
+      t.mock.method(Date, 'now', () => now);
+      f.state.pages.set(log, [reply(1)]);
+      f.state.before = (m) => (m === 'ping' ? undefined : { error: { code, message: 'journal unavailable' } });
+      await assert.rejects(f.runtime.collect());
+      now += 30000;
+      await assert.rejects(f.runtime.collect());
+      assert.deepEqual(status, []);
+      for (let minute = 0; minute < 5; minute++) {
+        now += 60000;
+        await assert.rejects(f.runtime.collect());
+      }
+      assert.ok(f.api.requests.some((r) => r.method === 'ping'));
+      assert.deepEqual(status, [stalled(code)]);
+      f.state.before = () => undefined;
+      await f.runtime.collect();
+      assert.ok(f.runtime.store.read().some((e) => e.type === 'reply' && e.text === 'hello'));
+      assert.deepEqual(status, [stalled(code), undefined]);
+    },
+  );
+test('herdr whose journal reads fail for a minute while it answers its other requests is reported once as a journal that does not advance, and as back only once its journal answers', async (t) => {
+  const status: unknown[] = [];
+  const f = await setup(t, false, (e, ms, journal) => status.push(journal ? [e, journal] : e));
   await f.runtime.start(f.spec, 'op');
   status.length = 0;
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  f.state.pages.set(log, [reply(1)]);
-  // The app of herdr answers nothing in time; its server answers each request with server_unavailable after 5 seconds.
-  f.state.before = (m) =>
-    m === 'ping' ? undefined : { error: { code: 'server_unavailable', message: 'journal read unavailable' } };
-  for (let minute = 0; minute < 5; minute++) {
+  // herdr says which server and journal it is, and lists its agents, but answers no read of its journal.
+  const read = (m: string) => m === 'agent.events' || m === 'agent.events.open' || m === 'agent.ack';
+  f.state.before = (m) => (read(m) ? { error: { code: 'writer_lock_stalled', message: 'stalled' } } : undefined);
+  await assert.rejects(f.runtime.collect());
+  for (let minute = 0; minute < 2; minute++) {
+    now += 40000;
+    await f.runtime.processes();
     await assert.rejects(f.runtime.collect());
-    now += 60000;
   }
-  assert.ok(f.api.requests.some((r) => r.method === 'ping'));
-  assert.deepEqual(status, []);
+  assert.deepEqual(status, [stalled('writer_lock_stalled')]);
   f.state.before = () => undefined;
   await f.runtime.collect();
-  assert.ok(f.runtime.store.read().some((e) => e.type === 'reply' && e.text === 'hello'));
-  assert.ok(!status.some(Boolean));
+  assert.deepEqual(status, [stalled('writer_lock_stalled'), undefined]);
+});
+test('herdr that answered with a failure of its own is asked again which server it is before its next journal page is taken', async (t) => {
+  const f = await setup(t, true);
+  await f.runtime.start(f.spec, 'op');
+  await eventually(() => f.state.waits.has(log));
+  const infos = () => f.api.requests.filter((r) => r.method === 'agent.events.info').length;
+  f.state.before = (m) =>
+    m === 'agent.events.info' ? { error: { code: 'server_unavailable', message: 'unavailable' } } : undefined;
+  await assert.rejects(f.runtime.processes());
+  f.state.before = () => undefined;
+  const before = infos();
+  f.state.waits.get(log)!();
+  await eventually(() => infos() > before);
 });
 test('herdr that stops answering at all is reported unavailable at once', async (t) => {
   const status: (string | undefined)[] = [];

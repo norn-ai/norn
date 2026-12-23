@@ -236,3 +236,34 @@ test('a tick that comes while a send still waits for Feishu does nothing, so tha
   assert.deepEqual(f.posted, [['a', 'ou_user', notice(lost(start, f.clock.now))]]);
   assert.deepEqual(f.updated, [['a', 'om_dm_1', notice(back(start, f.clock.now)).card]]);
 });
+
+test('a journal of herdr that does not advance is told with the failure of herdr, and once the machine loses herdr after it, the same message says that instead', async () => {
+  const f = overWaits();
+  const session = { session: 's1', labels: { plugin: 'topic', topic: 's1' }, kind: 'claude' };
+  f.waits.push({
+    machine: 'm',
+    reason: 'journal_stalled',
+    since: start,
+    sessions: [session],
+    detail: 'writer_lock_stalled',
+  });
+  f.clock.now += 30000;
+  await f.notices.tick();
+  const at = wallTime(start, f.clock.now);
+  assert.deepEqual(f.posted, [
+    [
+      'a',
+      'ou_user',
+      notice(
+        `machine-b 上 herdr 的事件流 ${at} 起没有推进（writer_lock_stalled）。发往 machine-b 上 Agent 的消息在排队，事件流恢复后投递，不用重发。`,
+      ),
+    ],
+  ]);
+  f.waits[0] = { machine: 'm', reason: 'runtime_unreachable', since: start, sessions: [session] };
+  await f.notices.tick();
+  assert.equal(f.posted.length, 1);
+  assert.deepEqual(f.updated, [['a', 'om_dm_1', notice(lost(start, f.clock.now)).card]]);
+  f.waits.length = 0;
+  await f.notices.tick();
+  assert.deepEqual(f.updated.at(-1), ['a', 'om_dm_1', notice(back(start, f.clock.now)).card]);
+});

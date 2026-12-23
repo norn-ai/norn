@@ -6,7 +6,7 @@ import type { View } from '../store/core.ts';
 import type { App } from '../feishu/contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
-import type { MachineWait, MachineWaitReason } from '../sessions/session-types.ts';
+import type { MachineWait, MachineWaitReason, PauseReason } from '../sessions/session-types.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 
 // What the owners hear in person of what a machine does to the work of their agents (see Sessions.machineWaits): one message in the direct
@@ -16,12 +16,13 @@ import type { Sessions } from '../sessions/sessions.ts';
 // while its agents worked on. The owner decided then that what the machine does is told to the owner alone, in the direct chat, never in a
 // thread or to an agent; what one agent waits on in its own terminal is still told where it is (see TopicEvents).
 
-// What a message is about: the connection of a machine, which its client can lose to the control plane (machine_offline) or to herdr
-// (runtime_unreachable), one message for both until it is back, and the faults of the journals and of the integrations, one message each.
-type Subject = 'connection' | Exclude<MachineWaitReason, 'machine_offline' | 'runtime_unreachable'>;
+// What a message is about: a pause of the whole machine (see PauseReason), one message until it is back, whose cause it says as it changes,
+// as from a journal of herdr that does not advance to herdr out of reach; and the faults of the journals of single agents and of the
+// integrations, one message each.
+type Subject = 'machine' | Exclude<MachineWaitReason, PauseReason>;
 
-// A message for a wait of machine on subject: the reason that it says now, since when, the kinds of agents for an integration, when the
-// wait ended, the apps whose owners are to hear of it, the messages that went to their direct chats, by app and chat, to say when it ended
+// A message for a wait of machine on subject: the reason that it says now, since when, the failure of herdr for a journal that does not
+// advance, the kinds of agents for an integration, when the wait ended, the apps whose owners are to hear of it, the messages that went to their direct chats, by app and chat, to say when it ended
 // (one without an id may have gone out and cannot be changed, see send), what they say now, and whether Feishu refused to change one of
 // them to it, which is tried again.
 export type OutageNotice = {
@@ -29,6 +30,7 @@ export type OutageNotice = {
   subject: Subject;
   reason: MachineWaitReason;
   since: number;
+  detail?: string;
   kinds?: string[];
   endedAt?: number;
   apps: string[];
@@ -58,16 +60,19 @@ const keepEndedMs = 60000;
 // How long a message that Feishu refused to change is tried again, as while the apps connect after a restart of the control plane.
 const keepStaleMs = 3600000;
 
+// The pauses of a machine, the widest fault first: a client off the control plane says nothing of herdr, and herdr out of reach nothing of
+// its journal.
+const pauses: PauseReason[] = ['machine_offline', 'runtime_unreachable', 'journal_stalled'];
 const subjectOf = (reason: MachineWaitReason): Subject =>
-  reason === 'machine_offline' || reason === 'runtime_unreachable' ? 'connection' : reason;
+  (pauses as MachineWaitReason[]).includes(reason) ? 'machine' : (reason as Subject);
 
-// A wait as the session layer lists it now, merged by machine and subject: the connection says that the client is off the control plane
-// when any session waits on that, as that is the wider fault.
+// A wait as the session layer lists it now, merged by machine and subject: a pause says the widest fault that any session waits on.
 type Current = {
   machine: string;
   subject: Subject;
   reason: MachineWaitReason;
   since: number;
+  detail?: string;
   apps: Set<string>;
   kinds: Set<string>;
 };
@@ -134,7 +139,10 @@ export class OutageNotices {
         current.push(c);
       }
       c.since = Math.min(c.since, wait.since);
-      if (wait.reason === 'machine_offline') c.reason = wait.reason;
+      const wider =
+        (pauses as MachineWaitReason[]).indexOf(wait.reason) < (pauses as MachineWaitReason[]).indexOf(c.reason);
+      if (wider) c.reason = wait.reason;
+      if (wait.reason === c.reason && wait.detail) c.detail = wait.detail;
       for (const session of wait.sessions) {
         const app = this.#deps.appOf(session);
         if (app) c.apps.add(app);
@@ -165,6 +173,8 @@ export class OutageNotices {
     delete n.endedAt;
     n.reason = c.reason;
     n.since = Math.min(n.since, c.since);
+    if (c.detail) n.detail = c.detail;
+    else delete n.detail;
     if (c.subject === 'kind_unavailable') n.kinds = [...new Set([...(n.kinds ?? []), ...c.kinds])].sort();
     const text = waitingText(this.#name(n.machine), n, now);
     if (text !== n.text) {
@@ -252,6 +262,8 @@ function waitingText(name: string, n: OutageNotice, now: number) {
       return `${name} 的 norn 客户端 ${since} 起与控制面断开连接。发往 ${name} 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
     case 'runtime_unreachable':
       return `${name} 的 norn 客户端 ${since} 起与 herdr 断开连接。发往 ${name} 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
+    case 'journal_stalled':
+      return `${name} 上 herdr 的事件流 ${since} 起没有推进（${n.detail ?? 'herdr'}）。发往 ${name} 上 Agent 的消息在排队，事件流恢复后投递，不用重发。`;
     case 'journal_paused':
       return `${name} 上 herdr 的事件流 ${since} 起暂停。发往受影响 Agent 的消息在排队，事件流恢复后投递，不用重发。`;
     case 'journal_gap':
@@ -270,6 +282,8 @@ function endedText(name: string, n: OutageNotice, now: number) {
       return `${name} 的 norn 客户端与控制面的连接 ${span('断开')}`;
     case 'runtime_unreachable':
       return `${name} 的 norn 客户端与 herdr 的连接 ${span('断开')}`;
+    case 'journal_stalled':
+      return `${name} 上 herdr 的事件流 ${span('停止推进')}`;
     case 'journal_paused':
       return `${name} 上 herdr 的事件流 ${span('暂停')}`;
     case 'journal_gap':

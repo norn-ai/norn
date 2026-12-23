@@ -3566,3 +3566,46 @@ test('a journal or an integration that holds inputs after an outage that was tol
     }
   }
 });
+
+test('a journal of herdr that its machine reports stalled pauses the machine like an outage, tells no consumer, and the machine waits list it with the failure of herdr once work waited 30 seconds', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().subscribe(session, { external: 'topic' }, allTypes);
+    await f.sessions().send(session, { id: 'i1', text: '看一下' }, { replyTo: { external: 'caller' } });
+    await f.settle();
+    // The machine says so after a minute in which no read of the journal came back, which counts for the 30 seconds once the control plane
+    // has run for longer than the 30 seconds that it gives every client after it started.
+    f.clock.now += 30000;
+    const at = f.clock.now;
+    f.sessions().unavailable(
+      'm',
+      'journal_stalled',
+      'herdr 的事件流没有推进（writer_lock_stalled）',
+      70000,
+      'writer_lock_stalled',
+    );
+    await f.sessions().send(session, { id: 'i2', text: '还有这个' });
+    await f.settle();
+    assert.equal(f.sessions().paused('m'), true);
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(
+      f
+        .sessions()
+        .machineWaits()
+        .map((w) => [w.reason, w.since, w.detail]),
+      [['journal_stalled', at - 30000, 'writer_lock_stalled']],
+    );
+    const stuck = [...(await f.events('topic')), ...(await f.events('caller'))].filter((e) => e.type === 'stuck');
+    assert.deepEqual(stuck, []);
+    await back(f);
+    assert.deepEqual(f.sessions().machineWaits(), []);
+    assert.deepEqual(
+      f.runtime.typed.flatMap(([, input]) => input.text.split('\n\n')),
+      ['看一下', '还有这个'],
+    );
+  } finally {
+    f.close();
+  }
+});

@@ -4,6 +4,7 @@ import type {
   AgentRequest,
   CloseHow,
   Consumer,
+  PauseReason,
   SessionConsumer,
   SessionEvent,
   SessionEventBody,
@@ -47,11 +48,13 @@ export type SessionRecord = {
   outage?: {
     local?: true;
     since: number;
-    reason: 'machine_offline' | 'runtime_unreachable';
+    reason: PauseReason;
     message: string;
-    notified?: 'machine_offline' | 'runtime_unreachable';
+    // The failure that herdr answers with, for journal_stalled.
+    detail?: string;
+    notified?: PauseReason;
   };
-  lastOutage?: { since: number; recovered: number; notified?: 'machine_offline' | 'runtime_unreachable' };
+  lastOutage?: { since: number; recovered: number; notified?: PauseReason };
   journal?: 'journal_gap' | 'journal_paused';
   journalReason?: string;
   journalSince?: number;

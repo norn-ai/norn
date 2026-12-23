@@ -32,7 +32,13 @@ const unstartedNotices: Record<string, string> = {
 };
 
 // The codes of a start that met the machine of its agent configuration offline: the topic waits for it, and starts once it is back.
-const offlineCodes = ['client_offline', 'machine_offline', 'runtime_unreachable', 'kind_unavailable'];
+const offlineCodes = [
+  'client_offline',
+  'machine_offline',
+  'runtime_unreachable',
+  'journal_stalled',
+  'kind_unavailable',
+];
 
 // How long the agent of a topic may sit idle before the session layer closes it; the next input starts it again on its conversation (see
 // SessionSpec.idleExitAfter). It is long enough that an agent the owner comes back to within a working session stays, and short enough that
@@ -346,7 +352,7 @@ export class Lifecycle {
   // starts it again.
   async #failed(b: Binding, t: Topic, e: Error & { code?: string }) {
     this.#store.log('Agent 会话', `${b.name}：启动失败，${brief(e)}`, 'error');
-    const runtime = e.code === 'runtime_unreachable' || e.code === 'kind_unavailable';
+    const runtime = e.code === 'runtime_unreachable' || e.code === 'journal_stalled' || e.code === 'kind_unavailable';
     if (offlineCodes.includes(e.code!) && (t.machineId || runtime)) {
       const startWait: NonNullable<Topic['startWait']> = { since: this.#topics.now(), ...t.startWait, runtime };
       if (e.code === 'kind_unavailable') startWait.integration = true;

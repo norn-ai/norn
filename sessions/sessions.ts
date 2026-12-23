@@ -26,6 +26,7 @@ import type {
   AgentWaitReason,
   MachineWait,
   MachineWaitReason,
+  PauseReason,
 } from './session-types.ts';
 
 // The session layer of the layered design (section 二): lasting agent sessions on top of the runtime layer (see machines/agent-runtime.ts),
@@ -282,7 +283,7 @@ export class Sessions {
   // In memory: the reading of the stream of each machine's runtime.
   #loops = new Map<string, AbortController>();
   // Pause dispatch during an outage and until the reader reaches the reported head.
-  #paused = new Map<string, { reason: 'machine_offline' | 'runtime_unreachable'; message: string }>();
+  #paused = new Map<string, { reason: PauseReason; message: string }>();
   #boot: number;
   #heads = new Map<string, { head: string; ready: () => void }>();
   #alarms = new Map<string, NodeJS.Timeout>();
@@ -817,7 +818,7 @@ export class Sessions {
   // inputs after an outage recovered is a wait of its own, listed like any other: the owner was told that the outage ended.
   machineWaits(): MachineWait[] {
     const waits: MachineWait[] = [];
-    const add = (s: SessionRecord, reason: MachineWaitReason, since: number) => {
+    const add = (s: SessionRecord, reason: MachineWaitReason, since: number, detail?: string) => {
       const machine = s.spec.agent.machine;
       const agent = s.spec.agent;
       const session = {
@@ -826,7 +827,7 @@ export class Sessions {
         ...('start' in agent && { kind: agent.start.kind }),
       };
       const wait = waits.find((w) => w.machine === machine && w.reason === reason);
-      if (!wait) waits.push({ machine, reason, since, sessions: [session] });
+      if (!wait) waits.push({ machine, reason, since, ...(detail && { detail }), sessions: [session] });
       else {
         wait.since = Math.min(wait.since, since);
         wait.sessions.push(session);
@@ -837,7 +838,7 @@ export class Sessions {
       const paused = this.#paused.has(machine);
       for (const s of this.#store.sessionsOn(machine, { open: !paused })) {
         const open = s.closedAt === undefined;
-        if (s.outage?.notified && (open || !s.outage.local)) add(s, s.outage.reason, s.outage.since);
+        if (s.outage?.notified && (open || !s.outage.local)) add(s, s.outage.reason, s.outage.since, s.outage.detail);
         else if (open && s.stuck && !ownWait(s.stuck, s.journalReason)) {
           // A journal that pauses for a while waits from the pause; the other waits from when they held the inputs.
           const since = (s.stuck === s.journal ? s.journalSince : undefined) ?? s.stuckSince ?? s.lastActiveAt;
@@ -847,10 +848,13 @@ export class Sessions {
     }
     return waits;
   }
-  unavailable(machine: string, reason: 'machine_offline' | 'runtime_unreachable', message: string, unavailableMs = 0) {
+  // The machine is paused for reason (see PauseReason): nothing is given to its agents until its client reports it back (see reconnect).
+  // message is what the console shows and what an open on the machine rejects with, unavailableMs how long the machine had waited already,
+  // which counts for the grace of 30 seconds, and detail the failure that herdr answers with, for journal_stalled.
+  unavailable(machine: string, reason: PauseReason, message: string, unavailableMs = 0, detail?: string) {
     if (this.#stopped) return;
     this.#paused.set(machine, { reason, message });
-    if (reason === 'runtime_unreachable') this.#deps.failed?.(machine, message);
+    if (reason !== 'machine_offline') this.#deps.failed?.(machine, message);
     this.#heads.delete(machine);
     this.#loops.get(machine)?.abort();
     this.#loops.delete(machine);
@@ -864,6 +868,7 @@ export class Sessions {
           ),
           reason,
           message,
+          ...(detail && { detail }),
           notified: s.outage?.notified ?? previous?.notified ?? (s.stuck === 'machine_offline' ? s.stuck : undefined),
         };
         this.#store.saveSession(s);

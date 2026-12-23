@@ -460,19 +460,19 @@ const rows = [
     4,
     "['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking'].includes(String(code))",
     'false',
-    'global failures suspend',
+    'herdr whose server answers a ping',
   ),
   runtime(
     4,
     "this.#lostConnection();\n        throw unreachable('journal handoff');",
     "throw unreachable('journal handoff');",
-    'global failures suspend',
+    'a journal handoff of herdr suspends',
   ),
   runtime(
     4,
-    '!this.#reportedFailure && this.head() !== this.#published',
+    '!this.#reported && this.head() !== this.#published',
     'this.head() !== this.#published',
-    'global failures suspend',
+    'a journal handoff of herdr suspends',
   ),
   runtime(8, '...(p.repliesIncomplete && { repliesIncomplete: true as const })', 'repliesIncomplete:true', adopt),
   [
