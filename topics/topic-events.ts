@@ -107,6 +107,7 @@ export class TopicEvents {
       case 'ended':
         return this.#store.links.reportFor(t.id, { achieved: event.achieved, summary: event.summary });
       case 'journal.rebound':
+        if (event.unreadable) return this.#unreadable(t);
         return topics.notify(
           t,
           event.reason === 'binding_changed'
@@ -127,6 +128,17 @@ export class TopicEvents {
       default:
         return;
     }
+  }
+
+  // The machine cannot read what the agent of topic t says any more. The thread of an adopted topic hears it, since the agent goes on in its
+  // terminal and the owner would wait for replies that do not come. The agent of any other topic works only on what the topic gave it, and
+  // the owner hears in person of the inputs that wait on the machine (see Sessions.machineWaits), not in the thread.
+  async #unreadable(t: Topic) {
+    if (!t.adopted) return;
+    await this.#topics.notify(
+      t,
+      '读取 Agent 的会话记录失败，之后的回复不会转发到话题。Agent 仍在终端里运行。会话记录恢复可读后，转发自动恢复。',
+    );
   }
 
   // The session with id id as the session layer has it, or nothing once it is gone.

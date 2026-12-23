@@ -789,6 +789,18 @@ const checks = [
     "'agent.replies', { target:p.terminal,",
     'takeover preserves all replies',
   ],
+  // A takeover of records that cannot be read is refused and leaves nothing behind, and a fault that shows later is reported once.
+  [runtime, 'if (!p.name) this.#awaitFirstSample(p, health);', '', 'the journal cannot read is not taken over'],
+  [runtime, '&& !movedFaults.includes(first.paused)', '', 'the first sample finds source_changed'],
+  [runtime, 'if (!p.name && p.log)', 'if (false)', 'can be once they are readable'],
+  [runtime, 'if (!fault.told)', '', 'cannot read either are reported once'],
+  [
+    runtime,
+    'replacedFault: { reason: change.reason,',
+    'replacedFault: { ...p.replacedFault, reason: change.reason,',
+    'records of another conversation',
+  ],
+  [runtime, 'if (this.#interruptions.get(process) === reason) return;', '', 'one line for a fault that goes on'],
   [
     runtime,
     '!same(p, agent as Agent) || !Array.isArray(requests)',

@@ -152,6 +152,9 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 // - journal: a pause prevents further delivery until the reader can verify continuity. A resumed reader continues
 //   from its committed cursor. A gap means some source data may be missing, starting at gapFromByte when known.
 //   reason is a diagnostic code. A gap can precede an exit or isolate a turn without ending the process.
+//   recovery says how a pause can end. unreadable: a new reader met the same fault, so the runtime can do no more than watch
+//   until the records of the agent are readable again. It says so once for each fault; then it resumes, with what the agent
+//   said meanwhile.
 // - exited: the process ended: closed by norn, let go of (detached), or gone. An observed exit can lack
 //   a reason. It still closes outstanding requests and the process, even if the last turn never settled.
 //   An exit ends all unsettled deliveries of this process exactly once, even when no turnId is available.
@@ -217,6 +220,9 @@ export type RuntimeErrorCode = (typeof runtimeErrorCodes)[number];
 // The message of the start_failed with which attach refuses an agent that has not reported its native conversation, the one that resume in
 // ProcessInfo names: without it the runtime cannot tell which records are the agent's. Clients of earlier releases send the same text.
 export const conversationRequired = 'session_required';
+// The message of the start_failed with which attach refuses an agent whose records cannot be read, also not by a new reader: nothing that
+// the agent says would reach norn.
+export const conversationUnreadable = 'session_unreadable';
 
 export type AgentRuntime = {
   // The caller supplies a unique operationId before it knows the process ID. If a start or attach loses its

@@ -160,6 +160,9 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     return 'new_binding';
   }
   const unverified = new Set<string>();
+  // The logs that no poll has sampled yet, which the health of the journal leaves out. A page of such a takeover says waiting_for_idle, as
+  // it does later while the agent works.
+  const unsampled = new Set<string>();
   const hooks = new Map<number, string>();
   function requestEvent(log: string, request_id: number, action: string) {
     const session_id = [...state.bindings.values()].find((b) => b.id === log)!.binding.session;
@@ -178,6 +181,11 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
   const state = {
     unverified,
     holdSamples: false,
+    // The first sample of a takeover that holdSamples held, which finds log paused for reason, or readable and the agent free (null).
+    sample(log: string, reason: string | null) {
+      unsampled.delete(log);
+      state.pause(log, reason);
+    },
     reservation: undefined as 'server_unavailable' | 'agent_busy' | undefined,
     interrupt(log: string) {
       Object.assign(state.info.journal, { transfer: 'handoff_interrupted' });
@@ -261,6 +269,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     }
     if (state.initialized)
       for (const { id, binding } of state.bindings.values()) {
+        if (unsampled.has(id)) continue;
         if (
           !pauses.has(id) &&
           !gaps.has(id) &&
@@ -390,6 +399,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
         state.initialized = true;
         if (!existing && p.start === 'process' && !pauses.has(id)) initialSample(id);
         if (!existing && p.start === 'takeover') state.pause(id, 'waiting_for_idle');
+        if (!existing && p.start === 'takeover' && state.holdSamples) unsampled.add(id);
         state.bindings.set(p.instance, { process: a, terminal: a!.terminal_id, binding, id });
         const key = readerKey(id, p.reader);
         const lower = state.floors.get(id) ?? 0;

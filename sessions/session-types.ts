@@ -87,6 +87,9 @@ export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_fa
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call.
 // - request.opened / request.closed: a request that the agent waits on, and its end. A request closes as withdrawn when the process of the
 //   agent goes, before anything else that its going brings.
+// - journal.rebound: the machine reads the records of the agent through a new stream, after the old one broke for reason; some of them may be
+//   missing. unreadable: the new stream met the same fault, so nothing that the agent says arrives until its records are readable again.
+//   Then what it said meanwhile comes too.
 // - stuck: the inputs wait on the session's own agent (see AgentWaitReason); what they wait on of the machine is no event of the session.
 // - turn.ended: the turn of inputs ended; replied and interrupted tell whether the turn had a final reply, final its seq, and whether the turn
 //   was interrupted. Its inputs are those that the machine counted with the turn (see AgentRuntime.deliver); a turn that has a final reply
@@ -116,7 +119,7 @@ export type SessionEventBody =
   | ToolEvent
   | { type: 'request.opened'; request: AgentRequest }
   | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
-  | { type: 'journal.rebound'; reason: string }
+  | { type: 'journal.rebound'; reason: string; unreadable?: true }
   | { type: 'stuck'; reason: AgentWaitReason; journalReason?: string }
   | {
       type: 'turn.ended';

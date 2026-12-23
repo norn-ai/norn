@@ -68,6 +68,8 @@ export function chosen(form: Form | undefined): Choice | null {
 const reportFirst = `在 Agent 的终端里发一条消息后，重新发送 ${slash.adopt}。Codex 要用 codex --no-daemon 启动，已有的会话用 codex resume --no-daemon <会话 ID> 接着做。`;
 // The notice of a selection whose agent turned out to have reported no conversation.
 export const unreportedNotice = '所选的 Agent 没有上报会话 ID，不能接管。' + reportFirst;
+// The notice of a selection whose agent has records that its machine cannot read. Trying again gives the same, so it does not say to.
+export const unreadableNotice = '读不了所选 Agent 的会话记录，它的回复转发不出来，不能接管。';
 // The picker: a dropdown with an option per agent that a topic can adopt, over all machines, and a 接管 button that submits the chosen one;
 // then the agents that cannot be adopted because they have reported no conversation, with what to do about it unless the notice has said
 // that already; then the machines whose list failed. groups is [{machine, failed, agents:[{agent, name}]}] in machine order. notice, when

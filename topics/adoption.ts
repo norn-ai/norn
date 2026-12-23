@@ -9,8 +9,9 @@ import {
   isCandidate,
   isOffered,
   unreportedNotice,
+  unreadableNotice,
 } from '../feishu/adoption.ts';
-import { lacksConversation } from '../capabilities/machine-agents.ts';
+import { isUnreadable, lacksConversation } from '../capabilities/machine-agents.ts';
 import { latest } from './task-routing.ts';
 import { slash } from './commands.ts';
 import { threadSinkName } from './thread-sink.ts';
@@ -32,6 +33,7 @@ const replaced = '所选的 Agent 已退出或已被替换，请重新选择';
 // Why a takeover of the chosen agent failed with e, as the picker says it.
 function failureNotice(e: Error & { code?: unknown }) {
   if (lacksConversation(e)) return unreportedNotice;
+  if (isUnreadable(e)) return unreadableNotice;
   return e.message.includes('已更换') ? replaced : '接管失败，请稍后重试';
 }
 
@@ -44,6 +46,13 @@ export const inTopicAlready = '这个 Agent 已经属于一个飞书话题，不
 // message already, so for a Codex only starting it anew helps, which it cannot do itself.
 const unreportedBind =
   '这个 Agent 没有上报会话 ID，不能绑定话题。如果是 Codex，请所有者在终端里退出它，用 codex resume --no-daemon <会话 ID> 接着这个会话，再绑定；其他 Agent 收到第一条消息后才上报，稍后再试一次';
+// What it tells an agent whose records its machine cannot read.
+const unreadableBind = '读不了这个 Agent 的会话记录，它的回复转发不出来，不能绑定话题';
+// The error of a bind whose takeover failed with e, as the agent reads it.
+function bindFailure(e: Error & { code?: unknown }) {
+  if (lacksConversation(e)) return Error(unreportedBind);
+  return isUnreadable(e) ? Error(unreadableBind) : e;
+}
 
 // /adopt and norn task bind from an agent outside any session: a topic takes over an agent that runs in a terminal, which the topics plugin
 // did not start, as an adopted session (see Sessions.open). The picker offers the agents of the machines that nothing holds; the owner's
@@ -188,7 +197,7 @@ export class Adoption {
         await this.#topics.queue(t, () => this.#link(a, t, m, x, { name: called, title }));
       } catch (e) {
         this.#topics.update(t, { state: 'closed' });
-        throw lacksConversation(e) ? Error(unreportedBind) : e;
+        throw bindFailure(e);
       }
       return t;
     } finally {

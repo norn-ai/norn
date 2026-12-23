@@ -495,6 +495,29 @@ test('a selection of an agent that turns out to have reported no session id take
     f.close();
   }
 });
+test('when the machine cannot read the records of the chosen agent, the card says so without asking to try again, and still takes another choice', async () => {
+  const f = await adopting();
+  try {
+    await f.send({ messageId: 'om_cmd', content: '/adopt' });
+    f.rt.on.claim = () => {
+      throw Object.assign(Error('session_unreadable'), { code: 'start_failed' });
+    };
+    f.pick('om_bot_1', codexChoice);
+    await f.settled();
+    assert.deepEqual(
+      f.updated.at(-1)![2],
+      pickerCard(2, '读不了所选 Agent 的会话记录，它的回复转发不出来，不能接管。'),
+    );
+    const t = f.topic('om_cmd')!;
+    assert.deepEqual([t.state, t.session], ['choosing', undefined]);
+    delete f.rt.on.claim;
+    f.pick('om_bot_1', claudeChoice, 2);
+    await f.settled();
+    assert.deepEqual([t.state, refOf(f, t)], ['open', 'w2:p1']);
+  } finally {
+    f.close();
+  }
+});
 test('when the machine refuses a takeover for want of a session id although its list still shows one, the card says the same reason and what to do', async () => {
   const f = await adopting();
   try {
@@ -1222,6 +1245,43 @@ test('preview read failure warns exactly once even if takeover itself succeeds',
   assert.equal(f.replies.filter((r) => JSON.stringify(r).includes('接管之前的部分回复可能没有补上')).length, 1);
 });
 
+// What the runtime reports when a new stream over the records of an agent meets the fault of the one that it replaced.
+const unreadable = { type: 'journal', status: 'paused', reason: 'unverified_thread', recovery: 'unreadable' } as const;
+test('an adopted topic hears once that the records of its agent cannot be read, and gets the replies again once they can', async (t) => {
+  const f = await adopting();
+  t.after(f.close);
+  const topic = await adoptTopic(f, 'om_cmd', claudeChoice);
+  const runtime = f.rt.log('m');
+  const process = 'w2:p1';
+  f.replies.length = 0;
+  runtime.emit(process, { type: 'journal', status: 'paused', reason: 'unverified_thread', recovery: 'new_binding' });
+  runtime.emit(process, unreadable);
+  await f.settled();
+  assert.deepEqual(
+    f.replies.map((r) => [r[2], r[3]]),
+    [
+      [
+        'om_cmd',
+        notice(
+          '读取 Agent 的会话记录失败，之后的回复不会转发到话题。Agent 仍在终端里运行。会话记录恢复可读后，转发自动恢复。',
+        ),
+      ],
+    ],
+  );
+  f.replies.length = 0;
+  // The agent of a topic that Bridge opened has nothing to say but to what the topic gave it, whose wait the owner hears of in person.
+  runtime.emit(refOf(f, f.topic('om_1')!), unreadable);
+  await f.settled();
+  assert.deepEqual(f.replies, []);
+  runtime.emit(process, { type: 'journal', status: 'resumed', reason: 'unverified_thread' });
+  runtime.emit(process, { type: 'reply', phase: 'final', text: '故障期间的回复' });
+  await f.settled();
+  assert.deepEqual(
+    f.replies.map((r) => r[3]),
+    [replyOf('故障期间的回复')],
+  );
+  assert.equal(topic!.state, 'open');
+});
 test('/release while disconnected keeps the adopted topic until its machine can report the tail', async (t) => {
   const f = await adopting();
   t.after(f.close);

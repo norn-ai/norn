@@ -55,7 +55,9 @@ export type Registration = {
   // A local verification failure (paused) instead requires an explicit retry.
   streamPause?: string;
   faultOffset?: number;
-  replacedFault?: { reason: string; offset?: number };
+  // The fault for which the last stream was replaced. told: the new one met it too, and the runtime reported that the records are
+  // unreadable.
+  replacedFault?: { reason: string; offset?: number; told?: true };
   recovery?: string;
   // Imported and replacement logs have an instance distinct from the stable process ID.
   // Keep the old log and
@@ -75,6 +77,8 @@ export type Registration = {
   pending?: { input: string; request: string; typedIntoWork?: number }[];
   // Only a clean, live last page can release the takeover input guard.
   awaitingIdle?: boolean;
+  // Until when a takeover waits for the journal to sample the records of the agent for the first time (see #finish).
+  sampleUntil?: number;
   failure?: string;
   failureCode?: 'kind_unsupported' | 'kind_unavailable';
   terminal?: string;

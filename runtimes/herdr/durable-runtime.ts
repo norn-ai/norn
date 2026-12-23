@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { local } from '../../machines/machine-tools.ts';
 import { isRecord } from '../../store/core.ts';
-import { conversationRequired } from '../../machines/agent-runtime.ts';
+import { conversationRequired, conversationUnreadable } from '../../machines/agent-runtime.ts';
 import { agentKinds } from '../../machines/contracts.ts';
 import type { Kind } from '../../machines/contracts.ts';
 import type {
@@ -118,9 +118,17 @@ function retryable(code: unknown, category: unknown) {
 }
 const diagnostic = (value: unknown) =>
   typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : 'invalid_event';
+// What went wrong in e, for the log. Only the errors with a code are written here; the message of another may hold text of the peer.
+const faultOf = (e: Error & { code?: unknown; refusal?: unknown; fault?: string }) =>
+  e.fault ?? (e.refusal || !e.code ? diagnostic(e.refusal ?? e.message) : e.message);
 const launchTimeout = 90000;
 const backoff = 5000;
 const exitWait = 25000;
+// How long a takeover waits for the first sample of the agent's records. The journal takes one within about 250 ms, so 3 seconds is ample
+// for a busy machine, and it leaves room in the 12 seconds that the control plane gives a takeover.
+const firstSampleMs = 3000;
+// The faults of a stream that say nothing about the records: the agent went on in another conversation or file, which a new stream reads.
+const movedFaults: unknown[] = ['binding_changed', 'source_changed'];
 // How long herdr may answer the runtime with its own failures, or not in time, before the runtime asks whether its server is there at all.
 // herdr gives its app 5 seconds for each answer and answers server_unavailable after that, and a long journal read takes up to 25 seconds
 // and then that much again, so a busy machine can fail one read or two in a row; herdr itself calls a writer stalled after 10 seconds, and a
@@ -157,6 +165,8 @@ export class DurableRuntime implements AgentRuntime {
   #registering = new Set<{ operation: string; controller: AbortController }>();
   #readers = new Map<string, AbortController>();
   #verified = new Map<string, string>();
+  // The reason that the log gives for the interruption of each process that goes on (see interrupted).
+  #interruptions = new Map<string, string>();
   #health?: Health;
   #server?: string;
   // herdr may not be the server that answered last: it was out of reach or failed since, and may have restarted meanwhile. Its next answer
@@ -241,7 +251,8 @@ export class DurableRuntime implements AgentRuntime {
         this.#schedule();
       });
     }
-    for (const id of this.#verified.keys()) if (!active.has(id)) this.#verified.delete(id);
+    for (const known of [this.#verified, this.#interruptions])
+      for (const id of known.keys()) if (!active.has(id)) known.delete(id);
     for (const [id, c] of this.#readers) if (!active.has(id)) c.abort();
   }
   async #listen(previous: Registration, signal: AbortSignal) {
@@ -335,12 +346,21 @@ export class DurableRuntime implements AgentRuntime {
           return this.#replaceStream(p);
         if (!p.ending && this.#health) await this.#verifyHandoff(p, this.#health.server);
       });
-    } catch {
+      this.#interruptions.delete(previous.process);
+    } catch (e) {
       if (signal.aborted) return;
-      this.#options.log('collection interrupted ' + previous.process);
+      this.#interrupted(previous.process, e);
       // Back off only on communication failures. Empty pages immediately renew the wait.
       await delay(backoff, undefined, { signal, ref: false }).catch(() => {});
     }
+  }
+  // Logs why the records of process cannot be collected now. The runtime tries again every few seconds, for days when a transcript is
+  // damaged, so a reason that goes on is logged once, until a try works or fails for another reason.
+  #interrupted(process: string, e: Error) {
+    const reason = faultOf(e);
+    if (this.#interruptions.get(process) === reason) return;
+    this.#interruptions.set(process, reason);
+    this.#options.log(`collection interrupted ${process} ${reason}`);
   }
   async stop() {
     if (this.#stopped) return;
@@ -368,7 +388,7 @@ export class DurableRuntime implements AgentRuntime {
           throw unreachable('runtime.db unavailable');
         }
         if (e.refusal === 'request_not_found') throw failure('request_not_found', 'request no longer pending');
-        if (e.refusal || !e.code) throw unreachable('Herdr operation failed');
+        if (e.refusal || !e.code) throw Object.assign(unreachable('Herdr operation failed'), { fault: faultOf(e) });
         throw e;
       })
       .finally(() => {
@@ -962,9 +982,10 @@ export class DurableRuntime implements AgentRuntime {
             await this.#drain(p);
             if (health) await this.#verifyHandoff(p, health.server);
           } else await this.#finish(p, health);
+          this.#interruptions.delete(p.process);
         } catch (e) {
           if (this.store.failed) throw e;
-          this.#options.log('collection interrupted ' + p.process);
+          this.#interrupted(p.process, e);
           error = e;
         }
       }
@@ -991,14 +1012,24 @@ export class DurableRuntime implements AgentRuntime {
     // A new reader can encounter the same corrupt record in the same
     // transcript. Keep observing that reader and the live terminal. Opening
     // another log at the same boundary would loop and repeat the gap notice.
+    // Report once that nothing more can be done here: until the records are
+    // readable again, what the agent says does not arrive.
     if (
       !p.replacement &&
       !p.retired &&
       p.replacedFault?.reason === reason &&
       p.replacedFault.offset === p.faultOffset &&
       a.agent_session?.value === p.session
-    )
+    ) {
+      const fault = p.replacedFault;
+      if (!fault.told)
+        this.store.tx(() => {
+          fault.told = true;
+          this.store.append(p, { type: 'journal', status: 'paused', reason, recovery: 'unreadable' });
+          this.store.save(p);
+        });
       throw unreachable(reason);
+    }
     const change = (p.replacement ??= { instance: randomUUID(), reason });
     this.#save(p);
     try {
@@ -1279,13 +1310,19 @@ export class DurableRuntime implements AgentRuntime {
       await this.#open(p);
       // Recovery can still read this log even if the terminal vanishes before the first page.
       this.#save(p);
-      if (health.bootstrap) health = await this.#info(false, true);
+      if (health.bootstrap || !p.name) health = await this.#info(false, true);
       if (health.streams.get(p.log!)?.paused === 'history_conflict')
         throw Object.assign(Error('history_conflict'), { refusal: 'history_conflict' });
       requireIntegration(health, p.kind);
+      if (!p.name) this.#awaitFirstSample(p, health);
       first = await this.#stream('agent.events', { log_id: p.log, reader: this.store.stream, after_seq: p.position });
       if (first.paused === 'history_conflict')
         throw Object.assign(Error('history_conflict'), { refusal: 'history_conflict' });
+      if (!p.name && first.recovery === 'new_binding' && !movedFaults.includes(first.paused)) {
+        this.#options.log(`takeover refused ${p.process} ${diagnostic(first.paused)}`);
+        p.failure = conversationUnreadable;
+        throw Error(p.failure);
+      }
       const current = (await this.#snapshot()).agents.find((a) => same(p, a));
       if (!current) {
         p.ending = Date.now();
@@ -1358,11 +1395,23 @@ export class DurableRuntime implements AgentRuntime {
     }
     await this.#drain(p, first, true);
   }
+  // Until the journal sampled the records of the agent for the first time, the page of a takeover looks as it does while the agent works.
+  // Only the sample shows records that no reader can read, and a takeover that did not wait for it would succeed and then forward nothing.
+  // The health lists a stream once it was sampled. The wait does not hold the operation queue (see #register). An agent whose sample does not
+  // come in time is taken over all the same: nothing speaks against it, and a fault that shows later is reported then (see #replaceStream).
+  #awaitFirstSample(p: Registration, health: Health) {
+    if (health.streams.has(p.log!)) return;
+    if (p.sampleUntil === undefined) {
+      p.sampleUntil = Date.now() + firstSampleMs;
+      this.#save(p);
+    }
+    if (Date.now() < p.sampleUntil) throw Object.assign(unreachable('not_sampled'), { loading: true });
+  }
   async #seal(p: Registration) {
     const method = 'agent.events.close';
     if (!p.log) throw unreachable(method);
     const result = await this.#stream(method, { log_id: p.log, instance: p.instance ?? p.process }).catch((e) => {
-      if (p.replacement && e.refusal) throw e;
+      if ((p.replacement || p.state === 'cleanup') && e.refusal) throw e;
       throw unreachable(e.refusal ? method + ' ' + diagnostic(e.refusal) : method);
     });
     if (result.log_id !== p.log || result.instance !== (p.instance ?? p.process) || result.closed !== true)
@@ -1429,6 +1478,12 @@ export class DurableRuntime implements AgentRuntime {
       return;
     }
     if (failed) {
+      // The agent of a refused takeover runs on. Its stream would be in the way of the next takeover (instance_conflict). A stream that
+      // herdr refuses to close is none that this registration holds.
+      if (!p.name && p.log)
+        await this.#seal(p).catch((e) => {
+          if (!e.refusal) throw e;
+        });
       p.state = 'failed';
       this.#save(p);
       return;

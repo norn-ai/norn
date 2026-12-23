@@ -263,6 +263,23 @@ test('a bind whose agent turns out to have reported no session id only as it is 
   }
 });
 
+test('a bind whose agent has records that the machine cannot read is refused with that reason, and its topic is closed', async () => {
+  const f = await selfBindFixture();
+  try {
+    f.rt.on.claim = () => {
+      throw Object.assign(Error('session_unreadable'), { code: 'start_failed' });
+    };
+    assert.equal(
+      (await refusedBind(f, f.bind({}))).refusal,
+      '读不了这个 Agent 的会话记录，它的回复转发不出来，不能绑定话题',
+    );
+    assert.equal(f.topic('om_root_1')!.state, 'closed');
+    assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
+  } finally {
+    f.close();
+  }
+});
+
 test("norn task bind in a pane whose agent session an earlier topic adopted continues that topic's task if it is open, and gives a task of its own when it ended or the session is another one", async () => {
   const f = await selfBindFixture();
   try {

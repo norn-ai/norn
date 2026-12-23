@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { machineRuntime } from '../../machines/machine-runtime.ts';
 import { runtimeMethods } from '../../machines/runtime-client.ts';
+import { conversationUnreadable } from '../../machines/agent-runtime.ts';
 import herdr from './herdr.ts';
 import { askHerdr } from './relay.ts';
 import { assess } from './admission.ts';
@@ -5280,4 +5281,207 @@ test('a Codex turn takes the inputs typed before its first record, and a command
     ['completed', 'task_complete', ['one']],
     ['unconfirmed', 'command', ['status']],
   ]);
+});
+
+function repliesOf(f: Setup) {
+  return f.runtime.store.read().flatMap((e) => (e.type === 'reply' ? [[e.phase, e.text]] : []));
+}
+
+// A manual agent whose takeover stream the journal has not sampled yet. attach takes it over; sampleAt samples the stream at the nth look
+// at the health of the journal from then on, as its next poll does, and finds it paused for reason.
+async function unsampledTakeover(t: test.TestContext) {
+  const f = await setup(t);
+  const a = { ...agent(1), agent_status: 'working' };
+  f.state.agents.push(a);
+  f.state.holdSamples = true;
+  const attach = async (operation: string) => f.runtime.attach(await select(f.runtime, a.pane_id), operation);
+  const sampleAt = (n: number, reason: string | null) => {
+    let looks = 0;
+    f.state.after = (m) => {
+      if (m === 'agent.events.open') looks = 0;
+      if (m === 'agent.events.info' && ++looks === n) f.state.sample(log, reason);
+    };
+  };
+  return { f, a, attach, sampleAt };
+}
+test('an agent whose records the journal cannot read is not taken over, and can be once they are readable', async (t) => {
+  const { f, a, attach } = await unsampledTakeover(t);
+  let looks = 0;
+  f.state.after = (m) => {
+    if (m === 'agent.events.info' && f.state.bindings.size && ++looks === 3) f.state.sample(log, 'unverified_thread');
+  };
+  await assert.rejects(attach('op'), { code: 'start_failed', message: conversationUnreadable });
+  assert.equal(a.remote_answers, false);
+  assert.deepEqual(f.runtime.store.read(), []);
+  // The same operation gives the same answer.
+  await f.restart();
+  const chosen = f.runtime.store.get('operation', 'op')!.selector!;
+  await assert.rejects(f.runtime.attach(chosen, 'op'), { code: 'start_failed', message: conversationUnreadable });
+  // A herdr that can read the records finds the stream closed, so it is not in the way of another takeover.
+  f.state.after = () => undefined;
+  f.state.holdSamples = false;
+  f.state.pause(log, null);
+  const { process } = await attach('again');
+  assert.deepEqual(await f.runtime.caller({}, a.pane_id), { process });
+});
+for (const point of ['before', 'after'] as const)
+  test('a refused takeover closes its stream although the answer is lost ' + point + ' the close', async (t) => {
+    const { f, a, attach } = await unsampledTakeover(t);
+    f.state.holdSamples = false;
+    f.state.after = (m) => {
+      if (m === 'agent.events.open') f.state.pause(log, 'unverified_thread');
+    };
+    const sampled = f.state.after;
+    f.state[point] = (m: string, value: unknown) =>
+      m === 'agent.events.close' ? null : point === 'after' ? sampled(m, value) : undefined;
+    await assert.rejects(attach('op'), { code: 'start_failed', message: conversationUnreadable });
+    f.state.before = f.state.after = () => undefined;
+    await f.restart();
+    f.state.pause(log, null);
+    await attach('again');
+    assert.equal(a.remote_answers, true);
+  });
+// The rest of what a first sample can find gets better by itself, or with a new stream.
+for (const reason of [
+  null,
+  'waiting_for_idle',
+  'writer_conflict',
+  'unknown_phase',
+  'source_changed',
+  'binding_changed',
+])
+  test('a takeover goes on when the first sample finds ' + reason, async (t) => {
+    const { f, a, attach, sampleAt } = await unsampledTakeover(t);
+    sampleAt(2, reason);
+    const { process } = await attach('op');
+    assert.equal(a.remote_answers, true);
+    assert.equal(f.runtime.store.get('process', process)?.state, 'live');
+    assert.equal(f.runtime.store.read()[0].type, 'started');
+  });
+test('a takeover does not wait for a first sample that does not come', async (t) => {
+  const { f, a, attach } = await unsampledTakeover(t);
+  const clock = { now: Date.now() };
+  t.mock.method(Date, 'now', () => clock.now);
+  f.state.after = (m) => {
+    if (m === 'agent.events.info') clock.now += 1000;
+  };
+  await attach('op');
+  assert.equal(a.remote_answers, true);
+  assert.equal(f.runtime.store.read()[0].type, 'started');
+});
+// An adopted agent whose records become unreadable for good: a new stream over them meets the same fault.
+async function unreadable(t: test.TestContext) {
+  const f = await setup(t);
+  const a = agent(1);
+  f.state.agents.push(a);
+  const { process } = await f.runtime.attach(await select(f.runtime, a.pane_id), 'op');
+  f.state.pause(log, null);
+  await f.runtime.collect();
+  const look = async () => {
+    await f.runtime.collect().catch(() => {});
+    await f.runtime.retry(process).catch(() => {});
+  };
+  const record = () => f.runtime.store.get('process', process)!;
+  const breakStreams = async () => {
+    f.state.pause(record().log!, 'unverified_thread');
+    f.state.after = (m, result) => {
+      if (m === 'agent.events.open') f.state.pause(result.result.stream.log_id, 'unverified_thread');
+    };
+    for (let i = 0; i < 4; i++) await look();
+  };
+  const told = () => f.runtime.store.read().filter((e) => e.type === 'journal' && e.recovery === 'unreadable').length;
+  return { f, a, process, look, record, breakStreams, told };
+}
+test('records that a new stream cannot read either are reported once, across restarts of the client and of herdr', async (t) => {
+  const { f, look, record, breakStreams, told } = await unreadable(t);
+  await breakStreams();
+  assert.equal(told(), 1);
+  await f.restart();
+  await look();
+  // A herdr that restarted samples the stream again, and finds the same.
+  f.state.pause(record().log!, 'not_sampled');
+  await look();
+  f.state.pause(record().log!, 'unverified_thread');
+  await look();
+  await look();
+  assert.equal(told(), 1);
+});
+test('the records of another conversation of the agent that cannot be read either are reported too', async (t) => {
+  const { f, a, look, record, breakStreams, told } = await unreadable(t);
+  await breakStreams();
+  assert.equal(told(), 1);
+  a.agent_session.value = 'session-2';
+  for (let i = 0; i < 6; i++) await look();
+  assert.equal(record().session, 'session-2');
+  assert.equal(told(), 2);
+});
+test('a stream that an earlier release left with the same fault is reported too', async (t) => {
+  const { f, look, record, breakStreams, told } = await unreadable(t);
+  await breakStreams();
+  // That release did not keep whether it reported the fault, since it never did.
+  const p = record();
+  f.runtime.store.tx(() => {
+    p.replacedFault = { reason: p.replacedFault!.reason };
+    f.runtime.store.save(p);
+  });
+  await f.restart();
+  await look();
+  await look();
+  assert.equal(told(), 2);
+});
+for (const how of ['a herdr handoff', 'a restart of both'])
+  test('unreadable records give all their replies once a herdr that reads them took over with ' + how, async (t) => {
+    const { f, process, look, record, breakStreams, told } = await unreadable(t);
+    await breakStreams();
+    const { log: stuck } = record();
+    await assert.rejects(f.runtime.deliver(process, input), { code: 'runtime_unreachable' });
+    f.state.after = () => undefined;
+    if (how === 'a restart of both') await f.restart();
+    f.state.info.server_instance = 'next';
+    // It publishes what the agent said since the CLI started, in the stream that was open all the time.
+    f.state.pages.set(stuck!, [reply(1), end(2)]);
+    f.state.pause(stuck!, null);
+    await look();
+    assert.equal(record().log, stuck);
+    assert.deepEqual(repliesOf(f), [['progress', 'hello']]);
+    assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+    // Another fault after that is another one to tell.
+    assert.equal(told(), 1);
+    await breakStreams();
+    assert.equal(told(), 2);
+  });
+test('a reader that recovers by itself once the records are readable', async (t) => {
+  const f = await setup(t, true);
+  const a = agent(1);
+  f.state.agents.push(a);
+  const { process } = await f.runtime.attach(await select(f.runtime, a.pane_id), 'op');
+  const record = () => f.runtime.store.get('process', process)!;
+  // The state that a repeated fault leaves (see above), without the waits between the looks of the reader.
+  await f.runtime.stop();
+  const db = new DatabaseSync(f.file);
+  const saved = JSON.parse(String(db.prepare('select record from processes').get()!.record));
+  Object.assign(saved, {
+    recovery: 'new_binding',
+    streamPause: 'unverified_thread',
+    replacedFault: { reason: 'unverified_thread', told: true },
+  });
+  db.prepare('update processes set record=?').run(JSON.stringify(saved));
+  db.close();
+  f.state.pause(log, 'unverified_thread');
+  await f.restart();
+  await eventually(() => f.state.waits.has(log));
+  f.state.pages.set(log, [reply(1), end(2)]);
+  f.state.pause(log, null);
+  await eventually(() => repliesOf(f).length > 0 && !record().recovery);
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+});
+test('the log of a client gets one line for a fault that goes on, and another for another fault', async (t) => {
+  const { f, record, breakStreams } = await unreadable(t);
+  await breakStreams();
+  const lines = f.logs.length;
+  for (let i = 0; i < 5; i++) await f.runtime.collect().catch(() => {});
+  assert.equal(f.logs.length, lines);
+  f.state.pause(record().log!, 'invalid_record');
+  for (let i = 0; i < 5; i++) await f.runtime.collect().catch(() => {});
+  assert.equal(f.logs.length, lines + 1);
 });

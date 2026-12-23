@@ -1552,6 +1552,8 @@ export class Sessions {
           this.#emit(s, { type: 'journal.rebound', reason: event.reason });
           break;
         }
+        if (event.recovery === 'unreadable')
+          this.#emit(s, { type: 'journal.rebound', reason: event.reason, unreadable: true });
         if (event.status === 'resumed') {
           if (s.stuck === s.journal) delete s.stuck;
           delete s.journal;

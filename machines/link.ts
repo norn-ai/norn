@@ -86,6 +86,10 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // control plane from now on handles as before.
 // Still 23: a client says on every connection that its runtime is out of reach for as long as it is, not only on the connection on which
 // the runtime said so. The message is the same, so a control plane of 23 from before handles it as before.
+// Still 23: attach of an agent whose records the machine cannot read fails with start_failed and the message session_unreadable, and the
+// journal event of a pause that a new stream does not end has the recovery unreadable. A control plane of 23 from before takes the first
+// for any other failed takeover, and the second, which has the reason of the pause before it, changes nothing for it. A client of 23 from
+// before takes such an agent over and sends neither, so the topic hears nothing of it, as before.
 export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
