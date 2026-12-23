@@ -1,0 +1,171 @@
+// The answers for the console's root sessions and the tree under one of them, over the records that the plugins leave (see
+// session-graph.ts). The rules of the graph itself are tested on plain data in graph-test.ts.
+import test from 'node:test';
+import {
+  agentTasksOf,
+  askFixture,
+  assert,
+  daily,
+  openerFixture,
+  residentOpener,
+  scheduleFixture,
+  topicViewsOf,
+  webapp,
+  withProjects,
+} from '../testing/fixtures.ts';
+import { SessionGraph } from './session-graph.ts';
+import type { GraphTreeResponse } from './graph-types.ts';
+import type { Asks } from '../asks/asks.ts';
+import type { Schedules } from '../schedules/schedules.ts';
+
+type Fixture = Parameters<typeof topicViewsOf>[0] & { asks?: Asks; schedules?: Schedules };
+
+// The graph over the records of fixture f, whose asks and schedules are the latest that were built, when it has them.
+const graphOf = (f: Fixture) =>
+  new SessionGraph({
+    topics: topicViewsOf(f),
+    asks: { view: async () => (await f.asks?.view()) ?? [] },
+    schedules: { consoleList: () => f.schedules?.consoleList() ?? [] },
+    now: Date.now,
+  });
+
+// Each root by its key, with how many sessions are under it.
+const rootsOf = async (f: Fixture) => {
+  const { roots } = await graphOf(f).roots();
+  return Object.fromEntries(roots.map((root) => [root.node.key, root.descendants]));
+};
+
+// The tree under root: its nodes by key, and its edges as [from, kind, to].
+async function treeOf(f: Fixture, root: string) {
+  const { status, body } = await graphOf(f).tree(root);
+  assert.equal(status, 200);
+  const { nodes, edges, omitted } = body as GraphTreeResponse;
+  assert.equal(omitted, 0);
+  return { nodes: nodes.map((node) => node.key), edges: edges.map((edge) => [edge.from, edge.kind, edge.to]) };
+}
+
+test('what the agent of a topic opened, asked and delegated hangs under the topic, with what a background ask opened under that ask', async () => {
+  const f = await openerFixture();
+  try {
+    const root = `topic:${f.t.id}`;
+    const { topicId: ask } = await f.ask({ chat: undefined, agentConfig: '评审用' });
+    await f.settle();
+    const byAsk = await f.open({ agent: 'a2' });
+    const opened = await f.open();
+    await f.ask();
+    const asked = await f.asked();
+    const { topicId: delegated } = await f.api.run(f.m, 'delegate', {
+      agent: 'a1',
+      title: '修登录',
+      text: '修好登录页',
+    });
+    await f.settle();
+    assert.deepEqual(await rootsOf(f), { [root]: 5 });
+    const tree = await treeOf(f, root);
+    assert.equal(tree.nodes[0], root);
+    assert.deepEqual(
+      tree.edges.toSorted(),
+      [
+        [root, 'asked', `ask:${ask}`],
+        [`ask:${ask}`, 'opened', `topic:${byAsk.id}`],
+        [root, 'opened', `topic:${opened.id}`],
+        [root, 'asked', `topic:${asked.id}`],
+        [root, 'delegated', `ask:${delegated}`],
+      ].toSorted(),
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('the topics that a run of an automation task opened or was handed to hang under the task; the topic that made it or that it runs in does not, nor it under that', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    await f.send({ messageId: 'om_1', content: '每天 9 点总结昨天的提交' });
+    await f.settle();
+    const [maker] = f.store.data.topics;
+    const into = f.schedules.add({ ...daily, mode: 'into', topicId: maker.id, cron: '0 23 * * *' });
+    const s = f.schedules.add({ ...daily, createdBy: { topicId: maker.id, openId: 'ou_user' } });
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    let roots = 0;
+    const api = agentTasksOf(f, async () => `om_root_${++roots}`, {
+      get runs() {
+        return f.schedules;
+      },
+    });
+    const agent = f.rt.agents.at(-1)!.ref;
+    const inChat = { agent, chat: '个人助手' };
+    const opened = await api.run(f.m, 'open', { ...inChat, title: '修复登录告警', prompt: '查一下登录告警' });
+    const bound = await api.run(f.m, 'bind', { ...inChat, title: '持续跟进告警' });
+    await f.settle();
+    const alone = { [`topic:${maker.id}`]: 0, [`schedule:${into.id}`]: 0 };
+    assert.deepEqual(await rootsOf(f), { ...alone, [`schedule:${s.id}`]: 2 });
+    assert.deepEqual(
+      (await treeOf(f, `schedule:${s.id}`)).edges.toSorted(),
+      [
+        [`schedule:${s.id}`, 'opened', `topic:${opened.topicId}`],
+        [`schedule:${s.id}`, 'continued', `topic:${bound.topicId}`],
+      ].toSorted(),
+    );
+    // Once the task is deleted, what its run opened stays, each on its own.
+    f.schedules.remove(s.id);
+    await f.settle();
+    assert.deepEqual(await rootsOf(f), { ...alone, [`topic:${opened.topicId}`]: 0, [`topic:${bound.topicId}`]: 0 });
+  } finally {
+    f.close();
+  }
+});
+
+test('once the binding of a topic is removed, the topic is gone and what it opened and asked in other chats become roots', async () => {
+  const f = await openerFixture();
+  try {
+    const opened = await f.open();
+    const { topicId: ask } = await f.ask({ chat: undefined });
+    await f.settle();
+    assert.deepEqual(await rootsOf(f), { [`topic:${f.t.id}`]: 2 });
+    const left = { [`topic:${opened.id}`]: 0, [`ask:${ask}`]: 0 };
+    const removal = f.topics.lifecycle.unbind(f.t.bindingId);
+    assert.ok(f.store.data.topics.some((t) => t.going));
+    assert.deepEqual(await rootsOf(f), left);
+    await removal;
+    await f.settle();
+    assert.ok(!f.store.data.topics.some((t) => t.id === f.t.id));
+    assert.deepEqual(await rootsOf(f), left);
+  } finally {
+    f.close();
+  }
+});
+
+test('the topic of the resident agent is a root with nothing under it, and what it opened is a root of its own', async () => {
+  const f = residentOpener();
+  try {
+    await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
+    await f.settle();
+    await f.api.run(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
+    await f.settle();
+    const [resident, opened] = f.store.data.topics;
+    assert.deepEqual(await rootsOf(f), { [`topic:${resident.id}`]: 0, [`topic:${opened.id}`]: 0 });
+  } finally {
+    f.close();
+  }
+});
+
+test('the tree of no key or of one of no kind is refused, and that of a session that is not there or is not a root is not found', async () => {
+  const f = await askFixture();
+  try {
+    const { topicId: ask } = await f.ask({ chat: undefined });
+    await f.settle();
+    const statusOf = async (root: string | null) => (await graphOf(f).tree(root)).status;
+    for (const root of [null, '', f.t.id, `run:${f.t.id}`]) assert.equal(await statusOf(root), 400);
+    const missing = { status: 404, body: { error: '没有这个会话' } };
+    for (const root of ['topic:gone', `ask:${f.t.id}`, `ask:${ask}`]) {
+      assert.deepEqual(await graphOf(f).tree(root), missing);
+    }
+    assert.equal(await statusOf(`topic:${f.t.id}`), 200);
+  } finally {
+    f.close();
+  }
+});
