@@ -20,13 +20,18 @@ import { readScheduleCard } from '../testing/schedule-cards.ts';
 // The schedules in mode into, which give their task to the agent of a Feishu topic. The runs of mode run, each a session of its own, are in
 // schedule-runs-test.ts.
 
-// What the card of run n of schedule s, called name, due at wall time time, shows: which run of which schedule by its name and without its
-// id, its time in words and when, and its task folded.
+// What the card of run n of schedule s, called name, due at wall time time, shows: the schedule by its name and without its id, the run's
+// number, when it was due, the schedule's time in words, and its task folded.
 const runShown = (s: Schedule, name: string, n: number, phrase: string, time: string) => ({
-  title: `${name} · 第 ${n} 次运行`,
-  subtitle: `${phrase} · ${time}`,
+  title: '定时任务执行',
+  subtitle: undefined,
   template: 'wathet',
-  body: [{ panel: '任务', task: s.task, open: false }],
+  summary: `定时任务执行：${name}`,
+  body: [
+    { fields: { 名称: name, 执行次数: `第 ${n} 次` } },
+    { fields: { 时间: time, 周期: phrase } },
+    { panel: '任务', task: s.task, open: false },
+  ],
 });
 // A topic whose agent finished its first turn, so that it is free for what comes next.
 async function freeTopic() {

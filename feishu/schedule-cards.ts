@@ -7,7 +7,9 @@ import type { Mode, TriggerKind } from '../schedules/contracts.ts';
 // to one (see AgentSchedules), and what it shows once clicked or expired, without buttons; the card of a run that goes into a topic; and the
 // card that tells the owners that a run failed (see Schedules).
 //
-// Every card says what happened in its header, with the schedule by its name and in words as the subtitle and the colour of the outcome.
+// Every card says what happened in its header, in the colour of the outcome. The subtitle of a confirmation card and of a failure card
+// names the schedule and says when it runs. The card of a run has no subtitle: its title is the same for every schedule, and its name, run
+// number and time stand as fields.
 // A card calls a schedule by its name (see names.ts) and never by its id, which means nothing to a person; a confirmation card keeps the
 // short id in its grey notes, for the agents and the console that take it. The facts that a person checks stand as small labelled fields,
 // two to a row; the details that only some readers need, such as the cron expression, the time zone and what a mode means, follow as grey
@@ -80,14 +82,19 @@ const taskLineLength = 40;
 const triggerWords = (trigger: TriggerKind | undefined, phrase: string) =>
   trigger === 'message' ? `收到消息时（${phrase}）` : phrase;
 
-// A card whose header says what happened (title), which schedule (subtitle), and in its colour (template). summary, when given, is what the
-// chat list and notifications show instead of the title.
-function headed(header: { title: string; subtitle: string; template: string; summary?: string }, elements: object[]) {
+// A card whose header says what happened (title), in its colour (template), and, when subtitle is given, which schedule. summary, when
+// given, is what the chat list and notifications show instead of the title.
+function headed(header: { title: string; subtitle?: string; template: string; summary?: string }, elements: object[]) {
   const base = card(header.title, header.template, elements);
   return {
     ...base,
     config: { ...base.config, ...(header.summary && { summary: summaryOf(header.summary) }) },
-    header: { ...base.header, subtitle: { tag: 'plain_text', content: hideAddressesInPlainText(header.subtitle) } },
+    header: {
+      ...base.header,
+      ...(header.subtitle && {
+        subtitle: { tag: 'plain_text', content: hideAddressesInPlainText(header.subtitle) },
+      }),
+    },
   };
 }
 
@@ -234,10 +241,18 @@ export function settledCard(v: View, { result, openId, reason }: Outcome) {
 // A run of a schedule that goes into a topic: the schedule's name, the run's number, the schedule's time in words, the wall time that the
 // run was due, and the task.
 export type RunView = { name: string; n: number; phrase: string; time: string; task: string };
-// The card of run r in the thread of its topic, under which the agent's reply to the task follows. The topic's people saw the task when
-// the schedule was confirmed, so it stays folded. The card is not drawn again later.
+// The card of run r in the thread of its topic, under which the agent's reply to the task follows. Every run card has the same title, so
+// its summary names the schedule, for the chat list and notifications. The topic's people saw the task when the schedule was confirmed, so
+// it stays folded. The card is not drawn again later.
 export function runCard(r: RunView) {
-  return headed({ title: `${r.name} · 第 ${r.n} 次运行`, subtitle: `${r.phrase} · ${r.time}`, template: 'wathet' }, [
+  const title = '定时任务执行';
+  return headed({ title, template: 'wathet', summary: `${title}：${r.name}` }, [
+    ...fieldRows([
+      { label: '名称', value: r.name },
+      { label: '执行次数', value: `第 ${r.n} 次` },
+      { label: '时间', value: r.time },
+      { label: '周期', value: r.phrase },
+    ]),
     taskPanel(clip(r.task, runTaskShown), { open: false }),
   ]);
 }

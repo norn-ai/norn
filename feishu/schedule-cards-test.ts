@@ -259,7 +259,7 @@ test('a settled card keeps what the schedule is, drops the buttons, colours its 
       settledCard(update, { result: 'cancelled', openId: 'ou_user' }),
       settledCard(update, { result: 'expired' }),
       settledCard(update, { result: 'failed', reason: '定时任务不存在' }),
-    ].map((c) => [c.header.title.content, c.header.subtitle.content]),
+    ].map((c) => [c.header.title.content, c.header.subtitle?.content]),
     [
       ['定时任务已修改', '每日提交总结 · 每周一至周五 09:30'],
       ['修改已取消', '每日提交总结 · 每周一至周五 09:30'],
@@ -278,18 +278,26 @@ test('a confirmation card holds the whole task: one that Feishu takes fits with 
   assert.equal(fits(pendingCard({ ...weekdays, task: '"'.repeat(8000) }, 'p1', '到期')), false);
 });
 
-test('the card of a run in its topic says which run of which schedule by its name and when, without the id, and folds the task, cut to fit any task Bridge takes', () => {
+test('the card of a run in its topic has the same title for every schedule, names the schedule in its summary, gives its name, run number, time and period as fields, without the id, and folds the task, cut to fit any task Bridge takes', () => {
   const run = { name: '报时', n: 3, phrase: '每 5 分钟', time: '2026-11-06 10:05', task: '回复当前时间' };
-  assert.deepEqual(readScheduleCard(runCard(run)), {
-    title: '报时 · 第 3 次运行',
-    subtitle: '每 5 分钟 · 2026-11-06 10:05',
+  const card = runCard(run);
+  assert.deepEqual(readScheduleCard(card), {
+    title: '定时任务执行',
+    subtitle: undefined,
     template: 'wathet',
-    body: [{ panel: '任务', task: '回复当前时间', open: false }],
+    summary: '定时任务执行：报时',
+    body: [
+      { fields: { 名称: '报时', 执行次数: '第 3 次' } },
+      { fields: { 时间: '2026-11-06 10:05', 周期: '每 5 分钟' } },
+      { panel: '任务', task: '回复当前时间', open: false },
+    ],
   });
+  // The header has no subtitle at all, rather than an empty one.
+  assert.equal('subtitle' in card.header, false);
   // A schedule made through the interface skips the confirmation card, and its task may be as long as any prompt.
   const longest = runCard({ ...run, task: '\0'.repeat(16000) });
   assert.equal(fits(longest), true);
-  const shown = (readScheduleCard(longest).body[0] as { task: string }).task;
+  const shown = (readScheduleCard(longest).body[2] as { task: string }).task;
   assert.equal([...shown].length, 1000);
   assert.ok(shown.endsWith('…'));
 });
