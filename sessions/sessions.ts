@@ -869,10 +869,12 @@ export class Sessions {
 
   // What the sessions wait on of their machines, by machine and reason (see MachineWait): an outage of the machine or its runtime once a
   // session in a turn or with inputs waited on it for 30 seconds (see notify), and a journal or a kind of agent that has held the inputs of
-  // an open session for 30 seconds. The consumers of the sessions hear none of it; the plugins tell the owner from this, and take a wait
-  // that is no longer listed for one that ended. So an outage of the whole machine stays listed until the machine is back, also when the
-  // sessions that waited on it closed meanwhile, as a run of a schedule does when it times out. A journal or an integration that holds the
-  // inputs after an outage recovered is a wait of its own, listed like any other: the owner was told that the outage ended.
+  // an open session for 30 seconds, while the session is in a turn or still has inputs (see holdsWork). The consumers of the sessions hear
+  // none of it; the plugins tell the owner from this, and take a wait that is no longer listed for one that ended. So an outage of the whole
+  // machine stays listed until the machine is back, also when the sessions that waited on it closed meanwhile, as a run of a schedule does
+  // when it times out. A journal or an integration stays listed only while it holds work: once the inputs went, as when they were taken
+  // back, nothing retries what held them, and the wait ends with them. A journal or an integration that holds the inputs after an outage
+  // recovered is a wait of its own, listed like any other: the owner was told that the outage ended.
   machineWaits(): MachineWait[] {
     const waits: MachineWait[] = [];
     const add = (s: SessionRecord, reason: MachineWaitReason, since: number, detail?: string) => {
@@ -900,12 +902,18 @@ export class Sessions {
         else if (open && s.stuck && !ownWait(s.stuck, s.journalReason)) {
           // A journal that pauses for a while waits from the pause; the other waits from when they held the inputs.
           const since = (s.stuck === s.journal ? s.journalSince : undefined) ?? s.stuckSince ?? s.lastActiveAt;
-          if (this.#waited(since)) add(s, s.stuck, since);
+          if (this.#holdsWork(s) && this.#waited(since)) add(s, s.stuck, since);
         } else if (open && s.deliveryFailure && this.#waitsForDelivery(s.id) && this.#waited(s.deliveryFailure.since))
           add(s, 'delivery_failed', s.deliveryFailure.since, s.deliveryFailure.detail);
       }
     }
     return waits;
+  }
+  // Whether session s has work that waits on its machine: it is in a turn, or an input of it is queued, in a delivery or being handled. Only
+  // such a session waits on its machine (see notify and machineWaits): the session layer starts an agent and retries a journal only for
+  // inputs, so a wait whose inputs went, as when they were taken back, would never end otherwise.
+  #holdsWork(s: SessionRecord) {
+    return s.inTurn || this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length > 0;
   }
   // Whether an input of session id waits to be given to its agent: queued, as for an agent that has to start, or in a delivery.
   #waitsForDelivery(id: string) {
@@ -965,7 +973,7 @@ export class Sessions {
       if (s.journal && s.journalSince !== undefined && !s.outage && s.stuck !== s.journal) {
         const left = s.journalSince + graceMs - this.#now();
         if (left > 0) delay = Math.min(delay, left);
-        else if (s.inTurn || this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length)
+        else if (this.#holdsWork(s))
           this.#change(() => {
             this.#stuckOn(s, s.journal!);
             this.#store.saveSession(s);
@@ -978,7 +986,7 @@ export class Sessions {
         delay = Math.min(delay, left);
         continue;
       }
-      if (!s.inTurn && !this.#store.inputs(s.id, ['queued', 'delivering', 'current']).length) continue;
+      if (!this.#holdsWork(s)) continue;
       // The wait is the machine's: no consumer of the session hears of it, and the machine waits list it from now on (see machineWaits).
       this.#change(() => {
         wait.notified = wait.reason;

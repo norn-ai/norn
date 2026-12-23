@@ -191,3 +191,44 @@ test('a topic whose start meets its machine offline starts within a few ticks on
   );
   assert.deepEqual(f.replies, []);
 });
+
+// A wait on the journal or the integration of one agent is a wait of the inputs that it holds. Once none is left, as when a later digest
+// takes back the one that waited (see api-digests), nothing that the session layer retries waits on it any more, so nothing would end it:
+// the wait is no longer listed, and the owner hears that it ended, also while its cause is still there.
+for (const reason of ['journal_paused', 'journal_gap', 'kind_unavailable'])
+  test(`a wait on ${reason} ends once its inputs are taken back, and the owner hears that it ended, while its cause is still there`, async (t) => {
+    const clock = { now: Date.parse('2026-12-23T11:31:00+08:00') };
+    const f = topicFixture({ now: () => clock.now });
+    t.after(f.close);
+    const c = cases[reason];
+    await f.send({ messageId: 'om_1', content: 'first' });
+    await f.settle();
+    f.endTurn('a1', 'done');
+    await f.commit();
+    const since = wallTime(clock.now, clock.now);
+    c.induce(f);
+    await f.settle();
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'second' });
+    await f.settle();
+    for (let i = 0; i < 4; i++) {
+      clock.now += 10000;
+      await f.tick();
+    }
+    const waiting = notice(c.waiting(since));
+    assert.deepEqual(f.posted, [['a', 'ou_user', waiting]]);
+    const session = f.store.data.topics[0].session!;
+    assert.deepEqual(await f.sessions.withdraw(session, ['msg:om_2']), ['msg:om_2']);
+    clock.now += 10000;
+    await f.tick();
+    const endedAt = wallTime(clock.now, clock.now);
+    assert.deepEqual(f.sessions.machineWaits(), []);
+    assert.equal(f.updated.length, 1, 'the message to the owner says that the wait ended');
+    const [, , card] = f.updated[0];
+    assert.notDeepEqual(card, waiting.card);
+    assert.ok(JSON.stringify(card).includes(endedAt), 'it says when the wait ended');
+    for (let i = 0; i < 3; i++) {
+      clock.now += 10000;
+      await f.tick();
+    }
+    assert.deepEqual([f.posted.length, f.updated.length, f.sessions.machineWaits()], [1, 1, []]);
+  });
