@@ -1,6 +1,6 @@
 import { plain } from './request-cards.ts';
 import { block, escapedAt, hideAddressesInMarkdown } from './card-text.ts';
-import { escapedOpening, withoutImages } from './markdown-images.ts';
+import { escapedOpening, withoutAnyImage, withoutImages } from './markdown-images.ts';
 import { maxBytes, size, summaryLength, untitled } from './message-cards.ts';
 import type { Block } from './card-text.ts';
 // The cards that show what an agent wrote as markdown: its replies, and the messages of the runs of schedules. No other card does. They are
@@ -19,24 +19,65 @@ const truncated = '（回复过长，已截断，完整内容请到 Agent 所在
 const replyCard = (markdown: string, note: string) =>
   untitled(
     markdown
-      .replace(/<at id=[^>]*><\/at>/g, '@')
+      .replace(/<at id=[^<>]*><\/at>/g, '@')
       .replaceAll(escapedAt, '@')
       .replaceAll(escapedOpening, '!['),
     [{ tag: 'markdown', content: markdown }, ...(note ? [plain(note)] : [])],
     { width_mode: 'fill' },
   );
-// The cards of reply r of an agent (see AgentReply in runtime.ts), in the order they go out. A part of the text gets what a card with the
-// note and the costliest summary leaves, a summary whose code points all serialize as \u0000. imageKeys are the keys of the images that were
-// uploaded for the text, none unless given: every other image in it becomes text, since one that Feishu does not know costs the whole card
-// (see withoutImages). The parts are gone over again, because a cut inside a code span or a block of code can turn what was code into an
-// image.
-export function replyCards(r: { text: string; truncated?: boolean; imageKeys?: ReadonlySet<string> }) {
-  const note = r.truncated ? truncated : '',
-    list = parts(
-      hideAddressesInMarkdown(withoutImages(r.text, r.imageKeys)),
-      maxBytes - size(replyCard('', note)) - cost('\0'.repeat(summaryLength)),
-    ).map((part) => withoutImages(part, r.imageKeys));
-  return list.map((markdown, i) => replyCard(markdown, i === list.length - 1 ? note : ''));
+// A reply of an agent (see AgentReply in runtime.ts). imageKeys are the keys of the images that were uploaded for the text, none unless
+// given: every other image in it becomes text, since one that Feishu does not know costs the whole card (see withoutImages).
+export type Reply = { text: string; truncated?: boolean; imageKeys?: ReadonlySet<string> };
+// What the markdown of a card may cost: what a card with the note and the costliest summary leaves, a summary whose code points all serialize
+// as \u0000.
+const roomBeside = (note: string) => maxBytes - size(replyCard('', note)) - cost('\0'.repeat(summaryLength));
+// text as the markdowns of the cards that show it, each costing at most room. The images are looked for in each part on its own, because a
+// cut inside a code span or a block of code can turn what was code into an image. A part that the text of its images makes too long is
+// divided again, without any image, so that no cut can make one.
+const markdowns = (text: string, room: number, imageKeys?: ReadonlySet<string>) =>
+  parts(text, room).flatMap((part) => {
+    const shown = withoutImages(part, imageKeys);
+    return cost(shown) <= room ? [shown] : parts(withoutAnyImage(part, imageKeys), room);
+  });
+// The cards of list, markdowns in their order, with note on the last.
+const cardsOf = (list: string[], note: string) =>
+  list.map((markdown, i) => ({ markdown, note: i === list.length - 1 ? note : '' }));
+// The cards of reply r, in the order they go out, as their markdown and their note.
+function layout(r: Reply) {
+  const note = r.truncated ? truncated : '';
+  return cardsOf(markdowns(hideAddressesInMarkdown(r.text), roomBeside(note), r.imageKeys), note);
+}
+export const replyCards = (r: Reply) => layout(r).map((card) => replyCard(card.markdown, card.note));
+
+// Whether Feishu refused a card because of an image in it: code 230099, which it gives for any card that it cannot make, with 200570 in the
+// message. The code is that of the error for a call that Bridge makes itself (see openApi in platform.ts), while an error of the channel
+// library has a code of its own and Feishu's answer in its cause; both have Feishu's message.
+function refusedForImages(e: unknown) {
+  type Refusal = { code?: unknown; message?: unknown; cause?: { response?: { data?: { code?: unknown } } } };
+  const { code, message, cause } = (e ?? {}) as Refusal;
+  const feishuCode = typeof code === 'number' ? code : cause?.response?.data?.code;
+  return feishuCode === 230099 && /200570|invalid image key/i.test(String(message));
+}
+
+// Sends the cards of reply r with send, one after the other, and yields the id of each message as it went out. Feishu's own parser decides
+// what an image in a card is, and it may differ from the grammar that Bridge reads replies with, so a card that Feishu refuses for its images
+// goes out again without any (see withoutAnyImage): the words matter more than the images. That happens once, and any other failure ends
+// the reply with the error of send.
+export async function* sendReply(r: Reply, send: (card: object) => Promise<string>): AsyncGenerator<string> {
+  for (const { markdown, note } of layout(r)) {
+    let id: string | undefined;
+    try {
+      id = await send(replyCard(markdown, note));
+    } catch (e) {
+      if (!refusedForImages(e) || !markdown.includes('![')) throw e;
+    }
+    if (id !== undefined) {
+      yield id;
+      continue;
+    }
+    const plainer = parts(withoutAnyImage(markdown, r.imageKeys), roomBeside(note));
+    for (const card of cardsOf(plainer, note)) yield await send(replyCard(card.markdown, card.note));
+  }
 }
 // The pieces that a line may be cut between: its code points, except that an escaped @ is one piece, because a part that ended on the
 // backslash would show it, and the next part would start with a bare @.

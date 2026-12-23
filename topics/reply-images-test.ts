@@ -217,6 +217,30 @@ test('images of several kinds in one reply are each handled on their own, and li
   ]);
 });
 
+// The thread of f refuses each card whose markdown holds an image, in code or not, as a Feishu that knows none of them does. Resolves to the
+// refused cards.
+function refuseImages(f: Awaited<ReturnType<typeof readyTopic>>) {
+  const refused: string[] = [];
+  const reply = f.topics.deps.reply;
+  f.topics.deps.reply = async (...args) => {
+    const markdown = markdownOf((args[3] as { card: Card }).card);
+    if (!/!\[[^\]\n]*\]\(/.test(markdown)) return reply(...args);
+    refused.push(markdown);
+    const reason = 'Failed to create card content, ext=ErrCode: 200570; ErrMsg: card contains invalid image keys; ';
+    throw Object.assign(Error('飞书接口错误 230099：' + reason), { code: 230099 });
+  };
+  return refused;
+}
+
+test('when Feishu refuses the images of a card all the same, the reply goes out without them: the uploaded one as its caption, and those in code broken', async () => {
+  let refused: string[] = [];
+  const r = await relayed('看图 ![架构图](/work/a.png)\n写法是 `![说明](x.png)`', (f) => {
+    refused = refuseImages(f);
+  });
+  assert.deepEqual(refused, ['看图 ![架构图](img_1)\n写法是 `![说明](x.png)`']);
+  assert.deepEqual(r.cards, ['看图 [图片：架构图]\n写法是 `!\\[说明](x.png)`']);
+});
+
 test('a reply without images reads and uploads nothing', async () => {
   const r = await relayed('只有文字');
   assert.deepEqual(r.cards, ['只有文字']);

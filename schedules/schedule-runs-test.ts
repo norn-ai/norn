@@ -515,6 +515,31 @@ test('an image in the text of norn schedule send is not uploaded: the message sa
   );
 });
 
+test('norn schedule send turns an @name in the caption of an image into a mention, and sends a card that Feishu refuses for its images again without them', async (t) => {
+  const f = scheduleFixture({ config: { openToMembers: true } });
+  t.after(f.close);
+  f.b.access = 'members';
+  f.chatMembers = [{ openId: 'ou_zhang', name: '张三' }];
+  f.at('2026-11-06T09:00:00+08:00');
+  f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+  f.at('2026-11-06T09:05:00+08:00');
+  await f.tick();
+  const send = f.schedules.send;
+  f.schedules.send = async (a, chatId, content) => {
+    if (find(content, 'markdown').some((x) => x.content.includes('![写法]('))) {
+      const reason = 'Failed to create card content, ext=ErrCode: 200570; ErrMsg: card contains invalid image keys; ';
+      throw Object.assign(Error(reason), { code: 'format_error', cause: { response: { data: { code: 230099 } } } });
+    }
+    return send(a, chatId, content);
+  };
+  const sent = await f.schedules.sendFromRun(callerOf(f, 'a1'), '![@张三 的图](a.png)\n`![写法](x.png)`');
+  assert.equal(sent.messageIds.length, 1);
+  assert.deepEqual(
+    f.posted.flatMap((p) => find(p[2], 'markdown').map((x) => x.content)),
+    ['[图片：<at id=ou_zhang></at> 的图，`a.png`]\n`!\\[写法](x.png)`'],
+  );
+});
+
 test("a run's agent that binds itself to a topic hands the run over at once: the run is done in that topic, its session is not closed or released, and the agent is never closed nor its workspace removed", async () => {
   const f = scheduleFixture();
   withProjects(f, webapp);

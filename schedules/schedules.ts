@@ -1,7 +1,8 @@
 import { failureWords } from '../sessions/handoff.ts';
 import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
-import { replyCards } from '../feishu/reply-cards.ts';
+import { withoutImages } from '../feishu/markdown-images.ts';
+import { sendReply } from '../feishu/reply-cards.ts';
 import { runCard, failureCard, undeliveredCard } from '../feishu/schedule-cards.ts';
 import { eventText } from './event-text.ts';
 import { checkName, named, scheduleName, short } from './names.ts';
@@ -1052,11 +1053,11 @@ export class Schedules {
     if (!b) throw Error('会话绑定不存在');
     const a = this.app(b.appId);
     const chatMembers = body.includes('@') ? await membersOrNone(this.members(a, b.chatId), this.memberWaitMs) : [];
-    const mentioned = mentionMembers(body, chatMembers);
-    const cards = replyCards({ text: mentioned });
+    // No image of the text is uploaded. They become text before the names become mentions, so that a caption can mention someone too.
+    const text = mentionMembers(withoutImages(body), chatMembers);
     const messageIds: string[] = [];
-    for (const card of cards) {
-      messageIds.push(await this.send(a, b.chatId, { card }));
+    for await (const id of sendReply({ text }, (card) => this.send(a, b.chatId, { card }))) {
+      messageIds.push(id);
     }
     s.sent = [...(s.sent ?? []), { messageIds, text: body, at: this.now() }].slice(-sentHistoryLimit);
     const run = this.findActiveRun(s, s.active);

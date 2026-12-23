@@ -1,6 +1,6 @@
 import { brief } from './notices.ts';
 import { latestForTask } from './task-routing.ts';
-import { replyCards } from '../feishu/reply-cards.ts';
+import { sendReply } from '../feishu/reply-cards.ts';
 import { openToMembers } from './access.ts';
 import { withUploadedImages } from './reply-images.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
@@ -20,7 +20,7 @@ export const threadSinkName = 'thread';
 // and a failing or slow lookup only leaves the names as text. In every other topic (a binding for the owners only, a direct chat, or a binding
 // that is gone) the text goes out unchanged and the members are not even fetched: there the agent works for the owner and its reply is
 // addressed to the owner, so an @name in it describes a person ("the draft mentions @Alice") and converting it would notify someone who was
-// never meant to be called. In a group open to its members the agent's role prompts tell it to write @name to call people, so it converts there. It posts the cards of the reply (see replyCards) in order, and the first one that
+// never meant to be called. In a group open to its members the agent's role prompts tell it to write @name to call people, so it converts there. It posts the cards of the reply (see sendReply) in order, and the first one that
 // fails ends the reply: the cards after it are dropped rather than posted after a gap, and most failures (Feishu not connected) would meet
 // them too. Before it makes the cards, the images that the text names are uploaded (see withUploadedImages): readImage(topic,path) reads a
 // file on the machine of the topic, directoryOf(topic) is the directory there that a relative path starts from (see Topics.directoryOf),
@@ -61,12 +61,12 @@ export function threadSink({
           upload: (content) => uploadImage(app(t.appId), content),
           directory: () => directoryOf(t),
         });
-        const cards = replyCards({
+        const reply = {
           text: mentionMembers(shown.text, chatMembers),
           truncated,
           imageKeys: shown.imageKeys,
-        });
-        for (const card of cards) ids.push(await post(t, { card }));
+        };
+        for await (const id of sendReply(reply, (card) => post(t, { card }))) ids.push(id);
         return ids;
       } catch (e) {
         throw Error(`${ids.length ? `只发出了前 ${ids.length} 张卡片` : '未发出'}，${brief(e)}`);
