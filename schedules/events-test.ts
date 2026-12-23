@@ -11,7 +11,7 @@ import { Sessions } from '../sessions/sessions.ts';
 import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
 import { Schedules } from './schedules.ts';
-import { ScheduleEvents, eventBodyLimit, type LinkHolder } from './events.ts';
+import { ScheduleEvents, eventBodyLimit } from './events.ts';
 import { scheduleSecretsState } from './storage.ts';
 import { eventsEnd } from './event-text.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
@@ -40,34 +40,53 @@ class SecretFile extends JsonStore<ReturnType<typeof scheduleSecretsState> & { l
 const mr = 'https://code.example/group/app/merge_requests/12';
 const pipeline = 'https://ci.example/pipelines/7';
 
-// The links that the agents of tasks hold, as tasks/ answers for them (see LinkHolders): each holder that holds a link that is a prefix of
-// one of the links asked for, with that link. given records what each holder was given; a holder in gone takes nothing any more, and one
-// in hanging never answers, as when the control plane stops while it is handed an input.
+// The links that the agents of tasks hold, as tasks/ answers for them (see LinkHolders): holdersOf gives each holder that holds a link that
+// is a prefix of one of the links asked for once, with every such link of its own. deliver records every attempt with the holder's links
+// and the id of the input, and in given what each holder took. A holder in gone takes nothing any more, as one whose task ended since
+// holdersOf found it; one in blocked does not answer an attempt until release answers every attempt that waits, as a slow one, or one
+// whose answer a restart of the control plane cuts short.
 function fakeHolders() {
   const refs: { holder: string; url: string; label?: string }[] = [];
-  const given: { holder: string; id: string; text: string }[] = [];
-  const asked: string[][] = [];
+  const given: { holder: string; urls: readonly string[]; id: string; text: string }[] = [];
+  const attempts: { holder: string; urls: readonly string[]; id: string }[] = [];
+  const asked: (readonly string[])[] = [];
   const gone = new Set<string>();
-  const hanging = new Set<string>();
+  const blocked = new Set<string>();
+  const waiting: (() => void)[] = [];
   return {
     refs,
     given,
+    attempts,
     asked,
     gone,
-    hanging,
-    async holders(urls: string[]): Promise<LinkHolder[]> {
-      asked.push(urls);
-      return refs
-        .filter((r) => !gone.has(r.holder) && urls.some((u) => u.startsWith(r.url)))
-        .map((r) => ({ holder: r.holder, link: { url: r.url, ...(r.label && { label: r.label }) } }));
+    blocked,
+    holdersOf(links: readonly string[]) {
+      asked.push(links);
+      const found = new Map<string, { holder: string; refs: { url: string; label?: string }[] }>();
+      for (const r of refs) {
+        if (!links.some((link) => link.startsWith(r.url))) continue;
+        const match = found.get(r.holder) ?? found.set(r.holder, { holder: r.holder, refs: [] }).get(r.holder)!;
+        match.refs.push({ url: r.url, ...(r.label && { label: r.label }) });
+      }
+      return [...found.values()];
     },
-    async give(holder: string, input: { id: string; text: string }) {
-      if (hanging.has(holder)) return new Promise<boolean>(() => {});
+    async deliver(holder: string, urls: readonly string[], input: { id: string; text: string }) {
+      attempts.push({ holder, urls, id: input.id });
+      if (blocked.has(holder)) await new Promise<void>((resolve) => waiting.push(resolve));
       if (gone.has(holder)) return false;
-      given.push({ holder, ...input });
+      given.push({ holder, urls, ...input });
       return true;
     },
+    release() {
+      blocked.clear();
+      for (const resolve of waiting.splice(0)) resolve();
+    },
   };
+}
+
+// Lets the promises that are due run, a number of times, for a test that cannot wait for everything to settle.
+async function turns(n = 20) {
+  for (let i = 0; i < n; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
 function setup(name: string) {
@@ -127,6 +146,10 @@ function setup(name: string) {
   const topic = { id: 't_dm', bindingId: 'b_dm', title: '私聊话题', appId: 'a1' } as Topic;
   const handedOff: { consumer: string; id: string; text: string }[] = [];
   const threadPosts: unknown[] = [];
+  // What the topic answers to what is handed to it: whether it takes it, and whether its answer waits until open is called.
+  const topicAnswer = { takes: true, blocked: false, waiting: [] as (() => void)[] };
+  // What the bot posted, to the direct chats of the owners.
+  const sent: { chatId: string; card: any }[] = [];
   const holders = fakeHolders();
   const database = path.join(dir, 'tasks.db');
 
@@ -165,7 +188,8 @@ function setup(name: string) {
       },
       handOff: async ({ external }: { external: string }, input: { id: string; text: string }) => {
         handedOff.push({ consumer: external, ...input });
-        return true;
+        if (topicAnswer.blocked) await new Promise<void>((resolve) => topicAnswer.waiting.push(resolve));
+        return topicAnswer.takes;
       },
     };
     const schedules = new Schedules(s.schedules, {
@@ -177,7 +201,10 @@ function setup(name: string) {
       machine: machineOf,
       online: () => true,
       app: () => app,
-      send: async () => 'om_sent',
+      send: async (_a, chatId, content) => {
+        sent.push({ chatId, card: content.card });
+        return 'om_sent_' + sent.length;
+      },
       members: async () => [],
       now,
       every: 24 * 3600000,
@@ -224,6 +251,13 @@ function setup(name: string) {
     handedOff,
     threadPosts,
     holders,
+    topicAnswer,
+    sent,
+    // Answers what waits for the topic.
+    openTopic() {
+      topicAnswer.blocked = false;
+      for (const resolve of topicAnswer.waiting.splice(0)) resolve();
+    },
     get schedules() {
       return built.schedules;
     },
@@ -415,6 +449,7 @@ test('only values that are a whole http(s) link take part in matching, never a l
     ['h1', 'h2'],
   );
   const [first] = f.holders.given;
+  assert.deepEqual(first.urls, [mr]);
   assert.match(first.id, new RegExp(`^event-${s.id}-\\d+$`));
   assert.notEqual(first.id, f.holders.given[1].id);
   const lines = first.text.split('\n');
@@ -572,22 +607,117 @@ test('what a cooldown held goes to the fallback when its holder is gone, and an 
   );
 });
 
+test('an event that went to two holders goes to the fallback only when neither of them took it, and one that either took goes nowhere else', async () => {
+  const f = setup('tally');
+  f.holders.refs.push({ holder: 'h1', url: mr }, { holder: 'h2', url: mr });
+  f.holders.gone.add('h1');
+  const { s, secret } = f.add({ mode: 'into', topicId: 't_dm', task: '看看', cooldown: 0 });
+  await f.post(s.id, secret, { id: 'evt-1', url: mr });
+  await f.settle();
+  assert.deepEqual(
+    f.holders.given.map((x) => x.holder),
+    ['h2'],
+  );
+  assert.equal(f.handedOff.length, 0);
+
+  f.holders.gone.add('h2');
+  await f.post(s.id, secret, { id: 'evt-2', url: mr });
+  await f.settle();
+  assert.equal(f.holders.attempts.length, 4);
+  assert.equal(f.handedOff.length, 1);
+  assert.match(f.handedOff[0].text, /没有任务挂着相关的链接[\s\S]*事件 ID evt-2\n/);
+  assert.deepEqual(
+    f.schedules.eventsOf(s.id).map((e) => [e.id, e.result]),
+    [
+      ['evt-1', 'matched'],
+      ['evt-2', 'rerouted'],
+    ],
+  );
+});
+
+test('a holder that is slow to take an input holds back only its own inputs: those for another holder go meanwhile, and the slow one is not given its input twice', async () => {
+  const f = setup('slow');
+  f.holders.refs.push({ holder: 'slow', url: mr }, { holder: 'fast', url: mr });
+  f.holders.blocked.add('slow');
+  const { s, secret } = f.add({ cooldown: 0 });
+  await f.post(s.id, secret, { id: 'evt-1', url: mr });
+  await f.post(s.id, secret, { id: 'evt-2', url: mr });
+  await turns();
+  const eventOf = (x: { text: string }) => x.text.match(/事件 ID (\S+)/)![1];
+  assert.deepEqual(
+    f.holders.given.map((x) => [x.holder, eventOf(x)]),
+    [
+      ['fast', 'evt-1'],
+      ['fast', 'evt-2'],
+    ],
+  );
+  assert.equal(f.holders.attempts.filter((x) => x.holder === 'slow').length, 1);
+  // What the holders have still to answer is for the schedule only: no listing shows it.
+  assert.ok(!('tallies' in f.schedules.list().find((x) => x.id === s.id)!));
+  assert.ok(!('tallies' in f.schedules.consoleList().find((x) => x.id === s.id)!));
+
+  f.holders.release();
+  await f.settle();
+  assert.deepEqual(f.holders.given.filter((x) => x.holder === 'slow').map(eventOf), ['evt-1', 'evt-2']);
+  assert.equal(f.holders.attempts.filter((x) => x.holder === 'slow').length, 2);
+});
+
+test('when the topic of the fallback does not take the events, the owners are told once in their direct chats, and again only after it took some since, also across a restart', async () => {
+  const f = setup('refused');
+  const { s, secret } = f.add({ mode: 'into', topicId: 't_dm', task: '看看', cooldown: 0 });
+  f.topicAnswer.takes = false;
+  await f.post(s.id, secret, { id: 'evt-1' });
+  await f.settle();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].chatId, 'oc_dm1');
+  assert.match(JSON.stringify(f.sent[0].card), /兜底的话题没有收下外部事件/);
+
+  f.restart();
+  await f.post(s.id, secret, { id: 'evt-2' });
+  await f.settle();
+  assert.equal(f.sent.length, 1);
+
+  f.topicAnswer.takes = true;
+  await f.post(s.id, secret, { id: 'evt-3' });
+  await f.settle();
+  f.topicAnswer.takes = false;
+  await f.post(s.id, secret, { id: 'evt-4' });
+  await f.settle();
+  assert.equal(f.sent.length, 2);
+  assert.deepEqual(
+    f.schedules.eventsOf(s.id).map((e) => [e.id, e.result]),
+    [
+      ['evt-1', 'undelivered'],
+      ['evt-2', 'undelivered'],
+      ['evt-3', 'fallback'],
+      ['evt-4', 'undelivered'],
+    ],
+  );
+});
+
 test('an event answered 202 reaches its holder after a restart of the control plane, also one that a cooldown held, and once only', async () => {
   const f = setup('restart');
   f.holders.refs.push({ holder: 'h1', url: mr });
   const { s, secret } = f.add({ cooldown: 2 });
-  f.holders.hanging.add('h1');
+  f.holders.blocked.add('h1');
   await f.post(s.id, secret, { id: 'evt-1', url: mr });
   await f.post(s.id, secret, { id: 'evt-2', url: mr });
+  await turns();
+  assert.equal(f.holders.attempts.length, 1);
   assert.equal(f.holders.given.length, 0);
 
+  // The control plane stops before the holder answers, which it never does: the control plane after it gives the same input again, with
+  // the same id, which the session of the holder takes only once.
+  f.holders.blocked.clear();
   f.restart();
-  f.holders.hanging.clear();
   await f.settle();
   assert.deepEqual(
     f.holders.given.map((x) => x.text.match(/事件 ID (\S+)/g)),
     [['事件 ID evt-1']],
   );
+  assert.equal(f.holders.attempts.length, 2);
+  assert.equal(f.holders.attempts[1].id, f.holders.attempts[0].id);
+  assert.equal(f.holders.given[0].id, f.holders.attempts[0].id);
   f.advance(120000);
   f.restart();
   await f.events.tick();
@@ -602,21 +732,34 @@ test('an event answered 202 reaches its holder after a restart of the control pl
   assert.equal(f.holders.given.length, 2);
 });
 
-test('a cooldown lists its events after the twentieth by id and links, cuts a long content and keeps the merged input within the length of a message', async () => {
+test('a cooldown lists its events after the twentieth by id and links, which still say which links of the holder they matched and how many other holders got them; it cuts a long content and keeps the merged input within the length of a message', async () => {
   const f = setup('caps');
-  f.holders.refs.push({ holder: 'h1', url: mr });
+  f.holders.refs.push({ holder: 'h1', url: mr }, { holder: 'h1', url: pipeline }, { holder: 'h2', url: pipeline });
   const { s, secret } = f.add({ cooldown: 2 });
   await f.post(s.id, secret, { id: 'evt-0', url: mr, text: 'z'.repeat(5000) });
   await f.settle();
   assert.match(f.holders.given[0].text, /（内容超过 4000 个字，后面的没有交给你）/);
-  for (let i = 1; i <= 22; i++) await f.post(s.id, secret, { id: 'evt-' + i, url: mr, text: 'y'.repeat(100) });
+  for (let i = 1; i <= 22; i++)
+    await f.post(s.id, secret, { id: 'evt-' + i, url: i > 20 ? pipeline : mr, text: 'y'.repeat(100) });
   f.advance(120000);
   await f.events.tick();
   await f.settle();
-  const merged = f.holders.given[1].text;
-  assert.match(merged, /收到 22 个事件/);
-  assert.match(merged, /另有 2 个事件只列出了 ID 和链接：\n事件 21 · .* · 事件 ID evt-21 · 链接：/);
-  assert.ok(merged.length <= 16000);
+  const merged = f.holders.given.find((x) => x.holder === 'h1' && /收到 22 个事件/.test(x.text))!;
+  assert.ok(
+    merged.text.split('\n')[0].includes(`和你挂的链接有关：${mr}；${pipeline}。另有 1 个任务也收到了同样的事件。`),
+    merged.text.split('\n')[0],
+  );
+  assert.deepEqual(merged.urls, [mr, pipeline]);
+  assert.match(merged.text, /另有 2 个事件只列出了 ID 和链接：\n事件 21 · .* · 事件 ID evt-21 · 链接：/);
+  assert.ok(merged.text.length <= 16000);
+});
+
+test('an event asks tasks/ for the holders of its first 50 links only', async () => {
+  const f = setup('many-links');
+  const { s, secret } = f.add();
+  const links = Array.from({ length: 60 }, (_, i) => `${mr}/notes/${i}`);
+  await f.post(s.id, secret, { id: 'evt-1', links });
+  assert.deepEqual(f.holders.asked, [links.slice(0, 50)]);
 });
 
 test('the secret of an event schedule is given once at a time: a new one stops the old one at once', async () => {
@@ -637,6 +780,80 @@ test('the secret of an event schedule is given once at a time: a new one stops t
   assert.throws(() => f.events.issue('nothing'), /不存在/);
 });
 
+// An event schedule that the agent of the topic of the direct chat submitted and the owner confirmed, whose address and secret that agent
+// is still to be given.
+const submitted = (f: ReturnType<typeof setup>) =>
+  f.schedules.add({
+    bindingId: 'b_dm',
+    trigger: 'event',
+    name: 'CI 通知',
+    mode: 'none',
+    idField: 'id',
+    createdBy: { topicId: 't_dm', openId: 'ou_owner1' },
+  });
+const secretIn = (text: string) => text.match(/密钥 ([0-9a-f]{64})/)![1];
+const secretFile = (f: ReturnType<typeof setup>) => fs.readFileSync(path.join(f.dir, 'secrets', 'state.json'), 'utf8');
+
+test('the agent that submitted an event schedule is given its secret once, also when the control plane stops while the topic takes it, and then the secret is kept only as its digest', async () => {
+  const f = setup('secret-stop');
+  const s = submitted(f);
+  f.topicAnswer.blocked = true;
+  void f.events.tick();
+  await turns();
+  assert.equal(f.handedOff.length, 1);
+  f.events.stop();
+  f.openTopic();
+  await f.events.settled();
+
+  f.restart();
+  await f.events.tick();
+  await f.settle();
+  assert.equal(f.handedOff.length, 1);
+  const secret = secretIn(f.handedOff[0].text);
+  assert.equal((await f.post(s.id, secret, { id: 'evt-1' })).status, 202);
+  assert.ok(!secretFile(f).includes(secret));
+});
+
+test('a secret that the control plane did not finish giving to the agent before it went down is given again after it: the same secret with the same input id, which the topic takes once', async () => {
+  const f = setup('secret-crash');
+  const s = submitted(f);
+  f.topicAnswer.blocked = true;
+  void f.events.tick();
+  await turns();
+  assert.equal(f.handedOff.length, 1);
+
+  // The topic never answers the control plane that went down.
+  f.topicAnswer.blocked = false;
+  f.restart();
+  await f.settle();
+  assert.equal(f.handedOff.length, 2);
+  assert.equal(f.handedOff[1].id, f.handedOff[0].id);
+  assert.equal(f.handedOff[1].text, f.handedOff[0].text);
+  const secret = secretIn(f.handedOff[1].text);
+  assert.equal((await f.post(s.id, secret, { id: 'evt-1' })).status, 202);
+  assert.ok(!secretFile(f).includes(secret));
+  await f.events.tick();
+  await f.settle();
+  assert.equal(f.handedOff.length, 2);
+});
+
+test('a secret that waits to be given to the agent is not given once the owner reset it: only the new one works', async () => {
+  const f = setup('secret-reset');
+  const s = submitted(f);
+  f.topicAnswer.blocked = true;
+  void f.events.tick();
+  await turns();
+  const reset = f.events.issue(s.id);
+  f.topicAnswer.blocked = false;
+  f.restart();
+  await f.events.tick();
+  await f.settle();
+  assert.equal(f.handedOff.length, 1);
+  assert.equal((await f.post(s.id, secretIn(f.handedOff[0].text), { id: 'evt-1' })).status, 401);
+  assert.equal((await f.post(s.id, reset.secret, { id: 'evt-1' })).status, 202);
+  assert.ok(!secretFile(f).includes(reset.secret));
+});
+
 test('an event schedule is checked like the others: it needs a name, takes mode none only for itself, a cooldown of 0 to 60 minutes and no time', () => {
   const f = setup('checks');
   const base = { bindingId: 'b_dm', trigger: 'event', name: 'CI 通知', createdBy: { api: true } };
@@ -650,6 +867,12 @@ test('an event schedule is checked like the others: it needs a name, takes mode 
   assert.throws(
     () => f.schedules.add({ bindingId: 'b_dm', mode: 'none', cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: 'x' }),
     /none/,
+  );
+  assert.throws(() => f.schedules.add({ ...base, mode: 'later' }), { message: '模式无效，应为 run、into 或 none' });
+  assert.throws(
+    () =>
+      f.schedules.add({ bindingId: 'b_dm', mode: 'later', cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: 'x' }),
+    { message: '模式无效，应为 run 或 into' },
   );
   const s = f.schedules.add({ ...base, mode: 'run', task: '看看', idField: 'id' });
   assert.deepEqual(f.schedules.update(s.id, { cooldown: 0, idField: '' }).cooldown, 0);

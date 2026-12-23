@@ -42,15 +42,15 @@ export type Mode = 'run' | 'into' | 'none';
 // An external event that an event schedule took (see ScheduleEvents.receive), kept until it is given: its id, when it came, its links (at
 // most 10 of them, each cut to the length of a link that a task may hold), and its content as Bridge wrote it for the agent, one line of
 // JSON cut to the length that an event may have, with cut set when it was cut. An event that a cooldown held after its twentieth has no
-// content: only its id and links are listed. For a holder of links, link is its link that the event matched, and others how many other
-// holders got the same event.
+// content: only its id and links are listed. For a holder of links, refs are its links that the event matched, with their labels, and others
+// how many other holders got the same event; an event without its content keeps both.
 export type ExternalEvent = {
   id: string;
   at: number;
   links: string[];
   content?: string;
   cut?: true;
-  link?: { url: string; label?: string };
+  refs?: { url: string; label?: string }[];
   others?: number;
 };
 // Where the events of an event schedule go: a holder of links, as tasks/ names it, or the topic of a schedule of mode into.
@@ -59,9 +59,12 @@ export type EventTarget = { holder: string } | { topic: string };
 export type EventHold = { to: EventTarget; until: number; held: ExternalEvent[] };
 // An input of an event schedule that is decided and numbered but not given yet: seq makes its id (see inputIdOf).
 export type EventInput = { seq: number; to: EventTarget; events: ExternalEvent[] };
+// An event of an event schedule that went to holders of links, until all of them answered (see ScheduleEvents.holderAnswered): how many
+// have still to take or refuse it, and whether one of them took it.
+export type EventTally = { id: string; left: number; taken?: true };
 // What became of an event that an event schedule took: it went to matched holders, to the fallback of the schedule, was only recorded
-// (mode none), was a duplicate, went to the fallback because its holder was gone when it was given, or the topic of the fallback did not
-// take it.
+// (mode none), was a duplicate, went to the fallback because none of the holders that it went to took it, or the topic of the fallback did
+// not take it.
 export type EventResult = 'matched' | 'fallback' | 'recorded' | 'duplicate' | 'rerouted' | 'undelivered';
 // One of the recent events of an event schedule, without its content: when it came, its id, its links, what became of it, and for matched
 // to how many holders it went.
@@ -136,18 +139,22 @@ export type Schedule = {
   pendingMessages?: TriggerMessage[];
   seenMessageIds?: string[];
   // An event schedule: the dotted path of the event id in the JSON of an event, its cooldown in minutes, and the topic whose agent
-  // submitted it and still has to be given its address and secret (see ScheduleEvents.handSecrets).
+  // submitted it and still has to be given its address and secret (see ScheduleEvents.handSecret).
   idField?: string;
   cooldown?: number;
   secretFor?: string;
   // What its events left: the ids of the last 500 events, the last 50 events as they are listed, the cooldowns of its targets, the inputs
-  // decided and not given yet with the last number given to one, and the events that wait for a run of mode run.
+  // decided and not given yet with the last number given to one, the events whose holders have still to answer, the events that wait for a
+  // run of mode run, and whether the owners were told that the topic of the fallback did not take its events, which they are only once
+  // until it took some again (see ScheduleEvents.fallbackAnswered).
   seenEventIds?: string[];
   recentEvents?: EventRecord[];
   holds?: EventHold[];
   outbox?: EventInput[];
   eventSeq?: number;
+  tallies?: EventTally[];
   pendingEvents?: ExternalEvent[];
+  fallbackRefused?: true;
   going?: true;
 };
 export type Run = {

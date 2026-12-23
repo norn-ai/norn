@@ -37,6 +37,9 @@ const toast = (type: string, content: string) => ({ toast: { type, content } });
 // What resume tells the agent of a turn for a member.
 const memberResumeRefusal = '群成员开的话题、或者这一轮里有群成员的消息时，不能恢复定时任务';
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
+// What the owner calls what proposal p adds or changes, in the toast of a click on its card: an automation task when external events trigger
+// it, else a schedule.
+const kindOf = (p: Proposal) => (p.fields.trigger === 'event' ? '自动化任务' : '定时任务');
 // What norn schedule sends through the client of its machine (see call and schedule-command.ts): the options that it was given and the id,
 // with the agent's pane and session, whatever the operation; and the answer of each operation. A schedule is listed as entry shows it, and
 // a proposal as propose returns it.
@@ -378,7 +381,7 @@ export class AgentSchedules {
     p.messageId ||= evt.messageId;
     if (p.expiresAt <= this.now()) {
       this.close(t, p, { result: 'expired' });
-      return toast('info', '这张卡片已过期，定时任务没有生效');
+      return toast('info', `这张卡片已过期，${kindOf(p)}没有生效`);
     }
     if (v.schedule === 'cancel') {
       this.close(t, p, { result: 'cancelled', openId });
@@ -393,8 +396,7 @@ export class AgentSchedules {
       return toast('error', '没有生效：' + reason);
     }
     this.close(t, p, { result: 'confirmed', openId }, s);
-    const kind = p.fields.trigger === 'event' ? '自动化任务' : '定时任务';
-    return toast('success', p.kind === 'add' ? kind + '已生效' : kind + '已修改');
+    return toast('success', p.kind === 'add' ? kindOf(p) + '已生效' : kindOf(p) + '已修改');
   }
   // Adds the schedule of proposal p of topic t for the person openId, or changes it, and returns its copy; throws when it cannot: its
   // binding is gone, the schedule it changes is gone, a mode into schedule's topic has ended, or its time no longer runs.

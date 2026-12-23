@@ -105,7 +105,9 @@ function outer(s: Schedule): Omit<Schedule, Inner | 'runs' | 'recentEvents'> {
     holds,
     outbox,
     eventSeq,
+    tallies,
     pendingEvents,
+    fallbackRefused,
     runs,
     recentEvents,
     ...rest
@@ -279,7 +281,9 @@ type Inner =
   | 'holds'
   | 'outbox'
   | 'eventSeq'
-  | 'pendingEvents';
+  | 'tallies'
+  | 'pendingEvents'
+  | 'fallbackRefused';
 // A schedule as the console lists it (see consoleList): without its inner fields, with what triggers it, its time in words, the time of its
 // next run, whether a run is active, how many messages or events wait, the title of the topic of a schedule of mode into, and the address
 // of an event schedule, which never holds its secret. The recent events of an event schedule stay, as its runs do.
@@ -455,7 +459,8 @@ export class Schedules {
       throw Error('触发方式无效，应为 cron、message 或 event');
     }
     const resolvedTrigger: TriggerKind = trigger ?? 'cron';
-    if (!isMode(mode)) throw Error('模式无效，应为 run、into 或 none');
+    if (!isMode(mode))
+      throw Error(resolvedTrigger === 'event' ? '模式无效，应为 run、into 或 none' : '模式无效，应为 run 或 into');
     const now = this.now();
     const author: Schedule['createdBy'] = {
       ...(typeof createdBy?.topicId === 'string' && { topicId: createdBy.topicId }),

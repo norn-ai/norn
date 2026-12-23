@@ -12,10 +12,12 @@ export function schedulesState() {
   };
 }
 // The secrets of the event schedules, a collection of the schedules apart from their records: the records are what the console and norn
-// schedule list show with a few fields left out, and a secret on them would one day be shown with them. A secret is kept as its SHA-256 only,
+// schedule list show with a few fields left out, and a secret on them would one day be shown with them. A secret is kept as its SHA-256,
 // since it is given once (see ScheduleEvents.issue) and never shown again; issued counts the secrets that the schedule was given, which
-// numbers the input that hands one to the agent that submitted the schedule.
-export type ScheduleSecret = { scheduleId: string; hash: string; issued: number };
+// numbers the input that hands one to the agent that submitted the schedule. Only while that input is not handed over yet the secret is
+// kept in plain as well, in unhanded, so that a control plane that went down meanwhile hands the same one again (see
+// ScheduleEvents.handSecret).
+export type ScheduleSecret = { scheduleId: string; hash: string; issued: number; unhanded?: string };
 export function scheduleSecretsState() {
   return { scheduleSecrets: [] as ScheduleSecret[] };
 }

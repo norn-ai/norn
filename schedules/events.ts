@@ -4,7 +4,7 @@ import { topicConsumer } from '../topics/topics.ts';
 import { named, short } from './names.ts';
 import { eventContent, eventText } from './event-text.ts';
 import { defaultCooldown, isEventSchedule, waitingEventIds, type Schedules } from './schedules.ts';
-import type { SecretStore } from './storage.ts';
+import type { ScheduleSecret, SecretStore } from './storage.ts';
 import type { EventRecord, EventResult, EventTarget, ExternalEvent, Schedule } from './contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 
@@ -13,13 +13,14 @@ import type { Topics } from '../topics/topics.ts';
 // the event is on disk, without waiting for its delivery: a sender may give up after a few seconds.
 //
 // An event goes to the tasks whose agents hold one of its links (see LinkHolders, which tasks/ implements and the entry layer passes on):
-// each such holder gets it as an input, which the thread of a topic says nothing of. When no task holds one of its links, the schedule's
-// mode says what happens: run starts an independent run with the event after the task (see Schedules.queueEvents), into gives it to the
-// topic of the schedule, which may be the resident agent's, and none only records it. Every event is taken once by its id. What comes for
-// a target within the cooldown of the schedule after it got something is held and given as one input once the cooldown ends, so that a
-// burst of events does not reach an agent one by one. The holders, the events held, the inputs not given yet and the recent events are on
-// the record of the schedule, so that a restart loses none of them, and an input keeps its id across a restart, which the session and the
-// topic take only once.
+// each such holder gets it as an input, which the thread of a topic says nothing of. When no task holds one of its links, or none of those
+// that it went to took it, the schedule's mode says what happens: run starts an independent run with the event after the task (see
+// Schedules.queueEvents), into gives it to the topic of the schedule, which may be the resident agent's, and none only records it. Every
+// event is taken once by its id. What comes for a target within the cooldown of the schedule after it got something is held and given as
+// one input once the cooldown ends, so that a burst of events does not reach an agent one by one. Each target has a queue of its own, so
+// that one that is slow to answer holds back nothing but its own inputs. The holders, the events held, the inputs not given yet, how many
+// holders of an event have still to answer and the recent events are on the record of the schedule, so that a restart loses none of them,
+// and an input keeps its id across a restart, which the session and the topic take only once.
 
 // The longest body of an event, in bytes. The entry layer reads at most one byte more, which makes the answer 413.
 export const eventBodyLimit = 1024 * 1024;
@@ -31,20 +32,24 @@ const hourlyLimit = 200;
 const waitingLimit = 100;
 // A cooldown holds this many events whole; those after it are given by their id and links only.
 const heldWhole = 20;
-// The links of an event that its record keeps and an input shows, and the length at which each is cut there.
+// The links of an event that tasks/ is asked for the holders of, the first ones; those that its record keeps and an input shows, and the
+// length at which each is cut there.
+const linksAsked = 50;
 const linksKept = 10;
 const linkLength = 2000;
 // An event id longer than this many characters is replaced by its digest.
 const idLength = 200;
 const hourMs = 3600000;
 
-// The holders of links, which tasks/ answers for (see the entry layer): holders(urls) resolves to the holders that should get an event with
-// links urls, each once, with its link that matched; give(holder, input) gives input to the agent of holder, and resolves to whether it took
-// it. A holder is an id that only tasks/ knows the meaning of: a topic or a background session.
-export type LinkHolder = { holder: string; link: { url: string; label?: string } };
+// The holders of links, which tasks/ answers for (see the entry layer). holdersOf(links) gives the holders that an event with links gets, each
+// once with every link of its own that matched, with its label: tasks/ decides how a link matches and which holders count now, and answers
+// from memory. deliver(holder, urls, input) gives input to the agent of holder, urls being the links of holder that the events of input
+// matched, and resolves to whether it took it: never once the holder stopped counting since holdersOf found it. A holder is an id that only
+// tasks/ knows the meaning of: a topic or a background session.
+export type HolderMatch = { holder: string; refs: readonly { url: string; label?: string }[] };
 export type LinkHolders = {
-  holders(urls: string[]): Promise<LinkHolder[]>;
-  give(holder: string, input: { id: string; text: string }): Promise<boolean>;
+  holdersOf(links: readonly string[]): readonly HolderMatch[];
+  deliver(holder: string, urls: readonly string[], input: { id: string; text: string }): Promise<boolean>;
 };
 // A request to the address of a schedule as the entry layer passes it on: the id in its path, its Authorization header, its body as it came,
 // and the address that it came from, for the log. The answer is the status and the JSON body of the response.
@@ -58,10 +63,15 @@ const digest = (data: string | Buffer) => crypto.createHash('sha256').update(dat
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
 const sameTarget = (a: EventTarget, b: EventTarget) =>
   'holder' in a ? 'holder' in b && a.holder === b.holder : 'topic' in b && a.topic === b.topic;
+// The key of the delivery queue of target to of schedule s.
+const queueKey = (s: Pick<Schedule, 'id'>, to: EventTarget) =>
+  `${s.id} ${'holder' in to ? 'holder ' + to.holder : 'topic ' + to.topic}`;
 // The id of the input numbered seq of schedule s, the same on every attempt to give it.
 const inputIdOf = (s: Pick<Schedule, 'id'>, seq: number) => `event-${s.id}-${seq}`;
 // Event e as the fallback gets it, without what it had for one holder.
-const forFallback = ({ link, others, ...e }: ExternalEvent): ExternalEvent => e;
+const forFallback = ({ refs, others, ...e }: ExternalEvent): ExternalEvent => e;
+// The links of the holder that events matched, each once, in the order they come: what tasks/ is told the input is about (see deliver).
+const urlsOf = (events: ExternalEvent[]) => [...new Set(events.flatMap((e) => e.refs ?? []).map((ref) => ref.url))];
 
 // The secret in an Authorization header of the Bearer scheme; none for another header or none.
 function bearer(header: string | undefined) {
@@ -85,12 +95,12 @@ function idAt(payload: unknown, path: string) {
 }
 
 // The links of payload that take part in matching: every string value, at any depth, that is a whole http(s) link, once each in the order
-// they come. A link inside a text is not one: a comment that mentions another merge request must not reach the task of that one. The walk
-// keeps its own stack, so that a deeply nested body cannot overflow the call stack.
-function linksOf(payload: unknown) {
+// they come, the first limit of them. A link inside a text is not one: a comment that mentions another merge request must not reach the
+// task of that one. The walk keeps its own stack, so that a deeply nested body cannot overflow the call stack.
+function linksOf(payload: unknown, limit: number) {
   const links = new Set<string>();
   const stack: unknown[] = [payload];
-  while (stack.length) {
+  while (stack.length && links.size < limit) {
     const value = stack.pop();
     if (typeof value === 'string') {
       if (/^https?:\/\/\S+$/i.test(value) && URL.canParse(value)) links.add(value);
@@ -119,11 +129,11 @@ export class ScheduleEvents {
   #every: number;
   #timer: NodeJS.Timeout | null = null;
   #stopped = false;
-  // In memory: the queue in which each schedule takes its events one after the other, and the one in which it gives its inputs; when each
-  // schedule took its events of the last hour; the failures to authenticate since the last line of the log about them, by schedule (''
-  // for an address of no event schedule); the schedules whose secret is being handed to their agent; and the work under way.
-  #intake = new Map<string, Promise<unknown>>();
+  // In memory: the delivery queues, one for each target of a schedule (see queueKey), and the round that waits in each behind the one under
+  // way; when each schedule took its events of the last hour; the failures to authenticate since the last line of the log about them, by
+  // schedule ('' for an address of no event schedule); the schedules whose secret is being handed to their agent; and the work under way.
   #delivery = new Map<string, Promise<unknown>>();
+  #queued = new Map<string, Promise<unknown>>();
   #taken = new Map<string, number[]>();
   #refusals = new Map<string, { count: number; from: Set<string>; loggedAt: number }>();
   #handing = new Set<string>();
@@ -179,25 +189,43 @@ export class ScheduleEvents {
   }
 
   // Gives schedule id, which is triggered by events, a new secret, which stops the one it had at once, and returns it with the address.
-  // The secret is returned only here: its record keeps its digest. Throws for a schedule that does not exist or is not triggered by events.
+  // The secret is returned only here: its record keeps its digest. The agent that submitted the schedule is not given a secret any more
+  // when it still waited for one, since that would stop this one. Throws for a schedule that does not exist or is not triggered by events.
   issue(id: string) {
     const s = this.#schedules.get(id);
     if (!isEventSchedule(s)) throw Error('这个自动化任务不是收到外部事件时触发的，没有接收地址和密钥');
+    if (s.secretFor) {
+      delete s.secretFor;
+      this.#schedules.store.save();
+    }
+    const { secret } = this.#newSecret(s, false);
+    return { url: this.#schedules.address(s), secret };
+  }
+
+  // Gives schedule s a new secret, which stops the one it had at once, and returns it with its row, which keeps its digest, and the secret
+  // in plain as well when unhanded is set, until it is handed to the agent that submitted s (see handSecret).
+  #newSecret(s: Schedule, unhanded: boolean) {
     const secret = crypto.randomBytes(32).toString('hex');
     const rows = this.#secrets.data.scheduleSecrets;
-    const row = rows.find((r) => r.scheduleId === s.id);
-    if (row) Object.assign(row, { hash: digest(secret), issued: row.issued + 1 });
-    else rows.push({ scheduleId: s.id, hash: digest(secret), issued: 1 });
+    let row = rows.find((r) => r.scheduleId === s.id);
+    if (!row) {
+      row = { scheduleId: s.id, hash: '', issued: 0 };
+      rows.push(row);
+    }
+    row.hash = digest(secret);
+    row.issued++;
+    if (unhanded) row.unhanded = secret;
+    else delete row.unhanded;
     this.#secrets.save();
     this.#schedules.log(s, `自动化任务 ${short(s)} 换了新的密钥，之前的密钥已经失效`);
-    return { url: this.#schedules.address(s), secret };
+    return { secret, row };
   }
 
   // A request to the address of schedule request.id (see HookRequest). Answers 401 alike for a schedule that does not exist, was deleted or
   // is not triggered by events, and for a secret that is missing or wrong, so that the answer tells nothing of which ids exist; 413 for a
-  // body over eventBodyLimit; 400 for one that is not a JSON object or array; and then, in the schedule's queue, 202 without taking the
-  // event while the schedule is paused, 202 for an event it took before, 429 over its limits, and 202 with the number of holders it went
-  // to, 0 for the fallback, once it is on disk.
+  // body over eventBodyLimit; 400 for one that is not a JSON object or array; and then 202 without taking the event while the schedule is
+  // paused, 202 for an event it took before, 429 over its limits, and 202 with the number of holders it went to, 0 for the fallback, once
+  // it is on disk.
   async receive({ id, authorization, body, from }: HookRequest): Promise<HookAnswer> {
     const s = this.#authorized(id, authorization);
     if (!s) {
@@ -219,16 +247,16 @@ export class ScheduleEvents {
       return badRequest('JSON 嵌套太深');
     }
     const eventId = (s.idField && idAt(payload, s.idField)) || digest(body);
-    return this.#track(enqueue(this.#intake, s.id, () => this.#take(s, eventId, payload, content)));
+    return this.#take(s, eventId, payload, content);
   }
 
-  // In the intake queue of schedule s: takes the event eventId, whose JSON is payload and whose content is content (see receive).
-  async #take(s: Schedule, eventId: string, payload: unknown, content: ReturnType<typeof eventContent>) {
-    if (!this.#live(s)) return unauthorized;
+  // Takes the event eventId of schedule s, whose JSON is payload and whose content is content (see receive). Nothing in it waits, so that
+  // the schedule cannot change between what it checks and what it records.
+  #take(s: Schedule, eventId: string, payload: unknown, content: ReturnType<typeof eventContent>): HookAnswer {
     // Nothing is recorded while paused: an event that came then is not given later, as a message that comes then is not.
     if (s.paused) return { status: 202, body: { accepted: false, paused: true } };
     const now = this.#now();
-    const links = linksOf(payload);
+    const links = linksOf(payload, linksAsked);
     const kept = links.slice(0, linksKept).map((link) => link.slice(0, linkLength));
     if (s.seenEventIds?.includes(eventId)) {
       this.#record(s, { at: now, id: eventId, links: kept, result: 'duplicate' });
@@ -239,20 +267,21 @@ export class ScheduleEvents {
     this.#taken.set(s.id, lastHour);
     if (lastHour.length >= hourlyLimit || waitingEventIds(s).size >= waitingLimit)
       return { status: 429, body: { error: '事件太多，请稍后再发' } };
-    let found: LinkHolder[];
+    let matched: readonly HolderMatch[];
     try {
-      found = await this.#holders.holders(links);
+      matched = this.#holders.holdersOf(links);
     } catch (e) {
       // Without the holders the event would go to the fallback in place of the tasks that hold its links: the sender sends it again later.
       this.#schedules.log(s, `自动化任务 ${short(s)} 没能查到挂着链接的任务，${brief(e)}`, 'error');
       return { status: 503, body: { error: '暂时不能处理事件，请稍后再发' } };
     }
-    if (!this.#live(s)) return unauthorized;
-    const matched = this.#oncePerHolder(found);
     const event: ExternalEvent = { id: eventId, at: now, links: kept, ...content };
     s.seenEventIds = [...(s.seenEventIds ?? []), eventId].slice(-seenEventLimit);
-    for (const { holder, link } of matched)
-      this.#route(s, { holder }, { ...event, link, others: matched.length - 1 }, now);
+    if (matched.length) s.tallies = [...(s.tallies ?? []), { id: eventId, left: matched.length }];
+    for (const { holder, refs } of matched) {
+      const own = refs.map(({ url, label }) => ({ url, ...(label !== undefined && { label }) }));
+      this.#route(s, { holder }, { ...event, refs: own, others: matched.length - 1 }, now);
+    }
     if (!matched.length) this.#fallback(s, [event], now);
     const result: EventResult = matched.length ? 'matched' : s.mode === 'none' ? 'recorded' : 'fallback';
     this.#record(s, { at: now, id: eventId, links: kept, result, ...(matched.length && { matched: matched.length }) });
@@ -262,19 +291,15 @@ export class ScheduleEvents {
     return { status: 202, body: { accepted: true, duplicate: false, matched: matched.length } };
   }
 
-  // The holders as tasks/ named them, each holder once, with the first of its links.
-  #oncePerHolder(found: LinkHolder[]) {
-    const seen = new Set<string>();
-    return found.filter(({ holder }) => !seen.has(holder) && seen.add(holder));
-  }
-
   // Event e of schedule s for target to, at now: held while a cooldown of to holds what comes, as a whole event up to heldWhole of them and
-  // by its id and links after that; else given at once, with what an ended cooldown still held, and a cooldown starts.
+  // without its content after that, which keeps the links of the holder that it matched and how many other holders got it; else given at
+  // once, with what an ended cooldown still held, and a cooldown starts.
   #route(s: Schedule, to: EventTarget, e: ExternalEvent, now: number) {
     const hold = s.holds?.find((h) => sameTarget(h.to, to));
     if (hold && hold.until > now) {
       const whole = hold.held.filter((x) => x.content !== undefined).length;
-      hold.held.push(whole < heldWhole ? e : { id: e.id, at: e.at, links: e.links });
+      const { content, cut, ...withoutContent } = e;
+      hold.held.push(whole < heldWhole ? e : withoutContent);
       return;
     }
     this.#dropHold(s, to);
@@ -302,51 +327,96 @@ export class ScheduleEvents {
     else if (s.mode === 'into' && s.topicId) for (const e of plain) this.#route(s, { topic: s.topicId }, e, now);
   }
 
-  // Gives the inputs of schedule s in its delivery queue, in their order. Resolves once they are given.
+  // Gives the inputs that wait in schedule s, in a queue for each of its targets. Resolves once they are given.
   #deliver(s: Schedule) {
-    return this.#track(enqueue(this.#delivery, s.id, () => this.#giveAll(s)));
+    const targets: EventTarget[] = [];
+    for (const { to } of s.outbox ?? []) if (!targets.some((x) => sameTarget(x, to))) targets.push(to);
+    return Promise.all(targets.map((to) => this.#deliverTo(s, to)));
   }
 
-  // Gives the inputs that wait in schedule s, each as the text of its events, to a holder through tasks/ and to the topic of the fallback
-  // through Topics.handOff. An input leaves once it was given or refused; one that a restart cuts short stays and goes again with its id.
-  async #giveAll(s: Schedule) {
-    while (!this.#stopped && this.#live(s) && s.outbox?.length) {
-      const input = s.outbox[0];
-      const message = {
-        id: inputIdOf(s, input.seq),
-        text: eventText(s, input.events, { holder: 'holder' in input.to }),
-      };
+  // Gives the inputs for target to of schedule s in its queue, in their order. A round gives all that wait for to, also what comes while it
+  // runs, so that at most one more waits behind it: a target that does not answer for long holds no more than that in memory.
+  #deliverTo(s: Schedule, to: EventTarget) {
+    const key = queueKey(s, to);
+    const queued = this.#queued.get(key);
+    if (queued) return queued;
+    const round = enqueue(this.#delivery, key, () => {
+      this.#queued.delete(key);
+      return this.#giveAll(s, to);
+    });
+    this.#queued.set(key, round);
+    return this.#track(round);
+  }
+
+  // Gives the inputs that wait in schedule s for target to, each as the text of its events: to a holder through tasks/, with the links of
+  // the holder that they matched, and to the topic of the fallback through Topics.handOff. Nothing gives up on a target that is slow to
+  // answer: one that answers after Bridge gave up may have taken the input, which it would then get twice. An input leaves once it was
+  // taken or refused; one that a restart cuts short stays and goes again with its id.
+  async #giveAll(s: Schedule, to: EventTarget) {
+    for (;;) {
+      const input = !this.#stopped && this.#live(s) ? s.outbox?.find((x) => sameTarget(x.to, to)) : undefined;
+      if (!input) return;
+      const message = { id: inputIdOf(s, input.seq), text: eventText(s, input.events, { holder: 'holder' in to }) };
       let taken = false;
       try {
         taken =
-          'holder' in input.to
-            ? await this.#holders.give(input.to.holder, message)
-            : await this.#topics.handOff({ external: topicConsumer(input.to.topic) }, message);
+          'holder' in to
+            ? await this.#holders.deliver(to.holder, urlsOf(input.events), message)
+            : await this.#topics.handOff({ external: topicConsumer(to.topic) }, message);
       } catch (e) {
         this.#schedules.log(s, `自动化任务 ${short(s)} 的外部事件没有交出去，${brief(e)}`, 'error');
       }
-      if (this.#stopped) return;
+      if (this.#stopped || !this.#live(s)) return;
       s.outbox = s.outbox?.filter((x) => x !== input);
       if (!s.outbox?.length) delete s.outbox;
-      if (!taken) this.#notTaken(s, input.to, input.events);
+      if ('holder' in to) this.#holderAnswered(s, to, input.events, taken);
+      else this.#fallbackAnswered(s, input.events, taken);
       this.#schedules.store.save();
     }
   }
 
-  // The input of events for target to of schedule s was not taken. A holder that takes nothing any more is gone, as when the task of its
-  // topic ended during the cooldown: its events and those its cooldown still holds go to the fallback, and are recorded as rerouted. For the
-  // topic of the fallback itself they are lost, which is recorded and logged.
-  #notTaken(s: Schedule, to: EventTarget, events: ExternalEvent[]) {
-    if ('topic' in to) {
-      this.#mark(s, events, 'undelivered');
-      this.#schedules.log(s, `自动化任务 ${short(s)} 的外部事件没能交给兜底的话题`, 'error');
+  // Holder to of schedule s took the input of events or did not. One that does not take it is gone, as when the task of its topic ended
+  // during the cooldown, and so is what its cooldown still holds for it. An event goes to the fallback, recorded as rerouted, once every
+  // holder that it went to answered and none took it: one that another holder took, or that another has still to answer, goes nowhere else.
+  #holderAnswered(s: Schedule, to: EventTarget, events: ExternalEvent[], taken: boolean) {
+    const answered = [...events];
+    if (!taken) {
+      answered.push(...(s.holds?.find((h) => sameTarget(h.to, to))?.held ?? []));
+      this.#dropHold(s, to);
+    }
+    const unwanted: ExternalEvent[] = [];
+    for (const e of answered) {
+      const tally = s.tallies?.find((t) => t.id === e.id);
+      if (tally) {
+        tally.left--;
+        if (taken) tally.taken = true;
+        if (tally.left > 0) continue;
+        s.tallies = s.tallies?.filter((t) => t !== tally);
+        if (!s.tallies?.length) delete s.tallies;
+      }
+      if (!taken && !tally?.taken) unwanted.push(e);
+    }
+    if (!unwanted.length) return;
+    this.#mark(s, unwanted, 'rerouted');
+    this.#fallback(s, unwanted, this.#now());
+    // The input for the topic of the fallback goes in a queue of its own.
+    this.#deliver(s);
+  }
+
+  // The topic of the fallback of schedule s took the input of events or did not. What it did not take is lost, which is recorded and
+  // logged, and the owners are told the first time with the card of a failure (see Schedules.notifyFailure); not again until the topic took
+  // an input since, so that a topic that ended does not send them a card for every event.
+  #fallbackAnswered(s: Schedule, events: ExternalEvent[], taken: boolean) {
+    if (taken) {
+      delete s.fallbackRefused;
       return;
     }
-    const held = s.holds?.find((h) => sameTarget(h.to, to))?.held ?? [];
-    this.#dropHold(s, to);
-    const all = [...events, ...held];
-    this.#mark(s, all, 'rerouted');
-    this.#fallback(s, all, this.#now());
+    this.#mark(s, events, 'undelivered');
+    this.#schedules.log(s, `自动化任务 ${short(s)} 的外部事件没能交给兜底的话题`, 'error');
+    if (s.fallbackRefused) return;
+    s.fallbackRefused = true;
+    const reason = '兜底的话题没有收下外部事件，这些事件没有交出去；话题再收下一次之前，不再重复通知';
+    this.#track(this.#schedules.notifyFailure(s, this.#schedules.binding(s.bindingId), undefined, this.#now(), reason));
   }
 
   // Records what became of events among the recent events of schedule s.
@@ -388,9 +458,8 @@ export class ScheduleEvents {
     this.#refusals.set(key, { count: 0, from: new Set(), loggedAt: now });
   }
 
-  // Hands the address and a new secret of each event schedule that the agent of a topic submitted to that agent (see Schedule.secretFor),
-  // once the owner confirmed it. A new secret each time, since a secret is kept only as its digest: a restart between the new secret and the
-  // hand-off makes another, and the one before never left Bridge.
+  // Hands the address and the secret of each event schedule that the agent of a topic submitted to that agent (see Schedule.secretFor), once
+  // the owner confirmed it.
   #handSecrets() {
     for (const s of this.#eventSchedules()) {
       if (!s.secretFor || this.#handing.has(s.id)) continue;
@@ -402,16 +471,24 @@ export class ScheduleEvents {
     }
   }
 
+  // Hands the address and the secret of schedule s to the agent of topic topicId. Until the hand-off returns, the row of the secret keeps it
+  // in plain (see ScheduleSecret.unhanded): a control plane that went down before then hands the same secret again, as the same input,
+  // which the topic takes once. Once it returned, also while the control plane stops, the row keeps only the digest and the schedule no
+  // longer waits for its secret, so that the agent is never handed a second secret that stopped the first.
   async #handSecret(s: Schedule, topicId: string) {
-    const { url, secret } = this.issue(s.id);
-    const issued = this.#secrets.data.scheduleSecrets.find((r) => r.scheduleId === s.id)!.issued;
+    const kept = this.#secrets.data.scheduleSecrets.find((r) => r.scheduleId === s.id && r.unhanded);
+    const row: ScheduleSecret = kept ?? this.#newSecret(s, true).row;
+    const issued = row.issued;
     const taken = await this.#topics.handOff(
       { external: topicConsumer(topicId) },
-      { id: `schedule-secret-${s.id}-${issued}`, text: secretText(s, url, secret) },
+      { id: `schedule-secret-${s.id}-${issued}`, text: secretText(s, this.#schedules.address(s), row.unhanded!) },
     );
-    if (this.#stopped || !this.#live(s)) return;
     delete s.secretFor;
     this.#schedules.store.save();
+    // A secret that the owner reset meanwhile (see issue) is no longer on the row, and the one handed works no more.
+    if (row.issued !== issued) return;
+    delete row.unhanded;
+    this.#secrets.save();
     if (taken) this.#schedules.log(s, `自动化任务 ${short(s)} 的接收地址和密钥已经交给提交它的话题`);
     else
       this.#schedules.log(

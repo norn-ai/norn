@@ -25,7 +25,7 @@ function eventsFixture(binding = direct) {
   const secrets = new SecretFile(path.join(f.dir, 'secrets')).secrets;
   const events = new ScheduleEvents(secrets, {
     schedules: f.schedules,
-    holders: { holders: async () => [], give: async () => false },
+    holders: { holdersOf: () => [], deliver: async () => false },
     topics: f.topics,
     now: () => f.clock.now,
     every: 24 * 3600000,
@@ -108,6 +108,26 @@ test('an agent of a group cannot submit an event schedule, whose secret its repl
     await f.settle();
     await assert.rejects(f.call('add', { trigger: 'event', name: 'CI 通知', mode: 'none' }), /私聊/);
     assert.equal(f.store.schedules.routing.proposal(f.store.data.topics[0].id), undefined);
+  } finally {
+    f.events.stop();
+    f.close();
+  }
+});
+
+test('a click on the card of an event schedule after it expired says that the automation task did not take effect', async () => {
+  const f = eventsFixture();
+  try {
+    const t = await f.open('om_1');
+    await f.settle();
+    f.at('2026-11-06T10:00:00+08:00');
+    await f.call('add', { trigger: 'event', name: 'CI 通知', mode: 'none' });
+    const proposal = f.store.schedules.routing.proposal(t.id)!;
+    f.at('2026-11-06T11:00:00+08:00');
+    assert.deepEqual(f.click(proposal.id, 'confirm'), {
+      toast: { type: 'info', content: '这张卡片已过期，自动化任务没有生效' },
+    });
+    await f.drawn();
+    assert.deepEqual(f.store.data.schedules, []);
   } finally {
     f.events.stop();
     f.close();
