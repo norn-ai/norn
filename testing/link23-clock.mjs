@@ -72,7 +72,7 @@ process.on('SIGUSR2', async () => {
   trace('minute');
 });
 process.on('SIGHUP', async () => {
-  current.unavailable('m', 'runtime_unreachable', 'reader failed');
+  current.unavailable('m', 'sync_failed', 'reader failed');
   await advance(9999);
   trace('almost');
 });

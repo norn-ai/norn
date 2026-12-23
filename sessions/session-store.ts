@@ -46,7 +46,6 @@ export type SessionRecord = {
   starting: boolean;
   operation?: string;
   outage?: {
-    local?: true;
     since: number;
     reason: PauseReason;
     message: string;
@@ -180,12 +179,18 @@ function sessionOf(row: Row): SessionRecord {
 
 // The fields of a session that a release up to ad87d5b kept: those that held the replies of a turn back from the consumers of its inputs until
 // it knew their phase and their inputs, and the inputs of the turn that a continuation continues, whose consumers got its replies. The record
-// reads without them, and the next save drops them.
+// reads without them, and the next save drops them. So does an outage of the session alone (local), which a release up to e84b08f recorded
+// when a delivery or a start of the session found the runtime out of reach: that is no outage of the machine, and the session tries again.
 function withoutOldFields(
-  data: Omit<SessionRecord, 'id' | 'closing' | 'createdAt'> & { repliesUnattributed?: true; inherited?: string[] },
+  data: Omit<SessionRecord, 'id' | 'closing' | 'createdAt' | 'outage'> & {
+    repliesUnattributed?: true;
+    inherited?: string[];
+    outage?: SessionRecord['outage'] & { local?: true };
+  },
 ) {
   delete data.repliesUnattributed;
   delete data.inherited;
+  if (data.outage?.local) delete data.outage;
   if (data.replies) data.replies = data.replies.map(({ source, seq, progress }) => ({ source, seq, progress }));
   return data;
 }

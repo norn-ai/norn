@@ -911,7 +911,7 @@ test('machine recovery checks a newly paused journal and backs off while work is
   assert.deepEqual([notices, waits(s)], [[], []]);
   assert.equal(r.typed.length, 1);
 });
-test('a restarting agent or delivery is listed as a machine wait after grace, of which no consumer hears, and resumes on success', async (t) => {
+test('a start or a delivery that finds the runtime unreachable is tried again at each tick and never taken for an outage of the machine, and resumes on success', async (t) => {
   for (const start of [true, false]) {
     let now = 0;
     const r = new FakeAgentRuntime(),
@@ -933,8 +933,8 @@ test('a restarting agent or delivery is listed as a machine wait after grace, of
       now = ms;
       await s.tick();
       await s.settled();
-      assert.deepEqual(notices, []);
-      if (ms < 90000) assert.deepEqual(waits(s), ms < 30000 ? [] : [['runtime_unreachable', 0]], String(ms));
+      assert.deepEqual([notices, waits(s)], [[], []], String(ms));
+      assert.notEqual((await s.get(session)).stuck, 'runtime_unreachable');
     }
     assert.equal(r.typed.length, 1);
     assert.equal((await s.get(session)).stuck, undefined);
@@ -1426,7 +1426,7 @@ for (const continuation of [false, true])
     },
   );
 
-test('reconciliation still waiting for herdr inherits the offline grace period and start of its machine wait', async (t) => {
+test('deliveries that still find the runtime unreachable once the machine is back are no outage of the machine, and go once the runtime takes them', async (t) => {
   let now = 0;
   const r = new FakeAgentRuntime(),
     s = new Sessions({ database: ':memory:', runtime: () => r, now: () => now });
@@ -1449,7 +1449,7 @@ test('reconciliation still waiting for herdr inherits the offline grace period a
   now = 30000;
   await s.tick();
   await s.settled();
-  assert.deepEqual(waits(s), [['runtime_unreachable', 0]]);
+  assert.deepEqual(waits(s), []);
   now = 31000;
   s.unavailable('m', 'machine_offline', 'offline');
   s.reconnect('m', r.head(), () => {});
@@ -1457,7 +1457,7 @@ test('reconciliation still waiting for herdr inherits the offline grace period a
   now = 70000;
   await s.tick();
   await s.settled();
-  assert.deepEqual([notices, waits(s)], [[], [['runtime_unreachable', 0]]]);
+  assert.deepEqual([notices, waits(s)], [[], []]);
   r.deliver = send;
   await s.tick();
   await s.settled();
@@ -1572,4 +1572,36 @@ test('a retryable prompt refusal puts the input back to wait, which goes once th
     r.typed.map(([, input]) => input.text),
     ['text'],
   );
+});
+
+test('a reading of the events of a machine that fails pauses the machine as a fault of the control plane, never as herdr out of reach, until the machine is back', async (t) => {
+  let now = 0;
+  const source = new FakeAgentRuntime();
+  const events = source.events.bind(source);
+  let failing = false;
+  source.events = async function* (...args: Parameters<typeof events>) {
+    if (failing) throw Error('runtime predecessor mismatch');
+    yield* events(...args);
+  };
+  const s = new Sessions({ database: ':memory:', runtime: () => source, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  failing = true;
+  s.unavailable('m', 'machine_offline', 'offline');
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  assert.equal(s.paused('m'), true);
+  await s.send(session, { id: 'i', text: 'work' });
+  now = 31000;
+  await s.tick();
+  await s.settled();
+  assert.deepEqual(
+    s.machineWaits().map((w) => w.reason),
+    ['sync_failed'],
+  );
+  failing = false;
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  assert.deepEqual(waits(s), []);
+  assert.equal(source.typed.length, 1);
 });

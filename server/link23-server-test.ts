@@ -118,6 +118,21 @@ test('server and client stay idle for a minute and distinguish startup, failure,
       'reader retry',
       2000,
     );
+    // A listing of the agents that fails when the control plane asks again is no outage of herdr, which only the client says: the control
+    // plane asks again later.
+    server.kill('SIGHUP');
+    await until(() => count('almost') === 2, 'before the second retry');
+    const unreachable = count('runtime_unreachable');
+    herdr.state.before = (m) =>
+      m === 'agent.events.info' ? { error: { code: 'server_unavailable', message: 'slow' } } : undefined;
+    server.kill('SIGCONT');
+    await until(() => count('processes') === lists + 2, 'the retry lists the agents', 2000);
+    await later(200);
+    assert.equal(count('runtime_unreachable'), unreachable);
+    assert.equal((await status()).state, 'error');
+    herdr.state.before = () => undefined;
+    server.kill('SIGUSR2');
+    await until(async () => (await status()).state === 'connected', 'the next retry', 3000);
   } finally {
     client?.kill();
     await client?.exited;

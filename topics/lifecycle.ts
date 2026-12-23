@@ -37,6 +37,7 @@ const offlineCodes = [
   'machine_offline',
   'runtime_unreachable',
   'journal_stalled',
+  'sync_failed',
   'kind_unavailable',
 ];
 

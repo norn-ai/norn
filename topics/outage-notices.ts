@@ -60,9 +60,9 @@ const keepEndedMs = 60000;
 // How long a message that Feishu refused to change is tried again, as while the apps connect after a restart of the control plane.
 const keepStaleMs = 3600000;
 
-// The pauses of a machine, the widest fault first: a client off the control plane says nothing of herdr, and herdr out of reach nothing of
-// its journal.
-const pauses: PauseReason[] = ['machine_offline', 'runtime_unreachable', 'journal_stalled'];
+// The pauses of a machine, the widest fault first: a client off the control plane says nothing of herdr, herdr out of reach nothing of its
+// journal, and a journal that does not advance nothing of what the control plane makes of it.
+const pauses: PauseReason[] = ['machine_offline', 'runtime_unreachable', 'journal_stalled', 'sync_failed'];
 const subjectOf = (reason: MachineWaitReason): Subject =>
   (pauses as MachineWaitReason[]).includes(reason) ? 'machine' : (reason as Subject);
 
@@ -264,6 +264,8 @@ function waitingText(name: string, n: OutageNotice, now: number) {
       return `${name} 的 norn 客户端 ${since} 起与 herdr 断开连接。发往 ${name} 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
     case 'journal_stalled':
       return `${name} 上 herdr 的事件流 ${since} 起没有推进（${n.detail ?? 'herdr'}）。发往 ${name} 上 Agent 的消息在排队，事件流恢复后投递，不用重发。`;
+    case 'sync_failed':
+      return `控制面 ${since} 起没能同步 ${name} 上 Agent 的事件，在重试。发往 ${name} 上 Agent 的消息在排队，同步恢复后投递，不用重发。`;
     case 'journal_paused':
       return `${name} 上 herdr 的事件流 ${since} 起暂停。发往受影响 Agent 的消息在排队，事件流恢复后投递，不用重发。`;
     case 'journal_gap':
@@ -284,6 +286,8 @@ function endedText(name: string, n: OutageNotice, now: number) {
       return `${name} 的 norn 客户端与 herdr 的连接 ${span('断开')}`;
     case 'journal_stalled':
       return `${name} 上 herdr 的事件流 ${span('停止推进')}`;
+    case 'sync_failed':
+      return `控制面同步 ${name} 上 Agent 的事件 ${span('失败')}`;
     case 'journal_paused':
       return `${name} 上 herdr 的事件流 ${span('暂停')}`;
     case 'journal_gap':

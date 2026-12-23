@@ -838,7 +838,7 @@ export class Sessions {
       const paused = this.#paused.has(machine);
       for (const s of this.#store.sessionsOn(machine, { open: !paused })) {
         const open = s.closedAt === undefined;
-        if (s.outage?.notified && (open || !s.outage.local)) add(s, s.outage.reason, s.outage.since, s.outage.detail);
+        if (s.outage?.notified) add(s, s.outage.reason, s.outage.since, s.outage.detail);
         else if (open && s.stuck && !ownWait(s.stuck, s.journalReason)) {
           // A journal that pauses for a while waits from the pause; the other waits from when they held the inputs.
           const since = (s.stuck === s.journal ? s.journalSince : undefined) ?? s.stuckSince ?? s.lastActiveAt;
@@ -882,21 +882,6 @@ export class Sessions {
     const previous = s.lastOutage;
     delete s.lastOutage;
     return previous && this.#now() - previous.recovered < 10000 ? previous : undefined;
-  }
-  #waitForRuntime(id: string) {
-    if (this.#stopped) return;
-    const x = this.#session(id);
-    if (x.closedAt !== undefined || x.journal || this.#paused.has(x.spec.agent.machine)) return;
-    const prior = this.#recentOutage(x);
-    x.outage ??= {
-      local: true,
-      since: prior?.since ?? this.#now(),
-      notified: prior?.notified,
-      reason: 'runtime_unreachable',
-      message: 'norn 客户端与 herdr 断开连接',
-    };
-    this.#store.saveSession(x);
-    this.#notify(x.spec.agent.machine);
   }
   #notify(machine: string) {
     if (this.#stopped) return;
@@ -946,7 +931,7 @@ export class Sessions {
     const current = this.#heads.get(machine);
     if (!current || current.head !== this.cursor(machine)) return;
     this.#track(this.#recover(machine, current)).catch((e) => {
-      if (this.#heads.get(machine) === current) this.unavailable(machine, 'runtime_unreachable', e.message);
+      if (this.#heads.get(machine) === current) this.unavailable(machine, 'sync_failed', e.message);
       this.#log(e.message);
     });
   }
@@ -1348,7 +1333,7 @@ export class Sessions {
       }
     } catch (e) {
       if (signal.aborted) return;
-      this.unavailable(machine, 'runtime_unreachable', e.message);
+      this.unavailable(machine, 'sync_failed', e.message);
       this.#log(`读取机器 ${machine} 的运行时事件出错，下一次 tick 重新读，${e.message}`);
     } finally {
       if (this.#loops.get(machine)?.signal === signal) this.#loops.delete(machine);
@@ -1462,7 +1447,6 @@ export class Sessions {
           ) {
             s.journal = event.status === 'gap' ? 'journal_gap' : 'journal_paused';
             s.journalReason = event.reason;
-            if (s.outage?.local) delete s.outage;
             if (temporary) s.journalSince ??= this.#now();
             else delete s.journalSince;
             s.retryJournal = { at: 0, delay: 0 };
@@ -1604,7 +1588,6 @@ export class Sessions {
   // the session waits without a process for the next input, which starts the agent again (see pump). A renew that waited for the agent is
   // done with it, unless its handoff still waits to go to the agent on its present conversation, which then starts again for it.
   #lose(s: SessionRecord, reason: 'exited', deliveries?: string[]) {
-    if (s.outage?.local) delete s.outage;
     this.#withdrawRequests(s);
     // An exit can precede the delivery acknowledgement. Settle listed deliveries immediately.
     // Other in-flight deliveries await their response or reconciliation with this same process.
@@ -1737,7 +1720,6 @@ export class Sessions {
           if (!x.journal || x.process !== s.process || x.closedAt !== undefined || x.journalReason !== s.journalReason)
             return;
           if (x.journalSince !== undefined) return;
-          if (x.outage?.local) delete x.outage;
           this.#stuckOn(x, x.journal);
           this.#store.saveSession(x);
         });
@@ -1856,8 +1838,10 @@ export class Sessions {
     } catch (e) {
       // An exit that settled this delivery also supersedes any late transport failure.
       if (this.#session(s.id).process !== s.process && !this.#delivering(s.id, delivery).length) return 'on';
+      // The control plane did not reach the runtime this time, which says nothing of the machine: only its client says that the runtime is
+      // out of reach. The inputs wait in delivery, and the next tick delivers them again with the same ID.
       if (e.code === 'runtime_unreachable') {
-        this.#waitForRuntime(s.id);
+        this.#log(`会话 ${s.id.slice(0, 8)} 没能把输入交给 Agent，下一次 tick 再试，${e.message}`);
         return 'stop';
       }
       if (e.code === 'timed_out' && this.#session(s.id).exitedProcess === target) {
@@ -1894,10 +1878,6 @@ export class Sessions {
         return failed.renew?.now === true ? 'on' : 'stop';
       });
     }
-    if (this.#session(s.id).outage?.local)
-      this.#update(s.id, (x) => {
-        delete x.outage;
-      });
     if (!result.delivered) {
       // The machine may have typed the inputs: their events settle them, and the inputs after them do not wait for those.
       if (result.reason === 'uncertain') return 'on';
@@ -1981,7 +1961,8 @@ export class Sessions {
           }
           this.#store.saveSession(x);
         });
-        if (!e.superseded && ['runtime_unreachable', 'timed_out'].includes(e.code)) this.#waitForRuntime(s.id);
+        // A start that did not reach the runtime or timed out is tried again at the next tick with the same operation, which starts at most
+        // one agent; it says nothing of the machine, whose client alone says that the runtime is out of reach.
         if (!e.superseded && e.code === 'machine_offline') this.unavailable(agent.machine, e.code, e.message);
         return 'waiting';
       }
@@ -1997,7 +1978,6 @@ export class Sessions {
     this.#change(() => {
       const x = this.#session(s.id);
       delete x.operation;
-      if (x.outage?.local) delete x.outage;
       x.process = started.process;
       x.starting = false;
       if (x.stuck === 'machine_offline' || x.stuck === 'start_failed' || x.stuck === 'kind_unavailable') delete x.stuck;
@@ -2048,7 +2028,6 @@ export class Sessions {
       if (s.closedAt !== undefined) return;
       s.starting = false;
       delete s.startRetryAt;
-      if (s.outage?.local) delete s.outage;
       if (s.stuck === 'kind_unavailable' || s.stuck === 'start_failed') delete s.stuck;
       this.#fail(s, this.#store.inputs(id, ['queued', 'delivering', 'current']), 'kind_unsupported');
       this.#store.saveSession(s);

@@ -72,7 +72,7 @@ const rows = [
     'idle display makes',
   ),
   wire(4, server, 'for (const m of store.data.machines) offline(m.id);'),
-  wire(4, server, "sessions.unavailable(m.id, 'runtime_unreachable', message, elapsed);"),
+  wire(4, server, "sessions.unavailable(m.id, 'runtime_unreachable', update.error, update.unavailableMs);", '{}'),
   wire(4, server, 'live.set(id, state);'),
   wire(4, server, "live.set(m.id, { state: 'connecting', ...snapshot });"),
   wire(
@@ -233,8 +233,8 @@ const rows = [
   [
     8,
     sessions,
-    "if (e.code === 'runtime_unreachable') {\n        this.#waitForRuntime(s.id);",
-    "if(e.code==='runtime_unreachable'){if(!s.process){this.#store.tx(()=>this.#queueAgain(s.id,delivery));return true;}this.#waitForRuntime(s.id);",
+    "if (e.code === 'runtime_unreachable') {\n        this.#log(",
+    "if(e.code==='runtime_unreachable'){if(!s.process){this.#store.tx(()=>this.#queueAgain(s.id,delivery));return 'on';}this.#log(",
     'exit reconciliation waits',
   ],
   runtime(8, "instance(a) + ':' + (a.reply_seq ?? 0)", "instance(a) + ':0'", adopt),

@@ -267,3 +267,31 @@ test('a journal of herdr that does not advance is told with the failure of herdr
   await f.notices.tick();
   assert.deepEqual(f.updated.at(-1), ['a', 'om_dm_1', notice(back(start, f.clock.now)).card]);
 });
+
+test('a control plane that cannot follow the events of a machine says that it is its own failure and that it tries again, not that the machine is out of reach', async () => {
+  const f = overWaits();
+  f.waits.push({ ...runtimeWait(start), reason: 'sync_failed' });
+  f.clock.now += 30000;
+  await f.notices.tick();
+  const at = wallTime(start, f.clock.now);
+  assert.deepEqual(f.posted, [
+    [
+      'a',
+      'ou_user',
+      notice(
+        `控制面 ${at} 起没能同步 machine-b 上 Agent 的事件，在重试。发往 machine-b 上 Agent 的消息在排队，同步恢复后投递，不用重发。`,
+      ),
+    ],
+  ]);
+  f.waits.length = 0;
+  await f.notices.tick();
+  assert.deepEqual(f.updated, [
+    [
+      'a',
+      'om_dm_1',
+      notice(
+        `控制面同步 machine-b 上 Agent 的事件 ${at} 失败、${wallTime(f.clock.now, f.clock.now)} 恢复，排队的消息已开始投递。`,
+      ).card,
+    ],
+  ]);
+});

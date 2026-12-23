@@ -124,13 +124,10 @@ function offline(id: string) {
 function status(m: Machine, update: import('../machines/link.ts').ControlApi['runtimeStatus']['params']) {
   if (!m.enabled || clients.live.get(m.id)?.generation !== update.generation) return {};
   revisions.set(m.id, (revisions.get(m.id) ?? 0) + 1);
-  const error = (message: string, elapsed?: number) => {
-    sessions.unavailable(m.id, 'runtime_unreachable', message, elapsed);
-  };
   // herdr whose server answers while its journal does not advance is no runtime out of reach (see DurableRuntime.stalled).
   if ('error' in update && update.journal)
     sessions.unavailable(m.id, 'journal_stalled', update.error, update.unavailableMs, update.journal);
-  else if ('error' in update) error(update.error, update.unavailableMs);
+  else if ('error' in update) sessions.unavailable(m.id, 'runtime_unreachable', update.error, update.unavailableMs);
   else {
     const snapshot = { agents: update.agents, unavailable: update.unavailable, checkedAt: Date.now() };
     if (ready(m)) live.set(m.id, { state: 'connected', ...snapshot });
@@ -144,13 +141,19 @@ function status(m: Machine, update: import('../machines/link.ts').ControlApi['ru
           }
         });
       } catch (e) {
-        error(e.message);
+        // The events of the machine do not continue those that the control plane took, which is its own fault, not the runtime's.
+        sessions.unavailable(m.id, 'sync_failed', e.message);
       }
     }
   }
   return {};
 }
-async function refresh(m: Machine) {
+// The control plane asks a machine for its agents itself, when the owner saves or connects it and when it could not follow the machine (see
+// the failed of the sessions). A listing that fails says nothing of the runtime of the machine, which only its client says (see
+// runtimeStatus): it is logged once and asked again every 10 seconds, one listing at a time, until the client says something newer or
+// reconnects.
+const listings = new Map<string, ReturnType<typeof setTimeout>>();
+async function refresh(m: Machine, again = false) {
   const generation = clients.live.get(m.id)?.generation;
   if (!generation) return;
   const revision = revisions.get(m.id);
@@ -158,7 +161,16 @@ async function refresh(m: Machine) {
     const snapshot = await runtime.processes(m);
     if (revision === revisions.get(m.id)) status(m, { generation, ...snapshot });
   } catch (e) {
-    if (revision === revisions.get(m.id)) status(m, { generation, error: e.message });
+    if (!again) store.log('机器连接', m.name + ' 没能列出 Agent，10 秒后再试：' + e.message, 'error');
+    clearTimeout(listings.get(m.id));
+    const retry = setTimeout(() => {
+      listings.delete(m.id);
+      const current = store.data.machines.find((x) => x.id === m.id);
+      if (current && revision === revisions.get(m.id) && clients.live.get(m.id)?.generation === generation)
+        void refresh(current, true);
+    }, 10000);
+    retry.unref();
+    listings.set(m.id, retry);
   }
 }
 const owner = () => clients.owner(),

@@ -45,9 +45,11 @@ export type CloseHow = 'close' | 'release';
 // one whose composer holds a draft (journal_paused with journalReason agent_busy); or the machine under it (see MachineWaitReason).
 export type StuckReason = 'terminal' | 'start_failed' | MachineWaitReason;
 // Why the sessions of a machine wait on the whole machine, which is paused (see Sessions.unavailable): its client is not connected
-// (machine_offline), its runtime cannot reach herdr (runtime_unreachable), or herdr's server answers while its journal does not advance
-// (journal_stalled).
-export type PauseReason = 'machine_offline' | 'runtime_unreachable' | 'journal_stalled';
+// (machine_offline), its client says that its runtime cannot reach herdr (runtime_unreachable), its client says that herdr's server answers
+// while its journal does not advance (journal_stalled), or the control plane could not read the events of the machine or reconcile its
+// sessions with them (sync_failed), which it tries again. Only the client of a machine says that its runtime is out of reach: a request of
+// the control plane that fails or times out says nothing of it.
+export type PauseReason = 'machine_offline' | 'runtime_unreachable' | 'journal_stalled' | 'sync_failed';
 // What keeps the inputs of the sessions of a machine waiting when the fault is the machine's, not any one agent's: a pause of the whole
 // machine (see PauseReason), the journal of an agent that paused or has a gap (journal_paused, journal_gap), or a kind of agent that the
 // runtime cannot run for now (kind_unavailable). The owner decided on 2026-12-23 that these are told to the owner in person, by the machine

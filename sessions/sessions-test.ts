@@ -3609,3 +3609,32 @@ test('a journal of herdr that its machine reports stalled pauses the machine lik
     f.close();
   }
 });
+
+test('an outage of one session that an older release recorded when a delivery found the runtime out of reach is read as none, and the session goes on', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    const since = f.clock.now;
+    await f.restart(() => {
+      const db = new DatabaseSync(f.database);
+      const row = db.prepare('select data from sessions where id = ?').get(session) as { data: string };
+      const data = JSON.parse(row.data);
+      data.outage = {
+        local: true,
+        since,
+        reason: 'runtime_unreachable',
+        message: 'norn 客户端与 herdr 断开连接',
+        notified: 'runtime_unreachable',
+      };
+      db.prepare('update sessions set data = ? where id = ?').run(JSON.stringify(data), session);
+      db.close();
+    });
+    f.clock.now += 60000;
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(listedWaits(f), []);
+    assert.equal((await f.sessions().get(session)).stuck, undefined);
+  } finally {
+    await f.sessions().stop();
+  }
+});
