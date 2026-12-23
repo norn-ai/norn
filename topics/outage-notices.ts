@@ -1,6 +1,7 @@
 import { notice } from '../feishu/message-cards.ts';
 import { wallTime } from '../feishu/outbound-cards.ts';
 import { brief } from './notices.ts';
+import { mayHaveSent } from '../feishu/platform.ts';
 import type { View } from '../store/core.ts';
 import type { App } from '../feishu/contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
@@ -20,8 +21,9 @@ import type { Sessions } from '../sessions/sessions.ts';
 type Subject = 'connection' | Exclude<MachineWaitReason, 'machine_offline' | 'runtime_unreachable'>;
 
 // A message for a wait of machine on subject: the reason that it says now, since when, the kinds of agents for an integration, when the
-// wait ended, the apps whose owners were told or tried, the messages that went out, to say when it ended, what they say now, and whether
-// Feishu refused to change one of them to it, which is tried again.
+// wait ended, the apps whose owners are to hear of it, the messages that went to their direct chats, by app and chat, to say when it ended
+// (one without an id may have gone out and cannot be changed, see send), what they say now, and whether Feishu refused to change one of
+// them to it, which is tried again.
 export type OutageNotice = {
   machine: string;
   subject: Subject;
@@ -30,7 +32,7 @@ export type OutageNotice = {
   kinds?: string[];
   endedAt?: number;
   apps: string[];
-  messages: { appId: string; id: string }[];
+  messages: { appId: string; chat: string; id?: string }[];
   text: string;
   stale?: true;
 };
@@ -73,15 +75,30 @@ type Current = {
 export class OutageNotices {
   #store: Store;
   #deps: Deps;
+  // Whether a tick runs: the next one does nothing while it does, so that what a send that waits for Feishu brings is in the record before
+  // another tick reads it, and a message that went out while its wait ended still gets to say so.
+  #ticking = false;
+  // The chats that Feishu refused a message to, by message and chat, which are logged once and tried again at each tick.
+  #refused = new Set<string>();
   constructor(store: Store, deps: Deps) {
     this.#store = store;
     this.#deps = deps;
   }
 
-  // Every 10 seconds (see Topics.tick): tells the owners of a wait that came, once for each app, changes the message when what it says
-  // changed, and says in it that a wait that is no longer listed ended. Never rejects: what Feishu refuses is logged and not tried again,
-  // so that an owner gets one message for a wait at most.
+  // Every 10 seconds (see Topics.tick): tells the owners of each app of a wait that came, changes the message when what it says changed,
+  // and says in it that a wait that is no longer listed ended. A message that Feishu refused to send goes out at a later tick while the wait
+  // goes on, and one that it refused to change is changed later. Never rejects.
   async tick() {
+    if (this.#ticking) return;
+    this.#ticking = true;
+    try {
+      await this.#tick();
+    } finally {
+      this.#ticking = false;
+    }
+  }
+
+  async #tick() {
     const now = this.#deps.now();
     const before = JSON.stringify(this.#store.data.outageNotices);
     const current = this.#current();
@@ -154,11 +171,8 @@ export class OutageNotices {
       n.text = text;
       await this.#update(n);
     }
-    for (const appId of c.apps) {
-      if (n.apps.includes(appId)) continue;
-      n.apps.push(appId);
-      await this.#post(n, appId);
-    }
+    for (const appId of c.apps) if (!n.apps.includes(appId)) n.apps.push(appId);
+    await this.#send(n);
   }
 
   async #ended(n: OutageNotice, now: number) {
@@ -167,29 +181,44 @@ export class OutageNotices {
     await this.#update(n);
   }
 
-  // Posts the message of n in the direct chat of each owner of app appId (see ownerChats), never in a group.
-  async #post(n: OutageNotice, appId: string) {
-    let a: App;
-    try {
-      a = this.#deps.app(appId);
-    } catch (e) {
-      this.#store.log('机器通知', `${this.#name(n.machine)}：没能告诉所有者，${brief(e)}`, 'error');
-      return;
-    }
-    const chats = this.#store.ownerChats(a);
-    if (!chats.length)
-      this.#store.log('机器通知', `${a.name}：应用没有所有者，没能告诉 ${this.#name(n.machine)} 的情况`, 'error');
-    for (const to of chats) {
+  // Sends the message of n to the direct chat of each owner of its apps (see ownerChats) that has none yet, never to a group. A send that
+  // Feishu refused is tried again at the next tick; one that may have gone out, as after a timeout, is not, as no send of Bridge is (see
+  // mayHaveSent), and its message cannot be changed.
+  async #send(n: OutageNotice) {
+    for (const appId of n.apps) {
+      const key = (chat: string) => [n.machine, n.subject, n.since, appId, chat].join('/');
+      let a: App;
       try {
-        n.messages.push({ appId, id: await this.#deps.send(a, to, { card: notice(n.text) }) });
+        a = this.#deps.app(appId);
       } catch (e) {
-        this.#store.log(
-          '机器通知',
-          `${a.name}：没能告诉一位所有者 ${this.#name(n.machine)} 的情况，${brief(e)}`,
-          'error',
-        );
+        this.#refusedOnce(key(''), `${this.#name(n.machine)}：没能告诉所有者，${brief(e)}`);
+        continue;
+      }
+      const chats = this.#store.ownerChats(a);
+      if (!chats.length)
+        this.#refusedOnce(key(''), `${a.name}：应用没有所有者，没能告诉 ${this.#name(n.machine)} 的情况`);
+      for (const chat of chats) {
+        if (n.messages.some((m) => m.appId === appId && m.chat === chat)) continue;
+        try {
+          const id = await this.#deps.send(a, chat, { card: notice(n.text) });
+          n.messages.push({ appId, chat, id });
+          this.#refused.delete(key(chat));
+        } catch (e) {
+          const text = `${a.name}：没能告诉一位所有者 ${this.#name(n.machine)} 的情况，${brief(e)}`;
+          if (!mayHaveSent(e)) this.#refusedOnce(key(chat), text + '，之后再发');
+          else {
+            n.messages.push({ appId, chat });
+            this.#store.log('机器通知', text + '，可能已经发出，不再发', 'error');
+          }
+        }
       }
     }
+  }
+
+  #refusedOnce(key: string, text: string) {
+    if (this.#refused.has(key)) return;
+    this.#refused.add(key);
+    this.#store.log('机器通知', text, 'error');
   }
 
   // Changes every message of n to what it says now; when Feishu refuses one, n is stale and the next tick tries again.
@@ -197,6 +226,7 @@ export class OutageNotices {
     const retried = n.stale;
     delete n.stale;
     for (const { appId, id } of n.messages) {
+      if (!id) continue;
       try {
         await this.#deps.updateCard(this.#deps.app(appId), id, notice(n.text));
       } catch (e) {

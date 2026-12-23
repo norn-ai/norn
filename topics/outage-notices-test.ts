@@ -127,11 +127,15 @@ function overWaits() {
     log() {},
     ownerChats: () => [...allowed.allowedUsers],
   };
+  // What the next send does instead of posting, when a test sets it: fail with an error, or wait for a promise.
+  const sending: { fails?: Error; held?: Promise<void> } = {};
   const notices = new OutageNotices(store, {
     sessions: { machineWaits: () => structuredClone(waits) },
     appOf: () => 'a',
     app: fixtureApp,
     send: async (a, chatId, content) => {
+      if (sending.fails) throw sending.fails;
+      if (sending.held) await sending.held;
       posted.push([a.id, chatId, content]);
       return 'om_dm_' + posted.length;
     },
@@ -140,7 +144,7 @@ function overWaits() {
     },
     now: () => clock.now,
   });
-  return { clock, waits, posted, updated, notices };
+  return { clock, waits, posted, updated, notices, sending };
 }
 
 test('a paused journal and an integration that is unavailable on one machine are each told once and apart, each says when it is over, and the connection of the machine gets a message of its own', async () => {
@@ -191,4 +195,44 @@ test('a paused journal and an integration that is unavailable on one machine are
   await f.notices.tick();
   assert.equal(f.posted.length, 3);
   assert.equal(f.updated.length, 1, 'the message of the integration that still waits stays as it is');
+});
+
+const runtimeWait = (since: number): MachineWait => ({
+  machine: 'm',
+  reason: 'runtime_unreachable',
+  since,
+  sessions: [{ session: 's1', labels: { plugin: 'topic', topic: 's1' }, kind: 'claude' }],
+});
+
+test('a message that Feishu refused to send goes out at the next tick, and says when the machine is back', async () => {
+  const f = overWaits();
+  f.waits.push(runtimeWait(start));
+  f.clock.now += 30000;
+  f.sending.fails = coded('permission_denied', '机器人没有在这个聊天里发消息的权限');
+  await f.notices.tick();
+  assert.deepEqual(f.posted, []);
+  delete f.sending.fails;
+  await f.notices.tick();
+  assert.deepEqual(f.posted, [['a', 'ou_user', notice(lost(start, f.clock.now))]]);
+  f.waits.length = 0;
+  await f.notices.tick();
+  assert.deepEqual(f.updated, [['a', 'om_dm_1', notice(back(start, f.clock.now)).card]]);
+});
+
+test('a tick that comes while a send still waits for Feishu does nothing, so that the message that goes out says that the machine is back once it is', async () => {
+  const f = overWaits();
+  f.waits.push(runtimeWait(start));
+  f.clock.now += 30000;
+  const held = Promise.withResolvers<void>();
+  f.sending.held = held.promise;
+  const first = f.notices.tick();
+  await new Promise((resolve) => setImmediate(resolve));
+  // The machine is back while the message is on its way.
+  f.waits.length = 0;
+  await f.notices.tick();
+  held.resolve();
+  await first;
+  await f.notices.tick();
+  assert.deepEqual(f.posted, [['a', 'ou_user', notice(lost(start, f.clock.now))]]);
+  assert.deepEqual(f.updated, [['a', 'om_dm_1', notice(back(start, f.clock.now)).card]]);
 });
