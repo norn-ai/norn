@@ -354,13 +354,26 @@ export function formatRelativeTime(time: number, now = Date.now()) {
   return new Date(time).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
 }
 
-// First non-empty line of an automation task's text, used as its concise list/header title.
-export function scheduleHeadline(task: string) {
+export const scheduleNameMaxLength = 20;
+
+// Checks an automation task's name in the create form before submitting; the server's checkName remains the authority.
+export function checkScheduleName(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) return `名称不能为空，请给一个最多 ${scheduleNameMaxLength} 个字的名称`;
+  if (/[\r\n]/.test(trimmed)) return '名称只能写一行';
+  const length = [...trimmed].length;
+  if (length > scheduleNameMaxLength) return `名称最多 ${scheduleNameMaxLength} 个字，现在有 ${length} 个字，请改短`;
+  return null;
+}
+
+// Concise list/header title of an automation task: its name when set, otherwise the first non-empty line of its task text.
+export function scheduleHeadline(s: Pick<ConsoleSchedule, 'name' | 'task'>) {
+  if (s.name) return s.name;
   const line =
-    task
+    s.task
       .split('\n')
-      .map((s) => s.trim())
-      .find(Boolean) || task.trim();
+      .map((line) => line.trim())
+      .find(Boolean) || s.task.trim();
   return line || '未命名任务';
 }
 

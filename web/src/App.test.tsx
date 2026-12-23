@@ -2403,6 +2403,7 @@ test('automation tasks master-detail supports selection, hash sync, per-field in
         id: '99999999-0000-4000-8000-000000000009',
         bindingId: String(body.bindingId),
         mode: 'run' as const,
+        ...(body.name ? { name: String(body.name) } : {}),
         trigger: (body.trigger === 'message' ? 'message' : 'cron') as 'cron' | 'message',
         cron: body.cron ? String(body.cron) : undefined,
         timeZone: body.timeZone ? String(body.timeZone) : undefined,
@@ -2498,10 +2499,12 @@ test('automation tasks master-detail supports selection, hash sync, per-field in
   expect(document.querySelector('dialog')).toBeNull();
   expect(screen.getByRole('heading', { level: 2, name: '新建自动化任务' })).toBeTruthy();
   expect((screen.getByRole('button', { name: '创建' }) as HTMLButtonElement).disabled).toBe(true);
+  await user.type(screen.getByLabelText('名称'), '傍晚状态汇总');
   await user.type(screen.getByLabelText('时间（cron 表达式）'), '30 18 * * *');
   await user.type(screen.getByLabelText('任务文字'), '每天傍晚汇总状态');
   await user.click(screen.getByRole('button', { name: '创建' }));
   expect(bodyOf(fetch, '/api/schedules/save')).toEqual({
+    name: '傍晚状态汇总',
     bindingId: 'b-1',
     trigger: 'cron',
     mode: 'run',
@@ -3046,11 +3049,13 @@ test('automation tasks create enforces enabled group sources, live cron/tz previ
   expect(within(detail()).getByLabelText<HTMLInputElement>('bot-anon').checked).toBe(false);
 
   // Submit message-triggered task (always mode: 'run').
+  await user.type(within(detail()).getByLabelText('名称'), '告警核对');
   await user.click(within(detail()).getByLabelText('监控机器人'));
   await user.type(within(detail()).getByLabelText('任务文字'), '核对告警');
   await user.click(within(detail()).getByRole('button', { name: '创建' }));
   await waitFor(() =>
     expect(bodyOf(fetch, '/api/schedules/save')).toEqual({
+      name: '告警核对',
       bindingId: 'b-bots',
       trigger: 'message',
       mode: 'run',

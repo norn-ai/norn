@@ -13,6 +13,7 @@ import { AutoTextarea, InlineCheckGroup, InlineText, PropRow, PropSection } from
 import { MarkdownSection } from '../components/MarkdownSection.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import {
+  checkScheduleName,
   formatDateTime,
   formatRelativeTime,
   runOutcomeStatus,
@@ -23,6 +24,8 @@ import {
 } from '../model.ts';
 import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
+
+const nameHint = '从你的角度说清这个任务做什么，最多 20 个字';
 
 type StatusFilter = 'all' | 'enabled' | 'paused';
 
@@ -130,6 +133,7 @@ function CreateSchedulePane({
   onDirtyChange: (key: string, dirty: boolean) => void;
 }) {
   const groupBindings = useMemo(() => bindings.filter((b) => b.enabled && b.chatType === 'group'), [bindings]);
+  const [name, setName] = useState('');
   const [bindingId, setBindingId] = useState(groupBindings[0]?.id ?? '');
   const [trigger, setTrigger] = useState<TriggerKind>('cron');
   const [cron, setCron] = useState('');
@@ -139,7 +143,9 @@ function CreateSchedulePane({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const dirty = Boolean(trigger !== 'cron' || cron || timeZone !== 'Asia/Shanghai' || pickedSenders.length || task);
+  const dirty = Boolean(
+    name || trigger !== 'cron' || cron || timeZone !== 'Asia/Shanghai' || pickedSenders.length || task,
+  );
   useEffect(() => {
     onDirtyChange('create:schedule', dirty);
     return () => onDirtyChange('create:schedule', false);
@@ -147,13 +153,26 @@ function CreateSchedulePane({
 
   const currentBinding = bindings.find((b) => b.id === bindingId);
   const seenBots = currentBinding?.seenBots ?? [];
-  const canCreate = Boolean(bindingId && task.trim() && (trigger === 'message' || (cron.trim() && timeZone.trim())));
+  const nameError = name ? checkScheduleName(name) : null;
+  const canCreate = Boolean(
+    name.trim() &&
+    !nameError &&
+    bindingId &&
+    task.trim() &&
+    (trigger === 'message' || (cron.trim() && timeZone.trim())),
+  );
 
   async function submit() {
+    const invalidName = checkScheduleName(name);
+    if (invalidName) {
+      setError(invalidName);
+      return;
+    }
     setBusy(true);
     setError('');
     try {
       const result = await request<{ id: string }>('/schedules/save', {
+        name: name.trim(),
         bindingId,
         trigger,
         mode: 'run',
@@ -177,6 +196,14 @@ function CreateSchedulePane({
       <DetailHeader title="新建自动化任务" />
       <div className="md-detail-scroll">
         <PropSection title="触发配置">
+          <PropRow label="名称" hint={nameHint}>
+            <input aria-label="名称" value={name} onChange={(e) => setName(e.target.value)} />
+            {nameError && (
+              <p className="inline-error" role="alert">
+                {nameError}
+              </p>
+            )}
+          </PropRow>
           <PropRow label="来源">
             <select
               aria-label="来源"
@@ -297,6 +324,11 @@ export function SchedulesPage({
     await refresh();
   }
 
+  async function saveName(s: ConsoleSchedule, name: string) {
+    await request('/schedules/save', { id: s.id, name });
+    await refresh();
+  }
+
   // Always send the full editable fields for this schedule type so untouched fields are preserved.
   async function saveField(
     s: ConsoleSchedule,
@@ -366,7 +398,7 @@ export function SchedulesPage({
         active={selected?.id === s.id}
         muted={s.paused}
         onClick={() => onSelect(s.id)}
-        title={scheduleHeadline(s.task)}
+        title={scheduleHeadline(s)}
         badge={<Badge tone={status.tone}>{status.label}</Badge>}
         meta={
           <>
@@ -424,7 +456,7 @@ export function SchedulesPage({
     detail = (
       <div key={selected.id} className="md-detail">
         <DetailHeader
-          title={scheduleHeadline(selected.task)}
+          title={scheduleHeadline(selected)}
           badge={<Badge tone={status.tone}>{status.label}</Badge>}
           actions={
             <>
@@ -532,6 +564,15 @@ export function SchedulesPage({
             </PropSection>
 
             <PropSection title="配置">
+              <PropRow label="名称" hint={nameHint}>
+                <InlineText
+                  fieldKey={`schedule-name-${selected.id}`}
+                  ariaLabel="名称"
+                  value={selected.name ?? ''}
+                  onSave={(name) => saveName(selected, name)}
+                  onDirtyChange={onDirtyChange}
+                />
+              </PropRow>
               <PropRow label="来源">
                 <span className="prop-static">{sourceName}</span>
               </PropRow>
