@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { clientSocket, sender } from '../machines/client.ts';
+import { clientSocket, consoleApi, sender } from '../machines/client.ts';
 import type { Output } from '../machines/client.ts';
 import type { Skills, SkillReads } from './skills.ts';
 import type { Skill } from './contracts.ts';
@@ -119,37 +119,6 @@ const formats: { [K in Read]: (r: SkillReads[K]['answer'], args: string[]) => st
       : '') + r.text,
 };
 export const format = <K extends Read>(op: K, r: SkillReads[K]['answer'], args: string[]) => formats[op](r, args);
-// The console's API at BRIDGE_URL with the access key BRIDGE_ACCESS_KEY: api(p, body) sends body to /api/<p>, or reads it without one, and
-// resolves to the answer; it rejects with what the control plane refused or when it cannot be reached.
-function consoleApi(env: NodeJS.ProcessEnv) {
-  const url = env.BRIDGE_URL?.replace(/\/+$/, ''),
-    key = env.BRIDGE_ACCESS_KEY;
-  if (!url || !key)
-    throw Error(
-      '管理 skill 要设置 BRIDGE_URL（管理台的地址，例如 http://<控制面>:8080）和 BRIDGE_ACCESS_KEY（管理台的访问密钥）',
-    );
-  return async (p: string, body?: object) => {
-    let res: Response;
-    try {
-      res = await fetch(`${url}/api/${p}`, {
-        method: body ? 'POST' : 'GET',
-        headers: { authorization: 'Bearer ' + key, ...(body && { 'content-type': 'application/json' }) },
-        body: body && JSON.stringify(body),
-      });
-    } catch (e) {
-      throw Error(`连不上控制面 ${url}：${e.cause?.code || e.cause?.message || e.message}`);
-    }
-    // The console's answer, as it arrives.
-    let r: any;
-    try {
-      r = await res.json();
-    } catch {
-      throw Error(`控制面的回答不是 JSON（HTTP ${res.status}）`);
-    }
-    if (!res.ok) throw Error(r.error || '控制面回答 ' + res.status);
-    return r;
-  };
-}
 // What an import leaves out at any depth: the environments that machines keep for a skill (see environments in machine.ts) and the caches
 // that tools write next to its files. They belong to the machine it was read on and are rebuilt there: a .venv can hold 150 MB for one
 // skill and does not run on another system. The names are the ones that Python, Node and macOS tools use, fixed on purpose: a list of
@@ -183,7 +152,7 @@ async function filesOf(dir: string) {
 }
 // Management op with args through the console's API (see consoleApi); resolves to what it prints.
 async function manage(op: Exclude<Op, Read>, [first, second]: string[], env: NodeJS.ProcessEnv) {
-  const api = consoleApi(env);
+  const api = consoleApi(env, '管理 skill');
   switch (op) {
     case 'import': {
       const name = path.basename(path.resolve(first)),

@@ -171,7 +171,9 @@ async function violations(file: string, text: string) {
       if (layerOf(file) === 3) return true;
       if (commands.has(file)) {
         if (target === 'machines/client.ts')
-          return !symbols.length || symbols.some((n) => !['clientSocket', 'sender', 'Output'].includes(n));
+          return (
+            !symbols.length || symbols.some((n) => !['clientSocket', 'sender', 'consoleApi', 'Output'].includes(n))
+          );
         if (target === 'machines/command-agent.ts')
           return !symbols.length || symbols.some((n) => !['locate'].includes(n));
         return !(
@@ -223,6 +225,8 @@ test('only registered machine commands may use local command interfaces', async 
   ]) {
     assert.equal(layerOf(file), 4);
     assert.deepEqual(await violations(file, "import {sender} from '../machines/client.ts'"), []);
+    assert.deepEqual(await violations(file, "import {consoleApi} from '../machines/client.ts'"), []);
+    assert.equal((await violations(file, "import {serve} from '../machines/client.ts'")).length, 1);
     assert.equal((await violations(file, "import '../machines/link.ts'")).length, 1);
     assert.equal((await violations(file, "import {skillMark} from '../machines/machine.ts'")).length, 1);
   }

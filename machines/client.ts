@@ -268,6 +268,39 @@ function send(socket: string, path: string, body: object, locator?: Locator) {
     req.end(data);
   });
 }
+// The console's API at BRIDGE_URL with the access key BRIDGE_ACCESS_KEY, which the management operations of a command use from wherever
+// the owner runs them, as the console's own requests do: api(p, body) sends body to /api/<p>, or reads it without one, and resolves to the
+// answer; it rejects with what the control plane refused or when it cannot be reached. what names the management that needs the two
+// variables, as in 管理 skill or norn knowledge preload, for the refusal when one is not set.
+export function consoleApi(env: NodeJS.ProcessEnv, what: string) {
+  const url = env.BRIDGE_URL?.replace(/\/+$/, ''),
+    key = env.BRIDGE_ACCESS_KEY;
+  if (!url || !key)
+    throw Error(
+      `${what} 要设置 BRIDGE_URL（管理台的地址，例如 http://<控制面>:8080）和 BRIDGE_ACCESS_KEY（管理台的访问密钥）`,
+    );
+  return async (p: string, body?: object) => {
+    let res: Response;
+    try {
+      res = await fetch(`${url}/api/${p}`, {
+        method: body ? 'POST' : 'GET',
+        headers: { authorization: 'Bearer ' + key, ...(body && { 'content-type': 'application/json' }) },
+        body: body && JSON.stringify(body),
+      });
+    } catch (e) {
+      throw Error(`连不上控制面 ${url}：${e.cause?.code || e.cause?.message || e.message}`);
+    }
+    // The console's answer, as it arrives.
+    let r: any;
+    try {
+      r = await res.json();
+    } catch {
+      throw Error(`控制面的回答不是 JSON（HTTP ${res.status}）`);
+    }
+    if (!res.ok) throw Error(r.error || '控制面回答 ' + res.status);
+    return r;
+  };
+}
 // Connects and stays connected until the process ends. After a connection ends or fails it dials again 1 s later, doubling the wait up
 // to 30 s, and from 1 s again once a hello succeeds. It dials again after a refusal too (a wrong token or another protocol version), so
 // it gets in by itself once the other side is fixed. A connection on which nothing arrives for three heartbeats, which the control plane
