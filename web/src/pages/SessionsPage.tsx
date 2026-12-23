@@ -17,11 +17,11 @@ import { Icon } from '../components/Icon.tsx';
 import { PropSection } from '../components/InlineFields.tsx';
 import { MarkdownContent } from '../components/MarkdownContent.tsx';
 import { DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
-import { nodeDisplayTitle, nodeKindLabel, nodeStatusLabel, SessionGraph } from '../components/SessionGraph.tsx';
+import { nodeDisplayTitle, nodeKindLabel, SessionGraph } from '../components/SessionGraph.tsx';
 import { SessionMessages } from '../components/SessionMessages.tsx';
 import { TranscriptList } from '../components/TranscriptList.tsx';
 import { layoutGraph } from '../graph-layout.ts';
-import { askSource, formatDateTime, formatRelativeTime, sessionStatus, taskStatus } from '../model.ts';
+import { askSource, formatDateTime, formatRelativeTime, nodeStatus, sessionStatus, taskStatus } from '../model.ts';
 import type { BridgeState } from '../useBridge.ts';
 
 type Scope = 'open' | 'all';
@@ -114,7 +114,8 @@ function SessionDetail({
     };
   }, [topic.id]);
 
-  const status = sessionStatus({ state: detail?.state ?? topic.state, status: topic.status });
+  // From the topic, which is read again and again, while the detail is read once and says how the topic stood then.
+  const status = sessionStatus(topic);
   const taskBadge = detail?.task ? taskStatus(detail.task.state) : null;
 
   return (
@@ -234,7 +235,8 @@ function AskDetail({ ask, onClose }: { ask: ConsoleAsk; onClose?: (e: ReactMouse
   }, [ask.id]);
 
   const current = detail ?? ask;
-  const status = sessionStatus(current);
+  // From the ask, which is read again and again, while the detail is read once and says how the ask stood then.
+  const status = sessionStatus(ask);
 
   return (
     <>
@@ -356,13 +358,13 @@ function nodeKeyFromState(state: BridgeState, id: string): GraphNodeKey | null {
 }
 
 function isRootOpen(root: GraphRoot): boolean {
-  return Boolean(root.node.live) || root.running > 0;
+  return Boolean(root.node.live) || root.unfinishedDescendants > 0;
 }
 
-function rootDescendantsText(root: Pick<GraphRoot, 'descendants' | 'running' | 'node'>): string | null {
+function rootDescendantsText(root: Pick<GraphRoot, 'descendants' | 'workingDescendants' | 'node'>): string | null {
   if (root.node.resident || root.descendants === 0) return null;
-  return root.running > 0
-    ? `下面 ${root.descendants} 个会话 · ${root.running} 个在进行`
+  return root.workingDescendants > 0
+    ? `下面 ${root.descendants} 个会话 · ${root.workingDescendants} 个在工作`
     : `下面 ${root.descendants} 个会话`;
 }
 
@@ -902,7 +904,7 @@ export function SessionsPage({
     rootsData !== null && filteredRoots.length > 0
       ? filteredRoots.map((r) => {
           const { node } = r;
-          const status = nodeStatusLabel(node);
+          const status = nodeStatus(node);
           const timeMs = r.lastActiveAt;
           const meta = [nodeKindLabel(node), bindingNames[node.bindingId]].filter(Boolean).join(' · ');
           const summaryText = rootDescendantsText(r);

@@ -400,8 +400,8 @@ export function SchedulesPage({
   );
 
   const listItems = filtered.map((s) => {
-    const status = scheduleStatus(s);
     const latest = s.runs.at(-1);
+    const status = scheduleStatus({ ...s, lastOutcome: latest?.outcome });
     const isMessage = s.trigger === 'message';
     const isEvent = s.trigger === 'event';
     return (
@@ -451,10 +451,10 @@ export function SchedulesPage({
       </div>
     );
   } else {
-    const status = scheduleStatus(selected);
     const runs = selected.runs.slice().reverse();
     const events = (selected.recentEvents ?? []).slice().reverse();
     const latest = selected.runs.at(-1);
+    const status = scheduleStatus({ ...selected, lastOutcome: latest?.outcome });
     const isMessage = selected.trigger === 'message';
     const isEvent = selected.trigger === 'event';
     const shortId = selected.id.slice(0, 8);

@@ -329,7 +329,7 @@ test('machines master-detail lists runtime agents, shows client status/errors, c
   const [reviewer, codex, blocked] = detail().querySelectorAll<HTMLElement>('.agent-row');
   expect(within(reviewer).getByText('reviewer')).toBeTruthy();
   expect(within(reviewer).getByText('w1:p2 · /work')).toBeTruthy();
-  expect(within(reviewer).getByText('运行中').classList.contains('warn')).toBe(true);
+  expect(within(reviewer).getByText('工作中').className).toBe('badge');
   expect(within(reviewer).queryByText('未识别 Agent 会话')).toBeNull();
   expect(within(codex).getByText('codex')).toBeTruthy();
   expect(within(codex).getByText('空闲').classList.contains('neutral')).toBe(true);
@@ -824,8 +824,8 @@ test('sessions page defaults to non-closed topics, switches to all, filters by s
 
   // Default scope is 未结束: newest first, excluding closed topics.
   expect(items().map((r) => r.querySelector('.md-item-title')?.textContent)).toEqual(['升级依赖', '修复登录页']);
-  expect(within(items()[0]).getByText('失败').classList.contains('error')).toBe(true);
-  expect(within(items()[1]).getByText('运行中').className).toBe('badge');
+  expect(within(items()[0]).getByText('启动失败').classList.contains('error')).toBe(true);
+  expect(within(items()[1]).getByText('工作中').className).toBe('badge');
   expect(items()[1].querySelector('time')!.getAttribute('datetime')).toBe('2026-09-28T01:02:00.000Z');
 
   // Filter by a source with only closed topics -> empty state for 未结束.
@@ -931,14 +931,14 @@ test('sessions page lists background asks with source and status badges, filters
   expect(screen.queryByRole('button', { name: /启动失败的后台调用/ })).toBeNull();
 
   expect(within(openItem).getByText(/后台会话/)).toBeTruthy();
-  expect(within(openItem).getByText('运行中').className).toBe('badge');
+  expect(within(openItem).getByText('工作中').className).toBe('badge');
 
   const waitingItem = screen.getByRole('button', { name: /等待确认的后台调用/ });
   expect(within(waitingItem).getByText(/后台会话/)).toBeTruthy();
-  expect(within(waitingItem).getByText('等待处理').classList.contains('warn')).toBe(true);
+  expect(within(waitingItem).getByText('等待确认').classList.contains('warn')).toBe(true);
 
   const startingItem = screen.getByRole('button', { name: /启动中的后台调用/ });
-  expect(within(startingItem).getByText('启动中').classList.contains('warn')).toBe(true);
+  expect(within(startingItem).getByText('启动中').className).toBe('badge');
 
   // Open detail of ask-open: shows source, report conclusion, transcript, and no Feishu link.
   await user.click(openItem);
@@ -955,7 +955,7 @@ test('sessions page lists background asks with source and status badges, filters
   const closedItem = screen.getByRole('button', { name: /已结束的后台调用/ });
   expect(within(closedItem).getByText('已结束').classList.contains('neutral')).toBe(true);
   const failedItem = screen.getByRole('button', { name: /启动失败的后台调用/ });
-  expect(within(failedItem).getByText('失败').classList.contains('error')).toBe(true);
+  expect(within(failedItem).getByText('启动失败').classList.contains('error')).toBe(true);
 
   await user.click(failedItem);
   expect(await within(detail).findByText('目标机器不在线')).toBeTruthy();
@@ -999,6 +999,7 @@ test('bindings page shows session counts and jumps to sessions page pre-filtered
     enabled: true,
     defaultProjectId: 'p-1',
   });
+  state.topics.push({ ...state.topics[0], id: 't-over', state: 'closed', status: undefined });
   stubFetch({ '/api/state': state });
   const user = userEvent.setup();
   render(<App />);
@@ -1009,11 +1010,11 @@ test('bindings page shows session counts and jumps to sessions page pre-filtered
 
   // Select empty group: no session count link shown.
   await user.click(screen.getByRole('button', { name: /空群/ }));
-  expect(screen.queryByRole('button', { name: /运行中/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /未结束/ })).toBeNull();
 
-  // Select b-1: shows "运行中 1 · 共 2" and jumps to sessions page pre-filtered.
+  // Select b-1: shows how many of its topics are not over and jumps to sessions page pre-filtered.
   await user.click(screen.getByRole('button', { name: /个人助手/ }));
-  await user.click(screen.getByRole('button', { name: '运行中 1 · 共 2' }));
+  await user.click(screen.getByRole('button', { name: '未结束 2 · 共 3' }));
   expect(screen.getByRole('heading', { name: '会话' })).toBeTruthy();
   expect(screen.getByLabelText<HTMLSelectElement>('来源').value).toBe('b-1');
 });
@@ -1273,11 +1274,11 @@ test('sessions page shows topic session status in list and detail and displays a
   await user.click(await screen.findByRole('button', { name: '会话3' }));
 
   const waitItem = await screen.findByRole('button', { name: /等待审批的话题/ });
-  expect(within(waitItem).getByText('等待处理').classList.contains('warn')).toBe(true);
+  expect(within(waitItem).getByText('等待确认').classList.contains('warn')).toBe(true);
   const workItem = screen.getByRole('button', { name: /正在执行的话题/ });
-  expect(within(workItem).getByText('运行中').className).toBe('badge');
+  expect(within(workItem).getByText('工作中').className).toBe('badge');
   const idleItem = screen.getByRole('button', { name: /空闲等待的话题/ });
-  expect(within(idleItem).getByText('运行中').className).toBe('badge');
+  expect(within(idleItem).getByText('空闲').classList.contains('neutral')).toBe(true);
 
   const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
   const agentRowValue = () => {
@@ -1285,23 +1286,23 @@ test('sessions page shows topic session status in list and detail and displays a
     return dt.parentElement?.querySelector('dd')?.textContent;
   };
 
-  // Waiting topic: detail header shows 等待处理 and Agent row shows agentName.
+  // Waiting topic: detail header shows 等待确认 and Agent row shows agentName.
   await user.click(waitItem);
   expect(await within(detail()).findByText('这个会话没有对话记录')).toBeTruthy();
-  expect(within(detail()).getByText('等待处理').classList.contains('warn')).toBe(true);
+  expect(within(detail()).getByText('等待确认').classList.contains('warn')).toBe(true);
   expect(agentRowValue()).toBe('feishu-wait');
 
-  // Working topic: detail header shows 运行中 and Agent row shows agentName.
+  // Working topic: detail header shows 工作中 and Agent row shows agentName.
   await user.click(workItem);
   expect(await within(detail()).findByText('feishu-work')).toBeTruthy();
-  expect(within(detail()).getByText('运行中').className).toBe('badge');
+  expect(within(detail()).getByText('工作中').className).toBe('badge');
   expect(agentRowValue()).toBe('feishu-work');
 
-  // Idle topic without agentName: detail header shows 运行中 and Agent row falls back to —.
+  // Idle topic without agentName: detail header shows 空闲 and Agent row falls back to —.
   await user.click(idleItem);
   expect(await within(detail()).findByText('空闲等待的话题')).toBeTruthy();
   expect(await within(detail()).findByText('这个会话没有对话记录')).toBeTruthy();
-  expect(within(detail()).getByText('运行中').className).toBe('badge');
+  expect(within(detail()).getByText('空闲').classList.contains('neutral')).toBe(true);
   expect(agentRowValue()).toBe('—');
 });
 
@@ -1341,12 +1342,11 @@ test('sessions page keeps task status independent from session status', async ()
   const headerBadge = () => detail().querySelector<HTMLElement>('.md-detail-head .badge')!;
   const taskBadge = () => detail().querySelector<HTMLElement>('.detail-task .badge')!;
 
-  // Open session with achieved task: session badge is 运行中, task badge is 已完成.
+  // Open session with achieved task: session badge is 空闲, task badge is 已完成.
   await user.click(await screen.findByRole('button', { name: /评审/ }));
   expect(await within(detail()).findByText('评审改动')).toBeTruthy();
-  expect(headerBadge().textContent).toBe('运行中');
-  expect(headerBadge().classList.contains('badge')).toBe(true);
-  expect(['warn', 'error', 'neutral'].some((c) => headerBadge().classList.contains(c))).toBe(false);
+  expect(headerBadge().textContent).toBe('空闲');
+  expect(headerBadge().classList.contains('neutral')).toBe(true);
   expect(taskBadge().textContent).toBe('已完成');
   expect(taskBadge().classList.contains('badge')).toBe(true);
   expect(['warn', 'error', 'neutral'].some((c) => taskBadge().classList.contains(c))).toBe(false);
@@ -2335,7 +2335,7 @@ test('disabled machines hide refresh, direct-chat bindings hide edit, empty sess
   await user.click(screen.getByRole('button', { name: /私聊用户/ }));
   expect(screen.queryByLabelText('默认项目')).toBeNull();
   expect(screen.queryByRole('switch', { name: '需要 @ 机器人' })).toBeNull();
-  expect(screen.queryByRole('button', { name: /运行中/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /未结束/ })).toBeNull();
 
   await user.click(nav('项目'));
   expect(screen.getByLabelText('deploy-notes')).toBeTruthy();

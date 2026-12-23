@@ -31,13 +31,14 @@ export type GraphNode = {
   phrase?: string;
   // Origin of the topic, present only on non-resident topic nodes.
   origin?: GraphTopicOrigin;
-  // True on the resident agent's topic; such a root always has descendants=0 and running=0.
+  // True on the resident agent's topic; such a root never has descendants.
   resident?: true;
   // True on delegated background asks.
   delegated?: true;
   createdAt: number;
   activeAt: number;
-  // True while the session is unfinished (non-closed topic, starting/open ask, or schedule with an active run).
+  // True while the session is unfinished (non-closed topic, starting/open ask, or schedule with an active run). It does not say that an
+  // agent is at work: a session whose agent sits idle or has exited is unfinished too, and its status tells them apart.
   live?: true;
 };
 
@@ -55,7 +56,11 @@ export type GraphEdge = {
 export type GraphRoot = {
   node: GraphNode;
   descendants: number;
-  running: number;
+  // How many of the descendants are unfinished (see GraphNode.live).
+  unfinishedDescendants: number;
+  // How many of the descendants have an agent with something under way: starting, working, or waiting on an answer or on what keeps its
+  // inputs back.
+  workingDescendants: number;
   // Maximum activeAt across the whole tree, in milliseconds.
   lastActiveAt: number;
   // Deduplicated binding IDs of the root and every topic in its tree.

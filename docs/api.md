@@ -106,7 +106,8 @@
 | --- | --- |
 | `node` | 根会话自己，见下面的节点字段。 |
 | `descendants` | 树里除了根以外的节点数，按整棵树算。 |
-| `running` | 其中没有结束（`live`）的节点数。 |
+| `unfinishedDescendants` | 其中没有结束（`live`）的节点数。管理台的「未结束」列出根会话自己没有结束、或者这个数大于 0 的树。 |
+| `workingDescendants` | 其中 Agent 手上有事的节点数：话题和后台会话的 `state` 是 `starting`，或者 `status` 是 `starting`、`working`、`waiting`、`stuck`。空闲（`idle`）和已经退出（`suspended`）的不算，虽然它们的会话没有结束。管理台写作「M 个在工作」。 |
 | `lastActiveAt` | 整棵树里最近一次活动的时间（最大的 `activeAt`），毫秒。 |
 | `bindingIds` | 根会话和树里每个话题所在的绑定，去重。根下面的后台会话不算：它的绑定只是路由用的所有者私聊，在飞书里没有线程。 |
 
@@ -130,11 +131,11 @@
 | `outcome` | 话题是任务的状态（`open`、`achieved`、`dropped`，还没有任务时是 `open`）；后台会话是最近一次报告的结果（`achieved` 或 `dropped`），没有报告时没有这一项；自动化任务是最后一条运行记录的 `outcome`，没有运行过时没有这一项。 |
 | `phrase` | 只有自动化任务有：触发方式的说法。 |
 | `origin` | 话题的来源，常驻 Agent 的话题没有：`message`（聊天里的消息开的，也包括分不出来源的）、`adopted`（接管的，或者 Agent 自己绑定的）、`api`（经接口开的，请求带了 `key`）、`agent`（别的会话开的或问的，包括常驻 Agent）、`schedule`（自动化任务的运行开的或绑定的）。上游已经不在时来源不变。 |
-| `resident` | 常驻 Agent 的话题为 `true`，它的 `descendants` 和 `running` 总是 0。 |
+| `resident` | 常驻 Agent 的话题为 `true`，它的 `descendants` 总是 0。 |
 | `delegated` | 交办的后台会话为 `true`。 |
 | `createdAt` | 创建时间，毫秒。 |
 | `activeAt` | 最近一次活动的时间，毫秒。话题是话题创建和它的任务日志最后一条记录里较晚的，和 `norn task waiting` 说的一样；后台会话是 `/api/state` 里的 `lastActiveAt`；自动化任务有一次运行正在进行时是现在，否则是各条运行记录的结束时间（没有结束时间的取处理时间）和最近的外部事件的收到时间（`recentEvents`）里最晚的，两样都没有时是创建时间。 |
-| `live` | 没有结束时为 `true`：话题的状态不是 `closed`（启动失败的也算没有结束），后台会话是 `starting` 或 `open`，自动化任务有一次运行正在进行。 |
+| `live` | 没有结束时为 `true`：话题的状态不是 `closed`（启动失败的也算没有结束），后台会话是 `starting` 或 `open`，自动化任务有一次运行正在进行。它不表示 Agent 在工作：会话要到 7 天没有动静才关，这期间 Agent 大多空闲或者已经退出，看 `status` 才知道。 |
 
 ## 经接口开话题
 

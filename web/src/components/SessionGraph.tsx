@@ -18,7 +18,8 @@ import type { KeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
 import type { GraphEdgeKind, GraphNode, GraphNodeKey, GraphTopicOrigin } from '../../../tasks/graph-types.ts';
 import { CARD_HEIGHT, CARD_WIDTH, relatedNodeKeys } from '../graph-layout.ts';
 import type { GraphLayout, SessionFlowEdge, SessionFlowNode } from '../graph-layout.ts';
-import { formatRelativeTime, runOutcomeStatus, sessionStatus } from '../model.ts';
+import { formatRelativeTime, nodeStates, nodeStatus } from '../model.ts';
+import type { Tone } from '../model.ts';
 import { Icon } from './Icon.tsx';
 
 const VISIBLE_PADDING = 24;
@@ -56,18 +57,8 @@ export function nodeKindLabel(node: GraphNode): string {
   return node.resident ? '常驻' : '话题';
 }
 
-export function nodeStatusLabel(node: GraphNode): { label: string; tone: 'ok' | 'warn' | 'error' | 'neutral' } {
-  if (node.kind === 'schedule') {
-    if (node.state === 'paused') return { label: '已暂停', tone: 'neutral' };
-    if (node.live) return { label: '运行中', tone: 'warn' };
-    if (node.outcome) return runOutcomeStatus(node.outcome);
-    return { label: '启用', tone: 'ok' };
-  }
-  return sessionStatus({ state: node.state, status: node.status });
-}
-
 export function nodeAccessibleName(node: GraphNode): string {
-  return `${nodeDisplayTitle(node.title)} · ${nodeKindLabel(node)} · ${nodeStatusLabel(node).label}`;
+  return `${nodeDisplayTitle(node.title)} · ${nodeKindLabel(node)} · ${nodeStatus(node).label}`;
 }
 
 function isNodeFailed(node: GraphNode): boolean {
@@ -77,23 +68,26 @@ function isNodeFailed(node: GraphNode): boolean {
   return false;
 }
 
-function isNodeClosed(node: GraphNode): boolean {
-  if (node.live) return false;
-  return node.state === 'closed' || node.state === 'paused';
+// The tone of the border of a node: that of its state. One whose work failed has that of a failure too, unless its agent is at work again
+// or waits for the owner, which is what counts now.
+function borderTone(node: GraphNode): Tone {
+  const { tone } = nodeStatus(node);
+  return tone === 'neutral' && isNodeFailed(node) ? 'error' : tone;
+}
+
+// The look of a card, and of its sample in the legend. A neutral tone keeps the plain border.
+function cardLook(tone: Tone, faded?: boolean): string {
+  return [tone !== 'neutral' && `graph-node--${tone}`, faded && 'graph-node--faded'].filter(Boolean).join(' ');
 }
 
 const SessionNodeCard = memo(function SessionNodeCard({ data, selected }: NodeProps<SessionFlowNode>) {
   const { node, dimmed, highlighted } = data;
-  const status = nodeStatusLabel(node);
-  const failed = isNodeFailed(node);
-  const closed = isNodeClosed(node);
+  const status = nodeStatus(node);
   const cls = [
     'graph-node',
     `graph-node--${node.kind}`,
     node.delegated && 'graph-node--delegated',
-    node.live && 'graph-node--live',
-    failed && 'graph-node--failed',
-    closed && 'graph-node--closed',
+    cardLook(borderTone(node), status.faded),
     selected && 'graph-node--selected',
     dimmed && 'graph-node--dimmed',
     highlighted && 'graph-node--highlighted',
@@ -314,6 +308,17 @@ function SessionGraphInner({ layout, selectedKey, hasDetail = false, returnFocus
     return items;
   }, [layout.nodes]);
 
+  const presentStates = useMemo(() => {
+    const seen = new Set(layout.nodes.map((n) => nodeStatus(n.data.node)));
+    return nodeStates.filter((state) => seen.has(state));
+  }, [layout.nodes]);
+
+  // Whether the border of a node tells of a failure that its state does not name.
+  const hasFailedWork = useMemo(
+    () => layout.nodes.some(({ data }) => borderTone(data.node) !== nodeStatus(data.node).tone),
+    [layout.nodes],
+  );
+
   const presentEdgeKinds = useMemo(() => {
     const seen = new Set<GraphEdgeKind>();
     for (const e of rawEdges) seen.add(e.kind);
@@ -389,6 +394,31 @@ function SessionGraphInner({ layout, selectedKey, hasDetail = false, returnFocus
                   </ul>
                 </div>
               )}
+              {presentStates.length > 0 && (
+                <div className="graph-legend-section">
+                  <div className="graph-legend-heading">状态</div>
+                  <ul className="graph-legend-list">
+                    {presentStates.map((state) => (
+                      <li key={state.label}>
+                        <span className={`graph-state-sample ${cardLook(state.tone, state.faded)}`}>
+                          <span className={`graph-dot graph-dot--${state.tone}`} />
+                        </span>
+                        <span>
+                          <strong>{state.label}</strong>：{state.description}
+                        </span>
+                      </li>
+                    ))}
+                    {hasFailedWork && (
+                      <li>
+                        <span className="graph-state-sample graph-node--error" />
+                        <span>
+                          <strong>红色边框</strong>：汇报了没有做成，或者上次运行失败
+                        </span>
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
               {presentEdgeKinds.length > 0 && (
                 <div className="graph-legend-section">
                   <div className="graph-legend-heading">连线</div>
@@ -415,7 +445,7 @@ function SessionGraphInner({ layout, selectedKey, hasDetail = false, returnFocus
           <div className="graph-tooltip-row">
             <span>{nodeKindLabel(hoveredNode)}</span>
             <span>·</span>
-            <span>{nodeStatusLabel(hoveredNode).label}</span>
+            <span>{nodeStatus(hoveredNode).label}</span>
             {hoveredNode.bindingId && bindingNames[hoveredNode.bindingId] && (
               <>
                 <span>·</span>

@@ -1,6 +1,8 @@
 // Dev-only fake API middleware for previewing the console without running the real server or connecting to Feishu.
 // Loaded only by Vite's dev server in `--mode preview`; never imported by web/src or included in `npm run build`.
 
+import { isWorking } from '../tasks/graph.ts';
+
 const toBase64 = (text) => Buffer.from(text, 'utf8').toString('base64');
 
 const avatarSvg = (label, bg) =>
@@ -408,6 +410,7 @@ function createPreviewState() {
         agentName: 'feishu-t1',
         title: '排查登录态刷新偶发 401 问题',
         state: 'ready',
+        status: 'working',
         error: '',
         createdAt: baseTime - 900_000,
       },
@@ -494,6 +497,7 @@ function createPreviewState() {
         agentName: 'feishu-t6',
         title: '定时任务：每周五汇总发布变更清单',
         state: 'ready',
+        status: 'idle',
         error: '',
         scheduled: { id: 'sch-weekly-release', n: 6 },
         createdAt: baseTime - 3_600_000,
@@ -509,6 +513,7 @@ function createPreviewState() {
         agentName: 'feishu-long-session-agent-name',
         title: '[P0] 修复在多区域高并发场景下由于 Token 刷新竞态导致的管理台偶发 401 自动登出且未保存草稿丢失问题',
         state: 'ready',
+        status: 'waiting',
         error: '',
         createdAt: baseTime - 600_000,
       },
@@ -1415,16 +1420,30 @@ function createPreviewGraph() {
     '内部 RPC 超时传递链核查',
     '多活机房流量回切预案验证',
   ];
+  // Most sessions under the hub are not over, but their agents exited days ago; the last ones have the other states.
+  const hubStatuses = new Map([
+    [28, 'idle'],
+    [29, 'idle'],
+    [30, 'idle'],
+    [32, 'stuck'],
+    [33, 'waiting'],
+    [34, 'starting'],
+    [35, 'working'],
+    [36, 'working'],
+  ]);
   const hubChildKeys = [];
   stabilityModules.forEach((title, idx) => {
     const isTopic = idx % 3 === 0;
     const isDelegated = !isTopic && idx % 4 === 1;
     const id = isTopic ? `t-g-stab-${idx + 1}` : `ask-g-stab-${idx + 1}`;
     const key = isTopic ? `topic:${id}` : `ask:${id}`;
-    const isLive = idx >= stabilityModules.length - 4;
     const isFailed = idx === 31;
+    const isLive = idx >= 8 && !isFailed;
+    const status = hubStatuses.get(idx) ?? 'suspended';
+    // Its agent reported that it could not do what it was asked, and its session goes on.
+    const isDropped = idx === 13;
     const cAgo = (8 - idx * 0.19) * D;
-    const aAgo = isLive ? (stabilityModules.length - idx) * 16 * M : (7.5 - idx * 0.18) * D;
+    const aAgo = isLive && status !== 'suspended' ? (stabilityModules.length - idx) * 16 * M : (7.5 - idx * 0.18) * D;
     addNode({
       key,
       kind: isTopic ? 'topic' : 'ask',
@@ -1432,8 +1451,8 @@ function createPreviewGraph() {
       title,
       bindingId: isTopic ? 'b-1' : 'b-2',
       state: isFailed ? 'failed' : isLive ? (isTopic ? 'ready' : 'open') : 'closed',
-      ...(isLive ? { status: 'working', live: true } : {}),
-      outcome: isFailed ? 'dropped' : isLive ? (isTopic ? 'open' : undefined) : 'achieved',
+      ...(isLive ? { status, live: true } : {}),
+      outcome: isFailed || isDropped ? 'dropped' : isLive ? (isTopic ? 'open' : undefined) : 'achieved',
       ...(isTopic ? { origin: 'agent' } : {}),
       ...(isDelegated ? { delegated: true } : {}),
       createdAt: now - cAgo,
@@ -1594,6 +1613,7 @@ function createPreviewGraph() {
     ['b-3', '规范灰度发布前自动冒烟检查', ['汇总核心业务探针接口', '接入发布阻断钩子'], false, 16],
     ['b-1', '优化管理台表格与详情加载耗时', ['合并重复状态轮询请求', '验证弱网下骨架屏展示'], true, 17],
   ];
+  const treeStatuses = ['working', 'suspended', 'idle', 'waiting'];
   treeTemplates.forEach(([bid, rootTitle, childTitles, live, idx]) => {
     const rId = `t-g-tree-${idx + 1}`;
     const aAgo = live ? (35 + idx * 14) * M : (1.2 + idx * 0.4) * D;
@@ -1605,7 +1625,7 @@ function createPreviewGraph() {
       title: rootTitle,
       bindingId: bid,
       state: live ? 'ready' : 'closed',
-      ...(live ? { status: idx % 2 === 0 ? 'working' : 'idle', live: true } : {}),
+      ...(live ? { status: treeStatuses[idx % treeStatuses.length], live: true } : {}),
       outcome: live ? 'open' : 'achieved',
       origin: 'message',
       createdAt: now - cAgo,
@@ -1623,7 +1643,7 @@ function createPreviewGraph() {
           title: cTitle,
           bindingId: 'b-2',
           state: childLive ? 'open' : 'closed',
-          ...(childLive ? { status: 'working', live: true } : { outcome: 'achieved' }),
+          ...(childLive ? { status: idx % 2 === 0 ? 'working' : 'suspended', live: true } : { outcome: 'achieved' }),
           ...(ci === 1 ? { delegated: true } : {}),
           createdAt: now - (cAgo - (ci + 1) * 3 * H),
           activeAt: now - (childLive ? aAgo : aAgo + (ci + 1) * H),
@@ -1639,7 +1659,7 @@ function createPreviewGraph() {
     ['s-g-duty-brief', 'b-3', '每日早间值班简报汇总', '每天 08:30', 'active', 'done', false, 20 * D, 6 * H],
     ['s-g-eu-health', 'b-4', '海外节点健康状态巡检', '每 30 分钟', 'active', 'done', false, 18 * D, 22 * M],
     ['s-g-cost-report', 'b-3', '每周资源水位与成本周报', '每周五 17:00', 'paused', 'skipped', false, 15 * D, 3 * D],
-    ['s-g-cert-audit', 'b-3', '每周证书有效期巡检', '每周一 09:00', 'active', 'done', false, 22 * D, 2 * D],
+    ['s-g-cert-audit', 'b-3', '每周证书有效期巡检', '每周一 09:00', 'active', 'failed', false, 22 * D, 2 * D],
     ['s-g-dep-scan', 'b-1', '每日依赖安全漏洞扫描', '每天 07:00', 'active', 'running', true, 16 * D, 11 * M],
   ];
   for (const [id, bid, title, phrase, state, outcome, live, cAgo, aAgo] of soloSchedules) {
@@ -1698,6 +1718,15 @@ function createPreviewGraph() {
   ];
   const bindingsCycle = ['b-1', 'b-2', 'b-3', 'b-4'];
 
+  // The first roots have one state each; undefined is a session that the session layer does not know.
+  const soloStatuses = ['working', 'idle', 'suspended', undefined, 'waiting', 'stuck', 'starting', undefined];
+  const soloStates = new Map([
+    [3, 'failed'],
+    [8, 'starting'],
+    [9, 'choosing'],
+    [14, 'failed'],
+  ]);
+
   for (let i = 0; i < 272; i += 1) {
     const seed = soloTopicsSeed[i];
     const bid = seed ? seed[0] : bindingsCycle[i % bindingsCycle.length];
@@ -1707,7 +1736,9 @@ function createPreviewGraph() {
     const origin = seed ? seed[2] : i % 7 === 0 ? 'api' : i % 11 === 0 ? 'adopted' : 'message';
     const isAsk = i >= 24 && i % 19 === 0;
     const isLive = i < 12;
-    const isFailed = i === 3 || i === 14;
+    const special = soloStates.get(i);
+    const isFailed = special === 'failed';
+    const status = special ? undefined : soloStatuses[i % soloStatuses.length];
     const aAgo = isLive ? (28 + i * 17) * M : (6 + i * 2.1) * H;
     const id = isAsk ? `ask-g-solo-${i + 1}` : `t-g-solo-${i + 1}`;
     addNode({
@@ -1716,8 +1747,8 @@ function createPreviewGraph() {
       id,
       title,
       bindingId: isAsk ? 'b-2' : bid,
-      state: isFailed ? 'failed' : isLive ? (isAsk ? 'open' : 'ready') : 'closed',
-      ...(isLive ? { status: i % 3 === 0 ? 'working' : 'idle', live: true } : {}),
+      state: special ?? (isLive ? (isAsk ? 'open' : 'ready') : 'closed'),
+      ...(isLive || (isFailed && !isAsk) ? { ...(status && { status }), live: true } : {}),
       outcome: isFailed ? 'dropped' : isLive ? (isAsk ? undefined : 'open') : 'achieved',
       ...(isAsk ? {} : { origin }),
       createdAt: now - aAgo - 4 * H,
@@ -1762,7 +1793,8 @@ function createPreviewGraph() {
         roots.push({
           node,
           descendants: 0,
-          running: 0,
+          unfinishedDescendants: 0,
+          workingDescendants: 0,
           lastActiveAt: node.activeAt,
           bindingIds: [node.bindingId],
         });
@@ -1770,7 +1802,8 @@ function createPreviewGraph() {
       }
       const sub = collectSubtree(node.key);
       const descendants = sub.length - 1;
-      const running = sub.slice(1).filter((n) => Boolean(n.live)).length;
+      const unfinishedDescendants = sub.slice(1).filter((n) => Boolean(n.live)).length;
+      const workingDescendants = sub.slice(1).filter(isWorking).length;
       const lastActiveAt = Math.max(...sub.map((n) => n.activeAt));
       const bindingSet = new Set();
       if (node.bindingId) bindingSet.add(node.bindingId);
@@ -1780,7 +1813,8 @@ function createPreviewGraph() {
       roots.push({
         node,
         descendants,
-        running,
+        unfinishedDescendants,
+        workingDescendants,
         lastActiveAt,
         bindingIds: [...bindingSet],
       });

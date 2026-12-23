@@ -2,6 +2,7 @@ import test from 'node:test';
 import { assert } from '../testing/fixtures.ts';
 import { graphRoots, graphTree } from './graph.ts';
 import type { ConsoleSchedule } from '../schedules/schedules.ts';
+import type { SessionStatus } from '../sessions/session-types.ts';
 import type { AskFacts, GraphFacts, TopicFacts } from './graph.ts';
 import type { GraphNodeKey } from './graph-types.ts';
 
@@ -172,7 +173,8 @@ test('the topic of the resident agent is a root that takes no upstream and has n
   assert.deepEqual(rootKeys(given).sort(), ['ask:x', 'ask:y', 'topic:a', 'topic:asked', 'topic:home', 'topic:opened']);
   assert.deepEqual(edgesOf(given, 'topic:a'), ['topic:a continued topic:later']);
   const home = rootAt(given, 'topic:home');
-  assert.deepEqual([home.node.resident, home.node.origin, home.descendants, home.running], [true, undefined, 0, 0]);
+  assert.deepEqual([home.node.resident, home.node.origin], [true, undefined]);
+  assert.deepEqual([home.descendants, home.unfinishedDescendants, home.workingDescendants], [0, 0, 0]);
   assert.deepEqual(treeOf(given, 'topic:home'), { nodes: [home.node], edges: [], omitted: 0 });
 });
 
@@ -264,7 +266,7 @@ test('a root counts all that is under it, at any depth, and those of it that are
     ],
   };
   const root = rootAt(given, 'topic:a');
-  assert.deepEqual([root.descendants, root.running], [9, 6]);
+  assert.deepEqual([root.descendants, root.unfinishedDescendants], [9, 6]);
   assert.deepEqual(
     treeOf(given, 'topic:a')
       .nodes.filter((node) => !node.live)
@@ -273,12 +275,65 @@ test('a root counts all that is under it, at any depth, and those of it that are
   );
 });
 
-test('running leaves out the root itself, and an automation task is live only while a run of it is under way', () => {
+test('a root counts apart those under it whose agent has something under way: one that is idle or exited is not over, but not at work', () => {
+  const counts = (under: Partial<GraphFacts>) => {
+    const root = rootAt({ ...under, topics: [topic('a', 1), ...(under.topics ?? [])] }, 'topic:a');
+    return [root.unfinishedDescendants, root.workingDescendants];
+  };
+  const asked = (fields: Partial<AskFacts>) => counts({ asks: [ask('x', 2, { asker: { topic: 'a' }, ...fields })] });
+  const opened = (fields: Partial<TopicFacts>) =>
+    counts({ topics: [topic('b', 2, { openedBy: { topic: 'a' }, ...fields })] });
+  const expected: [SessionStatus | undefined, number[]][] = [
+    ['starting', [1, 1]],
+    ['working', [1, 1]],
+    ['waiting', [1, 1]],
+    ['stuck', [1, 1]],
+    ['idle', [1, 0]],
+    ['suspended', [1, 0]],
+    ['closed', [1, 0]],
+    // The session layer does not know the session.
+    [undefined, [1, 0]],
+  ];
+  assert.deepEqual(
+    expected.map(([status]) => [status, asked({ status })]),
+    expected,
+  );
+  assert.deepEqual(
+    expected.map(([status]) => [status, opened({ status })]),
+    expected,
+  );
+  assert.deepEqual(
+    [asked({ state: 'starting' }), opened({ state: 'starting' })],
+    [
+      [1, 1],
+      [1, 1],
+    ],
+  );
+  assert.deepEqual(
+    [asked({ state: 'failed' }), opened({ state: 'failed' })],
+    [
+      [0, 0],
+      [1, 0],
+    ],
+  );
+  assert.deepEqual(
+    [asked({ state: 'closed' }), opened({ state: 'closed' })],
+    [
+      [0, 0],
+      [0, 0],
+    ],
+  );
+  // Nobody has chosen its agent yet.
+  assert.deepEqual(opened({ state: 'choosing' }), [1, 0]);
+});
+
+test('the counts leave out the root itself, and an automation task is live only while a run of it is under way', () => {
   const under = [topic('t', 2, { openedBy: { schedule: 's', run: 1 }, state: 'closed' })];
   const idle = rootAt({ topics: under, schedules: [schedule('s', 1)] }, 'schedule:s');
-  assert.deepEqual([idle.node.live, idle.descendants, idle.running], [undefined, 1, 0]);
+  assert.deepEqual([idle.node.live, idle.descendants, idle.unfinishedDescendants], [undefined, 1, 0]);
   const active = rootAt({ topics: under, schedules: [schedule('s', 1, { active: true })] }, 'schedule:s');
-  assert.deepEqual([active.node.live, active.descendants, active.running], [true, 1, 0]);
+  assert.deepEqual([active.node.live, active.descendants, active.unfinishedDescendants], [true, 1, 0]);
+  assert.deepEqual([idle.workingDescendants, active.workingDescendants], [0, 0]);
 });
 
 test('the bindings of a root are its own and those of the topics under it, never those of the background asks under it', () => {
@@ -481,7 +536,7 @@ test('a tree of more than 400 nodes keeps the 400 with the latest activity in th
   );
   // The counts of the root are those of the whole tree all the same.
   const root = rootAt(given, 'topic:root');
-  assert.deepEqual([root.descendants, root.running, root.lastActiveAt], [504, 4, 9_000]);
+  assert.deepEqual([root.descendants, root.unfinishedDescendants, root.lastActiveAt], [504, 4, 9_000]);
 });
 
 test('a tree of more than 400 nodes keeps the session that was asked for and all that it hangs under, however old', () => {

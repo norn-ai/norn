@@ -39,7 +39,7 @@ function BindingDetail({
   const group = b.chatType === 'group';
   const access = groupAccessOf(b.access);
   const topics = state.topics.filter((t) => t.bindingId === b.id);
-  const runningCount = topics.filter((t) => t.state === 'ready').length;
+  const unfinishedCount = topics.filter((t) => t.state !== 'closed').length;
   const selectableConfigs = fixableConfigs(state.agentConfigs, access, b.agentConfigId);
 
   const showError = (msg: string) => toast(msg, 'error');
@@ -90,7 +90,7 @@ function BindingDetail({
           <>
             {topics.length > 0 && (
               <button type="button" className="secondary" onClick={() => openSessions(b.id)}>
-                {`运行中 ${runningCount} · 共 ${topics.length}`}
+                {`未结束 ${unfinishedCount} · 共 ${topics.length}`}
               </button>
             )}
             <button

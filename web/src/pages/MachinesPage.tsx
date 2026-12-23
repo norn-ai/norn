@@ -10,7 +10,7 @@ import { Icon } from '../components/Icon.tsx';
 import { InlineText, PropRow, PropSection } from '../components/InlineFields.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
 import type { SavedMachine } from '../dialogs/ClientTokenDialog.tsx';
-import { agentStatusLabel, clientStatus, statusTone } from '../model.ts';
+import { agentStatus, clientStatus } from '../model.ts';
 import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
 
@@ -20,7 +20,7 @@ type Props = MasterDetailPageProps & {
 
 // An agent as the runtime reports it. Without a session identity the runtime cannot tell which conversation the agent runs.
 function AgentRow({ agent }: { agent: ProcessInfo }) {
-  const tone = statusTone(agent.status);
+  const status = agentStatus(agent.status);
   return (
     <div className="agent-row">
       <span className="agent-main">
@@ -29,7 +29,7 @@ function AgentRow({ agent }: { agent: ProcessInfo }) {
       </span>
       <span className="agent-meta">
         {!agent.resume && <small className="agent-note">未识别 Agent 会话</small>}
-        <Badge tone={tone}>{agentStatusLabel(agent.status)}</Badge>
+        <Badge tone={status.tone}>{status.label}</Badge>
       </span>
     </div>
   );

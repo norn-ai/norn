@@ -2,8 +2,9 @@ import { expect, test } from 'vitest';
 import type { ClientStatus } from '../../machines/clients.ts';
 import type { ConsoleState } from '../../server/console-state.ts';
 import type { ProcessInfo } from '../../machines/agent-runtime.ts';
+import type { GraphNode } from '../../tasks/graph-types.ts';
 import {
-  agentStatusLabel,
+  agentStatus,
   apiRunFailureLabel,
   apiRunStatus,
   avatarUrl,
@@ -13,6 +14,7 @@ import {
   configName,
   formatDuration,
   metrics,
+  nodeStatus,
   onlineMachines,
   parseAllowedCommands,
   permissionModes,
@@ -30,22 +32,11 @@ import {
 import type { ConsoleApp } from './model.ts';
 import { base64, sampleState } from './test/fixtures.ts';
 
-test('status tones group connection and agent states', () => {
+test('status tones group connection states', () => {
   expect(['error', 'failed'].map(statusTone)).toEqual(['error', 'error']);
   expect(statusTone('connected')).toBe('ok');
-  expect(['connecting', 'reconnecting', 'working', 'blocked'].map(statusTone)).toEqual([
-    'warn',
-    'warn',
-    'warn',
-    'warn',
-  ]);
-  expect(['disabled', 'idle', 'done', 'unknown', 'unknown-state'].map(statusTone)).toEqual([
-    'neutral',
-    'neutral',
-    'neutral',
-    'neutral',
-    'neutral',
-  ]);
+  expect(['connecting', 'reconnecting'].map(statusTone)).toEqual(['warn', 'warn']);
+  expect(['disabled', 'idle', 'unknown-state'].map(statusTone)).toEqual(['neutral', 'neutral', 'neutral']);
   expect(statusLabel('reconnecting')).toBe('重连中');
   expect(statusLabel('idle')).toBe('未连接');
   expect(statusLabel('unknown-state')).toBe('unknown-state');
@@ -56,49 +47,77 @@ test('a machine whose client is not connected has the runtime status offline', (
   expect(statusTone('offline')).toBe('neutral');
 });
 
-test('agent statuses have their own labels', () => {
-  expect(['idle', 'working', 'blocked', 'done', 'unknown'].map(agentStatusLabel)).toEqual([
-    '空闲',
-    '运行中',
-    '等待确认',
-    '已完成',
-    '未知',
-  ]);
-  expect(agentStatusLabel('new-status')).toBe('new-status');
+// The tone and the label of a state, which is all that a badge shows of it.
+const badge = ({ tone, label }: { tone: string; label: string }) => [tone, label];
+
+test('a topic and a background ask say what their agent is doing: green only at work, the warning colour only when it waits for the owner', () => {
+  const statuses = [
+    ['starting', ['ok', '启动中']],
+    ['working', ['ok', '工作中']],
+    ['waiting', ['warn', '等待确认']],
+    ['stuck', ['warn', '等待处理']],
+    ['idle', ['neutral', '空闲']],
+    ['suspended', ['neutral', '已挂起']],
+    ['closed', ['neutral', '已结束']],
+    // The session layer does not know the session.
+    [undefined, ['neutral', '未知']],
+  ] as const;
+  for (const state of ['ready', 'open']) {
+    expect(statuses.map(([status]) => [status, badge(sessionStatus({ state, status }))])).toEqual(statuses);
+  }
+  const states = [
+    ['choosing', ['warn', '待选择']],
+    ['starting', ['ok', '启动中']],
+    ['failed', ['error', '启动失败']],
+    ['closed', ['neutral', '已结束']],
+    ['other', ['neutral', 'other']],
+  ] as const;
+  expect(states.map(([state]) => [state, badge(sessionStatus({ state }))])).toEqual(states);
 });
 
-test('session states and statuses share one badge rule for topics and asks', () => {
-  expect(
-    [
-      { state: 'starting' },
-      { state: 'choosing' },
-      { state: 'ready' },
-      { state: 'ready', status: 'working' as const },
-      { state: 'ready', status: 'idle' as const },
-      { state: 'ready', status: 'waiting' as const },
-      { state: 'ready', status: 'stuck' as const },
-      { state: 'open', status: 'working' as const },
-      { state: 'open', status: 'waiting' as const },
-      { state: 'open', status: 'stuck' as const },
-      { state: 'failed' },
-      { state: 'closed' },
-      { state: 'other' },
-    ].map(sessionStatus),
-  ).toEqual([
-    { tone: 'warn', label: '启动中' },
-    { tone: 'warn', label: '待选择' },
-    { tone: 'ok', label: '运行中' },
-    { tone: 'ok', label: '运行中' },
-    { tone: 'ok', label: '运行中' },
-    { tone: 'warn', label: '等待处理' },
-    { tone: 'warn', label: '等待处理' },
-    { tone: 'ok', label: '运行中' },
-    { tone: 'warn', label: '等待处理' },
-    { tone: 'warn', label: '等待处理' },
-    { tone: 'error', label: '失败' },
-    { tone: 'neutral', label: '已结束' },
-    { tone: 'neutral', label: 'other' },
+test('an agent on the page of its machine is called as its session is', () => {
+  expect(['idle', 'working', 'blocked', 'done', 'unknown', 'new-status'].map(agentStatus).map(badge)).toEqual([
+    ['neutral', '空闲'],
+    ['ok', '工作中'],
+    ['warn', '等待确认'],
+    ['neutral', '已完成'],
+    ['neutral', '未知'],
+    ['neutral', 'new-status'],
   ]);
+});
+
+test('an automation task is green only while a run of it is under way, paused or not, and tells of a last run that failed', () => {
+  const idle = { paused: false, active: false };
+  expect(badge(scheduleStatus({ ...idle, active: true }))).toEqual(['ok', '运行中']);
+  expect(badge(scheduleStatus({ paused: true, active: true }))).toEqual(['ok', '运行中']);
+  expect(badge(scheduleStatus({ ...idle, paused: true, lastOutcome: 'failed' }))).toEqual(['neutral', '已暂停']);
+  expect(badge(scheduleStatus({ ...idle, lastOutcome: 'failed' }))).toEqual(['error', '上次运行失败']);
+  expect(badge(scheduleStatus({ ...idle, lastOutcome: 'done' }))).toEqual(['neutral', '启用']);
+  expect(badge(scheduleStatus(idle))).toEqual(['neutral', '启用']);
+});
+
+test('a node of the relation graph has the state of its session or of its automation task', () => {
+  const node: GraphNode = {
+    key: 'ask:a',
+    kind: 'ask',
+    id: 'a',
+    title: '评审',
+    bindingId: 'b-1',
+    state: 'open',
+    status: 'suspended',
+    createdAt: 1,
+    activeAt: 1,
+    live: true,
+  };
+  expect(nodeStatus(node)).toEqual(sessionStatus({ state: 'open', status: 'suspended' }));
+  const schedule: GraphNode = { ...node, key: 'schedule:s', kind: 'schedule', state: 'active', status: undefined };
+  expect(nodeStatus(schedule)).toEqual(scheduleStatus({ paused: false, active: true }));
+  expect(nodeStatus({ ...schedule, state: 'paused', live: undefined })).toEqual(
+    scheduleStatus({ paused: true, active: false }),
+  );
+  expect(nodeStatus({ ...schedule, live: undefined, outcome: 'failed' })).toEqual(
+    scheduleStatus({ paused: false, active: false, lastOutcome: 'failed' }),
+  );
 });
 
 test('taskStatus maps task states independently from sessionStatus', () => {
@@ -108,8 +127,6 @@ test('taskStatus maps task states independently from sessionStatus', () => {
     { tone: 'neutral', label: '不做了' },
     { tone: 'neutral', label: 'other' },
   ]);
-  expect(sessionStatus({ state: 'ready', status: 'idle' })).toEqual({ tone: 'ok', label: '运行中' });
-  expect(sessionStatus({ state: 'closed' })).toEqual({ tone: 'neutral', label: '已结束' });
 });
 
 test('the client connection of a machine is online, refused or offline, which is also what a machine without one shows', () => {
@@ -210,14 +227,11 @@ test('a chat type is labelled direct or group', () => {
   expect(['p2p', 'group'].map(chatTypeLabel)).toEqual(['私聊', '群聊']);
 });
 
-test('schedule mode, schedule status and run outcome labels match display rules', () => {
+test('schedule mode and run outcome labels match display rules', () => {
   expect(scheduleModeLabel('run')).toBe('独立运行');
   expect(scheduleModeLabel('into', '告警跟进')).toBe('发进话题「告警跟进」');
   expect(scheduleModeLabel('into', null)).toBe('发进话题');
-  expect(scheduleStatus({ paused: true, active: false })).toEqual({ tone: 'neutral', label: '已暂停' });
-  expect(scheduleStatus({ paused: false, active: true })).toEqual({ tone: 'warn', label: '运行中' });
-  expect(scheduleStatus({ paused: false, active: false })).toEqual({ tone: 'ok', label: '启用' });
-  expect(runOutcomeStatus('running')).toEqual({ tone: 'warn', label: '运行中' });
+  expect(runOutcomeStatus('running')).toEqual({ tone: 'ok', label: '运行中' });
   expect(runOutcomeStatus('done')).toEqual({ tone: 'ok', label: '已完成' });
   expect(runOutcomeStatus('started')).toEqual({ tone: 'ok', label: '已运行' });
   expect(runOutcomeStatus('failed')).toEqual({ tone: 'error', label: '失败' });

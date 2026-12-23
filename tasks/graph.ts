@@ -152,6 +152,17 @@ function countedUpstreams(relations: Relation[], placed: Map<GraphNodeKey, Place
     .filter((relation, i, all) => all.findIndex((other) => other.from === relation.from) === i);
 }
 
+// The statuses of a session whose agent has something under way: it starts, it works, or what it does waits on an answer or on whatever
+// keeps its inputs back. An idle agent and one that exited have nothing to do until the next input, though their sessions go on.
+const workingStatuses: readonly SessionStatus[] = ['starting', 'working', 'waiting', 'stuck'];
+
+// Whether the agent of node has something under way, which says more than live: a session stays live for days after its agent went idle. An
+// automation task works while a run of it is under way.
+export function isWorking(node: GraphNode) {
+  if (node.kind === 'schedule') return node.live === true;
+  return node.state === 'starting' || (node.status !== undefined && workingStatuses.includes(node.status));
+}
+
 // What a tree adds up to, from its nodes with the root first. The binding of a background ask under the root does not count: it is only the
 // direct chat that the ask was routed by, where nothing of it can be seen.
 function summed([root, ...below]: GraphNode[]): GraphRoot {
@@ -159,7 +170,8 @@ function summed([root, ...below]: GraphNode[]): GraphRoot {
   return {
     node: root,
     descendants: below.length,
-    running: below.filter((node) => node.live).length,
+    unfinishedDescendants: below.filter((node) => node.live).length,
+    workingDescendants: below.filter(isWorking).length,
     lastActiveAt: below.reduce((latest, node) => Math.max(latest, node.activeAt), root.activeAt),
     bindingIds: [...new Set(inChats.map((node) => node.bindingId))],
   };

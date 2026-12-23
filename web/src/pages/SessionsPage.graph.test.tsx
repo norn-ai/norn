@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
-import type { GraphRootsResponse, GraphTreeResponse } from '../../../tasks/graph-types.ts';
+import type { GraphNode, GraphRootsResponse, GraphTreeResponse } from '../../../tasks/graph-types.ts';
 import { App } from '../App.tsx';
-import { deferred, reply, sampleState, stubFetch } from '../test/fixtures.ts';
+import { deferred, reply, rootsFromState, sampleState, stubFetch } from '../test/fixtures.ts';
 import { SessionsPage } from './SessionsPage.tsx';
 
 afterEach(() => {
@@ -33,7 +33,8 @@ function sampleRoots(): GraphRootsResponse {
           live: true,
         },
         descendants: 0,
-        running: 0,
+        unfinishedDescendants: 0,
+        workingDescendants: 0,
         lastActiveAt: now - 300_000,
         bindingIds: ['b-1'],
       },
@@ -51,16 +52,17 @@ function sampleRoots(): GraphRootsResponse {
           activeAt: now - 43_200_000,
         },
         descendants: 0,
-        running: 0,
+        unfinishedDescendants: 0,
+        workingDescendants: 0,
         lastActiveAt: now - 43_200_000,
         bindingIds: ['b-1'],
       },
       {
         node: {
-          key: 'topic:t-closed-with-running',
+          key: 'topic:t-closed-with-unfinished',
           kind: 'topic',
-          id: 't-closed-with-running',
-          title: '根已结束但下游在进行',
+          id: 't-closed-with-unfinished',
+          title: '根已结束但下游没有结束',
           bindingId: 'b-1',
           state: 'closed',
           outcome: 'achieved',
@@ -69,7 +71,8 @@ function sampleRoots(): GraphRootsResponse {
           activeAt: now - 1_200_000,
         },
         descendants: 2,
-        running: 1,
+        unfinishedDescendants: 1,
+        workingDescendants: 0,
         lastActiveAt: now - 180_000,
         bindingIds: ['b-1'],
       },
@@ -88,15 +91,16 @@ function sampleRoots(): GraphRootsResponse {
           live: true,
         },
         descendants: 0,
-        running: 0,
+        unfinishedDescendants: 0,
+        workingDescendants: 0,
         lastActiveAt: now - 60_000,
         bindingIds: ['b-2'],
       },
       {
         node: {
-          key: 'topic:t-zero-running',
+          key: 'topic:t-all-over',
           kind: 'topic',
-          id: 't-zero-running',
+          id: 't-all-over',
           title: '活跃但下游已全结束',
           bindingId: 'b-1',
           state: 'ready',
@@ -108,7 +112,8 @@ function sampleRoots(): GraphRootsResponse {
           live: true,
         },
         descendants: 4,
-        running: 0,
+        unfinishedDescendants: 0,
+        workingDescendants: 0,
         lastActiveAt: now - 200_000,
         bindingIds: ['b-1'],
       },
@@ -127,7 +132,8 @@ function sampleRoots(): GraphRootsResponse {
           live: true,
         },
         descendants: 0,
-        running: 0,
+        unfinishedDescendants: 0,
+        workingDescendants: 0,
         lastActiveAt: now - 240_000,
         bindingIds: ['b-1'],
       },
@@ -147,7 +153,8 @@ function sampleRoots(): GraphRootsResponse {
           live: true,
         },
         descendants: 3,
-        running: 2,
+        unfinishedDescendants: 2,
+        workingDescendants: 1,
         lastActiveAt: now - 120_000,
         bindingIds: ['b-1', 'b-2'],
       },
@@ -249,7 +256,7 @@ function sampleTree(opts?: { omitted?: number; withSchedule?: boolean; childCoun
   return { nodes, edges, omitted: opts?.omitted ?? 0 };
 }
 
-test('list: sorts scrambled roots by lastActiveAt, includes closed root with running>0 in 未结束, no auto-select, clicks leaf & schedule, filters by bindingIds, search empty text', async () => {
+test('list: sorts scrambled roots by lastActiveAt, keeps a root that is over in 未结束 while a session under it is not, no auto-select, clicks leaf & schedule, filters by bindingIds, search empty text', async () => {
   const state = sampleState();
   state.bindings.push({
     id: 'b-2',
@@ -283,17 +290,19 @@ test('list: sorts scrambled roots by lastActiveAt, includes closed root with run
   render(<App />);
 
   // Wait for roots to load; nothing is auto-selected so right pane shows empty state.
-  expect(await screen.findByText('下面 3 个会话 · 2 个在进行')).toBeTruthy();
+  expect(await screen.findByText('下面 3 个会话 · 1 个在工作')).toBeTruthy();
   expect(screen.getByText('选择一个会话查看详情')).toBeTruthy();
   expect(screen.getByText('下面 4 个会话')).toBeTruthy();
-  expect(screen.queryByText(/0 个在进行/)).toBeNull();
+  // Nothing is at work under it, though one session is not over, which keeps the root in 未结束.
+  expect(screen.getByText('下面 2 个会话')).toBeTruthy();
+  expect(screen.queryByText(/ 0 个/)).toBeNull();
 
-  // Sorted descending by lastActiveAt, and includes closed root with running > 0 in 未结束.
+  // Sorted descending by lastActiveAt.
   const titles = () => [...document.querySelectorAll('.md-items .md-item-title')].map((el) => el.textContent);
   expect(titles()).toEqual([
     '日常协作助手',
     '规划管理台关系图',
-    '根已结束但下游在进行',
+    '根已结束但下游没有结束',
     '活跃但下游已全结束',
     '每日依赖安全扫描',
     '修复登录页',
@@ -436,7 +445,7 @@ test('graph: renders all nodes without folding, node click detail, schedule clic
   expect(screen.queryByText(/还有 \d+ 个/)).toBeNull();
 
   // Card line 2 shows 「种类 · 状态」 and empty title falls back to 「—」.
-  expect(findNodeEl('topic:t-root').querySelector('.graph-node-meta')?.textContent).toBe('话题 · 运行中');
+  expect(findNodeEl('topic:t-root').querySelector('.graph-node-meta')?.textContent).toBe('话题 · 工作中');
   expect(findNodeEl('ask:ask-extra-8').querySelector('.graph-node-title')?.textContent).toBe('—');
 
   // Dynamic legend distinguishes 后台会话 (ask) vs 交办 (delegated) swatch classes.
@@ -577,7 +586,8 @@ test('leaf root: viewing a leaf root detail stays in list+detail when a poll add
       if (poll >= 2) {
         const leaf = data.roots.find((r) => r.node.id === 't-1')!;
         leaf.descendants = 2;
-        leaf.running = 1;
+        leaf.unfinishedDescendants = 2;
+        leaf.workingDescendants = 1;
       }
       return data;
     },
@@ -608,11 +618,11 @@ test('leaf root: viewing a leaf root detail stays in list+detail when a poll add
   expect(document.querySelector('.md-list')).toBeTruthy();
   expect(within(document.querySelector<HTMLElement>('.md-detail')!).getByText('feishu-t1')).toBeTruthy();
 
-  // 10s poll gives t-1 descendants -> MUST stay in list+detail, showing 「下面 2 个会话 · 1 个在进行」 on t-1's row.
+  // 10s poll gives t-1 descendants -> MUST stay in list+detail, showing 「下面 2 个会话 · 1 个在工作」 on t-1's row.
   await act(() => vi.advanceTimersByTimeAsync(10_000));
   expect(document.querySelector('.md-list')).toBeTruthy();
   expect(
-    within(screen.getByRole('button', { name: /修复登录页/ })).getByText('下面 2 个会话 · 1 个在进行'),
+    within(screen.getByRole('button', { name: /修复登录页/ })).getByText('下面 2 个会话 · 1 个在工作'),
   ).toBeTruthy();
   expect(within(document.querySelector<HTMLElement>('.md-detail')!).getByText('feishu-t1')).toBeTruthy();
 
@@ -968,4 +978,100 @@ test('the notice of a session that is gone does not stay on the tree opened afte
   await screen.findByRole('button', { name: '返回列表' });
   await screen.findByLabelText(/评审布局纯函数/);
   expect(screen.queryByText('这个会话已经不在了')).toBeNull();
+});
+
+test('graph: only nodes at work or waiting for the owner have an accent border, idle and suspended ones a plain one, and the legend explains the states that the tree has', async () => {
+  const tree = sampleTree();
+  const root = tree.nodes[0];
+  const children: GraphNode[] = [
+    ['working', { status: 'working' }],
+    ['waiting', { status: 'waiting' }],
+    ['stuck', { status: 'stuck' }],
+    ['idle', { status: 'idle' }],
+    ['suspended', { status: 'suspended' }],
+    // What it reported earlier says nothing against the work that it has now.
+    ['again', { status: 'working', outcome: 'dropped' }],
+    ['dropped', { status: 'suspended', outcome: 'dropped' }],
+    ['over', { state: 'closed', status: undefined, live: undefined }],
+  ].map(([id, fields]) => ({
+    key: `ask:${id as string}`,
+    kind: 'ask',
+    id: id as string,
+    title: id as string,
+    bindingId: 'b-1',
+    state: 'open',
+    createdAt: now,
+    activeAt: now,
+    live: true,
+    ...(fields as Partial<GraphNode>),
+  }));
+  tree.nodes = [root, ...children];
+  tree.edges = children.map(({ key }) => ({ from: root.key, to: key, kind: 'asked', tree: true }));
+  stubFetch({ '/api/state': sampleState(), '/api/graph/roots': sampleRoots(), '/api/graph/tree': tree });
+  window.history.replaceState(null, '', '#sessions/t-root');
+  render(<App />);
+  await screen.findByLabelText(/^suspended ·/);
+
+  const marks = ['graph-node--ok', 'graph-node--warn', 'graph-node--error', 'graph-node--faded'];
+  const shown = children.map(({ key, id }) => {
+    const card = findNodeEl(key);
+    return [
+      id,
+      card.querySelector('.graph-node-meta')?.textContent,
+      marks.filter((mark) => card.classList.contains(mark)).join(' '),
+    ];
+  });
+  expect(shown).toEqual([
+    ['working', '后台会话 · 工作中', 'graph-node--ok'],
+    ['waiting', '后台会话 · 等待确认', 'graph-node--warn'],
+    ['stuck', '后台会话 · 等待处理', 'graph-node--warn'],
+    ['idle', '后台会话 · 空闲', ''],
+    ['suspended', '后台会话 · 已挂起', ''],
+    ['again', '后台会话 · 工作中', 'graph-node--ok'],
+    ['dropped', '后台会话 · 已挂起', 'graph-node--error'],
+    ['over', '后台会话 · 已结束', 'graph-node--faded'],
+  ]);
+
+  fireEvent.click(screen.getByRole('button', { name: '图例' }));
+  const states = screen.getByText('状态', { selector: '.graph-legend-heading' }).nextElementSibling!;
+  expect([...states.querySelectorAll('strong')].map((el) => el.textContent)).toEqual([
+    '工作中',
+    '等待确认',
+    '等待处理',
+    '空闲',
+    '已挂起',
+    '已结束',
+    '红色边框',
+  ]);
+  expect(states.textContent).toContain('已挂起：Agent 已退出，来了新消息会接着做');
+});
+
+test('the detail of a session goes on saying what its agent is doing now, not what it did when the detail was opened', async () => {
+  vi.useFakeTimers();
+  const state = sampleState();
+  state.asks.push({
+    id: 'ask-1',
+    title: '评审布局纯函数',
+    bindingId: 'b-1',
+    state: 'open',
+    status: 'working',
+    createdAt: now - 5_400_000,
+    lastActiveAt: now - 120_000,
+  });
+  const detail = { ...state.asks[0], sessions: [], transcript: { status: 'no_session' } };
+  stubFetch({
+    '/api/state': () => state,
+    '/api/graph/roots': () => rootsFromState(state),
+    '/api/asks/detail?id=ask-1': detail,
+  });
+  window.history.replaceState(null, '', '#sessions/ask-1');
+  render(<App />);
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  const badge = () => document.querySelector('.md-detail-head .badge')?.textContent;
+  expect(badge()).toBe('工作中');
+
+  state.asks[0].status = 'suspended';
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  expect(badge()).toBe('已挂起');
 });

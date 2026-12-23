@@ -13,6 +13,7 @@ import type {
 } from '../../knowledge/knowledge.ts';
 import type { Skills } from '../../skill-platform/skills.ts';
 import type { SessionStatus } from '../../sessions/session-types.ts';
+import type { GraphNode } from '../../tasks/graph-types.ts';
 import { allowedCommandLength, allowedCommandLimit, isAllowedCommand } from '../../machines/contracts.ts';
 import type { ApiRun, ApiRunFailure } from '../../topics/contracts.ts';
 import type { Binding } from '../../feishu/contracts.ts';
@@ -44,24 +45,76 @@ const statusLabels: { [status: string]: string } = {
 // Label of a machine's runtime status or a platform connection status. A machine is offline while its client is not connected.
 export const statusLabel = (status: string) => statusLabels[status] || status;
 
-const agentStatusLabels: { [status: string]: string } = {
-  idle: '空闲',
-  working: '运行中',
-  blocked: '等待确认',
-  done: '已完成',
-  unknown: '未知',
-};
-
-// Label of an agent status. Its tone comes from statusTone like every other status.
-export const agentStatusLabel = (status: string) => agentStatusLabels[status] || status;
-
-// Tone of a connection, platform or agent status: ok | warn | error | neutral.
+// Tone of a machine's runtime status or a platform connection status: ok | warn | error | neutral.
 export function statusTone(status: string) {
   if (['error', 'failed'].includes(status)) return 'error';
   if (status === 'connected') return 'ok';
-  if (['connecting', 'reconnecting', 'working', 'blocked'].includes(status)) return 'warn';
+  if (['connecting', 'reconnecting'].includes(status)) return 'warn';
   return 'neutral';
 }
+
+// How a state of a session or of an automation task reads on every page: its label, its tone, and what the legend of the relation graph
+// says of it. The tone answers what the owner looks for: ok is only for what is at work now, warn only for what waits for the owner, error
+// for what failed, and neutral for all that needs nothing now, whether it is over or goes on with the next message. faded marks what does
+// nothing more until the owner takes it up again, which the relation graph draws faded.
+export type StateDisplay = { tone: Tone; label: string; description: string; faded?: true };
+
+// What a session is doing, by its status while it is open and by the state of its topic or background ask otherwise. unknown is an open
+// one whose session the session layer does not know.
+const sessionStates = {
+  working: { tone: 'ok', label: '工作中', description: 'Agent 正在处理' },
+  starting: { tone: 'ok', label: '启动中', description: 'Agent 正在启动' },
+  waiting: { tone: 'warn', label: '等待确认', description: '有审批或提问在等你回答' },
+  stuck: { tone: 'warn', label: '等待处理', description: '事情停住了，例如终端里有确认要点，或者机器断开了连接' },
+  choosing: { tone: 'warn', label: '待选择', description: '等你选要接管的 Agent' },
+  idle: { tone: 'neutral', label: '空闲', description: 'Agent 开着，没有在处理的事' },
+  suspended: { tone: 'neutral', label: '已挂起', description: 'Agent 已退出，来了新消息会接着做' },
+  unknown: { tone: 'neutral', label: '未知', description: '读不到会话的状态' },
+  closed: { tone: 'neutral', label: '已结束', description: '会话已经关闭', faded: true },
+  failed: { tone: 'error', label: '启动失败', description: 'Agent 没能启动' },
+} satisfies Record<SessionStatus | 'choosing' | 'unknown' | 'failed', StateDisplay>;
+
+const scheduleStates = {
+  running: { tone: 'ok', label: '运行中', description: '有一次运行正在进行' },
+  enabled: { tone: 'neutral', label: '启用', description: '到了时间或者收到消息、事件时运行' },
+  paused: { tone: 'neutral', label: '已暂停', description: '恢复之前不会自动运行', faded: true },
+  lastFailed: { tone: 'error', label: '上次运行失败', description: '最近一次运行没有成功' },
+} satisfies Record<string, StateDisplay>;
+
+// Every state that a node of the relation graph can have, in the order of its legend.
+export const nodeStates: StateDisplay[] = [...Object.values(sessionStates), ...Object.values(scheduleStates)];
+
+// The state of a session, by the state and the status of its topic or background ask.
+export function sessionStatus({ state, status }: { state: string; status?: SessionStatus }): StateDisplay {
+  if (state === 'ready' || state === 'open') return sessionStates[status ?? 'unknown'];
+  // A state that the table does not have shows as it is.
+  const known: { [state: string]: StateDisplay | undefined } = sessionStates;
+  return known[state] ?? { tone: 'neutral', label: state, description: '' };
+}
+
+// The state of an automation task. A run that is under way counts also when the task is paused, since a pause lets it finish.
+export function scheduleStatus(s: Pick<ConsoleSchedule, 'paused' | 'active'> & { lastOutcome?: string }): StateDisplay {
+  if (s.active) return scheduleStates.running;
+  if (s.paused) return scheduleStates.paused;
+  return s.lastOutcome === 'failed' ? scheduleStates.lastFailed : scheduleStates.enabled;
+}
+
+// The state of a node of the relation graph, which is that of its session or of its automation task.
+export function nodeStatus(node: GraphNode): StateDisplay {
+  if (node.kind !== 'schedule') return sessionStatus(node);
+  return scheduleStatus({ paused: node.state === 'paused', active: node.live === true, lastOutcome: node.outcome });
+}
+
+// The state of an agent on its machine, as the runtime reports it, in the words for the session that it runs. done is an agent that
+// finished and whose terminal nobody has looked at since.
+const agentStates: { [status: string]: Pick<StateDisplay, 'tone' | 'label'> | undefined } = {
+  idle: sessionStates.idle,
+  working: sessionStates.working,
+  blocked: sessionStates.waiting,
+  done: { tone: 'neutral', label: '已完成' },
+  unknown: sessionStates.unknown,
+};
+export const agentStatus = (status: string) => agentStates[status] ?? { tone: 'neutral' as const, label: status };
 
 const clientStates: Badges = {
   online: ['ok', '客户端在线'],
@@ -185,19 +238,6 @@ export const repoName = (url: string) =>
 export const skillText = (skill: Pick<SkillWithFiles, 'files'>) =>
   new TextDecoder().decode(Uint8Array.from(atob(skill.files['SKILL.md'] || ''), (c) => c.charCodeAt(0)));
 
-// Badge of a session's state (a topic or a background ask), reflecting whether a running session is waiting on confirmation or stuck.
-export function sessionStatus(entry: { state: string; status?: SessionStatus }): { tone: Tone; label: string } {
-  if (entry.state === 'choosing') return { tone: 'warn', label: '待选择' };
-  if (entry.state === 'starting') return { tone: 'warn', label: '启动中' };
-  if (entry.state === 'ready' || entry.state === 'open') {
-    if (entry.status === 'waiting' || entry.status === 'stuck') return { tone: 'warn', label: '等待处理' };
-    return { tone: 'ok', label: '运行中' };
-  }
-  if (entry.state === 'failed') return { tone: 'error', label: '失败' };
-  if (entry.state === 'closed') return { tone: 'neutral', label: '已结束' };
-  return { tone: 'neutral', label: entry.state };
-}
-
 // Where a topic comes from, as the session list and detail name it: the binding of its chat.
 export function topicSource(topic: ConsoleTopic, bindings: Binding[]) {
   return bindings.find((b) => b.id === topic.bindingId)?.name || topic.chatId;
@@ -273,15 +313,8 @@ export function scheduleRunMeta(run: ConsoleRun) {
     .join(' · ');
 }
 
-// Badge of a schedule's overall status.
-export function scheduleStatus(s: Pick<ConsoleSchedule, 'paused' | 'active'>): { tone: Tone; label: string } {
-  if (s.paused) return { tone: 'neutral', label: '已暂停' };
-  if (s.active) return { tone: 'warn', label: '运行中' };
-  return { tone: 'ok', label: '启用' };
-}
-
 const runOutcomes: Badges = {
-  running: ['warn', '运行中'],
+  running: [scheduleStates.running.tone, scheduleStates.running.label],
   done: ['ok', '已完成'],
   started: ['ok', '已运行'],
   failed: ['error', '失败'],
