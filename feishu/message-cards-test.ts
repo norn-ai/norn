@@ -1,8 +1,9 @@
-// Tests of how cards keep addresses from tripping Feishu's content audit (see card-text.ts and message-cards.ts); run with node --test.
+// Tests of how cards keep addresses from tripping Feishu's content audit (see card-text.ts, message-cards.ts and reply-cards.ts); run with node --test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hideAddressesInMarkdown, hideAddressesInPlainText } from './card-text.ts';
-import { replyCards, notice, fits } from './message-cards.ts';
+import { notice, fits } from './message-cards.ts';
+import { replyCards } from './reply-cards.ts';
 import { plain } from './request-cards.ts';
 
 // The audit rejects text that a typical address detector matches, so every card text is checked against this one.

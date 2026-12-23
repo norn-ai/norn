@@ -262,6 +262,9 @@ export const tree = (dir: string) =>
   );
 // The files and the upload of a thread sink in a test that shows no images: nothing reads or uploads any.
 export const noImages = {
+  directoryOf: async (): Promise<string | undefined> => {
+    throw Error('no image in this test');
+  },
   readImage: async (): Promise<Buffer> => {
     throw Error('no image in this test');
   },
@@ -637,6 +640,7 @@ export function topicFixture({
         app: deps.app,
         post: (...args) => current.topics.post(...args),
         members: async () => [],
+        directoryOf: (t) => current.topics.directoryOf(t),
         // Reads a file of fake.images as the client of the machine would, and uploads as Feishu would: the n-th upload gets the key img_n.
         readImage: async (t, file) => {
           imageReads.push([t.machineId!, file]);

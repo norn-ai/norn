@@ -1,5 +1,6 @@
 import { clip } from './request-cards.ts';
 import { hideAddressesInPlainText } from './card-text.ts';
+import { withoutImages } from './markdown-images.ts';
 import type { OpenApi } from './platform.ts';
 import type { ToolEvent } from '../sessions/session-types.ts';
 // Feishu COT messages, which show an agent's turn under the message that started it in a topic thread: its status, a step per tool call and
@@ -66,10 +67,11 @@ export const text = (messageId: string, content: string) => [
 ];
 // How many characters of what the agent said the COT shows: the COT shows how the turn goes, and the task log keeps the whole text.
 export const saidLength = 500;
-// What the agent said on its way through a turn, as a text of the COT: clipped to saidLength characters, and with the email-like text that
-// Feishu's review refuses in a message of a bot masked, as in a card (see hideAddressesInPlainText).
+// What the agent said on its way through a turn, as a text of the COT: clipped to saidLength characters, with its images as text, since
+// none of them is uploaded (see withoutImages), and with the email-like text that Feishu's review refuses in a message of a bot masked, as
+// in a card (see hideAddressesInPlainText). It is clipped first, because a cut inside a code span can turn what was code into an image.
 export const said = (messageId: string, words: string) =>
-  text(messageId, hideAddressesInPlainText(clip(words.trim(), saidLength)));
+  text(messageId, hideAddressesInPlainText(withoutImages(clip(words.trim(), saidLength))));
 // The icon Feishu draws for a step, by what the tool name of any agent says the tool does; other tools get the default icon.
 const icons: [string, RegExp][] = [
   ['bash', /bash|shell|command/],

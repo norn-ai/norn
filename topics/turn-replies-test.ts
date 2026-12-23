@@ -110,6 +110,20 @@ test('a long segment is clipped in the COT, with its email-like text masked, whi
   assert.ok(taskView(f).outputs.some((o) => (o.body as { text: string }).text === long));
 });
 
+test('an image in the progress of a turn is not uploaded: the COT shows its caption and path, or a link to the web', async (t) => {
+  const f = await readyTopic();
+  t.after(f.close);
+  progress(f, '画好了 ![图](/work/a.png)，参考 ![示意](https://example.com/b.png)，写法是 `![图](a.png)`');
+  progress(f, '长'.repeat(480) + '`![图](a.png) 没有写完的代码在这里`');
+  progress(f, '结论');
+  await f.commit();
+  assert.deepEqual(saidInCot(f), [
+    '画好了 [图片：图，`/work/a.png`]，参考 [示意](https://example.com/b.png)，写法是 `![图](a.png)`',
+    '长'.repeat(480) + '`[图片：图，`a.png`] 没有写完的代…',
+  ]);
+  assert.deepEqual(f.imageReads, []);
+});
+
 test('a reply that the agent marks final as it comes, as Codex does, goes into the thread at once, and the progress before it into the COT', async (t) => {
   const f = await readyTopic();
   t.after(f.close);

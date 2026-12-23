@@ -1,7 +1,7 @@
 import { failureWords } from '../sessions/handoff.ts';
 import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
-import { replyCards } from '../feishu/message-cards.ts';
+import { replyCards } from '../feishu/reply-cards.ts';
 import { runCard, failureCard, undeliveredCard } from '../feishu/schedule-cards.ts';
 import { eventText } from './event-text.ts';
 import { checkName, named, scheduleName, short } from './names.ts';

@@ -214,6 +214,7 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
       app: (id) => platforms.app(id),
       post: (...args) => topics.post(...args),
       members: (...args) => platforms.members(...args),
+      directoryOf: (t) => topics.directoryOf(t),
       readImage: (t, path) => machineFiles.readImage(topics.machineOf(t), path),
       uploadImage: (...args) => platforms.uploadImage(...args),
     }),

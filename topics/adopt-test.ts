@@ -337,6 +337,20 @@ test('submitting an agent claims it, links the topic to its machine and referenc
     f.close();
   }
 });
+test('the images of an adopted agent, which writes them relative to its directory, are read there, in its latest reply as it is adopted and in those that follow', async (t) => {
+  const f = await adopting();
+  t.after(f.close);
+  f.fake.images['/home/someone/code/webapp/.cache/run/combined.png'] = Buffer.from('png bytes');
+  f.rt.replies['w2:p1'] = [{ seq: 2, text: '结果：\n![合图](.cache/run/combined.png)' }];
+  const markdown = () => f.replies.flatMap((r) => find(r[3].card, 'markdown').map((x) => x.content));
+  await adoptTopic(f, 'om_cmd', claudeChoice);
+  assert.deepEqual(markdown().slice(-1), ['结果：\n![合图](img_1)']);
+  await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '再画一张' });
+  await f.settle();
+  f.says('w2:p1', '好了 ![合图](./.cache/run/combined.png) ![旧图](old.png)');
+  await f.commit();
+  assert.deepEqual(markdown().slice(-1), ['好了 ![合图](img_2) [图片未能发送：文件不存在]']);
+});
 test('an agent without replies gets the intro and no reply', async () => {
   const f = await adopting();
   try {

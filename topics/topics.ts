@@ -277,7 +277,7 @@ export class Topics {
       storeFile: (...args) => this.deps.files.storeFile(...args),
       removeDirectory: (...args) => this.deps.files.removeDirectory(...args),
       target: (t) => this.machineOf(t),
-      directoryOf: (t) => this.#directoryOf(t),
+      directoryOf: (t) => this.directoryOf(t),
       update: (t, fields) => this.update(t, fields),
       notify: async (_a, t, text) => {
         await this.notify(t, text);
@@ -1275,10 +1275,11 @@ export class Topics {
     return task && draftsWaiting(this.tasks, task, 'feishu:' + messageId);
   }
 
-  // The directory that the agent of topic t works in, where the images and files of its messages go (see Attachments.attach): the one that
-  // the topic recorded as it started its agent, and for an adopted topic the directory of the agent that it took over (see
-  // Adoption.directoryOf). Resolves to nothing when no directory is known.
-  async #directoryOf(t: Topic) {
+  // The directory that the agent of topic t works in, where the images and files of its messages go (see Attachments.attach) and which the
+  // relative paths of the images in its replies start from (see withUploadedImages): the one that the topic recorded as it started its
+  // agent, and for an adopted topic the directory of the agent that it took over (see Adoption.directoryOf). Resolves to nothing when no
+  // directory is known.
+  async directoryOf(t: Topic) {
     return t.adopted ? this.adoption.directoryOf(t) : t.cwd;
   }
 

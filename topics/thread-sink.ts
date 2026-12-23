@@ -1,6 +1,6 @@
 import { brief } from './notices.ts';
 import { latestForTask } from './task-routing.ts';
-import { replyCards } from '../feishu/message-cards.ts';
+import { replyCards } from '../feishu/reply-cards.ts';
 import { openToMembers } from './access.ts';
 import { withUploadedImages } from './reply-images.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
@@ -23,13 +23,15 @@ export const threadSinkName = 'thread';
 // never meant to be called. In a group open to its members the agent's role prompts tell it to write @name to call people, so it converts there. It posts the cards of the reply (see replyCards) in order, and the first one that
 // fails ends the reply: the cards after it are dropped rather than posted after a gap, and most failures (Feishu not connected) would meet
 // them too. Before it makes the cards, the images that the text names are uploaded (see withUploadedImages): readImage(topic,path) reads a
-// file on the machine of the topic and uploadImage(app,content) uploads it to Feishu as that app, resolving to the image_key. It resolves to the ids of the cards, and rejects with a message that says how many went out and why the next did not, which the
-// core keeps as the delivery's error.
+// file on the machine of the topic, directoryOf(topic) is the directory there that a relative path starts from (see Topics.directoryOf),
+// and uploadImage(app,content) uploads the file to Feishu as that app, resolving to the image_key. It resolves to the ids of the cards, and
+// rejects with a message that says how many went out and why the next did not, which the core keeps as the delivery's error.
 export function threadSink({
   store,
   app,
   post,
   members,
+  directoryOf,
   readImage,
   uploadImage,
   memberWaitMs: waitMs = defaultMemberWaitMs,
@@ -38,6 +40,7 @@ export function threadSink({
   app: (id: string) => App;
   post: (t: Topic, content: { card: object }) => Promise<string>;
   members: Platforms['members'];
+  directoryOf: (t: Topic) => Promise<string | undefined>;
   readImage: (t: Topic, path: string) => Promise<Buffer>;
   uploadImage: (a: App, content: Buffer) => Promise<string>;
   memberWaitMs?: number;
@@ -56,9 +59,14 @@ export function threadSink({
         const shown = await withUploadedImages(text, {
           read: (path) => readImage(t, path),
           upload: (content) => uploadImage(app(t.appId), content),
+          directory: () => directoryOf(t),
         });
-        for (const card of replyCards({ text: mentionMembers(shown, chatMembers), truncated }))
-          ids.push(await post(t, { card }));
+        const cards = replyCards({
+          text: mentionMembers(shown.text, chatMembers),
+          truncated,
+          imageKeys: shown.imageKeys,
+        });
+        for (const card of cards) ids.push(await post(t, { card }));
         return ids;
       } catch (e) {
         throw Error(`${ids.length ? `只发出了前 ${ids.length} 张卡片` : '未发出'}，${brief(e)}`);

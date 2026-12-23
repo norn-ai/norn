@@ -21,6 +21,7 @@ import {
   refOf,
   starts,
   direct,
+  find,
   scheduleFixture,
   scheduleLogs,
   type Sent,
@@ -495,6 +496,23 @@ test('norn schedule send posts a bot message with real @ mentions into the bound
   } finally {
     f.close();
   }
+});
+
+test('an image in the text of norn schedule send is not uploaded: the message says its caption and path, or links to the web', async (t) => {
+  const f = scheduleFixture();
+  t.after(f.close);
+  f.at('2026-11-06T09:00:00+08:00');
+  f.schedules.add({ ...daily, cron: '*/5 * * * *' });
+  f.at('2026-11-06T09:05:00+08:00');
+  await f.tick();
+  await f.schedules.sendFromRun(
+    callerOf(f, 'a1'),
+    '今天的数据：\n![趋势](out/trend.png)\n![看板](https://example.com/board.png)',
+  );
+  assert.deepEqual(
+    f.posted.flatMap((p) => find(p[2], 'markdown').map((x) => x.content)),
+    ['今天的数据：\n[图片：趋势，`out/trend.png`]\n[看板](https://example.com/board.png)'],
+  );
 });
 
 test("a run's agent that binds itself to a topic hands the run over at once: the run is done in that topic, its session is not closed or released, and the agent is never closed nor its workspace removed", async () => {
