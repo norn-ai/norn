@@ -5,7 +5,7 @@ import { clip } from '../feishu/request-cards.ts';
 import { postRoot, beginPrompted } from '../topics/api-topics.ts';
 import { chosenConfig, kinds, startableConfigs } from '../capabilities/agent-configs.ts';
 import { mayRead, openerTypes } from '../topics/opened-topics.ts';
-import { membersOpenTopics, openToMembers } from '../topics/access.ts';
+import { membersOpenTopics } from '../topics/access.ts';
 import { sameConsumer } from '../topics/lifecycle.ts';
 import { askerTag, delegateeTag, otherAgentTag, topicConsumer } from '../topics/topics.ts';
 import type { Store } from './storage.ts';
@@ -308,18 +308,19 @@ export class AgentTasks {
   // and what keeps it from going on (see openerTypes), in brief when the chat of the caller may not read the chat of the new topic (see
   // mayRead). The new topic is opened by whom the caller acts for (see Topics.actingMember): the member of the group whose topic it is or
   // whose message its turn took, so that what a member's message opens stays that member's and only runs as a configuration open to members
-  // (see Topics.openedByOwner); otherwise the opener of the caller, when it has one, or none, which counts as opened by the owner. Where only
-  // the owners open topics while every member talks in theirs (replies), a member's message may not open one through the agent either.
-  // Nothing is left behind when a check fails or the bot cannot post.
+  // (see Topics.openedByOwner); otherwise the opener of the caller, when it has one, or none, which counts as opened by the owner. A topic
+  // that a member opens this way goes only where the member could open one: a group where members open topics (see membersOpenTopics), or
+  // the owner's direct chat, which the owner reads; never a group where only the owners open topics or only they may @ the bot, whichever
+  // chat the caller is in. Nothing is left behind when a check fails or the bot cannot post.
   async open(agent: CallerOf<'agent'>, request: Record<string, unknown>): Promise<OpenAnswer> {
     const caller = this.topicOrAskOf(agent);
     const member = caller && (await this.deps.topics.actingMember(caller));
-    const own = caller && this.deps.topics.chats.of(caller);
-    if (member && own && openToMembers(own) && !membersOpenTopics(own)) throw Error(memberOpenRefusal);
     const opener = member ?? caller?.opener;
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       prompt = promptOf(request.prompt);
     const b = this.chatOf(request, caller);
+    if (opener?.owner === false && b.chatType === 'group' && !membersOpenTopics(b))
+      throw Error(memberOpenRefusal(b.name));
     const chosen = this.choice(b, opener, request);
     const a = this.deps.app(b.appId);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, rootText(title));
@@ -663,7 +664,7 @@ const consumerOf = (caller: Topic | Ask): Consumer =>
 const delegatedBy = (caller: Topic | Ask, delegator: Consumer) =>
   isAsk(caller) && Boolean(caller.delegation && sameConsumer(caller.delegation.delegator, delegator));
 // What askingCaller tells an agent that has no topic or background ask, and one that acts for a member (see Topics.actingMember): for ask,
-// and for delegate. What open tells the latter where only the owners open topics is memberOpenRefusal.
+// and for delegate. What open tells it for a group named chat where members cannot open topics is memberOpenRefusal.
 const askRefusals = {
   noTopic: '这个 Agent 还没有飞书话题，对方的回复没有地方交给它：先用 norn task bind 绑定一个话题，再提请求',
   member: '群成员开的话题、或者这一轮里有群成员的消息时，不能向别的聊天提请求',
@@ -672,7 +673,8 @@ const delegateRefusals = {
   noTopic: '这个 Agent 还没有飞书话题，汇报没有地方交给它：先用 norn task bind 绑定一个话题，再交办',
   member: '群成员开的话题、或者这一轮里有群成员的消息时，不能交办',
 };
-const memberOpenRefusal = '这个群只有所有者能开新话题：群成员开的话题、或者这一轮里有群成员的消息时，不能另开话题';
+const memberOpenRefusal = (chat: string) =>
+  `不能在「${chat}」开话题：那个群只有所有者能开新话题，群成员开的话题、或者这一轮里有群成员的消息时，不能替群成员在那里开`;
 // The root message of a topic that an agent bound: it says that an agent works on title.
 const rootText = (title: string) => `Agent：${title}`;
 // The root message of an ask: the title, and under it the request, which everybody in the chat reads.
