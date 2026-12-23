@@ -274,7 +274,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 | `norn message`、`norn schedule`（包括 `send`） | 拒绝：「norn message 不能在后台会话里用：这个会话是另一个 Agent 用 norn task ask 在后台请来的，飞书里没有它的线程，所有者看不到要确认的卡片。把要说的写进回复，提请求的 Agent 会收到」，`norn schedule` 同样。起草的消息和提交的定时任务都要所有者在卡片上确认，后台会话没有发卡片的地方。后台会话不是话题，发进话题（`into`）的定时任务也不能指向它。交办的后台会话里，后半句换成「这件事是另一个 Agent 用 norn task delegate 在后台交办给你的，飞书里没有你的线程，所有者看不到要确认的卡片。要让交办给你的 Agent 知道的，写进 norn task end 的汇报」：它的回复不交给任何人。 |
 | `norn knowledge` | 能用，在后台会话的项目里；操作者记为这个后台会话，管理台写作「后台调用「<标题>」」，不自动记来源（见 [知识库](knowledge.md)）。 |
 
-**管理台和接口。** 后台会话不在 `/api/state` 的 `topics` 里，在 `asks` 里；`GET /api/asks/detail` 读一个后台会话的详情和对话（见 [HTTP 接口](api.md) 的「后台会话」）。它的提出、启动、失败、关闭和清理记在类别为「后台调用」的日志里。它不是话题，所以 `/api/topics/context` 不列出它，`/api/topics/digest` 也不接受它的 ID，助手转来的摘要交不给它。
+**管理台和接口。** 后台会话不在 `/api/state` 的 `topics` 里，在 `asks` 里；`GET /api/asks/detail` 读一个后台会话的详情和对话（见 [HTTP 接口](api.md) 的「后台会话」）。管理台「会话」页的列表只列根会话，所以后台会话在提请求的一方那棵树的关系图里，提请求的一方是常驻 Agent 或者已经不在时才自己占一行（见 [HTTP 接口](api.md) 的「管理台的会话列表和关系图」）。它的提出、启动、失败、关闭和清理记在类别为「后台调用」的日志里。它不是话题，所以 `/api/topics/context` 不列出它，`/api/topics/digest` 也不接受它的 ID，助手转来的摘要交不给它。
 
 ### 长度
 
@@ -425,7 +425,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 
 **记录。** 交办是一个带 `delegation` 的后台会话记录（`asks/contracts.ts` 的 `Delegation`）：交办方 `delegator`（会话层的消费方，带着交办或者最近一次追加要求时它正在做的输入）、能不能问回去 `asksBack`、还欠不欠汇报 `owed`、这一轮里记下的汇报 `report`、这份汇报交出以后是否仍然欠一份 `owedAfterReport`，以及空闲提醒用的 `idleSince`、`background`、`remindedAt`。它的 `asker` 也是交办方，管理台据此显示是谁交办的，交办方用 `ask --topic` 问它时带「[发起话题的 Agent]」标记；`askers` 和 `unanswered` 只记 `ask --topic` 发来的、要回复的输入，交办的输入不记。
 
-**看得到它的地方。** `norn task waiting` 把还欠汇报的交办列在「所有者在等的事」里，和还没有回复的 `ask` 写法一样（「<交办方> 的 Agent 请<后台会话>做的事还没有回复」）。`norn task agents` 和 `history` 照后台会话列出和读取它；管理台在「会话」里照后台会话显示它，最近一次汇报是它的报告。
+**看得到它的地方。** `norn task waiting` 把还欠汇报的交办列在「所有者在等的事」里，和还没有回复的 `ask` 写法一样（「<交办方> 的 Agent 请<后台会话>做的事还没有回复」）。`norn task agents` 和 `history` 照后台会话列出和读取它；管理台的「会话」页把它画在交办方的关系图里，标「交办」，最近一次汇报是它的报告。
 
 ## 看别的 Agent：agents 和 history
 

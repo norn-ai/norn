@@ -76,6 +76,66 @@
 
 管理台「会话」页的详情里，「消息」一节按先后列出会话收到的每条输入和 Agent 每一轮的一条回复，都按 Markdown 显示：回复是这一轮指明的最终回复，没有指明时是这一轮最后说的那段，并注明原因；这一轮其余的段落折叠在回复上方的「中途说的话（N 段）」里，点开看全文。这些都读自会话的事件，所以机器不在线也照常显示；话题还没结束时每 4 秒取一次新事件，往前可以加载更早的消息。会话的记录已经删掉（`sessions` 为空）时，这一节才退回到详情里的 `transcript`，显示机器上的对话文件里最近 100 条，只含收到的消息和最终回复，同样按 Markdown 显示。
 
+## 管理台的会话列表和关系图
+
+管理台「会话」页的列表只列根会话，点开一个有下游的根会话，再看它下面的关系图。下面两个接口给出根会话和它们的树，要求登录或访问密钥，只读，管理台在打开时每 10 秒取一次。每次请求都从现有的记录重新算，没有缓存。
+
+**节点。** 话题（含常驻 Agent 的话题，不含绑定正在移除的）、后台会话（含交办）和自动化任务（不含正在删除的）。接口运行、助手转来的摘要和自动化任务的每次运行都不是节点。
+
+**上游。** 一个节点的上游是记录里「它是因为谁才有的」那一方：
+
+| 记录 | 边的 `kind` | 上游 |
+| --- | --- | --- |
+| 话题是一个话题或后台会话的 Agent 用 `norn task open` 开的（`openedBy`） | `opened` | 那个话题或后台会话 |
+| 话题是自动化任务独立运行的 Agent 用 `norn task open` 开的 | `opened` | 自动化任务 |
+| 话题是自动化任务独立运行的 Agent 用 `norn task bind` 把自己绑定成的 | `continued` | 自动化任务 |
+| 话题是一个话题或后台会话的 Agent 用 `norn task ask --chat` 问出来的 | `asked` | 提请求的一方 |
+| 后台会话是 `norn task ask` 请求的 | `asked` | 提请求的一方 |
+| 后台会话是 `norn task delegate` 交办的 | `delegated` | 交办的一方 |
+| 话题和更早的话题挂着同一个任务（再次接管同一个 Agent） | `continued` | 在它之前、离它最近的一个挂着这个任务的话题 |
+
+自动化任务把消息发进哪个话题、是在哪个话题里建的，不算上游关系，所以自动化任务总是根。人回复自动化任务发出的消息而开的话题也是根。
+
+上游要是一个节点、不是常驻 Agent，而且比这个节点创建得早（同一毫秒里按 `key` 排先后），所以关系不会成环。上游已经不在的（话题的绑定被移除、自动化任务被删除），下游自己成为根。挂着同一个任务的一串话题里夹着常驻 Agent 的话题时跳过它，后一个接到更早的、算数的那一个。一个节点有几个上游时，挂在第一个下面：先按 `opened`、`asked`、`delegated`、`continued` 的顺序，同一种里取创建最早的；两种关系指向同一个上游时算一个，按先的那一种。
+
+**根会话**是没有上游的节点。常驻 Agent 的话题总是根，也没有下游：它替所有者分派工作，它开的话题和提的请求各自是根。
+
+`GET /api/graph/roots` 回答 200 和 `{roots}`，包含全部根会话，整棵树最近活动的在前，时间相同时按 `node.key`。每项的字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `node` | 根会话自己，见下面的节点字段。 |
+| `descendants` | 树里除了根以外的节点数，按整棵树算。 |
+| `running` | 其中没有结束（`live`）的节点数。 |
+| `lastActiveAt` | 整棵树里最近一次活动的时间（最大的 `activeAt`），毫秒。 |
+| `bindingIds` | 根会话和树里每个话题所在的绑定，去重。根下面的后台会话不算：它的绑定只是路由用的所有者私聊，在飞书里没有线程。 |
+
+`GET /api/graph/tree?root=<根会话的 key>` 回答 200 和 `{nodes, edges, omitted}`：
+
+- `nodes`：按创建时间排，根会话在最前，每个节点都在它的上游后面。最多 400 个：超过时按「这个节点和它下面所有节点里最近的活动时间」从新到旧取，所以取到的节点的上游一定也在里面。
+- `edges`：两端都在 `nodes` 里的关系，每项是 `{from, to, kind, tree}`，`from` 是上游。`tree` 为 `true` 的是节点挂在树上的那一条，除根以外每个节点恰好一条；节点其余的上游如果在同一棵树里，边的 `tree` 是 `false`，在别的树里的不给出。
+- `omitted`：因为超过 400 个而没有返回的节点数，没有时是 0。
+
+没有 `root`、或者它不以 `topic:`、`ask:`、`schedule:` 开头时回答 400 和 `{error}`；没有这个节点、或者它不是根会话时回答 404 和 `{error: '没有这个会话'}`。
+
+节点的字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `key` | `topic:<ID>`、`ask:<ID>` 或 `schedule:<ID>`，唯一。 |
+| `kind`、`id` | `topic`、`ask` 或 `schedule`，和记录本身的 ID，`GET /api/topics/detail` 和 `GET /api/asks/detail` 用它。 |
+| `title` | 标题；自动化任务是名称，没有名称时是任务文字第一行的开头。 |
+| `bindingId` | 所在聊天的绑定；后台会话是它路由用的所有者私聊。 |
+| `state`、`status` | 话题和后台会话的和 `/api/state` 的 `topics`、`asks` 里的一样；自动化任务的 `state` 是 `active` 或 `paused`，没有 `status`。 |
+| `outcome` | 话题是任务的状态（`open`、`achieved`、`dropped`，还没有任务时是 `open`）；后台会话是最近一次报告的结果（`achieved` 或 `dropped`），没有报告时没有这一项；自动化任务是最后一条运行记录的 `outcome`，没有运行过时没有这一项。 |
+| `phrase` | 只有自动化任务有：触发方式的说法。 |
+| `origin` | 话题的来源，常驻 Agent 的话题没有：`message`（聊天里的消息开的，也包括分不出来源的）、`adopted`（接管的，或者 Agent 自己绑定的）、`api`（经接口开的，请求带了 `key`）、`agent`（别的会话开的或问的，包括常驻 Agent）、`schedule`（自动化任务的运行开的或绑定的）。上游已经不在时来源不变。 |
+| `resident` | 常驻 Agent 的话题为 `true`，它的 `descendants` 和 `running` 总是 0。 |
+| `delegated` | 交办的后台会话为 `true`。 |
+| `createdAt` | 创建时间，毫秒。 |
+| `activeAt` | 最近一次活动的时间，毫秒。话题是话题创建和它的任务日志最后一条记录里较晚的，和 `norn task waiting` 说的一样；后台会话是 `/api/state` 里的 `lastActiveAt`；自动化任务有一次运行正在进行时是现在，否则是各条运行记录的结束时间（没有结束时间的取处理时间）里最晚的，没有运行过时是创建时间。 |
+| `live` | 没有结束时为 `true`：话题的状态不是 `closed`（启动失败的也算没有结束），后台会话是 `starting` 或 `open`，自动化任务有一次运行正在进行。 |
+
 ## 经接口开话题
 
 `POST /api/topics/open`（实现是 `topics/api-topics.ts` 的 `ApiTopics`）让受信任的调用方在一个聊天里开话题。例如一个助手服务判断所有者加入的新群是一个由所有者来做的需求、所有者点了「交给 Agent」之后，在这个群里开始工作。它和其他 `/api/*` 一样要求登录或访问密钥，程序调用时带 `Authorization: Bearer <访问密钥>`。
@@ -499,6 +559,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，会话层通过 `machines/machine-runtime.ts` 的代理按游标读取机器事件流（见 [会话层](sessions.md)）。 |
 | `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`（`sessions` 用 `Sessions.get` 看会话还在不在）；会话不在了才读对话，用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
 | `GET /api/topics/detail` | `topics/topic-detail.ts` 的 `TopicDetail`，`sessions` 用 `Sessions.list` 按话题的标签找，找不到时才用 `TopicDetail.readTranscript` 读 `transcript`；字段的类型是同一个文件的 `ConsoleTopicDetail`。 |
+| `GET /api/graph/roots`、`GET /api/graph/tree` | `tasks/session-graph.ts` 的 `SessionGraph` 向话题、后台会话和自动化任务取事实，`tasks/graph.ts` 的 `graphRoots` 和 `graphTree` 推出上游、根和树；字段的类型是 `tasks/graph-types.ts`。 |
 | `GET /api/sessions/events` | `server/server.ts` 的 `sessionEvents`：检查会话 ID 的个数和 `limit`，按 2,000,000 个字符的上限裁剪；读事件和其余参数的检查在 `sessions/sessions.ts` 的 `Sessions.events`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），交给会话用 `ResidentSessions.notice`（`topics/resident-sessions.ts`）。 |
 

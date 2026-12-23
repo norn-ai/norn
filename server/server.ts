@@ -52,6 +52,7 @@ import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentRefs } from '../tasks/agent-refs.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
+import { SessionGraph } from '../tasks/session-graph.ts';
 import { Waiting } from '../tasks/waiting.ts';
 import { ServiceCalls } from '../capabilities/service-calls.ts';
 import { staticFile, sendStatic } from './web-assets.ts';
@@ -379,6 +380,8 @@ const agentRefs = new AgentRefs(store.taskRefs, {
   apiRuns,
 });
 const scheduleEvents = new ScheduleEvents(store.scheduleSecrets, { schedules, holders: agentRefs, topics });
+// The root sessions and the tree under each, for the session page of the console.
+const sessionGraph = new SessionGraph({ topics: topicViews, asks, schedules, now: Date.now });
 const apiTopics = new ApiTopics(store.topics, {
     topics,
     send: (...args) => platforms.send(...args),
@@ -825,6 +828,12 @@ const server = http.createServer(async (req, res) => {
     // transcript read from its machine.
     if (p === '/api/topics/detail' && req.method === 'GET') {
       const { status, body: answer } = await topicDetail.get(url.searchParams.get('id'));
+      return json(res, status, answer);
+    }
+    // The root sessions for the console, and the tree under one of them.
+    if (p === '/api/graph/roots' && req.method === 'GET') return json(res, 200, await sessionGraph.roots());
+    if (p === '/api/graph/tree' && req.method === 'GET') {
+      const { status, body: answer } = await sessionGraph.tree(url.searchParams.get('root'));
       return json(res, status, answer);
     }
     // Full detail of a background ask for the console: what the list shows of it, its session, and, once that is gone, the latest of its

@@ -1980,3 +1980,85 @@ test('the console reads the events of sessions a page at a time, with the full t
     removeDir(dir);
   }
 });
+
+test('the console reads the root sessions and the tree under one with the access key: what one topic opened and what that asked in the background is under it, and a tree is only that of a root', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    port = await freePort();
+  fs.mkdirSync(state);
+  const topic = (id: string, createdAt: number, fields: object = {}) => ({
+    id,
+    bindingId: 'b',
+    appId: 'x',
+    chatId: 'oc_1',
+    rootId: `om_${id}`,
+    title: id,
+    state: 'closed',
+    error: '',
+    messageIds: [],
+    reactions: [],
+    cards: [],
+    createdAt,
+    ...fields,
+  });
+  const ask = {
+    id: 'asked',
+    title: 'asked',
+    asker: { external: 'topic:opened' },
+    bindingId: 'b',
+    appId: 'x',
+    state: 'closed',
+    askers: {},
+    unanswered: [],
+    createdAt: 3,
+    lastInputAt: 3,
+    closedAt: 9,
+  };
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({
+      topics: [topic('root', 1), topic('opened', 2, { openedBy: { topic: 'root' } }), topic('alone', 4)],
+      asks: [ask],
+    }),
+  );
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const get = async (query: string, token = key): Promise<Answer> => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/graph/${query}`, {
+        headers: { ...(token && { authorization: 'Bearer ' + token }) },
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const unauthorized = { status: 401, body: { error: '请先登录' } };
+    assert.deepEqual(await get('roots', ''), unauthorized);
+    assert.deepEqual(await get('tree?root=topic:root', ''), unauthorized);
+    const { status, body } = await get('roots');
+    assert.equal(status, 200);
+    assert.deepEqual(
+      body.roots.map((root: Json) => [root.node.key, root.descendants, root.lastActiveAt]),
+      [
+        ['topic:root', 2, 9],
+        ['topic:alone', 0, 4],
+      ],
+    );
+    const tree = await get(`tree?root=${encodeURIComponent('topic:root')}`);
+    assert.equal(tree.status, 200);
+    assert.deepEqual(
+      [tree.body.nodes.map((node: Json) => node.key), tree.body.edges, tree.body.omitted],
+      [
+        ['topic:root', 'topic:opened', 'ask:asked'],
+        [
+          { from: 'topic:root', to: 'topic:opened', kind: 'opened', tree: true },
+          { from: 'topic:opened', to: 'ask:asked', kind: 'asked', tree: true },
+        ],
+        0,
+      ],
+    );
+    assert.equal((await get('tree')).status, 400);
+    assert.deepEqual(await get('tree?root=topic:opened'), { status: 404, body: { error: '没有这个会话' } });
+  } finally {
+    await server.stop();
+    removeDir(dir);
+  }
+});
