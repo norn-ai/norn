@@ -26,6 +26,7 @@ import type { ScheduleRun, Schedules } from '../schedules/schedules.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { AgentHistory, AgentsAnswer, HistoryAnswer, HistoryRequest } from './agent-history.ts';
 import type { WaitingView } from './waiting.ts';
+import type { RefAnswer, RefRequest, RefsAnswer, UnrefAnswer, UnrefRequest } from './agent-refs.ts';
 import type { Outcome } from './task-types.ts';
 import type { Platforms } from '../feishu/platform.ts';
 // What the agent of a Feishu topic asks of Bridge with norn task (see task-command.ts). The agent is known as it is to norn schedule and
@@ -56,6 +57,7 @@ import type { Platforms } from '../feishu/platform.ts';
 //
 // agents and history show what the other agents are doing and what they said lately; AgentHistory registers and answers them, and says
 // who may ask. waiting shows what waits on the owner and what the owner waits on; Waiting registers and answers it, and says who may ask.
+// ref, unref and refs keep the links of the outside things that the task of an agent follows; AgentRefs registers and answers them.
 // What every request carries: the reference of the agent, as its runtime gave it (see Runtime.caller).
 export type AgentRequestFields = {};
 // What norn task sends through the client of its machine to end a task: how it ends and why.
@@ -147,6 +149,9 @@ export type TaskOps = {
   agents: { request: AgentRequestFields; answer: AgentsAnswer };
   history: { request: HistoryRequest; answer: HistoryAnswer };
   waiting: { request: AgentRequestFields; answer: WaitingView };
+  ref: { request: AgentRequestFields & RefRequest; answer: RefAnswer };
+  unref: { request: AgentRequestFields & UnrefRequest; answer: UnrefAnswer };
+  refs: { request: AgentRequestFields; answer: RefsAnswer };
 };
 // The longest title of a topic that an agent binds; a longer one is cut.
 const titleLimit = 60;

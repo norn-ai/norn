@@ -78,6 +78,9 @@ const askerTagOf = (fromAsker: NonNullable<Message['fromAsker']>) => {
 // What norn task end tells the resident agent of a direct chat (see register).
 const residentEndRefusal =
   '常驻 Agent 的会话不用结束任务：每天 04:00 会自动换新会话。这一件事做完了，直接回复所有者就行。';
+// What norn task ref tells the resident agent of a direct chat (see register).
+const residentRefRefusal =
+  '常驻 Agent 不能挂链接：常驻 Agent 的任务不会结束，挂上的链接永远不会过期。要跟进一个外部对象，用 norn task open 另开话题，在那个话题里挂';
 // The messages that msg replies to: the one it quotes and the root of its thread.
 const repliedIds = (msg: Inbound) => [msg.replyToMessageId, msg.rootId].filter((id): id is string => Boolean(id));
 
@@ -1030,14 +1033,20 @@ export class Topics {
   }
 
   // The topics' rules for commands that other modules register, for the agents of topics: such an agent cannot bind itself to another topic,
-  // and the resident agent of a direct chat has no task to end. Its conversation with the owner goes on in a new context every day by
-  // itself (see ResidentSessions), and a task that ended would refuse the replies of its later turns.
+  // and the resident agent of a direct chat has no task to end and holds no link. Its conversation with the owner goes on in a new context
+  // every day by itself (see ResidentSessions), and a task that ended would refuse the replies of its later turns; since its task never
+  // ends, a link that it held would never stop bringing events (see AgentRefs).
   register(commands: Commands) {
     commands.guard('tasks', (caller) => (this.holds(caller) ? inTopicAlready : undefined), ['bind']);
     commands.guard(
       'tasks',
       (caller) => (this.store.residents.has(this.topicOf(caller)?.id) ? residentEndRefusal : undefined),
       ['end'],
+    );
+    commands.guard(
+      'tasks',
+      (caller) => (this.store.residents.has(this.topicOf(caller)?.id) ? residentRefRefusal : undefined),
+      ['ref'],
     );
   }
 

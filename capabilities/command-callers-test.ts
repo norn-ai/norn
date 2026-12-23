@@ -11,6 +11,8 @@ import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { Waiting } from '../tasks/waiting.ts';
+import { AgentRefs } from '../tasks/agent-refs.ts';
+import { TaskRefs, taskRefsState } from '../tasks/task-refs.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { Messages } from '../messages/messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
@@ -138,6 +140,14 @@ async function world() {
     online: f.deps.online,
     send: async (_a, chatId) => 'om_root_' + chatId,
   });
+  const agentRefs = new AgentRefs(new TaskRefs({ dir: f.dir, data: taskRefsState(), save: () => {}, log: () => {} }), {
+    topics: f.topics,
+    topicTasks: f.store.links,
+    tasks,
+    asks: f.asks,
+    runs: schedules,
+    apiRuns,
+  });
   const skills = new Skills(
     f.store.skills,
     skillFiles(async () => {
@@ -156,6 +166,7 @@ async function world() {
     agentTasks,
     agentHistory,
     waiting,
+    agentRefs,
     messages,
     agentSchedules,
     skills,
@@ -263,6 +274,9 @@ const commands = (w: World): [string, string, string, Record<string, unknown>][]
   ['task ask', 'tasks', 'ask', { title: '评审', text: '看一下这个改动' }],
   ['task ask --chat', 'tasks', 'ask', { chat: '评审群', title: '评审', text: '看一下这个改动' }],
   ['task ask --topic', 'tasks', 'continue', { topic: w.target.id, text: '补一句' }],
+  ['task ref', 'tasks', 'ref', { url: 'https://code.example.com/team/app/merge_requests/12', label: '登录修复' }],
+  ['task refs', 'tasks', 'refs', {}],
+  ['task unref', 'tasks', 'unref', { all: true }],
   ['task nope', 'tasks', 'nope', {}],
   ['message attach', 'messages', 'attach', { messageId: 'om_x' }],
   ['message reply', 'messages', 'reply', { messageId: 'om_x', text: '好的' }],
@@ -355,6 +369,10 @@ const bindFirst = (doing: string) =>
 
 // What each command answers, by the callers that get the same answer; all is every caller.
 const all = callers;
+// What norn task ref, refs and unref tell the agent of a run, whose agent closes when the run ends.
+const refsInRun =
+  '自动化任务的独立运行里的 Agent 不能挂链接：这次运行结束时 Agent 就关掉了，挂上也收不到事件。要跟进一个外部对象，先用 norn task bind 绑定一个话题，再在话题里挂';
+const refsInApiRun = '接口运行里的 Agent 不能挂链接：这次运行结束时 Agent 就关掉了，挂上也收不到事件';
 const answers: Record<string, [string[], string][]> = {
   'task chats': [
     [['direct', 'group', 'resident', 'run', 'api', 'ask', 'outside'], 'ok:chats'],
@@ -404,6 +422,34 @@ const answers: Record<string, [string[], string][]> = {
       ['ask'],
       '后台会话里的 Agent 不能用 norn task waiting：里面有以所有者身份起草的消息和同事的名字，可能被交给提请求的 Agent',
     ],
+    [['unknown'], noRef('norn task')],
+    [['disconnected'], disconnected],
+    [['outside'], notInSession('norn task')],
+  ],
+  'task ref': [
+    [['direct', 'group', 'ask'], 'ok:refs,shared,url'],
+    [
+      ['resident'],
+      '常驻 Agent 不能挂链接：常驻 Agent 的任务不会结束，挂上的链接永远不会过期。要跟进一个外部对象，用 norn task open 另开话题，在那个话题里挂',
+    ],
+    [['run'], refsInRun],
+    [['api'], refsInApiRun],
+    [['unknown'], noRef('norn task')],
+    [['disconnected'], disconnected],
+    [['outside'], notInSession('norn task')],
+  ],
+  'task refs': [
+    [['direct', 'group', 'resident', 'ask'], 'ok:refs'],
+    [['run'], refsInRun],
+    [['api'], refsInApiRun],
+    [['unknown'], noRef('norn task')],
+    [['disconnected'], disconnected],
+    [['outside'], notInSession('norn task')],
+  ],
+  'task unref': [
+    [['direct', 'group', 'resident', 'ask'], 'ok:refs,removed'],
+    [['run'], refsInRun],
+    [['api'], refsInApiRun],
     [['unknown'], noRef('norn task')],
     [['disconnected'], disconnected],
     [['outside'], notInSession('norn task')],

@@ -363,6 +363,24 @@ export class Asks {
     );
   }
 
+  // Hands input, which Bridge has for the agent of the open ask with id id, such as an event on a link that the ask holds (see AgentRefs), to
+  // its session as an input that names no consumer: what the agent concludes on it goes to the default consumer of the session, the asker of
+  // an ask, and the agent of a delegation reports on it as on anything else. The ask was last given something now. Resolves to whether the
+  // session has it, which it also has when it got the same input id before; an ask that is not open, or whose session ended, takes nothing.
+  async handOff(id: string, input: Input) {
+    const ask = this.find(id);
+    if (ask?.state !== 'open') return false;
+    try {
+      await this.#deps.sessions.send(id, input);
+    } catch (e) {
+      if (e.code === 'closed' || e.code === 'session_not_found') return false;
+      throw e;
+    }
+    ask.lastInputAt = this.#now();
+    this.#store.save();
+    return true;
+  }
+
   // Whether caller, the agent of a command (see capabilities/commands.ts), is held by the session of an ask, by the session's labels.
   holds(caller: Pick<Caller, 'labels'>) {
     return caller.labels?.plugin === pluginLabel;

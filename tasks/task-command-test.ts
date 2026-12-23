@@ -1185,3 +1185,109 @@ test('norn task --help describes delegate: both forms, that it is for work that 
   ])
     assert.ok(usage.includes(fact), fact);
 });
+test('norn task ref sends the link and the label to /tasks/ref and prints the links that the task holds, saying when other tasks hold the same link; refs and unref list what is left', async () => {
+  // A day long past, so that each time is printed with its date, whatever day the test runs on.
+  const at = new Date(2020, 0, 2, 9, 30).getTime();
+  const mr = 'https://code.example.com/team/app/merge_requests/12';
+  const pipeline = 'https://ci.example.com/pipelines/7';
+  let shared = 0;
+  const refs = [
+    { url: mr, label: '登录修复', at },
+    { url: pipeline, at, deliveredAt: at + 3600000 },
+  ];
+  const client = await fakeClient((op) =>
+    op === 'ref' ? { url: mr, shared, refs } : op === 'unref' ? { removed: 1, refs: refs.slice(1) } : { refs },
+  );
+  try {
+    const held = [
+      '这个任务挂着的链接：',
+      `  ${mr}（登录修复）  1月2日 09:30 挂上，还没有收到过事件`,
+      `  ${pipeline}  1月2日 09:30 挂上，最近一次收到事件是 1月2日 10:30`,
+    ];
+    const attached = await run(client.socket, ['ref', '--url', mr, '--label', '登录修复']);
+    assert.deepEqual(attached, {
+      code: 0,
+      out: [`已挂上 ${mr}。外部系统关于它的变化会作为以「[Bridge] 外部事件」开头的消息交给你。`, ...held, ''].join(
+        '\n',
+      ),
+      err: '',
+    });
+    shared = 2;
+    assert.match(
+      (await run(client.socket, ['ref', '--url', mr])).out,
+      /交给你。\n另有 2 个任务挂了同一个链接，同一个事件会交给你们每一个。\n这个任务挂着的链接：/,
+    );
+    assert.equal((await run(client.socket, ['refs'])).out, [...held, ''].join('\n'));
+    assert.equal(
+      (await run(client.socket, ['unref', '--url', mr])).out,
+      ['已去掉 1 个链接。', '这个任务挂着的链接：', held[2], ''].join('\n'),
+    );
+    assert.equal((await run(client.socket, ['unref', '--all'])).code, 0);
+    assert.equal((await run(client.socket, ['refs', '--json'])).out, JSON.stringify({ refs }, null, 2) + '\n');
+    assert.deepEqual(
+      client.calls.map((call) => [call[1].op, call[1].body]),
+      [
+        ['ref', { url: mr, label: '登录修复' }],
+        ['ref', { url: mr }],
+        ['refs', {}],
+        ['unref', { url: mr }],
+        ['unref', { all: true }],
+        ['refs', {}],
+      ],
+    );
+  } finally {
+    await client.close();
+  }
+});
+test('norn task refs prints that the task holds no link when it holds none', async () => {
+  const client = await fakeClient(() => ({ refs: [] }));
+  try {
+    assert.equal((await run(client.socket, ['refs'])).out, '这个任务没有挂链接。\n');
+  } finally {
+    await client.close();
+  }
+});
+test('norn task ref, unref and refs report a missing or blank link or label, unref without exactly one of --url and --all, and options of other operations with the usage and status 2 without calling Bridge', async () => {
+  const client = await fakeClient();
+  try {
+    for (const [args, error] of [
+      [['ref'], /ref 需要 --url/],
+      [['ref', '--url', ' '], /--url 不能为空/],
+      [['ref', '--url', 'https://code.example.com/x', '--label', ''], /--label 不能为空/],
+      [['ref', '--url', 'https://code.example.com/x', '--all'], /ref 不接受 --all/],
+      [['unref'], /unref 要给出 --url 或 --all，只能给一个/],
+      [['unref', '--url', 'https://code.example.com/x', '--all'], /unref 要给出 --url 或 --all，只能给一个/],
+      [['unref', '--label', 'x', '--all'], /unref 不接受 --label/],
+      [['refs', '--url', 'https://code.example.com/x'], /refs 不接受 --url/],
+      [['end', '--achieved', '--reason', 'x', '--all'], /end 不接受 --all/],
+    ] as const) {
+      const r = await run(client.socket, [...args]);
+      assert.equal(r.code, 2, args.join(' '));
+      assert.match(r.err, error);
+      assert.ok(r.err.includes(usage));
+    }
+    assert.deepEqual(client.calls, []);
+  } finally {
+    await client.close();
+  }
+});
+test('norn task --help describes ref, unref and refs: what to attach, how links match, who gets an event, who may hold links, and what to do on each refusal', () => {
+  for (const fact of [
+    '  norn task ref --url <链接> [--label <说明>] [--json]',
+    '  norn task unref (--url <链接> | --all) [--json]',
+    '  norn task refs [--json]',
+    '「[Bridge] 外部事件」',
+    '不挂仓库或服务的首页',
+    '子页面',
+    '只交给挂得最具体的任务',
+    '同样具体的几个任务都会收到',
+    '一个任务最多挂 20 个',
+    '常驻 Agent 不能挂链接',
+    '独立运行里的 Agent 不能挂链接',
+    '接口运行里的 Agent 不能挂链接',
+    '任务已经结束，挂上也收不到事件',
+    '群里所有人都能 @ 机器人',
+    '这个任务没有挂这个链接',
+  ])
+    assert.ok(usage.includes(fact), fact);
+});

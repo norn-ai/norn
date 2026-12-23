@@ -21,7 +21,9 @@ import type {
 } from './agent-tasks.ts';
 import type { ChatEntry } from '../topics/chats.ts';
 import type { AgentsAnswer, HistoryAnswer } from './agent-history.ts';
+import type { RefAnswer, RefsAnswer, RefView, UnrefAnswer } from './agent-refs.ts';
 import { waitingLines } from './waiting-lines.ts';
+import { wallTime } from '../feishu/outbound-cards.ts';
 // What this command sends to the client of its machine (see sender).
 const send = sender<TaskOps>('tasks');
 // norn task, the command line through which the agent of a Feishu topic ends the task of its topic, and the agent of a run of an automation
@@ -43,6 +45,9 @@ export const usage = `用法：
   norn task agents [--json]
   norn task history <话题 ID | Agent ID> [--limit <N>] [--json]
   norn task waiting [--json]
+  norn task ref --url <链接> [--label <说明>] [--json]
+  norn task unref (--url <链接> | --all) [--json]
+  norn task refs [--json]
 
 Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridge 客户端，由客户端转给 Bridge。
 
@@ -160,6 +165,18 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
          群成员都能 @机器人 的群里的话题不算在里面。看到的是此刻的样子，不会自己更新，不要为了等结果反复运行。
          谁能用：所有者的单聊里的话题的 Agent（包括常驻 Agent），以及只有所有者能 @机器人 的群里的话题的 Agent；
          在群里用时，群里的人看得到你在话题里的回复，不要把草稿的正文和同事的名字写进回复。
+  ref    把你负责的一个外部对象的链接挂在你的任务上，例如你开的合并请求、你触发的流水线、你接手排查的告警。之后 Bridge 的自动化任务收到关于它的
+         外部事件（评审意见、检查失败、合并、告警恢复）时，事件会作为一条以「[Bridge] 外部事件」开头的消息交给你，飞书的线程里不出现。
+         挂对象本身的链接，不挂仓库或服务的首页。比较链接时不分 http 和 https，不管主机名的大小写、默认端口、# 后面的部分和末尾的斜杠；
+         你挂的链接对得上它下面的子页面（例如合并请求的 diffs、commits、某条评论的地址），反过来对不上；你挂的链接里的查询参数要在事件的链接里都有、
+         值相同才对得上。一个事件只交给挂得最具体的任务（路径的段数最多，再比查询参数的个数）：挂得粗会收到不相干的事件，被挂得更细的任务拿走的
+         你也收不到；同样具体的几个任务都会收到。挂上以后列出这个任务挂着的全部链接；另有任务挂了同一个链接时会说有几个，确认是不是两边在重复做
+         同一件事。再挂一次同一个链接（写法不同也算）只改说明。一个任务最多挂 20 个。
+         话题和后台会话里的 Agent 能挂。话题的任务结束以后链接留着，但收不到事件，任务重新打开以后又能收到；后台会话结束以后链接一起去掉。
+         常驻 Agent、自动化任务的独立运行、接口运行，以及群里所有人都能 @ 机器人的群里的话题和这种话题提的后台会话不能挂：交来的事件是所有者
+         私聊里的通知，不能让群里的人看到。
+  unref  去掉挂着的链接：--url 去掉这一个（写法不同也算），--all 去掉全部。把这件事交办或交接给别的 Agent 以后、或者不再需要跟进时用。
+  refs   列出你的任务挂着的链接：链接、说明、挂上的时间和最近一次收到事件的时间。
 
 选项：
   --achieved       end：任务完成；独立运行里是这次做完了。话题里有草稿还在等所有者确认时不能用。
@@ -178,6 +195,9 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
   --topic <ID>     ask、delegate：接着说、追加要求时必填，话题 ID，或者后台会话的 ID：ask、delegate 输出的，或者 norn task agents、list 列出的；
                     不能和 --chat、--title、--project、--agent-config 一起用。
   --limit <N>      history：选填，读最近几条对话，1 到 100 的整数，默认 10。
+  --url <链接>     ref：必填，要挂的链接，完整的 http 或 https 地址，最长 2000 个字符，不能带用户名和密码。unref：要去掉的链接，和 --all 只给一个。
+  --label <说明>   ref：选填，一行说明这个链接是什么，最多 60 个字；再挂同一个链接时只改说明。
+  --all            unref：去掉这个任务挂着的全部链接。
   --json           输出 Bridge 返回的 JSON，而不是给 Agent 读的文字。
   --agent <引用>   Agent 的引用，由这台机器的运行时给出；默认由运行时按命令所在的环境找出这个 Agent。
   -h, --help       显示这段说明。
@@ -189,7 +209,8 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
   连不上本机的 Bridge 客户端、本机的 Bridge 客户端没有连上控制面：这台机器的客户端没有运行或者没有连上 Bridge。告诉所有者，不要反复重试。
   没有权限连接本机的 Bridge 客户端，或者 Operation not permitted：命令在 Agent 的沙箱里被拦住了，按所在工具的方式申请在沙箱外运行这一条命令。
   这个 Agent 不属于 Bridge 的任何会话：你不在 Bridge 开的飞书话题、后台会话或运行里，例如在所有者的终端里。end 没有任务要结束，跳过即可，
-    不用告诉所有者；list、waiting 没有能给你的；ask、ask --topic 要先用 bind 绑定一个话题，回复才有地方交给你。不要用 --agent 换成别的 Agent 绕过。
+    不用告诉所有者；list、waiting 没有能给你的；ask、ask --topic 要先用 bind 绑定一个话题，回复才有地方交给你；ref 要先用 bind 绑定一个话题，
+    链接才有任务可挂。不要用 --agent 换成别的 Agent 绕过。
   这个 Agent 不属于任何进行中的飞书话题或自动化任务运行（end）：既不在 Bridge 的飞书话题里，也不在自动化任务的独立运行里，没有任务要结束，
     跳过即可，不用告诉所有者；不要用 --agent 换成别的 Agent 绕过。要在飞书里跟进这件事，先用 bind 绑定一个话题。
   还有草稿在等所有者确认（end）：草稿处理完之前不能以完成结束。等所有者处理，或者所有者说不要了就用 --dropped。
@@ -247,9 +268,20 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
     自动化任务运行里的 Agent 不能用 norn task waiting、接口运行里的 Agent 不能用 norn task waiting：里面有以所有者身份起草的消息和同事的名字，
     你的输出会被别人看到或者交给别的程序。告诉所有者，需要的话请所有者在自己的单聊里问，不要换办法绕过。
   这个 Agent 不属于任何进行中的飞书话题（waiting）：你不在飞书话题里，Bridge 不知道你的输出会给谁看，不让你读。需要时请所有者在自己的单聊里问。
+  常驻 Agent 不能挂链接（ref）：常驻 Agent 的任务不会结束，挂上的链接永远不会过期。用 open 另开一个话题跟进这件事，让那个话题的 Agent 去挂。
+  自动化任务的独立运行里的 Agent 不能挂链接、接口运行里的 Agent 不能挂链接（ref）：运行结束时 Agent 就关掉了。独立运行里要跟进一件事，
+    先用 bind 绑定一个话题再挂。
+  这个 Agent 不属于任何进行中的飞书话题或后台会话（ref、unref、refs）：链接要挂在话题或后台会话的任务上；要跟进，先用 bind 绑定一个话题。
+  任务已经结束，挂上也收不到事件（ref）：不用挂；所有者又说话、任务重新打开以后再挂。后台会话已经结束的也一样，不用挂。
+  群里所有人都能 @ 机器人的群里的话题不能挂链接，或者提请求的话题、交办这件事的话题在这种群里（ref）：交来的事件是所有者私聊里的通知，
+    会让群里的人看到。告诉所有者，不要换办法绕过。找不到提请求的一方时也不能挂。
+  一个任务最多挂 20 个链接（ref）：先用 unref 去掉不再跟进的，再挂。
+  url 要是一个完整的 http 或 https 链接、url 超过 2000 个字符（ref、unref）：写完整的地址，前后不要带说明文字，说明写在 --label 里。
+  label 超过 60 个字（ref）：写短一些。
+  这个任务没有挂这个链接（unref）：用 refs 看挂着哪些，照列出的写。
   其他拒绝：按 Bridge 输出的原因改正后再试；原因保持不变时不要反复提交。
 `;
-type Parsed = { agent?: string } & TaskRequest &
+type Parsed = { agent?: string; url?: string; label?: string; all: boolean } & TaskRequest &
   BindRequest &
   OpenRequest &
   AskRequest &
@@ -264,7 +296,18 @@ type Parsed = { agent?: string } & TaskRequest &
     help?: boolean;
   };
 type ValuedField =
-  'reason' | 'chat' | 'title' | 'prompt' | 'project' | 'agentConfig' | 'text' | 'topic' | 'limit' | 'agent';
+  | 'reason'
+  | 'chat'
+  | 'title'
+  | 'prompt'
+  | 'project'
+  | 'agentConfig'
+  | 'text'
+  | 'topic'
+  | 'limit'
+  | 'url'
+  | 'label'
+  | 'agent';
 const usageError = (message: string) => Object.assign(Error(message), { usage: true });
 // The options that each operation takes besides --json, --agent and --help.
 const operations = {
@@ -279,6 +322,9 @@ const operations = {
   agents: [],
   history: ['--limit'],
   waiting: [],
+  ref: ['--url', '--label'],
+  unref: ['--url', '--all'],
+  refs: [],
 } as const;
 type Operation = keyof typeof operations;
 // The options that take a value, and the field of the request that each value goes in.
@@ -292,12 +338,14 @@ const valued: Record<string, ValuedField> = {
   '--text': 'text',
   '--topic': 'topic',
   '--limit': 'limit',
+  '--url': 'url',
+  '--label': 'label',
   '--agent': 'agent',
 };
 // The operation, the one argument that history takes, and the options that were given of those that only some operation takes: an option takes the next
 // argument, or what follows its =, whatever it looks like.
 function parse(args: string[]): Parsed & { given: string[] } {
-  const out: Parsed = { achieved: false, dropped: false, json: false },
+  const out: Parsed = { achieved: false, dropped: false, all: false, json: false },
     positional: string[] = [],
     given: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -308,8 +356,8 @@ function parse(args: string[]): Parsed & { given: string[] } {
       out.json = true;
       continue;
     }
-    if (a === '--achieved' || a === '--dropped') {
-      out[a.slice(2) as 'achieved' | 'dropped'] = true;
+    if (a === '--achieved' || a === '--dropped' || a === '--all') {
+      out[a.slice(2) as 'achieved' | 'dropped' | 'all'] = true;
       given.push(a);
       continue;
     }
@@ -486,6 +534,24 @@ function ended(r: EndAnswer) {
   const recorded = r.outcome === 'achieved' ? '记为完成' : '记为失败，并通知所有者';
   return `这次运行会在当前这一轮结束时${recorded}：${r.reason}`;
 }
+// What ref, unref and refs print of the links that the task holds: a line per link, with its label, when it was attached and when an event
+// on it last reached the agent, as wall times on the day of now; or that it holds none.
+const refLine = (r: RefView, now: number) =>
+  `  ${r.url}` +
+  (r.label ? `（${r.label}）` : '') +
+  `  ${wallTime(r.at, now)} 挂上，` +
+  (r.deliveredAt === undefined ? '还没有收到过事件' : `最近一次收到事件是 ${wallTime(r.deliveredAt, now)}`);
+const heldLines = ({ refs }: RefsAnswer, now: number) =>
+  refs.length ? ['这个任务挂着的链接：', ...refs.map((r) => refLine(r, now))].join('\n') : '这个任务没有挂链接。';
+// What ref prints once the link is held: what comes of it, how many other tasks get the same events, and the links of the task.
+const attached = (r: RefAnswer, now: number) =>
+  [
+    `已挂上 ${r.url}。外部系统关于它的变化会作为以「[Bridge] 外部事件」开头的消息交给你。`,
+    ...(r.shared ? [`另有 ${r.shared} 个任务挂了同一个链接，同一个事件会交给你们每一个。`] : []),
+    heldLines(r, now),
+  ].join('\n');
+// What unref prints: how many links went, and those left.
+const detached = (r: UnrefAnswer, now: number) => [`已去掉 ${r.removed} 个链接。`, heldLines(r, now)].join('\n');
 // What bind prints once the topic exists.
 const bound = (r: BindAnswer) =>
   `已绑定：话题「${r.title}」在「${r.chat}」里。话题里的消息会发给你，你的回复会发到话题里；现在可以用 norn message、norn task 和 norn schedule。` +
@@ -608,6 +674,21 @@ export async function main(
     } else if (op === 'waiting') {
       const r = await send(clientSocket(env), 'waiting', {}, who);
       print(r, waitingLines(r, Date.now()));
+    } else if (op === 'ref') {
+      const body: TaskOps['ref']['request'] = {
+        url: required(op, '--url', o.url),
+        ...(o.label !== undefined && { label: required(op, '--label', o.label) }),
+      };
+      const r = await send(clientSocket(env), 'ref', body, who);
+      print(r, attached(r, Date.now()));
+    } else if (op === 'unref') {
+      if ((o.url !== undefined) === o.all) throw usageError('unref 要给出 --url 或 --all，只能给一个');
+      const body: TaskOps['unref']['request'] = o.all ? { all: true } : { url: required(op, '--url', o.url) };
+      const r = await send(clientSocket(env), 'unref', body, who);
+      print(r, detached(r, Date.now()));
+    } else if (op === 'refs') {
+      const r = await send(clientSocket(env), 'refs', {}, who);
+      print(r, heldLines(r, Date.now()));
     } else if (op === 'history') {
       const limit = limitOf(o.limit);
       const body: TaskOps['history']['request'] = {

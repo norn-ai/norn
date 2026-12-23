@@ -1,0 +1,309 @@
+import test from 'node:test';
+import { askFixture, assert, at, commandsOf, readyTopic, residentFixture } from '../testing/fixtures.ts';
+import { AgentRefs } from './agent-refs.ts';
+import { TaskRefs, taskRefsState } from './task-refs.ts';
+import type { DepsOf } from '../testing/fixtures.ts';
+import type { RefAnswer, RefsAnswer, UnrefAnswer } from './agent-refs.ts';
+import type { ScheduleRun } from '../schedules/schedules.ts';
+
+// The links that the tasks of topics and background asks hold (see agent-refs.ts): norn task ref, unref and refs, the holders that the links
+// of an event find, and the input handed to a holder. The topic is f.t, whose agent is a1; the agent of the first background ask is a2.
+
+type AskFixture = Awaited<ReturnType<typeof askFixture>>;
+
+const mr = 'https://code.example.com/team/app/merge_requests/12';
+const now = at('2026-12-23T10:00:00+08:00');
+
+// A fixture without background asks has none to hold a link or to hand an input to.
+const noAsks: DepsOf<typeof AgentRefs>['asks'] = {
+  askOf: () => undefined,
+  find: () => undefined,
+  handOff: async () => false,
+};
+
+// The links of fixture f as the composition root builds them: the records in a collection of their own, and the commands registered with
+// those of f, its topics and its background asks when it has them. runs and apiRuns say which callers are runs of automation tasks and runs
+// through the interface; none are by default. refs.attach, detach and listed run norn task ref, unref and refs as an agent.
+function refsOf(
+  f: Parameters<typeof commandsOf>[0] & Pick<Awaited<ReturnType<typeof readyTopic>>, 'm' | 'store' | 'tasks' | 'dir'>,
+  {
+    runs = { runOf: () => undefined },
+    apiRuns = { holds: () => false },
+  }: Partial<Pick<DepsOf<typeof AgentRefs>, 'runs' | 'apiRuns'>> = {},
+) {
+  const records = new TaskRefs({ dir: f.dir, data: taskRefsState(), save: () => {}, log: () => {} });
+  const refs = new AgentRefs(records, {
+    topics: f.topics,
+    topicTasks: f.store.links,
+    tasks: f.tasks,
+    asks: f.asks ?? noAsks,
+    runs,
+    apiRuns,
+    now: () => now,
+  });
+  const commands = commandsOf(f, [refs]);
+  const run = (agent: string, op: 'ref' | 'unref' | 'refs', body: object = {}) =>
+    commands.run(f.m, 'tasks', op, { agent, ...body });
+  return Object.assign(refs, {
+    records,
+    attach: (agent: string, body: object) => run(agent, 'ref', body) as Promise<RefAnswer>,
+    detach: (agent: string, body: object) => run(agent, 'unref', body) as Promise<UnrefAnswer>,
+    listed: (agent: string) => run(agent, 'refs') as Promise<RefsAnswer>,
+  });
+}
+
+// The agent of the asking topic is at work on a turn, which what comes back goes into at once.
+async function makeBusy(f: AskFixture) {
+  f.rt.stream(f.agentOf('a1').ref).terminalTurn();
+  await f.commit();
+}
+// The agent of the asking topic ends its turn without a reply of its own, so that what waited for it is given to it.
+async function free(f: AskFixture) {
+  f.endTurn('a1');
+  await f.commit();
+  await f.commit();
+}
+// What the agent of the asking topic got from other sessions, one text each.
+const handedOver = (f: AskFixture) => f.prompts('a1').flatMap((prompt) => prompt.split('\n\n'));
+// The agent of the asking topic asks in the background; resolves to the id of the ask once its agent a2 answered the request.
+async function askAway(f: AskFixture) {
+  await makeBusy(f);
+  const answer = await f.ask({ chat: undefined });
+  await f.settle();
+  f.endTurn('a2', '收到，开始评审');
+  await f.commit();
+  return answer.topicId;
+}
+const askOf = (f: AskFixture, id: string) => f.store.data.asks.find((a) => a.id === id)!;
+const taskOf = (f: Awaited<ReturnType<typeof readyTopic>>) => f.store.links.idFor(f.t.id)!;
+
+test('the agent of a topic attaches a link with a label and lists it; an event on a sub-page of the link finds the topic, until the task of the topic ended, and again once it opened again', async () => {
+  const f = await readyTopic();
+  const refs = refsOf(f);
+  try {
+    const answer = await refs.attach('a1', { url: mr, label: '登录修复 MR' });
+    assert.deepEqual(answer, { url: mr, shared: 0, refs: [{ url: mr, label: '登录修复 MR', at: now }] });
+    assert.deepEqual(await refs.listed('a1'), { refs: answer.refs });
+    const found = refs.holdersOf([mr + '/diffs', '评论里提到 ' + mr]);
+    assert.deepEqual(
+      found.map(({ url, label }) => ({ url, label })),
+      [{ url: mr, label: '登录修复 MR' }],
+    );
+    f.tasks.end(taskOf(f), 'achieved', '修好了');
+    assert.deepEqual(refs.holdersOf([mr + '/diffs']), []);
+    f.tasks.reopen(taskOf(f), 'the owner wrote again');
+    assert.deepEqual(refs.holdersOf([mr + '/diffs']), found);
+  } finally {
+    f.close();
+  }
+});
+
+test('an input handed to the holder that a link found reaches the agent of the topic while its thread shows nothing, and the link keeps when it last got an event; a holder whose task ended takes nothing', async () => {
+  const f = await readyTopic();
+  const refs = refsOf(f);
+  try {
+    await refs.attach('a1', { url: mr });
+    const [match] = refs.holdersOf([mr]);
+    const event = { id: 'event-1', text: '[Bridge] 外部事件：流水线失败' };
+    assert.equal(await refs.deliver(match.holder, [match.url], event), true);
+    await f.commit();
+    assert.ok(
+      f.prompts('a1').some((prompt) => prompt.includes(event.text)),
+      f.prompts('a1').join('\n'),
+    );
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual((await refs.listed('a1')).refs, [{ url: mr, at: now, deliveredAt: now }]);
+    f.tasks.end(taskOf(f), 'dropped', '不做了');
+    const late = { id: 'event-2', text: '[Bridge] 外部事件：评审通过' };
+    assert.equal(await refs.deliver(match.holder, [match.url], late), false);
+    await f.commit();
+    assert.ok(!f.prompts('a1').some((prompt) => prompt.includes(late.text)));
+  } finally {
+    f.close();
+  }
+});
+
+test('the agent of a background ask holds links too: an input handed to it reaches its agent, and what the agent concludes on it goes to the topic that asked', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    const id = await askAway(f);
+    assert.deepEqual((await refs.attach('a2', { url: mr, label: 'MR' })).refs, [{ url: mr, label: 'MR', at: now }]);
+    const [match] = refs.holdersOf([mr + '/diffs']);
+    const before = askOf(f, id).lastInputAt;
+    f.later(60000);
+    assert.equal(
+      await refs.deliver(match.holder, [match.url], { id: 'event-1', text: '[Bridge] 外部事件：CI 失败' }),
+      true,
+    );
+    await f.commit();
+    assert.ok(f.prompts('a2').some((prompt) => prompt.includes('[Bridge] 外部事件：CI 失败')));
+    assert.ok(askOf(f, id).lastInputAt > before);
+    f.endTurn('a2', 'CI 挂在 lint，已经修好');
+    await f.commit();
+    await free(f);
+    assert.equal(handedOver(f).at(-1), `[Bridge] 会话「评审 MR」（ID ${id}）最终回复：\nCI 挂在 lint，已经修好`);
+  } finally {
+    f.close();
+  }
+});
+
+test('the agent of a delegation holds links', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    await f.api.run(f.m, 'delegate', { agent: 'a1', title: '修登录', text: '把登录修好' });
+    await f.settle();
+    assert.deepEqual((await refs.attach('a2', { url: mr })).refs, [{ url: mr, at: now }]);
+    assert.equal(refs.holdersOf([mr]).length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test('the resident agent, the agent of a run of an automation task or of a run through the interface, and a topic whose task ended hold no link, each told why and what to do', async () => {
+  const r = residentFixture();
+  try {
+    await r.send({ messageId: 'om_1', content: '帮我盯一下这个 MR' });
+    await r.settle();
+    await assert.rejects(refsOf(r).attach('a1', { url: mr }), /常驻 Agent 不能挂链接.*norn task open 另开话题/);
+  } finally {
+    r.close();
+  }
+  const f = await readyTopic();
+  try {
+    const run = { scheduleId: 's1', run: 1 } as ScheduleRun;
+    await assert.rejects(
+      refsOf(f, { runs: { runOf: () => run } }).attach('a1', { url: mr }),
+      /独立运行.*运行结束时 Agent 就关掉了.*norn task bind/,
+    );
+    await assert.rejects(
+      refsOf(f, { apiRuns: { holds: () => true } }).attach('a1', { url: mr }),
+      /接口运行.*运行结束时 Agent 就关掉了/,
+    );
+    const refs = refsOf(f);
+    f.tasks.end(taskOf(f), 'achieved', '修好了');
+    await assert.rejects(refs.attach('a1', { url: mr }), /任务已经结束，挂上也收不到事件/);
+    assert.deepEqual(refs.records.all(), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic of a group where every member may @ the bot holds no link, nor does a background ask that such a topic asked; links held before the group opened to its members stop matching until it closes again', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    await askAway(f);
+    await refs.attach('a1', { url: mr });
+    await refs.attach('a2', { url: mr + '/diffs' });
+    const group = f.store.data.bindings.find((b) => b.id === f.t.bindingId)!;
+    group.access = 'members';
+    assert.deepEqual(refs.holdersOf([mr + '/diffs']), []);
+    await assert.rejects(refs.attach('a1', { url: mr + '/commits' }), /群里所有人都能 @ 机器人/);
+    await assert.rejects(refs.attach('a2', { url: mr + '/commits' }), /提请求的话题在群里所有人都能 @ 机器人的群里/);
+    delete group.access;
+    assert.deepEqual(
+      refs.holdersOf([mr + '/diffs']).map((match) => match.url),
+      [mr + '/diffs'],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('a task holds at most 20 links; attaching a link that it holds, however it is written, only changes its label; unref takes one link or all of them', async () => {
+  const f = await readyTopic();
+  const refs = refsOf(f);
+  try {
+    await refs.attach('a1', { url: mr, label: '修复' });
+    const again = await refs.attach('a1', {
+      url: 'http://CODE.example.com/team/app/merge_requests/12/#note_1',
+      label: '登录修复',
+    });
+    assert.deepEqual(again.refs, [{ url: mr, label: '登录修复', at: now }]);
+    assert.deepEqual((await refs.attach('a1', { url: mr })).refs, again.refs);
+    for (let n = 2; n <= 20; n++) await refs.attach('a1', { url: `https://ci.example.com/pipelines/${n}` });
+    await assert.rejects(refs.attach('a1', { url: 'https://ci.example.com/pipelines/21' }), /最多挂 20 个链接/);
+    assert.equal((await refs.attach('a1', { url: mr, label: '仍然能改说明' })).refs.length, 20);
+    const removed = await refs.detach('a1', { url: 'http://code.example.com/team/app/merge_requests/12/' });
+    assert.equal(removed.removed, 1);
+    assert.equal(removed.refs.length, 19);
+    assert.ok(!removed.refs.some((ref) => ref.url === mr));
+    await assert.rejects(refs.detach('a1', { url: mr }), /没有挂这个链接/);
+    assert.deepEqual(await refs.detach('a1', { all: true }), { removed: 19, refs: [] });
+    assert.deepEqual(refs.holdersOf(['https://ci.example.com/pipelines/2']), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('ref takes only a whole http or https link of at most 2000 characters without a user name, and a label of one line of at most 60 characters; unref takes a link or all of them', async () => {
+  const f = await readyTopic();
+  const refs = refsOf(f);
+  try {
+    for (const url of [
+      undefined,
+      '',
+      'ftp://code.example.com/x',
+      `请看 ${mr}`,
+      'https://bot:secret@code.example.com/x',
+    ])
+      await assert.rejects(refs.attach('a1', { url }), /url/, String(url));
+    await assert.rejects(refs.attach('a1', { url: 'https://code.example.com/' + 'a'.repeat(2000) }), /2000/);
+    await assert.rejects(refs.attach('a1', { url: mr, label: '说'.repeat(61) }), /60/);
+    await assert.rejects(refs.attach('a1', { url: mr, label: '  ' }), /label/);
+    assert.deepEqual((await refs.attach('a1', { url: mr, label: ' 登录\n修复 ' })).refs, [
+      { url: mr, label: '登录 修复', at: now },
+    ]);
+    await assert.rejects(refs.detach('a1', {}), /url.*all/);
+    await assert.rejects(refs.detach('a1', { url: mr, all: true }), /url.*all/);
+  } finally {
+    f.close();
+  }
+});
+
+test('attaching a link that another task holds says how many others hold it, and an event on it finds each holder once', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    await askAway(f);
+    assert.equal((await refs.attach('a1', { url: mr })).shared, 0);
+    const other = 'https://code.example.com/team/web/merge_requests/4';
+    await refs.attach('a1', { url: other });
+    assert.equal((await refs.attach('a2', { url: 'http://code.example.com/team/app/merge_requests/12/' })).shared, 1);
+    assert.equal((await refs.attach('a1', { url: mr, label: '登录修复' })).shared, 1);
+    const found = refs.holdersOf([mr + '/diffs', other]);
+    assert.deepEqual(
+      found.map((match) => match.url),
+      [mr, 'http://code.example.com/team/app/merge_requests/12/'],
+    );
+    assert.notEqual(found[0].holder, found[1].holder);
+  } finally {
+    f.close();
+  }
+});
+
+test('the links of a background ask go once its session closed, and those of a topic once the record of the topic is forgotten', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    const id = await askAway(f);
+    const pipeline = 'https://ci.example.com/pipelines/7';
+    await refs.attach('a1', { url: mr });
+    await refs.attach('a2', { url: pipeline });
+    await f.sessions.close(id);
+    await f.settle();
+    assert.equal(askOf(f, id).state, 'closed');
+    assert.deepEqual(refs.holdersOf([pipeline]), []);
+    assert.deepEqual(
+      refs.records.all().map((ref) => ref.url),
+      [mr],
+    );
+    refs.records.forgetTopic(f.t.id);
+    assert.deepEqual(refs.holdersOf([mr]), []);
+    assert.deepEqual(await refs.listed('a1'), { refs: [] });
+  } finally {
+    f.close();
+  }
+});
