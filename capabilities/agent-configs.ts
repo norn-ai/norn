@@ -142,7 +142,8 @@ export function fixedConfig(
   if (members && !config.openToMembers)
     throw fixedConfigError('fixed_config_not_for_members', `${named}没有对群成员开放`);
   const machine = data.machines.find((m) => m.id === config.machineId);
-  if (!machine?.enabled || !online(machine)) throw fixedConfigError('fixed_config_offline', `${named}所在的机器不在线`);
+  if (!machine?.enabled) throw fixedConfigError('fixed_config_offline', `${named}所在的机器已停用`);
+  if (!online(machine)) throw fixedConfigError('fixed_config_offline', `${named}所在的机器不在线`);
   if (!online(machine, config.kind))
     throw fixedConfigError('fixed_config_offline', `${named}所在机器的运行时不支持 ${config.kind}`);
   return config;

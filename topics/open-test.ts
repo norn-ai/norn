@@ -202,7 +202,7 @@ test('norn task open refuses a project or an agent configuration that routing wo
     const cases: [object, RegExp][] = [
       [{ project: '不存在' }, /没有名为「不存在」的项目.*norn task targets/s],
       [{ agentConfig: '不存在' }, /没有名为「不存在」的 Agent 配置.*norn task targets/s],
-      [{ agentConfig: '停用机器上的' }, /指定的 Agent 配置「停用机器上的」所在的机器不在线.*norn task targets/s],
+      [{ agentConfig: '停用机器上的' }, /指定的 Agent 配置「停用机器上的」所在的机器已停用.*norn task targets/s],
       [{ agentConfig: '接口用' }, /Agent 配置「接口用」只给接口运行用，话题不能用它.*norn task targets/s],
       [{ chat: '评审群', agentConfig: 'machine-b · Claude' }, /这个群固定用 Agent 配置「评审用」/],
       [{ chat: '个人助手', project: 'webapp' }, /「个人助手」的话题都在项目「work」里.*--project/s],

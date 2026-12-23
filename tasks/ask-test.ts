@@ -489,7 +489,7 @@ test("norn task ask refuses, before anything is posted and with nothing left beh
       [{ agentConfig: 'machine-b · Claude' }, /这个群固定用 Agent 配置「评审用」/],
       [
         { chat: undefined, agentConfig: '停用机器上的' },
-        /指定的 Agent 配置「停用机器上的」所在的机器不在线.*norn task targets/s,
+        /指定的 Agent 配置「停用机器上的」所在的机器已停用.*norn task targets/s,
       ],
       [
         { chat: undefined, agentConfig: '断线机器上的' },

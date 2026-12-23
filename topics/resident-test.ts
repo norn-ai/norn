@@ -374,7 +374,7 @@ test('a resident that waits on its machine is told down to the owner once the ow
     f.clock.now += 10000;
     await f.tick();
     await f.tick();
-    assert.deepEqual(postedOf(f), [down(`常驻 Agent 的配置「${f.config.name}」所在的机器不在线`)]);
+    assert.deepEqual(postedOf(f), [down(`常驻 Agent 的配置「${f.config.name}」所在的机器已停用`)]);
     assert.equal(residentOf(f).startWait, undefined);
   } finally {
     f.close();

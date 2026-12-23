@@ -388,7 +388,7 @@ test('a topic of a binding that fixes an agent configuration waits without a wor
 });
 test('a topic of a binding that fixes an agent configuration fails, naming it, when its machine is disabled, and never runs as another configuration; the next message starts it once the machine is enabled', async () => {
   const f = configsFixture({ binding: { agentConfigId: 'c2' } });
-  const named = '这个群固定的 Agent 配置「machine-c · Codex」所在的机器不在线';
+  const named = '这个群固定的 Agent 配置「machine-c · Codex」所在的机器已停用';
   try {
     f.store.data.machines.find((m) => m.id === 'n')!.enabled = false;
     await f.send({ messageId: 'om_1', content: '修一下登录页' });
