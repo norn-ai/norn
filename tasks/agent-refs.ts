@@ -162,15 +162,16 @@ export class AgentRefs {
   // its thread says nothing of and which opens again a topic whose session closed for want of activity (see Topics.handOff); a background ask
   // as an input that names no consumer, on which a delegation owes a report again (see Asks.handOff). urls are the links of holder that the
   // events in input matched, which keep when they last got an event. Resolves to whether the holder took it: never once its links stopped
-  // counting, as when the task of a topic ended since holdersOf found it, so that the caller hands the event elsewhere. For a topic that is
-  // checked again in its queue, just before its agent gets the input, since what goes before in the queue may end the task.
+  // counting, as when the task of a topic ended since holdersOf found it, so that the caller hands the event elsewhere. That is checked again
+  // in the queue of the topic or the ask, just before its agent gets the input, since what goes before in the queue, or a change of a chat
+  // meanwhile, may end it.
   async deliver(holder: string, urls: readonly string[], input: Input): Promise<boolean> {
     const place = holderOf(holder);
     if (!place || this.#standing(holder) !== 'live') return false;
     const taken =
       'topic' in place
         ? await this.#deps.topics.handOff({ external: topicConsumer(place.topic) }, input, (t) => this.#topicCounts(t))
-        : await this.#deps.asks.handOff(place.ask, input);
+        : await this.#deps.asks.handOff(place.ask, input, (ask) => this.#askCounts(ask));
     if (taken) this.#refs.delivered(holder, keysOf(urls), this.#now());
     return taken;
   }
@@ -231,7 +232,13 @@ export class AgentRefs {
     }
     const ask = this.#deps.asks.find(place.ask);
     if (ask?.state !== 'open') return 'gone';
-    return upstreamBlock(this.#deps, { ask }) ? 'idle' : 'live';
+    return this.#askCounts(ask) ? 'live' : 'idle';
+  }
+
+  // Whether the links of background ask ask, which is open, count: what its agent concludes reaches only chats that let only the owners @ the
+  // bot, all the way up.
+  #askCounts(ask: Ask) {
+    return !upstreamBlock(this.#deps, { ask });
   }
 
   // Whether the links of topic t count: it takes input, its task is open and not reported as ending, and what its agent concludes reaches

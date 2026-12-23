@@ -359,13 +359,14 @@ export class Asks {
   // Hands input, which Bridge has for the agent of the open ask with id id, such as an event on a link that the ask holds (see AgentRefs), to
   // its session as an input that names no consumer (see give): what the agent concludes on it goes to the default consumer of the session,
   // the asker of an ask, and a delegation owes its delegator a report on it again, as when the delegator gives it more to do. In the queue of
-  // the ask, as redelegate. Resolves to whether the session has it, which it also has when it got the same input id before; an ask that is
-  // not open, or whose session ended, takes nothing.
-  async handOff(id: string, input: Input) {
+  // the ask, as redelegate; takes says there, just before, whether the ask still takes it, for a caller whose input is only for an ask in
+  // some state that may change meanwhile, such as an event on a link that the ask holds (see AgentRefs.deliver). Resolves to whether the
+  // session has it, which it also has when it got the same input id before; an ask that is not open, or whose session ended, takes nothing.
+  async handOff(id: string, input: Input, takes: (ask: Ask) => boolean = () => true) {
     return this.#track(
       enqueue(this.#queues, id, async () => {
         const ask = this.find(id);
-        if (ask?.state !== 'open') return false;
+        if (ask?.state !== 'open' || !takes(ask)) return false;
         try {
           await this.#give(ask, input);
         } catch (e) {

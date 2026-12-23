@@ -532,6 +532,25 @@ test('an event handed to a delegation in the turn whose report waits for its end
   }
 });
 
+test('a background ask is checked again in its queue just before it gets the event: one whose chain reached a group open to its members meanwhile takes nothing', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    await makeBusy(f);
+    await f.api.run(f.m, 'delegate', { agent: 'a1', title: '修登录', text: '把登录修好' });
+    await f.settle();
+    await refs.attach('a2', { url: mr });
+    const [match] = refs.holdersOf([mr]);
+    const handing = refs.deliver(match.holder, urlsOf(match), { id: 'event-1', text: '[Bridge] 外部事件：CI 失败' });
+    f.store.data.bindings.find((b) => b.id === f.t.bindingId)!.access = 'members';
+    assert.equal(await handing, false);
+    await f.settle();
+    assert.ok(!f.prompts('a2').includes('[Bridge] 外部事件：CI 失败'));
+  } finally {
+    f.close();
+  }
+});
+
 test('an input handed to a topic that a week without activity closed opens it again, and its agent gets the input while the thread shows nothing', async () => {
   const clock = { at: Date.parse('2026-03-01T08:00:00Z') };
   const f = topicFixture({ now: () => clock.at });
