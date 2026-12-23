@@ -194,7 +194,7 @@ test('a paused journal and an integration that is unavailable on one machine are
   await f.notices.tick();
   const over = wallTime(f.clock.now, f.clock.now);
   assert.deepEqual(f.updated, [
-    ['a', 'om_dm_1', notice(`machine-b 上 herdr 的事件流 ${at} 暂停、${over} 恢复，排队的消息已开始投递。`).card],
+    ['a', 'om_dm_1', notice(`machine-b 上 herdr 的事件流暂停 ${at} 开始、${over} 结束。`).card],
   ]);
 
   f.waits.push({
@@ -346,9 +346,7 @@ test('a topic whose start waits on a machine that is not paused tells nothing, u
     [
       'a',
       'om_dm_1',
-      notice(
-        `machine-b 上 codex 的 Agent 集成 ${at} 不可用、${wallTime(f.clock.now, f.clock.now)} 恢复，排队的消息已开始投递。`,
-      ).card,
+      notice(`machine-b 上 codex 的 Agent 集成不可用 ${at} 开始、${wallTime(f.clock.now, f.clock.now)} 结束。`).card,
     ],
   ]);
 });

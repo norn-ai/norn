@@ -953,11 +953,7 @@ test('an integration that the machine cannot run during workspace preparation ke
     assert.deepEqual(f.prompts('a1'), ['one']);
     assert.deepEqual(
       f.updated.map((u) => u[2]),
-      [
-        notice(
-          `machine-b 上 claude 的 Agent 集成 ${at} 不可用、${wallTime(clock.now, clock.now)} 恢复，排队的消息已开始投递。`,
-        ).card,
-      ],
+      [notice(`machine-b 上 claude 的 Agent 集成不可用 ${at} 开始、${wallTime(clock.now, clock.now)} 结束。`).card],
     );
   } finally {
     f.close();

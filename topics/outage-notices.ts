@@ -12,10 +12,10 @@ import type { Topic } from './contracts.ts';
 
 // What the owners hear in person of what a machine does to the work of their agents (see Sessions.machineWaits): one message in the direct
 // chat of each owner with the bot of each app whose work waits on the machine, which says from when, that the messages are queued and go to
-// the agents once it is back, and which says once it is back that it is, and when. Before 2026-12-23 every topic thread, every asker and the
-// resident heard of each such wait, and that day a disk that a test run saturated made a machine look unreachable to all of them at once,
-// while its agents worked on. The owner decided then that what the machine does is told to the owner alone, in the direct chat, never in a
-// thread or to an agent; what one agent waits on in its own terminal is still told where it is (see TopicEvents).
+// the agents once it is back, and which says once the wait ended that it did, and when (see endedText). Before 2026-12-23 every topic
+// thread, every asker and the resident heard of each such wait, and that day a disk that a test run saturated made a machine look unreachable
+// to all of them at once, while its agents worked on. The owner decided then that what the machine does is told to the owner alone, in the
+// direct chat, never in a thread or to an agent; what one agent waits on in its own terminal is still told where it is (see TopicEvents).
 
 // What a message is about: a pause of the whole machine (see PauseReason), one message until it is back, whose cause it says as it changes,
 // as from the control plane's own failure to follow the machine to herdr out of reach; and the faults of the journals of single agents and of the
@@ -315,27 +315,30 @@ function waitingText(name: string, n: OutageNotice, now: number) {
   }
 }
 
-// What the message of n says once the wait ended at now: from when to when, and that the queued messages go to the agents.
+// What the message of n says once the wait ended at now. A pause of the whole machine ends only once the machine is back (see
+// Sessions.machineWaits), so its message says from when to when and that the queued messages go to the agents. A wait of single agents also
+// ends when no input waits any more, as when the inputs failed or were taken back or the session closed, while its cause may still be there:
+// a failed delivery, a journal and an integration say only from when to when the wait went on, not that the cause recovered or that the
+// inputs go.
 function endedText(name: string, n: OutageNotice, now: number) {
   const span = (what: string) =>
     `${wallTime(n.since, now)} ${what}、${wallTime(now, now)} 恢复，排队的消息已开始投递。`;
+  const lasted = `${wallTime(n.since, now)} 开始、${wallTime(now, now)} 结束。`;
   switch (n.reason) {
     case 'machine_offline':
       return `${name} 的 norn 客户端与控制面的连接 ${span('断开')}`;
     case 'runtime_unreachable':
       return `${name} 的 norn 客户端与 herdr 的连接 ${span('断开')}`;
-    case 'delivery_failed':
-      // A failed delivery also ends when its inputs failed or its session closed (see Sessions.machineWaits), so this says only that it
-      // ended, not that the inputs go.
-      return `${name} 上 Agent${agentsOf(n)}的输入投递失败 ${wallTime(n.since, now)} 开始、${wallTime(now, now)} 结束。`;
     case 'sync_failed':
       return `控制面同步 ${name} 上 Agent 的事件 ${span('失败')}`;
+    case 'delivery_failed':
+      return `${name} 上 Agent${agentsOf(n)}的输入投递失败 ${lasted}`;
     case 'journal_paused':
-      return `${name} 上 herdr 的事件流 ${span('暂停')}`;
+      return `${name} 上 herdr 的事件流暂停 ${lasted}`;
     case 'journal_gap':
-      return `${name} 上 herdr 的事件流 ${span('出现缺口')}`;
+      return `${name} 上 herdr 的事件流有缺口 ${lasted}`;
     case 'kind_unavailable':
-      return `${name} 上 ${kindsOf(n)} 的 Agent 集成 ${span('不可用')}`;
+      return `${name} 上 ${kindsOf(n)} 的 Agent 集成不可用 ${lasted}`;
   }
 }
 

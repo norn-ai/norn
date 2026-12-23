@@ -32,7 +32,7 @@ const journal = (status: 'paused' | 'gap'): Case => ({
   waiting: (since) =>
     `machine-b 上 herdr 的事件流 ${since} 起${status === 'gap' ? '有缺口' : '暂停'}。发往受影响 Agent 的消息在排队，事件流恢复后投递，不用重发。`,
   ended: (since, now) =>
-    `machine-b 上 herdr 的事件流 ${since} ${status === 'gap' ? '出现缺口' : '暂停'}、${now} 恢复，排队的消息已开始投递。`,
+    `machine-b 上 herdr 的事件流${status === 'gap' ? '有缺口' : '暂停'} ${since} 开始、${now} 结束。`,
 });
 const cases: Record<string, Case> = {
   machine_offline: {
@@ -85,7 +85,7 @@ const cases: Record<string, Case> = {
     },
     waiting: (since) =>
       `machine-b 上 claude 的 Agent 集成 ${since} 起不可用。发往 machine-b 上 claude Agent 的消息在排队，集成恢复后投递，不用重发。`,
-    ended: (since, now) => `machine-b 上 claude 的 Agent 集成 ${since} 不可用、${now} 恢复，排队的消息已开始投递。`,
+    ended: (since, now) => `machine-b 上 claude 的 Agent 集成不可用 ${since} 开始、${now} 结束。`,
     agent: 'a2',
   },
   delivery_failed: {
@@ -222,10 +222,11 @@ for (const reason of ['journal_paused', 'journal_gap', 'kind_unavailable'])
     await f.tick();
     const endedAt = wallTime(clock.now, clock.now);
     assert.deepEqual(f.sessions.machineWaits(), []);
-    assert.equal(f.updated.length, 1, 'the message to the owner says that the wait ended');
-    const [, , card] = f.updated[0];
-    assert.notDeepEqual(card, waiting.card);
-    assert.ok(JSON.stringify(card).includes(endedAt), 'it says when the wait ended');
+    // The message says from when to when, not that the cause recovered or that the queued messages go: neither is so.
+    assert.deepEqual(
+      f.updated.map(([, , card]) => card),
+      [notice(c.ended(since, endedAt)).card],
+    );
     for (let i = 0; i < 3; i++) {
       clock.now += 10000;
       await f.tick();
