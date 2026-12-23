@@ -63,7 +63,14 @@ const rows = [
     'network.start();',
     'network.start(); setInterval(()=>{for(const m of store.data.machines) if(clients.online(m.id)) void refresh(m)},5000);',
   ),
-  [4, client, 'void report(error, elapsed)', 'void report(error)', 'the client loads the runtime module', clientTest],
+  [
+    4,
+    client,
+    'since: Date.now() - (unavailableMs ?? 0)',
+    'since: Date.now()',
+    'every new connection tells the control plane',
+    clientTest,
+  ],
   [3, client, 'if (key === last) return;', '', 'the client loads the runtime module', clientTest],
   runtime(
     3,
@@ -75,11 +82,14 @@ const rows = [
   wire(4, server, "sessions.unavailable(m.id, 'runtime_unreachable', update.error, update.unavailableMs);", '{}'),
   wire(4, server, 'live.set(id, state);'),
   wire(4, server, "live.set(m.id, { state: 'connecting', ...snapshot });"),
-  wire(
+  [
     4,
     client,
-    "await center.call('runtimeStatus', { generation, error: e.message, unavailableMs }).catch(() => {});",
-  ),
+    "await center.call('runtimeStatus', { generation, error: e.message }).catch(() => {});",
+    '',
+    'a runtime that cannot be opened',
+    clientTest,
+  ],
   [
     4,
     sessions,
@@ -100,13 +110,13 @@ const rows = [
   [4, sessions, 's.journalSince ??= this.#now()', 's.journalSince = this.#now()', 'journal retry grace'],
   [4, sessions, 'Number.isFinite(unavailableMs)', 'false', 'herdr outage includes'],
   [4, sessions, "this.#emit(s, { type: 'journal.rebound', reason: event.reason });", '', 'replaced journal reports'],
-  [4, sessions, 'Math.max(wait.since, this.#boot)', 'wait.since', 'outage clock and one'],
+  [4, sessions, 'Math.max(wait.since, this.#boot)', 'wait.since', 'outage clock and the machine wait'],
   [
     4,
     sessions,
     'if (!current || current.head !== this.cursor(machine)) return;',
     'if (!current) return;',
-    'outage clock and one',
+    'outage clock and the machine wait',
   ],
   [4, sessions, 'await this.#deps.runtime(s.spec.agent.machine).retry(s.process);', '', 'journal waits survive'],
   [

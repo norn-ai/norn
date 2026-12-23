@@ -1283,3 +1283,37 @@ test('a fault that the runtime says again and again is told to the control plane
     removeDir(dir);
   }
 });
+
+test('a runtime that cannot be opened is told to the control plane as unavailable, with why, and opened again 5 seconds later', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-client-')),
+    wss = new WebSocketServer({ port: 0, host: '127.0.0.1' }),
+    connections: { ws: WsSocket; frames: Frames }[] = [];
+  await new Promise((r) => wss.once('listening', r));
+  wss.on('connection', (ws) => connections.push({ ws, frames: framesOf(ws) }));
+  const module = path.join(dir, 'runtime.mjs');
+  fs.writeFileSync(
+    module,
+    `export default () => ({
+      name: 'fake-runtime',
+      fields: [],
+      open: async () => { throw Error('runtime.db unavailable'); },
+    });\n`,
+  );
+  const url = `ws://127.0.0.1:${(wss.address() as AddressInfo).port}/api/client`;
+  const client = bridgeClient(
+    configFile(dir, 'client.json', JSON.stringify({ url, token: 't', runtime: { module, settings: {} } })),
+    { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
+  );
+  try {
+    const c = await until(() => connections[0], 'connection');
+    const h = await c.frames.wait((x) => x.method === 'hello');
+    c.ws.send(JSON.stringify({ id: h.id, result: { machine: { id: 'm', name: 'machine-b' }, heartbeatMs: 60000 } }));
+    const status = await c.frames.wait((x) => x.method === 'runtimeStatus');
+    assert.equal(status.params.error, 'runtime.db unavailable');
+  } finally {
+    client.kill();
+    await client.exited;
+    wss.close();
+    removeDir(dir);
+  }
+});
