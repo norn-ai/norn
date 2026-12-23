@@ -168,7 +168,7 @@ function startOf(session: SessionState | undefined) {
 function statusOf(ask: Ask, session: SessionState | undefined) {
   if (ask.state === 'starting') return statusWords.starting;
   if (!session) return statusWords.closed;
-  return sessionWords(session.status);
+  return sessionWords(session);
 }
 
 // What ask asks: who asks, the title and the text of the request, the binding of the owner's direct chat that routes it, the opener of the

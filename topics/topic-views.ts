@@ -38,7 +38,7 @@ export class TopicViews {
   // What the agent of topic t is doing, as the views say it: what its session does while it is open, else what its record says.
   async statusOf(t: Topic) {
     const state = await this.#sessionOf(t);
-    return state ? sessionWords(state.status) : statusWords[t.state];
+    return state ? sessionWords(state) : statusWords[t.state];
   }
 
   // The open topics whose agent waits in its terminal for something that only the owner can do there; Bridge does not record when the agent

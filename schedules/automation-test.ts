@@ -119,7 +119,7 @@ function setup(name: string) {
     const schedules = new Schedules(s.schedules, {
       topics: {
         find: () => undefined,
-        statusOf: async () => undefined,
+        sessionOf: async () => undefined,
         takesInput: () => false,
         promptRun: async () => {},
         notify: async () => {},

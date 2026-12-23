@@ -5,6 +5,7 @@ import {
   assert,
   bash,
   at,
+  coded,
   cotLog,
   daily,
   later,
@@ -132,6 +133,32 @@ test('a schedule in mode into gives its task to an agent that is working as a me
         ['started', 1, undefined],
         ['started', 2, undefined],
       ],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a schedule in mode into skips a time while the session of its topic waits on its machine, and records that cause, not a confirmation', async () => {
+  const f = scheduleFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: 'one' });
+    await f.settle();
+    const t = f.store.data.topics[0];
+    f.at('2026-11-06T10:00:00+08:00');
+    const s = f.schedules.add({ ...daily, mode: 'into', topicId: t.id, cron: '*/5 * * * *' });
+    f.rt.down = coded('client_offline', '机器 machine-b 离线');
+    f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    f.at('2026-11-06T10:00:30+08:00');
+    await f.sessions.tick();
+    await f.settle();
+    assert.equal((await f.sessions.get(t.session!)).stuck, 'machine_offline');
+    f.replies.length = 0;
+    f.at('2026-11-06T10:05:00+08:00');
+    await f.tick();
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(
+      f.schedules.runs(s.id).map((r) => [r.outcome, r.n, r.reason]),
+      [['skipped', undefined, 'Agent 所在的机器还没有恢复，这一次没有发']],
     );
   } finally {
     f.close();

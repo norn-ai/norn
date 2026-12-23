@@ -12,6 +12,7 @@ import {
   allowed,
   assert,
   bash,
+  coded,
   commandsOf,
   fixtureApp,
   refOf,
@@ -155,6 +156,27 @@ test('an agent of the owner’s direct chat with nothing waiting is told so for 
   const f = await waitingFixture();
   try {
     const t = await f.start(f.dm, 'om_1', '整理周报');
+    assert.deepEqual(await f.told(f.ref(t)), [
+      '在等所有者处理的事：没有。',
+      '',
+      '所有者在等的事：',
+      `- 话题「整理周报」（在「私聊」，话题 ID ${t.id}）：运行中，最近活动 10:00。`,
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('a topic whose session waits on its machine is listed as running, not as waiting for the owner: what the machine does is told to the owner in person, not to the agents', async () => {
+  const f = await waitingFixture();
+  try {
+    const t = await f.start(f.dm, 'om_1', '整理周报');
+    f.rt.down = coded('client_offline', '机器 machine-b 离线');
+    f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+    f.clock.now += 30000;
+    await f.sessions.tick();
+    await f.settle();
+    assert.equal((await f.sessions.get(t.session!)).stuck, 'machine_offline');
     assert.deepEqual(await f.told(f.ref(t)), [
       '在等所有者处理的事：没有。',
       '',

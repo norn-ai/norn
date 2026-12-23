@@ -116,6 +116,14 @@ function ownWait(reason: StuckReason, journalReason?: string): reason is AgentWa
   return reason === 'terminal' || reason === 'start_failed';
 }
 
+// Whether the session in state waits on its own agent: on a request, or stuck on the agent (see AgentWaitReason). A session that is stuck
+// on its machine is stuck too, which the console shows, but its agent waits on nothing that anyone but the machine can give: what the
+// machine does is told to the owner in person (see machineWaits), not to the agents or as a wait for the owner.
+export function waitsOnAgent(state: Pick<SessionState, 'status' | 'stuck' | 'journalReason'>) {
+  if (state.status === 'waiting') return true;
+  return state.status === 'stuck' && state.stuck !== undefined && ownWait(state.stuck, state.journalReason);
+}
+
 // The status of session s, for showing; what happens in it is told by its events.
 function statusOf(s: SessionRecord, delivered: boolean): SessionStatus {
   if (s.closedAt !== undefined) return 'closed';

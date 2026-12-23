@@ -1,6 +1,7 @@
 import type { TaskState } from '../tasks/task-types.ts';
 import type { Topic } from './contracts.ts';
-import type { SessionEventType, SessionStatus } from '../sessions/session-types.ts';
+import { waitsOnAgent } from '../sessions/sessions.ts';
+import type { SessionEventType, SessionState } from '../sessions/session-types.ts';
 
 // The topics that an agent opened with norn task open (see Topic.openedBy), as norn task list names them, and the words for what their
 // agents are doing that the views of topics and background asks share.
@@ -27,17 +28,16 @@ export const waitingWord = '等待操作';
 export const idleWord = '空闲';
 export const taskWords: Record<TaskState, string> = { open: '进行中', achieved: '已完成', dropped: '已放弃' };
 
-// What an agent whose session has status is doing, in the words above: working, starting again, waiting for the owner, or idle; a session
-// that closed says that its agent exited.
-export function sessionWords(status: SessionStatus) {
-  switch (status) {
+// What an agent whose session is in state is doing, in the words above: waiting for the owner (see waitsOnAgent), working, starting again,
+// or idle; a session that closed says that its agent exited. One that is stuck on its machine is working as far as the agents hear.
+export function sessionWords(state: Pick<SessionState, 'status' | 'stuck' | 'journalReason'>) {
+  if (waitsOnAgent(state)) return waitingWord;
+  switch (state.status) {
     case 'starting':
       return statusWords.starting;
     case 'working':
-      return statusWords.open;
-    case 'waiting':
     case 'stuck':
-      return waitingWord;
+      return statusWords.open;
     case 'closed':
       return statusWords.closed;
     default:

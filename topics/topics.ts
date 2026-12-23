@@ -36,6 +36,7 @@ import type {
   FailureReason,
   Input,
   SessionEventType,
+  SessionState,
   SessionStatus,
 } from '../sessions/session-types.ts';
 import type { AskModel } from '../capabilities/model.ts';
@@ -1081,14 +1082,19 @@ export class Topics {
     return this.store.data.topics.find((t) => t.id === labels.topic);
   }
 
-  // The status of the session of topic t, as the views show it, or nothing for a topic without an open session.
-  async statusOf(t: Topic): Promise<SessionStatus | undefined> {
+  // The state of the session of topic t, or nothing for a topic without an open session.
+  async sessionOf(t: Topic): Promise<SessionState | undefined> {
     if (!t.session || t.state !== 'open') return undefined;
     try {
-      return (await this.deps.sessions.get(t.session)).status;
+      return await this.deps.sessions.get(t.session);
     } catch {
       return undefined;
     }
+  }
+
+  // The status of the session of topic t, as the views show it, or nothing for a topic without an open session.
+  async statusOf(t: Topic): Promise<SessionStatus | undefined> {
+    return (await this.sessionOf(t))?.status;
   }
 
   // The conversation of the agent of topic t, which a later session resumes and the transcript is read from: that of its session while the

@@ -25,7 +25,7 @@ import {
 } from '../topics/independent-run.ts';
 import type { Store } from './storage.ts';
 import type { Caller } from '../capabilities/commands.ts';
-import type { Sessions } from '../sessions/sessions.ts';
+import { waitsOnAgent, type Sessions } from '../sessions/sessions.ts';
 import type { SessionEvent, SessionEventType } from '../sessions/session-types.ts';
 import type {
   ActiveRun,
@@ -95,6 +95,9 @@ const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].sl
 
 const busyReason = '上一次运行还没有结束';
 const blockedReason = 'Agent 在等确认，这一次没有发';
+// Why a time of a schedule into a topic is skipped while the session of the topic waits on its machine, whose cause the owner hears in
+// person (see OutageNotices): the inputs would pile up for the agent until the machine is back.
+const machineReason = 'Agent 所在的机器还没有恢复，这一次没有发';
 const runTimeoutReason = '运行超过 30 分钟超时，已中止';
 const endedReason = '话题当前没有运行中的 Agent 会话，定时任务已暂停';
 // A session of the resident agent of a direct chat ends every day, and the resident goes on in the next one (see ResidentSessions.rotate): a schedule
@@ -228,7 +231,7 @@ type Asked = {
 };
 
 type Deps = {
-  topics: Pick<Topics, 'find' | 'statusOf' | 'takesInput' | 'promptRun' | 'notify' | 'post'>;
+  topics: Pick<Topics, 'find' | 'sessionOf' | 'takesInput' | 'promptRun' | 'notify' | 'post'>;
   sessions: Pick<
     Sessions,
     'finalReply' | 'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'settled'
@@ -1314,9 +1317,9 @@ export class Schedules {
     const t = s.topicId ? this.topics.find(s.topicId) : undefined;
     if (t && this.store.isResident(t.id)) return this.pauseResidentInto(s, { due, at });
     if (!t || !this.binding(t.bindingId) || !this.topics.takesInput(t)) return this.ended(s, t, { due, at });
-    const status = await this.topics.statusOf(t);
-    if (status === 'waiting' || status === 'stuck')
-      return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
+    const session = await this.topics.sessionOf(t);
+    if (session && waitsOnAgent(session)) return this.record(s, { due, at, outcome: 'skipped', reason: blockedReason });
+    if (session?.status === 'stuck') return this.record(s, { due, at, outcome: 'skipped', reason: machineReason });
     const n = s.count + 1;
     const shown = {
       name: scheduleName(s),
