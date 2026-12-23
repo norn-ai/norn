@@ -314,6 +314,31 @@ test('norn task delegate --topic gives the delegated agent more to do, whose rep
   }
 });
 
+test('more to do that the delegator gives in the turn whose report waits for its end leaves a report owed after that report goes: what the agent cannot report itself still reaches the delegator', async () => {
+  const f = await askFixture();
+  try {
+    const id = await delegateAway(f);
+    await as(f, 'a2', 'end', { outcome: 'achieved', reason: '登录修好了' });
+    await f.settle();
+    await delegate(f, { topic: id, text: '再加上注销', title: undefined });
+    await f.settle();
+    f.endTurn('a2', '好了');
+    await f.commit();
+    assert.equal(askOf(f, id).delegation!.owed, true);
+    f.endTurn('a2', '在加注销');
+    await f.commit();
+    f.rt.stream('a2').emit({ type: 'stuck' });
+    await f.commit();
+    await free(f);
+    assert.deepEqual(handedOver(f), [
+      report(id, '已完成。登录修好了', '好了'),
+      fact(id, '停在终端里的确认上，在等人到终端里处理。'),
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
 test('the delegated agent may ask its delegating topic with ask --topic, which posts the question in the thread and hands the answer back to the agent; it still may not message other topics', async () => {
   const f = await askFixture();
   try {

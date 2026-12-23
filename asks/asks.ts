@@ -144,11 +144,13 @@ function reportText(source: Named, report: SessionReport, reply: string | undefi
   return text ? `${reported}\n这一轮的最终回复：\n${replyText(text)}` : reported;
 }
 
-// The report that delegation d waits to hand on, as the delegator reads it, with reply; nothing is owed after it.
+// The report that delegation d waits to hand on, as the delegator reads it, with reply. Nothing is owed after it, unless more came for the
+// agent while it waited (see Delegation.owedAfterReport): a report on that is still owed.
 function takeReport(d: Delegation, source: Named, reply?: string) {
   const text = reportText(source, d.report!, reply);
+  d.owed = d.owedAfterReport === true;
   delete d.report;
-  d.owed = false;
+  delete d.owedAfterReport;
   return text;
 }
 
@@ -920,19 +922,25 @@ export class Asks {
   }
 
   // In the queue of ask: gives input to its agent as an input that names no consumer, like the first. For a delegation a report on it is
-  // owed, to delegator, or to the delegator so far when none is given, recorded before the input goes in so that a report on it finds whom
-  // it is for, and taken back when the input does not go in: when the session ended, or had the same input id before, for which nothing new
-  // is owed. The ask was last given something now. Resolves to whether the input is new to the session; rejects with closed or
+  // owed, to delegator, or to the delegator so far when none is given, also after a report of the turn under way that waits for the end of
+  // the turn, which is on what came before (see Delegation.owedAfterReport). That is recorded before the input goes in, so that a report on
+  // it finds whom it is for, and taken back when the input does not go in: when the session ended, or had the same input id before, for which
+  // nothing new is owed. The ask was last given something now. Resolves to whether the input is new to the session; rejects with closed or
   // session_not_found once the session ended.
   async #give(ask: Ask, input: Input, delegator?: Consumer) {
     const d = ask.delegation;
-    const before = d && { delegator: d.delegator, owed: d.owed };
-    if (d) Object.assign(d, { delegator: delegator ?? d.delegator, owed: true });
+    const before = d && { delegator: d.delegator, owed: d.owed, owedAfterReport: d.owedAfterReport };
+    if (d) {
+      Object.assign(d, { delegator: delegator ?? d.delegator, owed: true });
+      if (d.report) d.owedAfterReport = true;
+    }
     ask.lastInputAt = this.#now();
     this.#store.save();
     const restore = () => {
-      if (!d) return;
-      Object.assign(d, before);
+      if (!d || !before) return;
+      Object.assign(d, { delegator: before.delegator, owed: before.owed });
+      if (before.owedAfterReport) d.owedAfterReport = true;
+      else delete d.owedAfterReport;
       this.#store.save();
     };
     let added: boolean;

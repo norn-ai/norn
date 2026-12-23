@@ -498,6 +498,40 @@ test('an event handed to a delegation whose agent already reported owes a report
   }
 });
 
+test('an event handed to a delegation in the turn whose report waits for its end: the report goes as the turn ends, and a report is still owed for the event', async () => {
+  const f = await askFixture();
+  const refs = refsOf(f);
+  try {
+    await makeBusy(f);
+    const { topicId: id } = await f.api.run(f.m, 'delegate', { agent: 'a1', title: '修登录', text: '把登录修好' });
+    await f.settle();
+    await refs.attach('a2', { url: mr });
+    await f.api.run(f.m, 'end', { agent: 'a2', outcome: 'achieved', reason: '修好了' });
+    await f.settle();
+    const [match] = refs.holdersOf([mr]);
+    assert.equal(
+      await refs.deliver(match.holder, urlsOf(match), { id: 'event-1', text: '[Bridge] 外部事件：CI 失败' }),
+      true,
+    );
+    await f.settle();
+    f.endTurn('a2', '好了');
+    await f.commit();
+    assert.equal(f.asks!.find(id)!.delegation!.owed, true);
+    f.endTurn('a2', '看了 CI');
+    await f.commit();
+    f.rt.stream(f.agentOf('a2').ref).emit({ type: 'stuck' });
+    await f.commit();
+    await f.commit();
+    await free(f);
+    assert.deepEqual(handedOver(f), [
+      `[Bridge] 会话「修登录」（ID ${id}）报告了结果：已完成。修好了\n这一轮的最终回复：\n好了`,
+      `[Bridge] 会话「修登录」（ID ${id}）停在终端里的确认上，在等人到终端里处理。`,
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
 test('an input handed to a topic that a week without activity closed opens it again, and its agent gets the input while the thread shows nothing', async () => {
   const clock = { at: Date.parse('2026-03-01T08:00:00Z') };
   const f = topicFixture({ now: () => clock.at });
