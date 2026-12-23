@@ -308,19 +308,22 @@ export class AgentTasks {
   // and what keeps it from going on (see openerTypes), in brief when the chat of the caller may not read the chat of the new topic (see
   // mayRead). The new topic is opened by whom the caller acts for (see Topics.actingMember): the member of the group whose topic it is or
   // whose message its turn took, so that what a member's message opens stays that member's and only runs as a configuration open to members
-  // (see Topics.openedByOwner); otherwise the opener of the caller, when it has one, or none, which counts as opened by the owner. A topic
-  // that a member opens this way goes only where the member could open one: a group where members open topics (see membersOpenTopics), or
-  // the owner's direct chat, which the owner reads; never a group where only the owners open topics or only they may @ the bot, whichever
-  // chat the caller is in. Nothing is left behind when a check fails or the bot cannot post.
+  // (see Topics.openedByOwner); otherwise the opener of the caller, when it has one, or none, which counts as opened by the owner. A member
+  // may have the agent open a topic only where the member could open one: neither the group of the caller nor the chat of the new topic may
+  // be a group where members cannot open topics (see membersOpenTopics: one where only the owners open topics, or only they may @ the bot),
+  // since the owner chose such a group so that its members start no new agent, in it or anywhere else. From a group where members open
+  // topics, the owner's direct chat takes such a topic. Nothing is left behind when a check fails or the bot cannot post.
   async open(agent: CallerOf<'agent'>, request: Record<string, unknown>): Promise<OpenAnswer> {
     const caller = this.topicOrAskOf(agent);
     const member = caller && (await this.deps.topics.actingMember(caller));
     const opener = member ?? caller?.opener;
+    const forMember = opener?.owner === false;
+    const own = caller && this.deps.topics.chats.of(caller);
+    if (forMember && own && closedToMembers(own)) throw Error(memberOpenRefusal(own.name));
     const title = clip(text(request.title, 'title（话题的标题）'), titleLimit),
       prompt = promptOf(request.prompt);
     const b = this.chatOf(request, caller);
-    if (opener?.owner === false && b.chatType === 'group' && !membersOpenTopics(b))
-      throw Error(memberOpenRefusal(b.name));
+    if (forMember && closedToMembers(b)) throw Error(memberOpenRefusal(b.name));
     const chosen = this.choice(b, opener, request);
     const a = this.deps.app(b.appId);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, rootText(title));
@@ -674,7 +677,9 @@ const delegateRefusals = {
   member: '群成员开的话题、或者这一轮里有群成员的消息时，不能交办',
 };
 const memberOpenRefusal = (chat: string) =>
-  `不能在「${chat}」开话题：那个群只有所有者能开新话题，群成员开的话题、或者这一轮里有群成员的消息时，不能替群成员在那里开`;
+  `群「${chat}」只有所有者能开新话题，这次是替群成员开的（群成员开的话题、或者这一轮里有群成员的消息），所以不能开`;
+// Whether binding b is a group whose members may not open topics, where open opens nothing for a member (see open). A direct chat is not.
+const closedToMembers = (b: Binding) => b.chatType === 'group' && !membersOpenTopics(b);
 // The root message of a topic that an agent bound: it says that an agent works on title.
 const rootText = (title: string) => `Agent：${title}`;
 // The root message of an ask: the title, and under it the request, which everybody in the chat reads.

@@ -67,8 +67,9 @@ test('norn task open gives the new topic the opener of the topic that the callin
   try {
     const caller = f.store.data.topics[0];
     f.rt.calls.length = 0;
-    // A caller in a topic that a member opened; its offspring runs as a configuration open to members, like the member's own topics, and
-    // goes where the member could open one, such as the owner's direct chat.
+    // A caller in a topic that a member opened in a group where members open topics; its offspring runs as a configuration open to members,
+    // like the member's own topics, and goes where the member could open one, such as the owner's direct chat.
+    f.store.data.bindings.find((x) => x.id === caller.bindingId)!.access = 'members';
     caller.opener = { id: 'ou_member', name: '赵六', owner: false };
     f.store.data.agentConfigs[0].openToMembers = true;
     await f.open({ agent: 'a1', chat: '私聊', prompt: '把登录页的报错修掉' });
@@ -211,7 +212,9 @@ test('norn task open refuses a project or an agent configuration that routing wo
       [{ agentConfig: ' ' }, /需要 agentConfig/],
     ];
     for (const [request, error] of cases) await assert.rejects(f.open(request), error, JSON.stringify(request));
-    // A topic that a member opened only gets a configuration that is open to members, like the topics of the member.
+    // A topic that a member opened, in a group where members open topics, only gets a configuration that is open to members, like the
+    // topics of the member.
+    f.store.data.bindings.find((x) => x.id === f.t.bindingId)!.access = 'members';
     f.t.opener = { id: 'ou_member', name: '赵六', owner: false };
     await assert.rejects(f.open({ agentConfig: '评审用' }), /指定的 Agent 配置「评审用」没有对群成员开放/);
     assert.deepEqual(f.posted, []);
@@ -593,13 +596,14 @@ test('norn task targets lists the projects that open can name and the agent conf
   }
 });
 // Whether the agent may open a topic for a member goes by the turn: a turn that took a member's message is on that member's behalf, and so
-// is every turn of a topic that a member opened. What it opens is that member's topic, which it may open only where members open topics
-// (members) or in the owner's direct chat, whichever chat the agent itself is in: a member may not have the agent open a topic in a group
-// where the member could not open one.
+// is every turn of a topic that a member opened. What it opens is that member's topic, which it may open only where members open topics: the
+// group of the agent and the group that the topic would go to must both let members open topics (members); the owner's direct chat, from
+// such a group, takes it as well. A member may not have the agent start a new agent from a group where the member could not open a topic,
+// nor in one.
 const fromMember = { senderId: 'ou_member', senderName: '赵六' };
 const openRefusal = (chat: string) =>
   new RegExp(
-    `^Error: 不能在「${chat}」开话题：那个群只有所有者能开新话题，群成员开的话题、或者这一轮里有群成员的消息时，不能替群成员在那里开$`,
+    `^Error: 群「${chat}」只有所有者能开新话题，这次是替群成员开的（群成员开的话题、或者这一轮里有群成员的消息），所以不能开$`,
   );
 test("a turn that took a member's message may not open a topic in a group where members cannot open topics, whichever group it is in, and may in the owner's direct chat; the owner's own turn may open one anywhere", async () => {
   const f = await openerFixture();
@@ -633,26 +637,34 @@ test("a turn that took a member's message may not open a topic in a group where 
     f.close();
   }
 });
-test("in a group where only the owner opens topics, a turn that took a member's message may not open a topic in that group, and opens a topic of that member in the owner's direct chat", async () => {
+test("in a group where only the owner opens topics, a turn that took a member's message may open no topic, neither in that group nor in the owner's direct chat; the owner's own turn may", async () => {
   const f = await openerFixture();
   try {
     const own = f.store.data.bindings.find((x) => x.id === f.t.bindingId)!;
     own.access = 'replies';
+    const count = f.store.data.topics.length;
     await f.send({ ...fromMember, messageId: 'om_m1', rootId: f.t.rootId, content: '另开个话题修登录' });
     await f.settle();
     await assert.rejects(f.open({ chat: own.name }), openRefusal(own.name));
-    assert.deepEqual(f.posted, []);
+    await assert.rejects(f.open(), openRefusal(own.name));
+    assert.deepEqual([f.posted, f.store.data.topics.length], [[], count]);
+    f.endTurn('a1');
+    await f.commit();
+    await f.send({ messageId: 'om_o1', rootId: f.t.rootId, content: '另开个话题修登录' });
+    await f.settle();
     const opened = await f.open();
-    assert.deepEqual(opened.opener, { id: 'ou_member', name: '赵六', owner: false });
+    assert.deepEqual(opened.opener, f.t.opener);
   } finally {
     f.close();
   }
 });
-test('the agent of a topic that a member opened may not open a topic in a group where only the owner may @ the bot', async () => {
+test("the agent of a topic that a member opened in a group where only the owner may @ the bot, before the group changed, may open no topic, neither there nor in the owner's direct chat", async () => {
   const f = await openerFixture();
   try {
     f.t.opener = { id: 'ou_member', name: '赵六', owner: false };
-    await assert.rejects(f.open({ chat: '评审群' }), openRefusal('评审群'));
+    const own = f.store.data.bindings.find((x) => x.id === f.t.bindingId)!;
+    await assert.rejects(f.open({ chat: own.name }), openRefusal(own.name));
+    await assert.rejects(f.open(), openRefusal(own.name));
     assert.deepEqual(f.posted, []);
   } finally {
     f.close();
