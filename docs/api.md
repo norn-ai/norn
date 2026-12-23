@@ -133,7 +133,7 @@
 | `resident` | 常驻 Agent 的话题为 `true`，它的 `descendants` 和 `running` 总是 0。 |
 | `delegated` | 交办的后台会话为 `true`。 |
 | `createdAt` | 创建时间，毫秒。 |
-| `activeAt` | 最近一次活动的时间，毫秒。话题是话题创建和它的任务日志最后一条记录里较晚的，和 `norn task waiting` 说的一样；后台会话是 `/api/state` 里的 `lastActiveAt`；自动化任务有一次运行正在进行时是现在，否则是各条运行记录的结束时间（没有结束时间的取处理时间）里最晚的，没有运行过时是创建时间。 |
+| `activeAt` | 最近一次活动的时间，毫秒。话题是话题创建和它的任务日志最后一条记录里较晚的，和 `norn task waiting` 说的一样；后台会话是 `/api/state` 里的 `lastActiveAt`；自动化任务有一次运行正在进行时是现在，否则是各条运行记录的结束时间（没有结束时间的取处理时间）和最近的外部事件的收到时间（`recentEvents`）里最晚的，两样都没有时是创建时间。 |
 | `live` | 没有结束时为 `true`：话题的状态不是 `closed`（启动失败的也算没有结束），后台会话是 `starting` 或 `open`，自动化任务有一次运行正在进行。 |
 
 ## 经接口开话题

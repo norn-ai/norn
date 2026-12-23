@@ -316,7 +316,7 @@ test('the roots come by the latest activity in their whole tree, newest first, t
   );
 });
 
-test('a background ask was last active as its list says, and an automation task when a run of it last ended or was handled', () => {
+test('a background ask was last active as its list says, and an automation task when a run of it last ended or was handled or an external event last came', () => {
   const activeAt = (given: Partial<GraphFacts>) => rootsOf(given)[0].node.activeAt;
   assert.equal(activeAt({ asks: [ask('x', 1, { lastActiveAt: 70 })] }), 70);
   assert.equal(activeAt({ schedules: [schedule('s', 5)] }), 5);
@@ -328,6 +328,14 @@ test('a background ask was last active as its list says, and an automation task 
   ];
   assert.equal(activeAt({ schedules: [schedule('s', 5, { runs })] }), 40);
   assert.equal(activeAt({ schedules: [schedule('s', 5, { runs: runs.slice(1) })] }), 21);
+  // A task that external events trigger may record no runs, only the events that came; the latest of both counts.
+  const recentEvents: ConsoleSchedule['recentEvents'] = [
+    { at: 30, id: 'e1', links: [], result: 'recorded' },
+    { at: 50, id: 'e2', links: [], result: 'recorded' },
+    { at: 45, id: 'e3', links: [], result: 'matched', matched: 1 },
+  ];
+  assert.equal(activeAt({ schedules: [schedule('s', 5, { mode: 'none', recentEvents })] }), 50);
+  assert.equal(activeAt({ schedules: [schedule('s', 5, { runs, recentEvents: recentEvents.slice(0, 1) })] }), 40);
 });
 
 test('a node says of its session what the console shows of it', () => {

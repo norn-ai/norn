@@ -66,7 +66,7 @@ export type AskFacts = {
 // What the graph needs of an automation task that is there, as Schedules.consoleList gives it.
 export type ScheduleFacts = Pick<
   ConsoleSchedule,
-  'id' | 'bindingId' | 'name' | 'task' | 'phrase' | 'paused' | 'active' | 'runs' | 'createdAt'
+  'id' | 'bindingId' | 'name' | 'task' | 'phrase' | 'paused' | 'active' | 'runs' | 'recentEvents' | 'createdAt'
 >;
 
 export type GraphFacts = { topics: TopicFacts[]; asks: AskFacts[]; schedules: ScheduleFacts[] };
@@ -266,13 +266,17 @@ function scheduleNode(s: ScheduleFacts, now: number): GraphNode {
     ...(lastRun && { outcome: lastRun.outcome }),
     phrase: s.phrase,
     createdAt: s.createdAt,
-    activeAt: s.active ? now : lastRunAt(s),
+    activeAt: s.active ? now : lastActiveAt(s),
     ...(s.active && { live: true as const }),
   };
 }
 
-// When a run of s last ended, or was handled for one that has no end, such as a missed one; the creation of s when it never ran. The last
-// record is not always the latest: a run that was skipped is recorded while the one before it may still be under way.
-function lastRunAt(s: ScheduleFacts) {
-  return s.runs.reduce((latest, run) => Math.max(latest, run.endedAt ?? run.at), s.createdAt);
+// When s last did something while no run of it is under way: when a run last ended, or was handled for one that has no end, such as a missed
+// one, or when an external event last came, which leaves no run behind when it goes to a topic or is only recorded; the creation of s when
+// there was neither. The last record of the runs is not always the latest: a run that was skipped is recorded while the one before it may
+// still be under way.
+function lastActiveAt(s: ScheduleFacts) {
+  const ran = s.runs.map((run) => run.endedAt ?? run.at);
+  const came = (s.recentEvents ?? []).map((event) => event.at);
+  return Math.max(s.createdAt, ...ran, ...came);
 }
