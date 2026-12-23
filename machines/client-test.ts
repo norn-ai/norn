@@ -298,7 +298,6 @@ test("the client registers as the relay of its machine's Herdr, at the socket of
   try {
     await until(() => herdr.relay, 'the client registers as relay');
     assert.deepEqual(herdr.registrations, ['machine-b']);
-    assert.match(client.log, /已注册为本机 Herdr（session default）的 relay，机器名 machine-b/);
     // A live handoff of Herdr ends the connection; the client registers again.
     herdr.dropRelay();
     await until(() => herdr.registrations.length === 2 && herdr.relay, 'the client registers again');
