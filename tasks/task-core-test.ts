@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Tasks } from './task-core.ts';
 import type { Verdict, Target, JournalRecord } from './task-types.ts';
 // A sink that records its calls; fail makes the next calls reject, receipt numbers them.
@@ -612,4 +613,42 @@ test('a replaced observer whose handler is still running does not move the curso
   });
   await tasks.settled();
   assert.deepEqual(late, []);
+});
+
+// How SQLite finds the rows of table of the database at file that have a value in column.
+function planOf(file: string, table: string, column: string) {
+  const db = new DatabaseSync(file);
+  try {
+    const plan = db.prepare(`explain query plan select * from ${table} where ${column} = ? order by rowid`).all('x');
+    return plan.map((step) => String(step.detail)).join('; ');
+  } finally {
+    db.close();
+  }
+}
+
+test('the records of a task and the deliveries of an output are found by index, also in a database from before the indexes, which gets them as it opens', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tasks-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const file = path.join(dir, 'tasks.db');
+  const f = fixture(file);
+  const { id } = f.tasks.create('report', [{ body: 'a' }]);
+  await f.tasks.deliver(f.tasks.addOutput(id, 'b').id, { sink: 's1', to: 'r1' });
+  const before = f.tasks.get(id);
+  await f.tasks.close();
+  const found = [
+    ['inputs', 'task'],
+    ['outputs', 'task'],
+    ['deliveries', 'task'],
+    ['deliveries', 'output'],
+  ];
+  const old = new DatabaseSync(file);
+  for (const [table, column] of found) old.exec(`drop index if exists ${table}_${column}`);
+  old.close();
+  for (const [table, column] of found) assert.match(planOf(file, table, column), /^SCAN/);
+
+  const reopened = f.open();
+  t.after(() => reopened.close());
+  for (const [table, column] of found)
+    assert.match(planOf(file, table, column), new RegExp(`^SEARCH ${table} USING INDEX ${table}_${column} `));
+  assert.deepEqual(reopened.get(id), before);
 });

@@ -44,7 +44,8 @@ const record = (r: Row): JournalRecord => ({
   type: r.type,
   data: JSON.parse(r.data),
 });
-// The tables. Ordering of inputs, outputs and deliveries is their insertion order (rowid).
+// The tables. Ordering of inputs, outputs and deliveries is their insertion order (rowid). A database from before one of the indexes gets it
+// as it opens, and a release from before it reads and writes the database all the same.
 const schema = `
 create table if not exists tasks(id text primary key,goal text not null,state text not null,pending_end text,created_at integer not null);
 create table if not exists inputs(id text primary key,task text not null,body text not null,ref text,delivery text,at integer not null);
@@ -53,6 +54,10 @@ create table if not exists outputs(id text primary key,task text not null,body t
 create table if not exists deliveries(id text primary key,task text not null,output text not null,target text not null,body text not null,key text not null,state text not null,receipt text not null,error text,created_at integer not null);
 create table if not exists journal(seq integer primary key autoincrement,task text not null,at integer not null,type text not null,data text not null);
 create index if not exists journal_task on journal(task,seq);
+create index if not exists inputs_task on inputs(task);
+create index if not exists outputs_task on outputs(task);
+create index if not exists deliveries_task on deliveries(task);
+create index if not exists deliveries_output on deliveries(output);
 create table if not exists cursors(name text primary key,seq integer not null);`;
 
 // The database of the task core.
