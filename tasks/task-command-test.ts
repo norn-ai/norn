@@ -1281,6 +1281,7 @@ test('norn task --help describes ref, unref and refs: what to attach, how links 
     '子页面',
     '只交给挂得最具体的任务',
     '同样具体的几个任务都会收到',
+    '#/ 或 #!/ 开头的部分是页面的路由',
     '一个任务最多挂 20 个',
     '常驻 Agent 不能挂链接',
     '独立运行里的 Agent 不能挂链接',

@@ -61,8 +61,11 @@ test('only the most specific held links get an event: the most path segments, th
   const repo = 'https://code.example.com/team/app';
   assert.deepEqual(winners([repo, mr], [mr + '/diffs']), [mr]);
   assert.deepEqual(winners([repo, mr], ['https://code.example.com/team/app/merge_requests/13']), [repo]);
-  // Across the links of one event: the one that a held link covers most specifically decides.
-  assert.deepEqual(winners([repo, mr], ['https://code.example.com/team/app/merge_requests/13', mr]), [mr]);
+  // Each link of an event finds its own most specific holders: the repository gets the event for the merge request that nobody holds, and
+  // the merge request's holder gets it for its own, so a link of the event that is held more specifically takes nothing from the others.
+  assert.deepEqual(winners([repo, mr], ['https://code.example.com/team/app/merge_requests/13', mr]), [repo, mr]);
+  const delegated = 'https://ci.example.com/pipelines/7';
+  assert.deepEqual(winners([mr, delegated], [mr, delegated + '/jobs/3']), [mr, delegated]);
   const pipelines = 'https://ci.example.com/pipeline';
   const one = 'https://ci.example.com/pipeline?id=7';
   assert.deepEqual(winners([pipelines, one], ['https://ci.example.com/pipeline?tab=log&id=7']), [one]);
@@ -100,4 +103,32 @@ test('only a value that is a whole http or https link takes part: not a link ins
 test('a link on another host never matches', () => {
   assert.deepEqual(winners([mr], ['https://mirror.example.com/team/app/merge_requests/12']), []);
   assert.deepEqual(winners(['https://example.com/team'], ['https://code.example.com/team']), []);
+});
+
+test('a fragment that begins with #/ or #!/ is a hash route, which goes on from the path: it is compared as more path, apart from the same path without it', () => {
+  const route = 'https://ci.example.com/#/pipelines/7';
+  assert.notEqual(linkOf(route)!.key, linkOf('https://ci.example.com/')!.key);
+  assert.notEqual(linkOf(route)!.key, linkOf('https://ci.example.com/pipelines/7')!.key);
+  assert.equal(linkOf(route)!.key, linkOf('https://ci.example.com#/pipelines/7/')!.key);
+  assert.deepEqual(winners([route], ['https://ci.example.com/#/pipelines/7/jobs/3?tab=log']), [route]);
+  assert.deepEqual(winners([route], ['https://ci.example.com/#/pipelines/8']), []);
+  assert.deepEqual(winners([route], ['https://ci.example.com/pipelines/7']), []);
+  const banged = 'https://alerts.example.com/app/#!/alerts/42';
+  assert.deepEqual(winners([banged], ['https://alerts.example.com/app#!/alerts/42/history']), [banged]);
+  // The query of a hash route is part of the query of the link.
+  const tab = 'https://ci.example.com/#/pipelines/7?tab=log';
+  assert.deepEqual(winners([tab], ['https://ci.example.com/#/pipelines/7?page=2&tab=log']), [tab]);
+  assert.deepEqual(winners([tab], ['https://ci.example.com/#/pipelines/7']), []);
+  // Any other fragment names a place in a page, which is no part of the link.
+  assert.equal(
+    linkOf('https://ci.example.com/pipelines/7#log')!.key,
+    linkOf('https://ci.example.com/pipelines/7')!.key,
+  );
+});
+
+test('query parameters are sorted by name and compared as they are written: percent-encoding is not normalised', () => {
+  assert.equal(linkOf('https://ci.example.com/p?b=2&a=1')!.key, linkOf('https://ci.example.com/p?a=1&b=2')!.key);
+  assert.notEqual(linkOf('https://ci.example.com/p?q=a%20b')!.key, linkOf('https://ci.example.com/p?q=a+b')!.key);
+  assert.notEqual(linkOf('https://ci.example.com/p?q=%7E')!.key, linkOf('https://ci.example.com/p?q=~')!.key);
+  assert.deepEqual(winners(['https://ci.example.com/p?q=a%20b'], ['https://ci.example.com/p?q=a+b']), []);
 });
