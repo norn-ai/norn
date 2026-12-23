@@ -118,9 +118,16 @@ const rows = [
   [
     4,
     sessions,
-    'if (!current || current.head !== this.cursor(machine) || current.recovering) return;',
+    'if (!current || current.recovering || !this.#reached(machine, current.head)) return;',
     'if (!current || current.recovering) return;',
     'outage clock and the machine wait',
+  ],
+  [
+    4,
+    sessions,
+    'at.seq >= target.seq',
+    'at.seq === target.seq',
+    'a reconnection whose recovery fails while the agent goes on',
   ],
   [4, sessions, 'await this.#deps.runtime(s.spec.agent.machine).retry(s.process);', '', 'journal waits survive'],
   [

@@ -962,13 +962,25 @@ export class Sessions {
   }
   #caughtUp(machine: string) {
     const current = this.#heads.get(machine);
-    if (!current || current.head !== this.cursor(machine) || current.recovering) return;
+    if (!current || current.recovering || !this.#reached(machine, current.head)) return;
     current.recovering = true;
     this.#track(this.#recover(machine, current)).catch((e) => {
       current.recovering = false;
+      // A recovery that keeps failing is tried again at every tick and logged as it begins to fail, as a reading is (see read).
+      const already = this.#paused.get(machine)?.reason === 'sync_failed';
       if (this.#heads.get(machine) === current) this.unavailable(machine, 'sync_failed', e.message);
-      this.#log(e.message);
+      if (!already) this.#log(e.message);
     });
+  }
+  // Whether the reader of machine has taken the events up to head: its cursor is at head or past it. It is past it when a recovery that
+  // failed is tried again (see synced), as the agents went on meanwhile; a recovery that waited for the cursor to be exactly at head never
+  // came then, and the machine stayed paused until its client reconnected.
+  #reached(machine: string, head: string) {
+    const cursor = this.cursor(machine);
+    if (!cursor) return false;
+    const at = position(cursor);
+    const target = position(head);
+    return at.stream === target.stream && at.seq >= target.seq;
   }
   // A read of the events of machine came back. A machine that the session layer could not follow (sync_failed) is followed again: one whose
   // client was reconnecting recovers once the reader caught up (see caughtUp), and one that was running runs on at once, with nothing to

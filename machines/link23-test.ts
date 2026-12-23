@@ -1733,3 +1733,49 @@ test('a journal that held the inputs of a session before the control plane start
   now += 1;
   assert.deepEqual(waits(s), [['journal_paused', 0]]);
 });
+
+// A reconnection whose recovery fails, as when the cancel of a start that an outage left over times out, pauses the machine for sync_failed
+// and keeps its head. The agent goes on meanwhile, so the reader is past that head by the next tick: a recovery that waited for the reader
+// to be exactly at it never came, and the machine stayed paused, with its inputs waiting, until the client reconnected.
+test('a reconnection whose recovery fails while the agent goes on recovers at a later tick, without the client, and the inputs that waited go', async (t) => {
+  let now = 0;
+  const source = new FakeAgentRuntime();
+  const s = new Sessions({ database: ':memory:', runtime: () => source, now: () => now });
+  t.after(() => s.stop());
+  const { session } = await s.open(spec);
+  await s.settled();
+  // A start that the machine did not confirm and whose cancel failed: the recovery of the next reconnection cancels it first.
+  source.startFailures.push(Object.assign(Error('timeout'), { code: 'runtime_unreachable' }));
+  const cancel = source.cancel.bind(source);
+  source.cancel = async () => {
+    throw Error('offline during initial cancellation');
+  };
+  await assert.rejects(s.open(spec));
+  s.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+  await s.send(session, { id: 'i', text: '在吗' });
+  await s.settled();
+  assert.equal(source.typed.length, 0);
+  // The client is back. herdr answers the cancel too late, while the agent of the session replies.
+  source.cancel = async () => {
+    source.emit('p1', { type: 'reply', text: '还在工作' });
+    await settle();
+    throw Object.assign(Error('agent.close timed out'), { code: 'timed_out' });
+  };
+  s.reconnect('m', source.head(), () => {});
+  await s.settled();
+  await settle();
+  assert.equal(s.pause('m')?.reason, 'sync_failed');
+  source.cancel = cancel;
+  for (let tick = 0; tick < 3 && s.paused('m'); tick++) {
+    now += 10000;
+    await s.tick();
+    await s.settled();
+    await settle();
+    await s.settled();
+  }
+  assert.equal(s.paused('m'), false);
+  assert.deepEqual(
+    source.typed.map(([, input]) => input.text),
+    ['在吗'],
+  );
+});
