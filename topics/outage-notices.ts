@@ -8,6 +8,7 @@ import type { Machine } from '../capabilities/contracts.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { MachineWait, MachineWaitReason, PauseReason } from '../sessions/session-types.ts';
 import type { Sessions } from '../sessions/sessions.ts';
+import type { Topic } from './contracts.ts';
 
 // What the owners hear in person of what a machine does to the work of their agents (see Sessions.machineWaits): one message in the direct
 // chat of each owner with the bot of each app whose work waits on the machine, which says from when, that the messages are queued and go to
@@ -46,7 +47,9 @@ type Store = View<ReturnType<typeof outageNoticesState>, { machines: readonly Re
   ownerChats(app: App): string[];
 };
 type Deps = Pick<Platforms, 'send' | 'updateCard'> & {
-  sessions: Pick<Sessions, 'machineWaits'>;
+  sessions: Pick<Sessions, 'machineWaits' | 'pause'>;
+  // The starts of topics that wait on machines and have no session yet, each with the app of its topic (see Topic.startWait).
+  starts: () => { appId: string; wait: NonNullable<Topic['startWait']> }[];
   // The app whose owners hear of the work of a session, by its labels; none for a session whose work is nobody's in Feishu, such as a run
   // through the interface.
   appOf: (session: MachineWait['sessions'][number]) => string | undefined;
@@ -54,6 +57,9 @@ type Deps = Pick<Platforms, 'send' | 'updateCard'> & {
   now: () => number;
 };
 
+// How long the start of a topic waits on a machine before the owner hears of it, as the session layer waits for the sessions (see
+// Sessions.machineWaits): a machine that comes back sooner, as one whose client restarts for an update, is nobody's concern.
+const graceMs = 30000;
 // How long a message for a wait that ended is kept, so that a wait that the session layer lists again with the same start, as after a
 // reconnect that did not last (see Sessions.unavailable), goes on in the same message.
 const keepEndedMs = 60000;
@@ -122,9 +128,12 @@ export class OutageNotices {
     if (JSON.stringify(this.#store.data.outageNotices) !== before) this.#store.save();
   }
 
+  // The waits as the session layer lists them, and the starts of topics that waited 30 seconds: on a machine that the session layer says is
+  // paused for 30 seconds (see Sessions.pause), as a wait of the machine, or else on the integration of the kind of their agent. A start
+  // that waits on a machine that is neither is under way again and tells nothing.
   #current(): Current[] {
     const current: Current[] = [];
-    for (const wait of this.#deps.sessions.machineWaits()) {
+    const add = (wait: Omit<MachineWait, 'sessions'>, apps: (string | undefined)[], kinds: (string | undefined)[]) => {
       const subject = subjectOf(wait.reason);
       let c = current.find((x) => x.machine === wait.machine && x.subject === subject);
       if (!c) {
@@ -143,10 +152,23 @@ export class OutageNotices {
         (pauses as MachineWaitReason[]).indexOf(wait.reason) < (pauses as MachineWaitReason[]).indexOf(c.reason);
       if (wider) c.reason = wait.reason;
       if (wait.reason === c.reason && wait.detail) c.detail = wait.detail;
-      for (const session of wait.sessions) {
-        const app = this.#deps.appOf(session);
-        if (app) c.apps.add(app);
-        if (session.kind) c.kinds.add(session.kind);
+      for (const app of apps) if (app) c.apps.add(app);
+      for (const kind of kinds) if (kind) c.kinds.add(kind);
+    };
+    for (const wait of this.#deps.sessions.machineWaits()) {
+      add(
+        wait,
+        wait.sessions.map((session) => this.#deps.appOf(session)),
+        wait.sessions.map((session) => session.kind),
+      );
+    }
+    const now = this.#deps.now();
+    for (const { appId, wait } of this.#deps.starts()) {
+      if (now - wait.since < graceMs) continue;
+      for (const machine of wait.machines) {
+        const pause = this.#deps.sessions.pause(machine);
+        if (pause) add({ machine, ...pause }, [appId], [wait.kind]);
+        else if (wait.kind) add({ machine, reason: 'kind_unavailable', since: wait.since }, [appId], [wait.kind]);
       }
     }
     return current;

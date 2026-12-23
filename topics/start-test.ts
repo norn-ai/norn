@@ -2,6 +2,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Store } from '../server/storage.ts';
+import { wallTime } from '../feishu/outbound-cards.ts';
 import { agentNameOf } from './agent-name.ts';
 import { namingPrompt } from '../capabilities/worktree-branch.mjs';
 import type { FakeHook } from '../testing/fake-runtime.ts';
@@ -775,10 +776,9 @@ test('a topic whose only configuration is on a disconnected machine fails withou
     f.close();
   }
 });
-test('while the client of its machine is offline, a new topic that no configuration can run fails and says so; a topic whose start meets the offline client keeps its message and starts by itself once the machine is back; a message to an open topic waits for the machine without a word in the thread, and it goes to the agent when the machine is back', async () => {
+test('while the client of its machine is offline, a new topic that no configuration can run fails and says so; a topic whose start meets the offline client keeps its message without a word in the thread and starts by itself once the machine is back; a message to an open topic waits for the machine without a word in the thread, and it goes to the agent when the machine is back', async () => {
   const f = topicFixture(),
-    offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上'),
-    waiting = notice('machine-b 的 norn 客户端与控制面断开连接，这条消息在排队，连接恢复后投递，不用重发。');
+    offline = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
   try {
     f.rt.down = offline;
     await f.send({ messageId: 'om_1', content: 'one' });
@@ -794,17 +794,11 @@ test('while the client of its machine is offline, a new topic that no configurat
     f.replies.length = 0;
     await f.send({ messageId: 'om_1b', rootId: 'om_1', content: 'one again' });
     await f.settle();
-    assert.deepEqual([t.state, t.error], ['starting', offline.message]);
-    assert.equal(f.replies.length, 0);
+    assert.deepEqual([t.state, t.error, t.startWait?.machines], ['starting', offline.message, ['m']]);
     await f.waitForNotice();
     await f.tick();
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [waiting],
-    );
-    // Another try that meets the offline client does not say it again.
     await f.tick();
-    assert.equal(f.replies.length, 1);
+    assert.deepEqual(f.replies, []);
     delete f.fake.fail.prepare;
     await f.tick();
     assert.equal(t.state, 'open');
@@ -899,7 +893,7 @@ test('the agent of a topic is claimed while the topic is still starting, after i
   }
 });
 
-test('runtime failure during workspace preparation keeps the message and names the runtime once', async () => {
+test('a workspace preparation that does not reach the runtime keeps the message and tries again at each tick, and nobody hears of it while the machine is not paused', async () => {
   const f = topicFixture();
   try {
     f.fake.fail.prepare = coded('runtime_unreachable', 'down');
@@ -907,13 +901,9 @@ test('runtime failure during workspace preparation keeps the message and names t
     await f.settle();
     await f.tick();
     assert.equal(f.store.data.topics[0].state, 'starting');
-    assert.equal(f.replies.length, 0);
     await f.waitForNotice();
     await f.tick();
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice('machine-b 的 norn 客户端与 herdr 断开连接，这条消息在排队，连接恢复后投递，不用重发。')],
-    );
+    assert.deepEqual([f.replies, f.posted], [[], []]);
     delete f.fake.fail.prepare;
     await f.tick();
     assert.deepEqual(f.prompts('a1'), ['one']);
@@ -922,65 +912,89 @@ test('runtime failure during workspace preparation keeps the message and names t
   }
 });
 
-test('an integration that the machine cannot run during workspace preparation keeps the message and names the integration once', async () => {
-  const f = topicFixture();
+test('an integration that the machine cannot run during workspace preparation keeps the message, tells the thread nothing, and tells the owner once in person after 30 seconds, and again that it is back', async () => {
+  const clock = { now: Date.parse('2026-12-23T11:31:00+08:00') };
+  const f = topicFixture({ now: () => clock.now });
   try {
     f.fake.fail.prepare = coded('kind_unavailable', 'claude is not available');
     await f.send({ messageId: 'om_1', content: 'one' });
     await f.settle();
+    const since = clock.now;
+    f.replies.length = 0;
+    clock.now += 29000;
     await f.tick();
     assert.equal(f.store.data.topics[0].state, 'starting');
-    await f.waitForNotice();
+    assert.deepEqual(f.posted, []);
+    clock.now += 1000;
     await f.tick();
     await f.tick();
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice('machine-b 上 claude 的 Agent 集成不可用，这条消息在排队，集成恢复后投递，不用重发。')],
-    );
+    const at = wallTime(since, clock.now);
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(f.posted, [
+      [
+        'a',
+        'ou_user',
+        notice(
+          `machine-b 上 claude 的 Agent 集成 ${at} 起不可用。发往 machine-b 上 claude Agent 的消息在排队，集成恢复后投递，不用重发。`,
+        ),
+      ],
+    ]);
     delete f.fake.fail.prepare;
     await f.tick();
+    await f.tick();
     assert.deepEqual(f.prompts('a1'), ['one']);
+    assert.deepEqual(
+      f.updated.map((u) => u[2]),
+      [
+        notice(
+          `machine-b 上 claude 的 Agent 集成 ${at} 不可用、${wallTime(clock.now, clock.now)} 恢复，排队的消息已开始投递。`,
+        ).card,
+      ],
+    );
   } finally {
     f.close();
   }
 });
 
 for (const fixed of [true, false])
-  for (const duration of [11000, 30000])
-    test('start waits for runtime before routing with fixed=' + fixed + ' duration=' + duration, async (t) => {
-      let now = 100000;
+  test(
+    'a start that waits for herdr before it is routed says nothing in the thread, the owner hears of the machine once it was out of reach for 30 seconds after a restart of the control plane, and the topic starts once herdr is back, with fixed=' +
+      fixed,
+    async (t) => {
+      let now = Date.parse('2026-12-23T11:31:00+08:00');
       const f = topicFixture({ now: () => now, binding: fixed ? { agentConfigId: 'c' } : {} });
       t.after(f.close);
-      f.rt.down = coded('runtime_unreachable', 'herdr restarting');
+      const lost = coded('runtime_unreachable', 'norn 客户端与 herdr 断开连接');
+      f.rt.down = lost;
+      f.sessions.unavailable('m', 'runtime_unreachable', lost.message);
       await f.send({ messageId: 'om_1', content: 'first' });
       await f.settle();
       const topic = () => f.store.data.topics[0];
-      assert.equal(topic().state, 'starting');
       assert.deepEqual(
-        topic().pending?.map((m) => m.messageId),
-        ['om_1'],
+        [topic().state, topic().pending?.map((m) => m.messageId), topic().startWait?.machines],
+        ['starting', ['om_1'], ['m']],
       );
-      assert.equal(f.replies.length, 0);
-      now += duration - 1;
+      now += 29999;
       await f.restart();
+      // The control plane counts the machine offline as it starts, until its client says again that herdr is out of reach.
+      const boot = now;
+      f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
+      now += 1;
+      f.sessions.unavailable('m', 'runtime_unreachable', lost.message);
       await f.tick();
-      assert.equal(f.replies.length, 0);
-      now++;
+      now = boot + 29999;
       await f.tick();
+      assert.deepEqual(f.posted, [], 'the restart gives the machine 30 seconds again');
+      now = boot + 30000;
       await f.tick();
-      assert.equal(f.replies.length, duration === 30000 ? 1 : 0);
-      if (duration === 30000)
-        assert.deepEqual(
-          f.replies[0][3],
-          notice(
-            '能用的 Agent 配置所在机器的 norn 客户端与 herdr 断开连接，这条消息在排队，连接恢复后投递，不用重发。',
-          ),
-        );
-      await f.restart();
+      const waiting = `machine-b 的 norn 客户端 ${wallTime(boot, now)} 起与 herdr 断开连接。发往 machine-b 上 Agent 的消息在排队，连接恢复后投递，不用重发。`;
+      assert.deepEqual(f.posted, [['a', 'ou_user', notice(waiting)]]);
       delete f.rt.down;
+      await f.tick();
       await f.tick();
       assert.equal(topic().state, 'open');
       assert.equal(topic().agentConfigId, 'c');
       assert.deepEqual(f.prompts('a1'), ['first']);
-      assert.equal(f.replies.length, duration === 30000 ? 1 : 0);
-    });
+      assert.deepEqual([f.replies, f.posted.length, f.updated.length], [[], 1, 1]);
+    },
+  );

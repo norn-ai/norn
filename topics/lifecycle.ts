@@ -22,6 +22,7 @@ import type { Routed } from '../capabilities/task-routing.ts';
 import type { Consumer, SessionEventType, SessionSpec, StartSpec } from '../sessions/session-types.ts';
 import type { Inbound, Message } from './inbound.ts';
 import type { Topics } from './topics.ts';
+import type { Machine } from '../capabilities/contracts.ts';
 
 // What a new topic says when no agent configuration can run it (see startableConfigs), by the code of the error: none whose machine is
 // online, which a later message may find, or none that the owner opened to members, which only the owner can change. A chat whose binding
@@ -31,7 +32,8 @@ const unstartedNotices: Record<string, string> = {
   no_member_configs: `${noConfigForMembers}，话题没有启动。`,
 };
 
-// The codes of a start that met the machine of its agent configuration offline: the topic waits for it, and starts once it is back.
+// The codes of a start that met the machine of its agent configuration offline or not ready, or the configurations that could run a topic
+// that is not routed yet on machines that are not ready (configs_not_ready): the topic waits for them, and starts once they are back.
 const offlineCodes = [
   'client_offline',
   'machine_offline',
@@ -39,6 +41,7 @@ const offlineCodes = [
   'journal_stalled',
   'sync_failed',
   'kind_unavailable',
+  'configs_not_ready',
 ];
 
 // How long the agent of a topic may sit idle before the session layer closes it; the next input starts it again on its conversation (see
@@ -93,7 +96,6 @@ export class Lifecycle {
         if (this.#machineOnline(t)) void this.#topics.track(this.cleanUp(t));
       } else if (t.state === 'starting' && !this.#store.residents.has(t.id)) {
         if (!t.routed || this.#machineOnline(t)) this.#ensureStarted(t);
-        else if (t.startWait) await this.#topics.queue(t, () => this.#tellWaiting(t));
       }
     }
   }
@@ -347,19 +349,20 @@ export class Lifecycle {
     }
   }
 
-  // In the queue of topic t, whose start failed with e. A machine that is offline keeps the topic starting with its messages, says so once,
-  // and the start runs again once the machine is back (see tick). Any other failure fails the topic: the thread says why, the messages that
-  // waited lose their reactions, and the agents that wait for the topic hear that it could not start (see tellUnstarted); the next message
-  // starts it again.
-  async #failed(b: Binding, t: Topic, e: Error & { code?: string }) {
+  // In the queue of topic t, whose start failed with e. A machine that is offline or not ready keeps the topic starting with its messages,
+  // and the start runs again once the machine is back (see tick); the thread hears nothing of it, and the owner hears of the machine in person
+  // once the start waited 30 seconds (see OutageNotices), as for the sessions on the machine. Any other failure fails the topic: the thread
+  // says why, the messages that waited lose their reactions, and the agents that wait for the topic hear that it could not start (see
+  // tellUnstarted); the next message starts it again.
+  async #failed(b: Binding, t: Topic, e: Error & { code?: string; machines?: string[] }) {
     this.#store.log('Agent 会话', `${b.name}：启动失败，${brief(e)}`, 'error');
-    const runtime = e.code === 'runtime_unreachable' || e.code === 'journal_stalled' || e.code === 'kind_unavailable';
-    if (offlineCodes.includes(e.code!) && (t.machineId || runtime)) {
-      const startWait: NonNullable<Topic['startWait']> = { since: this.#topics.now(), ...t.startWait, runtime };
-      if (e.code === 'kind_unavailable') startWait.integration = true;
-      else delete startWait.integration;
+    const machines = t.machineId ? [t.machineId] : e.machines;
+    if (offlineCodes.includes(e.code!) && machines?.length) {
+      const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
+      const kind = e.code === 'kind_unavailable' ? config?.kind : undefined;
+      const startWait = { since: t.startWait?.since ?? this.#topics.now(), machines, ...(kind && { kind }) };
       this.#topics.update(t, { error: brief(e), startWait });
-      return this.#tellWaiting(t);
+      return;
     }
     delete t.startWait;
     const pending = t.pending ?? [];
@@ -374,29 +377,6 @@ export class Lifecycle {
     await this.#topics.notify(t, text);
     for (const msg of pending) await this.#topics.reactions.dropOf(t, msg.messageId);
     await this.#tellUnstarted(t, pending, text);
-  }
-
-  async #tellWaiting(t: Topic) {
-    const wait = t.startWait;
-    if (t.state !== 'starting' || !wait || wait.notified || this.#topics.now() - wait.since < 30_000) return;
-    this.#topics.update(t, { startWait: { ...wait, notified: true } });
-    await this.#topics.notify(t, this.#waitingNotice(t, wait));
-  }
-
-  // What the person who wrote hears when the start of topic t waits for its machine: what is disconnected from what, or which integration
-  // the machine cannot run, and that the message is queued. A topic that is not routed yet waits for the machines of the configurations
-  // that could run it, which have no one name.
-  #waitingNotice(t: Topic, wait: NonNullable<Topic['startWait']>) {
-    const name = this.#store.data.machines.find((m) => m.id === t.machineId)?.name ?? t.machineId;
-    const queued = '这条消息在排队，连接恢复后投递，不用重发。';
-    if (wait.integration) {
-      const kind = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId)?.kind ?? 'Agent';
-      const where = name ? `${name} 上 ${kind}` : kind;
-      return `${where} 的 Agent 集成不可用，这条消息在排队，集成恢复后投递，不用重发。`;
-    }
-    if (!wait.runtime) return `${name} 的 norn 客户端与控制面断开连接，${queued}`;
-    if (!name) return `能用的 Agent 配置所在机器的 norn 客户端与 herdr 断开连接，${queued}`;
-    return `${name} 的 norn 客户端与 herdr 断开连接，${queued}`;
   }
 
   // Tells those that wait for topic t, whose start failed with the notice text, that it could not start, as the session layer tells the
@@ -446,15 +426,19 @@ export class Lifecycle {
       candidates = choose(this.#deps.online);
     } catch (e) {
       if (e.code !== 'fixed_config_offline' && e.code !== 'configs_offline') throw e;
-      // Repeat the same eligibility check with connected clients whose runtime
-      // has not recovered yet. Never route to them until readiness is confirmed.
+      // Repeat the same eligibility check with connected clients whose machine is not ready yet, as while herdr is out of reach or the
+      // control plane catches up with its events. Never route to them until readiness is confirmed: the topic waits on those machines.
+      const notReady = (m: Machine) => !this.#deps.online(m) && this.#deps.clientOnline(m);
+      let waiting;
       try {
-        choose((m, kind) => this.#deps.online(m, kind) || (!this.#deps.online(m) && this.#deps.clientOnline(m)));
+        waiting = choose((m, kind) => this.#deps.online(m, kind) || notReady(m));
       } catch {
         throw e;
       }
-      throw Object.assign(Error('能用的 Agent 配置所在机器的 norn 客户端与 herdr 断开连接'), {
-        code: 'runtime_unreachable',
+      const machines = data.machines.filter((m) => notReady(m) && waiting.some((c) => c.machineId === m.id));
+      throw Object.assign(Error('能用的 Agent 配置所在的机器已连上控制面，还不能启动 Agent'), {
+        code: 'configs_not_ready',
+        machines: machines.map((m) => m.id),
       });
     }
     return routeTask({

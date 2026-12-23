@@ -134,6 +134,7 @@ export type TopicSessions = Pick<
   | 'settled'
   | 'finalReply'
   | 'machineWaits'
+  | 'pause'
 >;
 
 // What a delivery of a message carries besides the message: the reaction that marks it, added outside the queue (see Reactions.add), and the
@@ -279,7 +280,14 @@ export class Topics {
     this.residentSessions = new ResidentSessions({ store, topics: this });
     this.events = new TopicEvents({ store, topics: this });
     this.outageNotices = new OutageNotices(store, {
-      sessions: { machineWaits: () => this.deps.sessions.machineWaits() },
+      sessions: {
+        machineWaits: () => this.deps.sessions.machineWaits(),
+        pause: (machine) => this.deps.sessions.pause(machine),
+      },
+      starts: () =>
+        this.store.data.topics.flatMap((t) =>
+          t.state === 'starting' && !t.going && t.startWait ? [{ appId: t.appId, wait: t.startWait }] : [],
+        ),
       appOf: (session) => this.appOf(session.labels) ?? this.deps.appOfSession?.(session),
       app: (id) => this.deps.app(id),
       send: (...args) => this.deps.send(...args),

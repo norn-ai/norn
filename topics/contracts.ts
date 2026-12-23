@@ -65,7 +65,10 @@ export type Topic = {
   going?: true;
   rootWithdrawn?: true;
   pending?: Pending[];
-  startWait?: { since: number; runtime: boolean; integration?: true; notified?: true };
+  // The wait of a start of the topic on machines, which the owner hears of in person (see OutageNotices): since when, the machines whose
+  // being back starts it (that of the topic once it is routed, else those of the configurations that could run it, whose clients are
+  // connected while their runtimes are not ready), and the kind of its agent when the machine cannot run that kind.
+  startWait?: { since: number; machines: string[]; kind?: string };
   session?: string;
   conversation?: string;
   machineId?: string;

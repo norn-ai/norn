@@ -63,6 +63,36 @@ test('current collections and unrelated topic fields survive startup and saving'
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), JSON.parse(JSON.stringify(saved)));
 });
 
+test('the wait of a starting topic that a release up to 03c587c saved names the machines that it waits on, and the kind for an integration', (t) => {
+  const { dir, close } = managedStore();
+  t.after(close);
+  const file = path.join(dir, 'state.json');
+  const topic = (id: string, fields: object) => ({ id, state: 'starting', agentConfigId: 'c', ...fields });
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      agentConfigs: [{ id: 'c', name: 'test', machineId: 'm', kind: 'codex' }],
+      topics: [
+        topic('routed', { machineId: 'm', startWait: { since: 1, runtime: false, notified: true } }),
+        topic('integration', { machineId: 'm', startWait: { since: 2, runtime: true, integration: true } }),
+        topic('unrouted', { startWait: { since: 3, runtime: true } }),
+        topic('current', { machineId: 'm', startWait: { since: 4, machines: ['m'] } }),
+      ],
+    }),
+  );
+  const store = new Store(dir);
+  migrateState(store);
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(file, 'utf8')).topics.map((x: Topic) => x.startWait),
+    [
+      { since: 1, machines: ['m'] },
+      { since: 2, machines: ['m'], kind: 'codex' },
+      { since: 3, machines: [] },
+      { since: 4, machines: ['m'] },
+    ],
+  );
+});
+
 test('configuration refusals protect bindings, apps, residents, the default and active topics in order', (t) => {
   const { store, close } = managedStore();
   t.after(close);

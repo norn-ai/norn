@@ -202,6 +202,7 @@ export function migrateState(store: Store) {
   for (const ask of data.asks) drop(ask, 'cursor');
   for (const t of data.topics) drop(t, 'conversationLost');
   if (followFinalReplies(data.topics)) changed = true;
+  if (nameStartWaitMachines(data)) changed = true;
   // Up to ad87d5b a consumer could name inputs of its session that what it was handed continued, and so could what waited for the session of
   // a topic. Now whoever waits for more than the outcomes of one input is the default consumer of the session (see Sessions.open) or
   // subscribes to it, and the names go.
@@ -219,6 +220,22 @@ export function migrateState(store: Store) {
     store.save(data);
     Object.assign(store.data, data);
   }
+}
+
+// Up to 03c587c the start of a topic that waited on its machine kept whether it waited on herdr or on an integration, and whether the thread
+// was told. Now the thread hears nothing and the owner hears of the machines that the start waits on (see Topic.startWait), which a wait
+// then names: the machine of the topic, none for one that is not routed, which names them at its next try, and the kind of its agent for
+// an integration. Returns whether a wait changed.
+function nameStartWaitMachines(data: Pick<State, 'topics' | 'agentConfigs'>) {
+  let changed = false;
+  for (const t of data.topics) {
+    const old = t.startWait as (Topic['startWait'] & { integration?: true }) | undefined;
+    if (!old || Array.isArray(old.machines)) continue;
+    const kind = old.integration ? data.agentConfigs.find((c) => c.id === t.agentConfigId)?.kind : undefined;
+    t.startWait = { since: old.since, machines: t.machineId ? [t.machineId] : [], ...(kind && { kind }) };
+    changed = true;
+  }
+  return changed;
 }
 
 // Up to ad87d5b the agent that asked a topic in a chat followed every reply of the topic (a subscriber of reply). Now a reply is the outcome of

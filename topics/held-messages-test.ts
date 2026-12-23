@@ -106,29 +106,32 @@ test('messages that wait for an offline machine survive a restart of the control
   }
 });
 
-test('the first message of a new topic, whose machine drops while the topic starts, is kept, the person who wrote it is told once in the thread, and the topic starts once the machine is back', async () => {
+test('the first message of a new topic, whose machine drops while the topic starts, is kept without a word in the thread, the owner hears of the machine once in person, and the topic starts once the machine is back', async () => {
   const f = topicFixture();
   try {
-    // A machine that is reachable for the choice of an agent configuration, and gone when the workspace is prepared.
+    // A machine that is reachable for the choice of an agent configuration, and gone when the workspace is prepared; the control plane
+    // pauses it as its client drops (see offline in server.ts).
     f.rt.down = coded('machine_offline', '机器 machine-b 离线');
     await f.send({ messageId: 'om_1', content: 'one' });
     await f.settle();
+    f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
     const t = f.store.data.topics[0];
     assert.equal(t.state, 'starting');
-    assert.equal(f.replies.length, 0);
     await f.waitForNotice();
     await f.tick();
-    assert.deepEqual(
-      f.replies.map((r) => r[3]),
-      [notice('machine-b 的 norn 客户端与控制面断开连接，这条消息在排队，连接恢复后投递，不用重发。')],
-    );
     await f.tick();
     assert.equal(t.state, 'starting', 'a tick does not start it while the machine is away');
-    assert.equal(f.replies.length, 1, 'told once');
+    assert.deepEqual(f.replies, []);
+    assert.deepEqual(
+      f.posted.map(([app, chat, content]) => [app, chat, JSON.stringify(content).includes('起与控制面断开连接')]),
+      [['a', 'ou_user', true]],
+    );
     delete f.rt.down;
+    await f.tick();
     await f.tick();
     assert.equal(t.state, 'open');
     assert.deepEqual(f.prompts('a1'), ['one']);
+    assert.equal(f.posted.length, 1);
   } finally {
     f.close();
   }

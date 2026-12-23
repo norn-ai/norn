@@ -4,6 +4,8 @@ import { wallTime } from '../feishu/outbound-cards.ts';
 import { OutageNotices, type OutageNotice } from './outage-notices.ts';
 import type { MachineWait } from '../sessions/session-types.ts';
 import type { Machine } from '../capabilities/contracts.ts';
+import type { Topic } from './contracts.ts';
+import type { Sessions } from '../sessions/sessions.ts';
 
 // On 2026-12-23 a disk that a test run saturated made the runtime of a machine look unreachable, and every topic of the machine, every agent
 // that asked one of them and the resident heard of it. The owner decided that what the machine does is told to the owner in person, once
@@ -113,11 +115,14 @@ test('a restart of the control plane during an outage sends no second message, a
   }
 });
 
-// The owner messages over the machine waits that a test sets, which name sessions of app a, on a clock that the test moves; what went to
-// Feishu is in posted and updated.
+// The owner messages over the machine waits that a test sets, which name sessions of app a, the starts of topics of app a that wait on
+// machines (starts), and the pauses of the machines that lasted 30 seconds (pauses), on a clock that the test moves; what went to Feishu is
+// in posted and updated.
 function overWaits() {
   const clock = { now: start };
   const waits: MachineWait[] = [];
+  const starts: NonNullable<Topic['startWait']>[] = [];
+  const pauses: Record<string, ReturnType<Sessions['pause']>> = {};
   const posted: [string, string, object][] = [];
   const updated: [string, string, object][] = [];
   const store = {
@@ -130,7 +135,8 @@ function overWaits() {
   // What the next send does instead of posting, when a test sets it: fail with an error, or wait for a promise.
   const sending: { fails?: Error; held?: Promise<void> } = {};
   const notices = new OutageNotices(store, {
-    sessions: { machineWaits: () => structuredClone(waits) },
+    sessions: { machineWaits: () => structuredClone(waits), pause: (machine) => pauses[machine] },
+    starts: () => starts.map((wait) => ({ appId: 'a', wait })),
     appOf: () => 'a',
     app: fixtureApp,
     send: async (a, chatId, content) => {
@@ -144,7 +150,7 @@ function overWaits() {
     },
     now: () => clock.now,
   });
-  return { clock, waits, posted, updated, notices, sending };
+  return { clock, waits, starts, pauses, posted, updated, notices, sending };
 }
 
 test('a paused journal and an integration that is unavailable on one machine are each told once and apart, each says when it is over, and the connection of the machine gets a message of its own', async () => {
@@ -291,6 +297,58 @@ test('a control plane that cannot follow the events of a machine says that it is
       'om_dm_1',
       notice(
         `控制面同步 machine-b 上 Agent 的事件 ${at} 失败、${wallTime(f.clock.now, f.clock.now)} 恢复，排队的消息已开始投递。`,
+      ).card,
+    ],
+  ]);
+});
+
+test('a topic whose start waits on a machine that is paused is told with the machine once it waited 30 seconds, in the one message that the sessions on the machine share, which says when the machine is back', async () => {
+  const f = overWaits();
+  f.starts.push({ since: start + 5000, machines: ['m'] });
+  f.pauses.m = { reason: 'runtime_unreachable', since: start };
+  f.clock.now += 34999;
+  await f.notices.tick();
+  assert.deepEqual(f.posted, [], 'the topic waited less than 30 seconds');
+  f.clock.now += 1;
+  await f.notices.tick();
+  assert.deepEqual(f.posted, [['a', 'ou_user', notice(lost(start, f.clock.now))]]);
+  f.waits.push(runtimeWait(start));
+  await f.notices.tick();
+  assert.deepEqual([f.posted.length, f.updated], [1, []]);
+  f.waits.length = 0;
+  await f.notices.tick();
+  assert.deepEqual(f.updated, [], 'the topic still waits on the machine');
+  delete f.pauses.m;
+  await f.notices.tick();
+  assert.deepEqual(f.updated, [['a', 'om_dm_1', notice(back(start, f.clock.now)).card]]);
+});
+
+test('a topic whose start waits on a machine that is not paused tells nothing, unless the machine cannot run the kind of its agent', async () => {
+  const f = overWaits();
+  f.starts.push({ since: start, machines: ['m'] });
+  f.clock.now += 60000;
+  await f.notices.tick();
+  assert.deepEqual(f.posted, []);
+  f.starts[0] = { since: start, machines: ['m'], kind: 'codex' };
+  await f.notices.tick();
+  const at = wallTime(start, f.clock.now);
+  assert.deepEqual(f.posted, [
+    [
+      'a',
+      'ou_user',
+      notice(
+        `machine-b 上 codex 的 Agent 集成 ${at} 起不可用。发往 machine-b 上 codex Agent 的消息在排队，集成恢复后投递，不用重发。`,
+      ),
+    ],
+  ]);
+  f.starts.length = 0;
+  await f.notices.tick();
+  assert.deepEqual(f.updated, [
+    [
+      'a',
+      'om_dm_1',
+      notice(
+        `machine-b 上 codex 的 Agent 集成 ${at} 不可用、${wallTime(f.clock.now, f.clock.now)} 恢复，排队的消息已开始投递。`,
       ).card,
     ],
   ]);
