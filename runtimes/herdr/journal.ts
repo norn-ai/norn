@@ -278,15 +278,21 @@ function apply(
       : e.result;
     requireFact(named(e.id) && (phase === 'start' || phase === 'end') && (hook || (named(e.name) && id[5] === e.id)));
     requireFact(result === undefined || ['success', 'failed', 'cancelled', 'unknown'].includes(String(result)));
-    emit({
+    const call = {
       type: 'tool',
       call: e.id,
       name: hook ? '' : String(e.name),
       evidence: hook ? 'hook' : p.kind,
+      ...(seq(e.started_at_ms) && { startedAt: e.started_at_ms }),
+    } as const;
+    // herdr publishes a command of Codex only once it ended. A session promises a start and an end for every call, so the start comes
+    // from the same record, which is applied once however often it is read.
+    if (!hook && p.kind === 'codex' && phase === 'end') emit({ ...call, phase: 'start', result: 'unknown' });
+    emit({
+      ...call,
       phase,
       result: (result ?? 'unknown') as ToolEvent['result'],
       ...(result === 'failed' && { failed: true }),
-      ...(seq(e.started_at_ms) && { startedAt: e.started_at_ms }),
       ...(seq(e.ended_at_ms) && { endedAt: e.ended_at_ms }),
     });
   } else if (e.type === 'stuck') {

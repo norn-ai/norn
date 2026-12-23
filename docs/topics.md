@@ -1163,7 +1163,7 @@ Antigravity 的回复由 antigravity-cli 集成的 Stop hook 上报，需要装�
 
 **更新步骤。** 会话每报一个 `tool` 事件，话题就更新 COT：
 
-- 「开始」变成 `TOOL_CALL_START`（`toolCallId` 是事件里的调用 ID，`toolCallName`、`title` 最多 200 个字符、`icon`）和 `TOOL_CALL_END`；「结束」变成 `TOOL_CALL_RESULT`（内容为「完成」或「失败」，`isError`）。同一个调用的开始和结束按调用 ID 配对。
+- 「开始」变成 `TOOL_CALL_START`（`toolCallId` 是事件里的调用 ID，`toolCallName`、`title` 最多 200 个字符、`icon`）和 `TOOL_CALL_END`；「结束」变成 `TOOL_CALL_RESULT`（内容为「完成」或「失败」，`isError`）。`title` 用事件的说明，没有说明时用工具名，其中 Codex 的 `CommandExecution` 显示为「执行命令」。同一个调用的开始和结束按调用 ID 配对。
 - 工具调用从哪里来、怎么不重不漏，是运行时和会话层的事；话题只显示收到的。
 
 **说的话。** 话题把一段进展放进 COT 时（见上面 [回复转发](#回复转发)）追加一段文字（`TEXT_MESSAGE_START/CONTENT/END`，`role: assistant`，`messageId` 是 `said-<任务输出的 ID>`），和「等待确认」用的是同一种节点。文字去掉首尾空白，超过 500 个字符（`saidLength`）时截成 499 个字符加「…」，形如邮箱地址的文本里的 `@` 换成全角的 `＠`（飞书的内容审核会拒绝含有这种文本的机器人消息，见 [回复转发](#回复转发) 的「邮箱样式的文本」）。Agent 等过确认之后接着说话时，和步骤一样先追加「继续运行」。COT 的事件格式是 AG-UI，AG-UI 里另有思考类的事件（`THINKING_*`、`REASONING_*`），但这里没有用过、也没有验证过飞书显示它们，所以用已经在用的文字节点。

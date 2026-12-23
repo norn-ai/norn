@@ -515,7 +515,7 @@ test('only durable public replies, tool observations and real requests reach the
   assert.doesNotMatch(JSON.stringify(rows), /private/);
   assert.equal(rows.find((e) => e.type === 'request.opened').request.questions[0].multiple, true);
   assert.equal(rows.find((e) => e.type === 'request.closed').how, 'answered');
-  const tool = rows.find((e) => e.type === 'tool');
+  const tool = rows.find((e) => e.type === 'tool' && e.phase === 'end');
   assert.equal(tool.result, 'failed');
   assert.equal(tool.startedAt, undefined);
   assert.equal(tool.endedAt, 10);
@@ -525,6 +525,36 @@ test('only durable public replies, tool observations and real requests reach the
   assert.equal(response.phase, 'final');
   assert.equal(rows.at(-1).type, 'exited');
   assert.equal(rows.at(-1).reason, undefined);
+});
+
+// herdr publishes a command of Codex only once it ended, with no record of its start. The runtime reports the start of such a call
+// itself, so that every call that a session sees starts before it ends.
+test('a tool call of Codex that has only its end record starts before it ends, once across rereads and restarts', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  const command = fact(1, {
+    type: 'tool',
+    id: 'exec-1',
+    name: 'CommandExecution',
+    phase: 'end',
+    result: 'failed',
+    started_at_ms: 5,
+    ended_at_ms: 10,
+  });
+  f.state.pages.set(log, [command]);
+  await f.runtime.collect();
+  await f.restart();
+  f.state.pages.set(log, [command, reply(2)]);
+  await f.runtime.collect();
+  assert.deepEqual(
+    (await f.rows())
+      .filter((e) => e.type === 'tool')
+      .map((e) => [e.call, e.name, e.phase, e.result, e.failed, e.startedAt, e.endedAt]),
+    [
+      ['exec-1', 'CommandExecution', 'start', 'unknown', undefined, 5, undefined],
+      ['exec-1', 'CommandExecution', 'end', 'failed', true, 5, 10],
+    ],
+  );
 });
 
 test('cancel after lost start finds only the persisted random name', async (t) => {
@@ -2213,7 +2243,7 @@ test('oversized tool keeps its result and subsequent events', async (t) => {
   ]);
   await f.runtime.collect();
   const rows = f.runtime.store.read();
-  const tool = rows.find((e) => e.type === 'tool')!;
+  const tool = rows.findLast((e) => e.type === 'tool')!;
   assert.ok(Buffer.byteLength(JSON.stringify(tool)) <= eventLimit);
   assert.ok(tool.name.length > 0 && tool.name.isWellFormed() && name.startsWith(tool.name));
   assert.equal(tool.truncated, true);

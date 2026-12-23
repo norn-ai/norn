@@ -80,15 +80,17 @@ const icons: [string, RegExp][] = [
   ['write', /edit|write|patch|replace/],
 ];
 const icon = (name: string) => icons.find(([, pattern]) => pattern.test(name.toLowerCase()))?.[0] || 'default';
+// The labels of the tool names that say nothing to a reader, for calls that come without a title: Codex calls its commands CommandExecution.
+const labels: Record<string, string> = { CommandExecution: '执行命令' };
 // The step of a tool event of an agent (see ToolEvent in agent-runtime.ts): a start opens the step of its call, labelled by its title or
-// else its tool name, and an end closes it as done or failed. No output of a tool is shown.
+// else its tool name (see labels), and an end closes it as done or failed. No output of a tool is shown.
 export function step(e: ToolEvent) {
   if (e.phase === 'start') {
     return [
       event('TOOL_CALL_START', {
         toolCallId: e.call,
         toolCallName: e.name,
-        title: clip(e.title || e.name, 200),
+        title: clip(e.title || labels[e.name] || e.name, 200),
         icon: icon(e.name),
       }),
       event('TOOL_CALL_END', { toolCallId: e.call }),

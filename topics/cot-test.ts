@@ -201,6 +201,23 @@ test('the tool calls of the agent become steps of the COT in order across polls:
     f.close();
   }
 });
+test('a command of Codex, which comes without a title, is labelled in Chinese; a title still labels its step', async () => {
+  const f = await readyTopic();
+  try {
+    toolCallsOf(f).push(
+      { seq: 3, callId: 't1', phase: 'start', toolName: 'CommandExecution' },
+      { seq: 4, callId: 't2', phase: 'start', toolName: 'CommandExecution', title: 'ls' },
+    );
+    f.rt.stream('a1').tools(...toolCallsOf(f).splice(0));
+    await f.commit();
+    assert.deepEqual(eventsOf(f), [
+      ...opened('t1', 'CommandExecution', '执行命令', 'bash'),
+      ...opened('t2', 'CommandExecution', 'ls', 'bash'),
+    ]);
+  } finally {
+    f.close();
+  }
+});
 test('an update of more than 50 events goes out in updates of at most 50, in order, with growing timestamps', async () => {
   const sent: ApiRequest[] = [];
   const cot = { cotId: 'c1', messageId: 'om_cot_1' };
