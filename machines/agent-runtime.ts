@@ -254,11 +254,11 @@ export type AgentRuntime = {
   // Interrupts the turn under way, as Esc does in the agent's terminal.
   interrupt(process: ProcessId): Promise<void>;
   // Takes over agent ref, which runs and which norn did not start: its requests wait for norn from then on, and it is followed from where it
-  // is. Retained replies after the preview cursor are replayed. repliesIncomplete is true when the server
-  // changed, the cursor moved backwards, the tail is missing or the retention limit was reached. Earlier
-  // tool calls are not replayed. Pending requests remain answerable. The durable Herdr
-  // runtime does not synthesize a turn for earlier work. Delivery stays busy until the journal confirms a clean
-  // takeover boundary. A definite agent_busy refusal permits retry with the same
+  // is. Every final reply after the preview cursor comes once: those that the agent had reported by then are replayed right after started,
+  // without a turn, and the turn that runs at the takeover comes with its end and its final reply, also when the agent wrote that reply just
+  // before (docs/machines.md has the exceptions). repliesIncomplete is true when the server changed, the cursor moved backwards, the tail is
+  // missing or the retention limit was reached. Earlier tool calls are not replayed. Pending requests remain answerable. Delivery stays busy
+  // until the journal confirms a clean takeover boundary. A definite agent_busy refusal permits retry with the same
   // input ID after another read. An agent that cannot be taken over rejects with start_failed and is left as it was.
   attach(ref: AgentRef, operationId: string): Promise<{ process: ProcessId; repliesIncomplete?: true }>;
   // Recheck a paused process or a gap reported by its reader.

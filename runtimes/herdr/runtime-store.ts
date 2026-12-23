@@ -77,6 +77,14 @@ export type Registration = {
   pending?: { input: string; request: string; typedIntoWork?: number }[];
   // Only a clean, live last page can release the takeover input guard.
   awaitingIdle?: boolean;
+  // Which replies of a manual agent its takeover takes from where, until the turn that ran then is over. through is the seq of the newest
+  // reply that the agent had reported to agent.replies before its stream opened: the replies up to it come from there, and what the agent
+  // writes from then on comes from the stream (see #divideReplies). replied: the stream has a reply of the turn that ran at the takeover,
+  // so it has the final one too.
+  takeover?: { through: number; replied?: true };
+  // The newest reply of the agent while a takeover waits for it to be in the transcript: its seq, when the runtime saw it first, and until
+  // when the takeover waits at most, whatever comes.
+  newestReply?: { seq: number; seenAt: number; until: number };
   // Until when a takeover waits for the journal to sample the records of the agent for the first time (see #finish).
   sampleUntil?: number;
   failure?: string;

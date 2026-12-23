@@ -164,6 +164,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
   // it does later while the agent works.
   const unsampled = new Set<string>();
   const hooks = new Map<number, string>();
+  let replySeq = 100;
   function requestEvent(log: string, request_id: number, action: string) {
     const session_id = [...state.bindings.values()].find((b) => b.id === log)!.binding.session;
     const rows = state.pages.get(log) ?? [];
@@ -203,6 +204,12 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
       state.requests.push(detail);
       requestEvent(log, detail.id, 'request_open');
     },
+    // The Stop hook of the agent on terminal reports its final reply text, which agent.replies keeps under the next seq of the server.
+    replied(terminal: string, text: string) {
+      state.replies.push({ terminal, seq: ++replySeq, text, truncated: false });
+      const a: Json = state.agents.find((a) => a.terminal_id === terminal);
+      a.reply_seq = replySeq;
+    },
     withdraw(id: number) {
       const log = hooks.get(id);
       if (!log) return;
@@ -239,6 +246,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     acks: new Map<string, number>(),
     bindings: new Map<string, Json>(),
     requests: [] as Json[],
+    replies: [] as Json[],
     before: (_method: string, _params: Json): Json => undefined,
     after: (_method: string, _result: Json): Json => undefined,
   };
@@ -353,6 +361,12 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
       case 'agent.requests':
         if (!a || (p.target !== a.name && p.target !== a.pane_id)) return { error: { code: 'agent_not_found' } };
         return { result: { type: 'agent_requests', agent: a, requests: state.requests } };
+      case 'agent.replies': {
+        if (!a) return { error: { code: 'agent_not_found' } };
+        const retained = state.replies.filter((r) => r.terminal === a.terminal_id).slice(-8);
+        const replies = retained.filter((r) => r.seq > (p.after_seq ?? 0)).map(({ terminal, ...r }) => r);
+        return { result: { type: 'agent_replies', agent: a, replies } };
+      }
       case 'agent.answer':
         if (hooks.has(p.request_id)) state.withdraw(p.request_id);
         else state.requests = [];

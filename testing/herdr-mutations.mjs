@@ -785,10 +785,31 @@ const checks = [
   [runtime, "'agent.requests', { target: pane }", "'agent.requests', { target:p.terminal }", 'journal peer wakes'],
   [
     runtime,
-    "'agent.replies', { target: current.pane_id,",
+    "'agent.replies', { target: pane,",
     "'agent.replies', { target:p.terminal,",
     'takeover preserves all replies',
   ],
+  // Each final reply from around a takeover comes from the stream or from agent.replies, never from both and never from none.
+  [
+    runtime,
+    'if (!p.name) await this.#divideReplies(p);\n      await this.#open(p);',
+    'await this.#open(p);\n      if (!p.name) await this.#divideReplies(p);',
+    'comes once, whenever it is written',
+  ],
+  [runtime, 'now < Math.min(seenAt + transcriptLagMs, until)', 'false', 'a moment before it is in the transcript'],
+  [runtime, 'p.newestReply?.seq !== through', '!p.newestReply', 'a moment before it is in the transcript'],
+  [runtime, 'p.newestReply?.until ?? now + newestReplyMs', 'Infinity', 'does not hold up its takeover'],
+  [
+    runtime,
+    'const retained = await this.#replyBeforeTakeover(p, page);',
+    'const retained = undefined;',
+    'comes once, whenever it is written',
+  ],
+  [runtime, 'replies.length > later', 'replies.length > 0', 'does not take the reply of that turn'],
+  [runtime, 'await this.#settleTakeover(p);', '', 'from a herdr that does not follow that turn'],
+  [runtime, 'takeover: undefined,', '', 'replaces the one of a takeover'],
+  [journal, 'if (p.takeover) p.takeover.replied = true;', '', 'ends without another one does not repeat it'],
+  [journal, "phase: 'final',", '', 'tells its replies as final ones'],
   // A takeover of records that cannot be read is refused and leaves nothing behind, and a fault that shows later is reported once.
   [runtime, 'if (!p.name) this.#awaitFirstSample(p, health);', '', 'the journal cannot read is not taken over'],
   [runtime, '&& !movedFaults.includes(first.paused)', '', 'the first sample finds source_changed'],

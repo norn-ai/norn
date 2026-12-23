@@ -18,7 +18,19 @@ import type {
 } from '../../machines/agent-runtime.ts';
 import { RuntimeStore } from './runtime-store.ts';
 import type { Scope, Registration } from './runtime-store.ts';
-import { bindSession, commitPage, exit, finishRetired, opened, outstanding, streamFault, withdraw } from './journal.ts';
+import {
+  appendRetained,
+  bindSession,
+  commitPage,
+  endsWithoutReply,
+  exit,
+  finishRetired,
+  opened,
+  outstanding,
+  streamFault,
+  withdraw,
+} from './journal.ts';
+import type { RetainedReply } from './journal.ts';
 import { askHerdr, herdrSocket } from './relay.ts';
 import { launchArgs } from './launch.ts';
 import { listedAgents, request } from './mapping.ts';
@@ -127,6 +139,11 @@ const exitWait = 25000;
 // How long a takeover waits for the first sample of the agent's records. The journal takes one within about 250 ms, so 3 seconds is ample
 // for a busy machine, and it leaves room in the 12 seconds that the control plane gives a takeover.
 const firstSampleMs = 3000;
+// How long after an agent reported a reply a takeover takes it to be in the transcript. The Stop hook of Claude Code 2.1.357 reported each
+// reply 15 to 71 ms before the transcript had it, in 25 turns. Codex writes the reply first and reports it after that.
+const transcriptLagMs = 500;
+// How long a takeover waits at most for an agent that goes on reporting replies.
+const newestReplyMs = 3000;
 // The faults of a stream that say nothing about the records: the agent went on in another conversation or file, which a new stream reads.
 const movedFaults: unknown[] = ['binding_changed', 'source_changed'];
 // How long herdr may answer the runtime with its own failures, or not in time, before the runtime asks whether its server is there at all.
@@ -657,6 +674,73 @@ export class DurableRuntime implements AgentRuntime {
       return { ...r, id, questions: r.questions.map(({ multiSelect, ...q }) => ({ ...q, multiple: multiSelect })) };
     });
   }
+  // The replies that agent.replies keeps of the agent of p, in pane, after the reply with seq after, oldest first. It keeps the last 8 of an
+  // agent, in the memory of herdr's server. The seqs count the replies of every agent, so a step between two of them says nothing.
+  async #retained(p: Registration, pane: string, after: number) {
+    const { agent, replies } = await this.#call('agent.replies', { target: pane, after_seq: after });
+    if (!isRecord(agent) || !same(p, agent as Agent)) throw Error('Agent 已更换');
+    if (!Array.isArray(replies)) throw unreachable('agent.replies');
+    return (replies as RetainedReply[]).filter((r) => r.seq > after);
+  }
+  // The replies that the agent of p reported after the ones that came with its takeover, oldest first: none when the terminal has another
+  // agent or conversation, or none. A herdr that does not answer now is asked again later.
+  async #repliesSinceTakeover(p: Registration) {
+    const a = (await this.#snapshot()).agents.find((a) => same(p, a));
+    if (!a) return [];
+    try {
+      return await this.#retained(p, a.pane_id, p.takeover!.through);
+    } catch (e) {
+      if (transient(e) || this.store.failed) throw e;
+      return [];
+    }
+  }
+  // The final reply of the turn that ran at the takeover of p, for a page that ends it without one (see endsWithoutReply): the oldest one
+  // reported since. The replies of the turns that page ends later came after it, and the stream has those. With no more replies than such
+  // turns, the agent reported none for this turn since the takeover.
+  async #replyBeforeTakeover(p: Registration, page: Record<string, unknown>) {
+    const later = endsWithoutReply(p, page);
+    if (later === undefined) return;
+    const replies = await this.#repliesSinceTakeover(p);
+    return replies.length > later ? replies[0] : undefined;
+  }
+  // The agent of a takeover is free, and the stream has not shown a turn since: the agent was free all along, or herdr does not follow the
+  // turn that ran, as an older one never does and a newer one does not when an older record of the turn cannot be read. What the agent
+  // reported since the takeover is in agent.replies alone then.
+  async #settleTakeover(p: Registration) {
+    if (!p.takeover || p.awaitingIdle || p.turn || p.continuation) return;
+    if (p.state !== 'live' || p.cleanup || p.ending || p.retired || p.unverified || p.streamPause) return;
+    const replies = await this.#repliesSinceTakeover(p);
+    this.store.tx(() => {
+      for (const reply of replies) appendRetained(this.store, p, reply);
+      delete p.takeover;
+      this.store.save(p);
+    });
+    this.#wake();
+  }
+  // Divides the replies of the agent of p between the two places that they come from, before the stream of its takeover opens. The stream
+  // publishes what the agent writes to its transcript from then on. A reply written before comes from agent.replies, which has it once the
+  // Stop hook of the agent reported it. So the replies up to the newest one of now come from agent.replies, and the stream opens when that
+  // one is in the transcript for certain, or it would publish it as well: a reply newer than the picker has to stay the newest for
+  // transcriptLagMs. The wait does not hold the operation queue (see #register). Once saved, the division stays as it is, since a first
+  // attempt may have opened the stream although its answer was lost.
+  async #divideReplies(p: Registration) {
+    if (p.takeover) return;
+    const a = (await this.#snapshot()).agents.find((a) => same(p, a));
+    const through = a?.reply_seq ?? 0;
+    const now = Date.now();
+    if (a && through > (boundary(p.selector!, a) ?? through)) {
+      if (p.newestReply?.seq !== through) {
+        p.newestReply = { seq: through, seenAt: now, until: p.newestReply?.until ?? now + newestReplyMs };
+        this.#save(p);
+      }
+      const { seenAt, until } = p.newestReply;
+      if (now < Math.min(seenAt + transcriptLagMs, until))
+        throw Object.assign(unreachable('reply_not_written'), { loading: true });
+    }
+    delete p.newestReply;
+    p.takeover = { through };
+    this.#save(p);
+  }
   async #open(p: Registration) {
     // A process that the cutover from the polled runtime of 6A imported has an instance of its own, but was
     // frozen with a takeover binding. Reopen the persisted binding in its original mode.
@@ -772,7 +856,8 @@ export class DurableRuntime implements AgentRuntime {
               throw e;
             })
           : [];
-        more = commitPage(this.store, p, page, waiting);
+        const retained = await this.#replyBeforeTakeover(p, page);
+        more = commitPage(this.store, p, page, { waiting, retained });
         if (!more && p.state === 'live') {
           if (
             p.retired ||
@@ -791,6 +876,7 @@ export class DurableRuntime implements AgentRuntime {
         }
         this.#wake();
       } while (more || blocked || p.position > p.ack);
+      await this.#settleTakeover(p);
       await this.#reconcile(p);
       // A sampled fault blocks foreground work, but the reader must keep
       // waiting for changes at the same committed cursor.
@@ -1055,6 +1141,8 @@ export class DurableRuntime implements AgentRuntime {
         retired: undefined,
         replacement: undefined,
         awaitingIdle: undefined,
+        // The last stream may have published some of the replies reported since the takeover, and nothing tells which.
+        takeover: undefined,
       };
       await this.#open(next);
       if (!isRecord(p.binding) || !isRecord(next.binding)) throw Error('invalid_binding');
@@ -1307,6 +1395,7 @@ export class DurableRuntime implements AgentRuntime {
         p.state = 'claimed';
         this.#save(p);
       }
+      if (!p.name) await this.#divideReplies(p);
       await this.#open(p);
       // Recovery can still read this log even if the terminal vanishes before the first page.
       this.#save(p);
@@ -1327,25 +1416,20 @@ export class DurableRuntime implements AgentRuntime {
       if (!current) {
         p.ending = Date.now();
       } else if (!current.remote_answers) throw Error('claim lost');
-      // The picker remembers a reply cursor independently of the terminal identity.
-      // Include the retained interval in the same transaction as the takeover.
-      const missed: { text: string; truncated?: true }[] = [];
+      // The picker remembers a reply cursor independently of the terminal identity. Include the retained interval up to the division of the
+      // replies in the same transaction as the takeover (see #divideReplies).
+      let missed: RetainedReply[] = [];
       if (!p.name) {
         const after = current && boundary(p.selector!, current);
         if (!current || after === undefined) throw Error('Agent 已更换');
-        const through = current.reply_seq ?? 0;
+        const through = p.takeover!.through;
         const changed = p.selector!.split(':')[2] !== encodeURIComponent(health.server);
         if (changed || through < after) p.repliesIncomplete = true;
         if (through > after) {
-          const { agent, replies } = await this.#call('agent.replies', { target: current.pane_id, after_seq: after });
-          if (!isRecord(agent) || agent.terminal_id !== p.terminal || !same(p, agent as Agent))
-            throw Error('Agent 已更换');
-          if (!Array.isArray(replies)) throw unreachable('agent.replies');
+          const replies = await this.#retained(p, current.pane_id, after);
           // The server numbers replies across terminals. Only the tail is known to belong to this one.
           if (replies.length >= 8 || !replies.some((r) => r.seq === through)) p.repliesIncomplete = true;
-          for (const r of replies)
-            if (r.seq > after && r.seq <= through)
-              missed.push({ text: r.text, ...(r.truncated && { truncated: true as const }) });
+          missed = replies.filter((r) => r.seq <= through);
         }
       }
       const pending = current?.request_ids?.length ? await this.#requests(p, current.pane_id) : [];
@@ -1354,9 +1438,9 @@ export class DurableRuntime implements AgentRuntime {
         const resume = p.resume === p.session ? p.resume : undefined;
         this.store.append(p, { type: 'started', operationId: p.operation, kind: p.kind, cwd: p.cwd, resume });
         if (!resume && p.session) this.store.append(p, { type: 'resume', resume: p.session });
-        // Herdr quarantines the previous user's turn on takeover.
+        // Herdr takes no prompt from the runtime until the agent is free after the takeover. The turn that runs now goes on in the stream.
         if (!p.name) p.awaitingIdle = true;
-        for (const reply of missed) this.store.append(p, { type: 'reply', ...reply });
+        for (const reply of missed) appendRetained(this.store, p, reply);
         for (const r of pending) opened(this.store, p, r);
         this.store.save(p);
       });

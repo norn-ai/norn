@@ -29,6 +29,44 @@ export function outstanding(p: Registration) {
   return (p.pending ?? []).map((item) => item.input);
 }
 
+// A reply as agent.replies keeps it. The Stop hook of the agent reported it, so it is a final reply, but nothing tells its turn.
+export type RetainedReply = { seq: number; text: string; truncated?: boolean };
+// What the other methods of herdr add to a page of the stream: the details of the requests that wait, and the reply of the turn that ran at
+// the takeover when only agent.replies has it (see endsWithoutReply).
+export type Supplement = { waiting: AgentRequest[]; retained?: RetainedReply };
+
+// Publishes a reply of agent.replies, as a reply of turn when that is known.
+export function appendRetained(
+  store: RuntimeStore,
+  p: Registration,
+  reply: RetainedReply,
+  turn: { turnId?: string; deliveries?: string[] } = {},
+) {
+  const sourceId: SourceId = ['replies', p.terminal!, reply.seq];
+  const { text } = reply;
+  store.append(p, {
+    type: 'reply',
+    text,
+    phase: 'final',
+    sourceId,
+    ...(reply.truncated && { truncated: true }),
+    ...turn,
+  });
+  return sourceId;
+}
+
+// Whether page ends the turn that ran at the takeover of process p as completed, and the stream has no reply of it: the agent wrote its
+// final reply before the stream opened. The result is the number of turns that page ends after it, whose replies the agent reported too.
+export function endsWithoutReply(p: Registration, page: Record<string, unknown>) {
+  if (!p.takeover || p.takeover.replied || !Array.isArray(page.events)) return;
+  const events: Record<string, unknown>[] = page.events.map((item) => (isRecord(item?.event) ? item.event : {}));
+  const completed = (e: Record<string, unknown>) => e.type === 'turn.ended' && e.reason === 'completed';
+  const at = events.findIndex((e) => e.type === 'turn.ended');
+  const end = events[at];
+  if (!end || !completed(end) || end.final !== null || events.slice(0, at).some((e) => e.type === 'reply')) return;
+  return events.slice(at + 1).filter(completed).length;
+}
+
 type OpenTurn = NonNullable<Registration['turn'] | Registration['continuation']>;
 
 // The deliveries of open turn open: the one that started it first, then those that joined it, in the order in which they did.
@@ -163,7 +201,7 @@ function apply(
   p: Registration,
   id: SourceId,
   e: Record<string, unknown>,
-  waiting: AgentRequest[],
+  { waiting, retained }: Supplement,
   gap: unknown,
 ) {
   requireFact(p.state === 'live' && (readerless(id, e, p) || (named(e.session_id) && e.session_id === p.session)));
@@ -258,6 +296,7 @@ function apply(
         named(e.text) &&
         (e.phase === 'progress' || (p.kind === 'codex' && e.phase === 'final')),
     );
+    if (p.takeover) p.takeover.replied = true;
     emit({
       type: 'reply',
       text: e.text,
@@ -343,13 +382,19 @@ function apply(
         'unknown_final',
       );
     for (const request of p.requests) withdraw(store, p, request, 'withdrawn', times);
+    // The first turn that ends in the stream of a takeover is the one that ran then, unless the agent was free.
+    let conclusion: SourceId | null = final;
+    if (p.takeover) {
+      delete p.takeover;
+      if (retained) conclusion = appendRetained(store, p, retained, { turnId, deliveries });
+    }
     emit({
       type: 'turn.ended',
       reason: e.reason,
       ...(continuation && { continuesTurnId: continuation.parent }),
       ...(e.background_pending !== undefined && { backgroundPending: e.background_pending }),
       evidence,
-      final,
+      final: conclusion,
       input: turn?.input,
       ...(open?.joined.length && { joined: open.joined }),
     });
@@ -377,7 +422,7 @@ export function commitPage(
   store: RuntimeStore,
   p: Registration,
   page: Record<string, unknown>,
-  waiting: AgentRequest[],
+  supplement: Supplement,
 ) {
   const { log_id, after_seq, through, last_seq, events, ack, floor } = page;
   requireFact(log_id === p.log && named(log_id), 'log_identity');
@@ -429,7 +474,7 @@ export function commitPage(
           bindSession(store, p, item.source_id[1]);
         p.position++;
         if (store.remember(log_id, p.position, item.source_id, item.event))
-          apply(store, p, item.source_id, item.event, waiting, page.gap_from_byte);
+          apply(store, p, item.source_id, item.event, supplement, page.gap_from_byte);
       }
       // The sampled status belongs to the tail, not to an earlier page.
       // Only a turn.ended record can settle an isolated input. Repeated
