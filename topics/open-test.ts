@@ -562,6 +562,27 @@ test('norn task list shows the topics that the calling topic opened, with their 
     f.close();
   }
 });
+test('norn task list of a background ask shows the topics that it opened, and neither those of the topic that asked it nor one that a run of an automation task opened', async () => {
+  const f = await openerFixture();
+  try {
+    await f.ask({ chat: undefined, agentConfig: '评审用' });
+    await f.settle();
+    const byAsk = await f.open({ agent: 'a2', title: '查日志' });
+    const byTopic = await f.open({ title: '修登录' });
+    f.store.data.topics.push(
+      { ...byAsk, id: 'of another ask', openedBy: { ask: 'someone-else' } },
+      { ...byAsk, id: 'of a run', openedBy: { schedule: 's', run: 1 } },
+    );
+    const listed = async (agent: string) => {
+      const { topics, earlier } = await f.api.run(f.m, 'list', { agent });
+      return { topics: topics.map((t) => [t.title, t.topicId]), earlier };
+    };
+    assert.deepEqual(await listed('a2'), { topics: [['查日志', byAsk.id]], earlier: 0 });
+    assert.deepEqual(await listed('a1'), { topics: [['修登录', byTopic.id]], earlier: 0 });
+  } finally {
+    f.close();
+  }
+});
 test('norn task targets lists the projects that open can name and the agent configurations that can start now, with machine, kind and description; a topic that a member opened sees only those open to members', async () => {
   const f = await openerFixture();
   try {

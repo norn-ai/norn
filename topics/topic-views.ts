@@ -104,16 +104,19 @@ export class TopicViews {
   }
 
   // What the task log says of any topic now, read once for all topics, since a view asks for many of them:
+  // - taskOf: the id of its task, or nothing when it has none.
   // - stateOf: how its task stands; a topic that has no task yet counts as open.
   // - activeAt: when it last did something: the latest record of its task, or its creation when it has none.
   #taskFacts() {
+    const taskIds = this.#store.links.taskIds();
     const states = new Map(this.#topics.tasks.list().map((task) => [task.id, task.state]));
     const recorded = this.#topics.tasks.lastRecordTimes();
     const ofTask = <T>(facts: Map<string, T>, t: Topic) => {
-      const id = this.#store.links.idFor(t.id);
+      const id = taskIds.get(t.id);
       return id ? facts.get(id) : undefined;
     };
     return {
+      taskOf: (t: Topic) => taskIds.get(t.id),
       stateOf: (t: Topic): TaskState => ofTask(states, t) ?? 'open',
       activeAt: (t: Topic) => Math.max(t.createdAt, ofTask(recorded, t) ?? 0),
     };
@@ -141,7 +144,7 @@ export class TopicViews {
         openedBy: t.openedBy,
         tookOverRun: t.workspace !== undefined,
         askers: this.#topics.replyFollowers(t).flatMap((follower) => sessionRefOf(follower) ?? []),
-        taskId: this.#store.links.idFor(t.id),
+        taskId: tasks.taskOf(t),
       });
     }
     return facts;

@@ -26,6 +26,10 @@ export class TopicTasks {
   idFor(topicId: string) {
     return this.#find(topicId)?.taskId;
   }
+  // The task of each topic that has one, by the id of the topic, for a view of many topics.
+  taskIds(): Map<string, string> {
+    return new Map(this.#store.data.topicTasks.flatMap((row) => (row.taskId ? [[row.topicId, row.taskId]] : [])));
+  }
   holders(taskId: string) {
     return new Set(this.#store.data.topicTasks.filter((row) => row.taskId === taskId).map((row) => row.topicId));
   }

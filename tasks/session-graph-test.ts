@@ -1,5 +1,8 @@
 // The answers for the console's root sessions and the tree under one of them, over the records that the plugins leave (see
 // session-graph.ts). The rules of the graph itself are tested on plain data in graph-test.ts.
+//
+// Only a session created before another can be its upstream, and of two created in the same millisecond the ids, which are random, decide.
+// So a test moves the clock on before it makes a session that may hang under another, or a broken rule would show only half the time.
 import test from 'node:test';
 import {
   agentTasksOf,
@@ -48,8 +51,10 @@ test('what the agent of a topic opened, asked and delegated hangs under the topi
   const f = await openerFixture();
   try {
     const root = `topic:${f.t.id}`;
+    f.later(1000);
     const { topicId: ask } = await f.ask({ chat: undefined, agentConfig: '评审用' });
     await f.settle();
+    f.later(1000);
     const byAsk = await f.open({ agent: 'a2' });
     const opened = await f.open();
     await f.ask();
@@ -86,6 +91,7 @@ test('the topics that a run of an automation task opened or was handed to hang u
     await f.send({ messageId: 'om_1', content: '每天 9 点总结昨天的提交' });
     await f.settle();
     const [maker] = f.store.data.topics;
+    f.at('2026-11-06T08:30:00+08:00');
     const into = f.schedules.add({ ...daily, mode: 'into', topicId: maker.id, cron: '0 23 * * *' });
     const s = f.schedules.add({ ...daily, createdBy: { topicId: maker.id, openId: 'ou_user' } });
     f.at('2026-11-06T09:00:00+08:00');
@@ -122,6 +128,7 @@ test('the topics that a run of an automation task opened or was handed to hang u
 test('once the binding of a topic is removed, the topic is gone and what it opened and asked in other chats become roots', async () => {
   const f = await openerFixture();
   try {
+    f.later(1000);
     const opened = await f.open();
     const { topicId: ask } = await f.ask({ chat: undefined });
     await f.settle();
@@ -144,6 +151,7 @@ test('the topic of the resident agent is a root with nothing under it, and what 
   try {
     await f.send({ messageId: 'om_1', content: '开个话题修登录页' });
     await f.settle();
+    f.clock.now += 1000;
     await f.api.run(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
     await f.settle();
     const [resident, opened] = f.store.data.topics;
@@ -156,6 +164,7 @@ test('the topic of the resident agent is a root with nothing under it, and what 
 test('the tree of no key or of one of no kind is refused, and that of a session that is not there or is not a root is not found', async () => {
   const f = await askFixture();
   try {
+    f.later(1000);
     const { topicId: ask } = await f.ask({ chat: undefined });
     await f.settle();
     const statusOf = async (root: string | null) => (await graphOf(f).tree(root)).status;

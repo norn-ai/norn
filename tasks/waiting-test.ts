@@ -342,6 +342,28 @@ test('the owner waits on the topics of the owner’s direct chats whose task is 
   }
 });
 
+test('a topic that the owner waits on was last active when its task last recorded something, such as a message or a reply, and not when its session last did something', async () => {
+  const f = await waitingFixture();
+  try {
+    const replied = await f.start(f.dm, 'om_1', '整理周报');
+    const silent = await f.start(f.dm, 'om_2', '修登录');
+    f.clock.now = at(10, 20);
+    f.endTurn(f.ref(replied), '周报整理好了');
+    await f.commit();
+    f.clock.now = at(10, 40);
+    await f.finishTurn(silent);
+    assert.equal((await f.sessions.get(silent.session!)).lastActiveAt, at(10, 40));
+    const shown = async () => (await f.told(f.ref(replied))).filter((line) => line.includes('最近活动'));
+    const lineOf = (t: Topic, time: string) =>
+      `- 话题「${t.title}」（在「私聊」，话题 ID ${t.id}）：空闲，最近活动 ${time}。`;
+    assert.deepEqual(await shown(), [lineOf(replied, '10:20'), lineOf(silent, '10:00')]);
+    f.tasks.addInput(f.store.links.idFor(silent.id)!, { text: '再看看注册页' });
+    assert.deepEqual(await shown(), [lineOf(silent, '10:40'), lineOf(replied, '10:20')]);
+  } finally {
+    f.close();
+  }
+});
+
 test('the owner waits on a request of norn task ask until the asked agent replies or ends its turn, told who asked whom and when it last got a message; a topic asked in a group is not one of the direct chat', async () => {
   const f = await waitingFixture();
   try {

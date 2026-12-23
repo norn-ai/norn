@@ -1,4 +1,5 @@
 import type { View } from '../store/core.ts';
+import type { SessionRef } from '../topics/contracts.ts';
 
 // The links that tasks hold (see AgentRefs): the links of the outside things that the agent of a task looks after, such as a merge request
 // that it opened, a pipeline that it started or an alert that it took on, so that what happens to them reaches that agent. Each link has a
@@ -14,7 +15,7 @@ const topicPrefix = 'topic:';
 const askPrefix = 'ask:';
 export const topicHolder = (topicId: string) => topicPrefix + topicId;
 export const askHolder = (askId: string) => askPrefix + askId;
-export function holderOf(holder: string): { topic: string } | { ask: string } | undefined {
+export function holderOf(holder: string): SessionRef | undefined {
   if (holder.startsWith(topicPrefix)) return { topic: holder.slice(topicPrefix.length) };
   if (holder.startsWith(askPrefix)) return { ask: holder.slice(askPrefix.length) };
   return undefined;
