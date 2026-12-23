@@ -1,6 +1,6 @@
 import { uuid, publicText } from '../store/core.ts';
 import { parseCron, upcoming, when, phrase } from './cron.ts';
-import { isMode, isMessageSchedule, triggerOf } from './schedules.ts';
+import { isEventSchedule, isMode, isMessageSchedule, triggerOf } from './schedules.ts';
 import { checkName, scheduleName, short } from './names.ts';
 import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
@@ -9,7 +9,7 @@ import type { Store } from './storage.ts';
 import type { App } from '../feishu/contracts.ts';
 type Destination = Pick<Topic, 'id' | 'title' | 'bindingId' | 'appId'>;
 import type { Topic } from '../topics/contracts.ts';
-import type { Proposal, Submission, Schedule, Run, TriggerKind } from './contracts.ts';
+import type { EventRecord, Proposal, Submission, Schedule, Run, TriggerKind } from './contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Schedules, Listed } from './schedules.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -44,9 +44,12 @@ export type ScheduleRequest = {
   id?: string;
   name?: string;
   mode?: string;
+  trigger?: string;
   cron?: string;
   timeZone?: string;
   task?: string;
+  idField?: string;
+  cooldown?: string;
   text?: string;
 };
 type Entry = Listed & { phrase: string; here?: boolean; topicTitle?: string | null };
@@ -65,7 +68,7 @@ type Proposed = {
 type Answers = {
   add: { proposal: Proposed };
   list: { binding: { id: string; name: string }; topicId: string; schedules: Entry[] };
-  runs: { schedule: Entry; runs: Run[] };
+  runs: { schedule: Entry; runs: Run[]; events?: EventRecord[] };
   update: { proposal: Proposed };
   pause: { schedule: Entry };
   resume: { schedule: Entry };
@@ -142,9 +145,14 @@ export class AgentSchedules {
       schedules: this.schedules.list(b.id).map((s) => this.entry(t, s)),
     };
   }
+  // The runs of a schedule, and the recent events of one triggered by external events, which say why an event reached no task.
   runs(t: Topic, { id }: Received): Answers['runs'] {
     const s = this.own(t, id);
-    return { schedule: this.listed(t, s.id), runs: this.schedules.runs(s.id) };
+    return {
+      schedule: this.listed(t, s.id),
+      runs: this.schedules.runs(s.id),
+      ...(isEventSchedule(s) && { events: this.schedules.eventsOf(s.id) }),
+    };
   }
   pause(t: Topic, { id }: Received): Answers['pause'] {
     const s = this.own(t, id);
@@ -166,12 +174,19 @@ export class AgentSchedules {
     return { schedule };
   }
   // norn schedule add asks the agent for a name; one that is given is checked like the other fields, before the card is posted.
-  add(t: Topic, { mode, name, cron, timeZone, task }: Received): Promise<Answers['add']> {
+  add(t: Topic, request: Received): Promise<Answers['add']> {
+    const { mode, name, trigger, cron, timeZone, task } = request;
+    if (trigger === 'event') return this.addEvent(t, request);
+    if (trigger != null && trigger !== 'cron')
+      throw Error(
+        '触发方式无效：norn schedule add 只能提交定时（cron）或收到外部事件时（event）触发的任务；收到消息时触发的任务由所有者在管理台或接口建立',
+      );
     if (mode === 'new') {
       throw Error(
         '模式 new 已改为 run（独立运行，不开飞书话题；有需要通知的内容时由 Agent 用 norn schedule send 发消息）。请先运行 norn schedule --help 查看新写法，再改用 --mode run 或 --mode into 重新提交',
       );
     }
+    if (mode === 'none') throw Error('模式 none 只用于收到外部事件时触发的任务（--trigger event）');
     if (!isMode(mode)) throw Error('模式无效，应为 run（独立运行）或 into（发进这个话题）');
     // Refused before a card is posted, with the words that the click on the card would meet (see Schedules.add).
     if (mode === 'into') this.schedules.checkInto(t);
@@ -185,15 +200,63 @@ export class AgentSchedules {
       },
     });
   }
-  // The mode stays, and so does the topic of mode into. Message-triggered tasks only allow updating the name and the task text. A name
-  // that is not given stays as the schedule has it, or none for one without.
-  update(t: Topic, { id, name, cron, timeZone, task }: Received): Promise<Answers['update']> {
+  // A schedule triggered by external events, which only the agent of the owner's direct chat submits: once it is confirmed, Bridge gives
+  // that agent its secret (see ScheduleEvents), which the agent of a group would show to the people of the group in its replies. The owner
+  // makes one for a group through the interface. Its mode into goes into this topic, which may be the resident agent's.
+  addEvent(t: Topic, { mode, name, cron, timeZone, task, idField, cooldown }: Received): Promise<Answers['add']> {
+    if (this.binding(t)?.chatType !== 'p2p')
+      throw Error(
+        '收到外部事件时触发的任务只能由所有者私聊里的 Agent 提交：确认之后 Bridge 会把密钥交给提交它的 Agent，群里的人看得到它的回复。要给群建这样的任务，请所有者用访问密钥调用 POST /api/schedules/add',
+      );
+    if (cron != null || timeZone != null) throw Error('收到外部事件时触发的任务没有定时时间，不要给 --cron 或 --tz');
+    if (!isMode(mode)) throw Error('模式无效，应为 run（独立运行）、into（发进这个话题）或 none（不另外处理）');
+    if (mode === 'into') this.schedules.checkInto(t, { event: true });
+    return this.propose(t, {
+      kind: 'add',
+      fields: {
+        mode,
+        name: checkName(name),
+        trigger: 'event',
+        ...(mode === 'into' && { topicId: t.id }),
+        ...this.schedules.checkEvent({ mode, task, idField, cooldown }),
+      },
+    });
+  }
+  // The mode stays, and so does the topic of mode into. Message-triggered tasks only allow updating the name and the task text, and those
+  // triggered by events the name, the task, the path of the event id and the cooldown. A name that is not given stays as the schedule has
+  // it, or none for one without.
+  update(t: Topic, { id, name, cron, timeZone, task, idField, cooldown }: Received): Promise<Answers['update']> {
     const s = this.own(t, id);
     const nextName = name != null ? checkName(name) : s.name;
     const names = {
       before: s.name == null ? {} : { name: s.name },
       after: nextName == null ? {} : { name: nextName },
     };
+    if (isEventSchedule(s)) {
+      if (cron != null || timeZone != null)
+        throw Error(
+          '收到外部事件时触发的任务没有定时时间，不能修改 cron 或时区；只能修改名称、任务文字、事件 ID 的位置（--id-field）和冷却时间（--cooldown）',
+        );
+      if (name == null && task == null && idField == null && cooldown == null)
+        throw Error('没有要修改的内容：请给出新的名称、任务文字、事件 ID 的位置（--id-field）或冷却时间（--cooldown）');
+      return this.propose(t, {
+        kind: 'update',
+        scheduleId: s.id,
+        before: { ...names.before, task: s.task, ...(s.idField && { idField: s.idField }), cooldown: s.cooldown },
+        fields: {
+          mode: s.mode,
+          ...names.after,
+          trigger: 'event',
+          ...(s.mode === 'into' && { topicId: s.topicId }),
+          ...this.schedules.checkEvent({
+            mode: s.mode,
+            task: task ?? s.task,
+            idField: idField ?? s.idField,
+            cooldown: cooldown ?? s.cooldown,
+          }),
+        },
+      });
+    }
     if (isMessageSchedule(s)) {
       if (cron != null || timeZone != null) {
         throw Error(
@@ -330,7 +393,8 @@ export class AgentSchedules {
       return toast('error', '没有生效：' + reason);
     }
     this.close(t, p, { result: 'confirmed', openId }, s);
-    return toast('success', p.kind === 'add' ? '定时任务已生效' : '定时任务已修改');
+    const kind = p.fields.trigger === 'event' ? '自动化任务' : '定时任务';
+    return toast('success', p.kind === 'add' ? kind + '已生效' : kind + '已修改');
   }
   // Adds the schedule of proposal p of topic t for the person openId, or changes it, and returns its copy; throws when it cannot: its
   // binding is gone, the schedule it changes is gone, a mode into schedule's topic has ended, or its time no longer runs.
@@ -399,6 +463,28 @@ export class AgentSchedules {
       b = this.binding(t),
       messageTriggered = f.trigger === 'message',
       names = { name: scheduleName(f), ...(p.before && { formerName: scheduleName(p.before) }) };
+    if (f.trigger === 'event') {
+      return {
+        next: undefined,
+        card: {
+          kind: p.kind,
+          ...names,
+          ...(p.scheduleId && { scheduleId: short({ id: p.scheduleId }) }),
+          trigger: 'event',
+          phrase: '收到外部事件时',
+          cooldown: f.cooldown,
+          ...(p.before && { formerCooldown: p.before.cooldown }),
+          ...(f.idField && { idField: f.idField }),
+          task: f.task,
+          taskChanged: !!p.before && p.before.task !== f.task,
+          mode: f.mode,
+          here: f.topicId === t.id,
+          ...(f.mode === 'into' && f.topicId && this.store.isResident(f.topicId) && { resident: true }),
+          topicTitle: this.topic(f.topicId)?.title,
+          binding: b?.name ?? '已删除的绑定',
+        },
+      };
+    }
     if (messageTriggered) {
       const existing = p.scheduleId ? this.store.data.schedules.find((x) => x.id === p.scheduleId) : undefined;
       const triggerPhrase = existing

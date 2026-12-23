@@ -11,6 +11,15 @@ export function schedulesState() {
     scheduleNotices: [] as { topicId: string; messageIds: string[] }[],
   };
 }
+// The secrets of the event schedules, a collection of the schedules apart from their records: the records are what the console and norn
+// schedule list show with a few fields left out, and a secret on them would one day be shown with them. A secret is kept as its SHA-256 only,
+// since it is given once (see ScheduleEvents.issue) and never shown again; issued counts the secrets that the schedule was given, which
+// numbers the input that hands one to the agent that submitted the schedule.
+export type ScheduleSecret = { scheduleId: string; hash: string; issued: number };
+export function scheduleSecretsState() {
+  return { scheduleSecrets: [] as ScheduleSecret[] };
+}
+export type SecretStore = View<ReturnType<typeof scheduleSecretsState>>;
 export type Store = View<
   ReturnType<typeof schedulesState>,
   {

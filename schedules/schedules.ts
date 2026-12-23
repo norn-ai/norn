@@ -3,6 +3,7 @@ import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
 import { replyCards } from '../feishu/message-cards.ts';
 import { runCard, failureCard } from '../feishu/schedule-cards.ts';
+import { eventText } from './event-text.ts';
 import { checkName, named, scheduleName, short } from './names.ts';
 import { backgroundFallback, runResult, type Conclusion } from '../sessions/run-result.ts';
 import { clip } from '../feishu/request-cards.ts';
@@ -29,6 +30,7 @@ import { waitsOnAgent, type Sessions } from '../sessions/sessions.ts';
 import type { SessionEvent, SessionEventType } from '../sessions/session-types.ts';
 import type {
   ActiveRun,
+  ExternalEvent,
   Mode,
   ReleasingRun,
   Run,
@@ -57,15 +59,78 @@ import type { AskModel } from '../capabilities/model.ts';
 // that is over closes its session, which closes the agent, and then removes its workspace; what it cannot release yet, as on a machine that
 // is offline, it releases later. So a run goes on across a restart of the control plane, which fails only a run whose session was not open
 // yet.
-export const modes: Record<Mode, string> = { run: '独立运行', into: '发进话题' };
+//
+// A schedule triggered by external events (see events.ts) has no time: its events come to its address, and what it does with one that no
+// task holds a link of is its mode, which may also be none.
+export const modes: Record<Mode, string> = { run: '独立运行', into: '发进话题', none: '不另外处理' };
 
 // Whether v names a mode: a string that is the name of a property of modes.
 export const isMode = (v: unknown): v is Mode => typeof v === 'string' && Object.hasOwn(modes, v);
 
-// Whether v names a trigger kind: cron (default on legacy schedules) or message.
-export const isTriggerKind = (v: unknown): v is TriggerKind => v === 'cron' || v === 'message';
-export const triggerOf = (s: Pick<Schedule, 'trigger'>): TriggerKind => (s.trigger === 'message' ? 'message' : 'cron');
+// Whether v names a trigger kind: cron (default on legacy schedules), message or event.
+export const isTriggerKind = (v: unknown): v is TriggerKind => v === 'cron' || v === 'message' || v === 'event';
+export const triggerOf = (s: Pick<Schedule, 'trigger'>): TriggerKind =>
+  s.trigger === 'message' || s.trigger === 'event' ? s.trigger : 'cron';
 export const isMessageSchedule = (s: Pick<Schedule, 'trigger'>): boolean => s.trigger === 'message';
+export const isEventSchedule = (s: Pick<Schedule, 'trigger'>): boolean => s.trigger === 'event';
+
+// The cooldown of an event schedule that was given none, in minutes, which is also Persona's for the repeats of one pull request, and the
+// longest one. The longest path of the event id in the JSON of an event.
+export const defaultCooldown = 2;
+const cooldownLimit = 60;
+const idFieldLength = 200;
+// The path of the address of an event schedule, under the public origin of the control plane (see Schedules.address).
+export const hookPrefix = '/hooks/';
+
+// The ids of the events that wait in event schedule s, once each: those that wait for a run of mode run, those that cooldowns hold and
+// those decided and not given yet.
+export function waitingEventIds(s: Schedule) {
+  const ids = new Set<string>();
+  for (const e of s.pendingEvents ?? []) ids.add(e.id);
+  for (const hold of s.holds ?? []) for (const e of hold.held) ids.add(e.id);
+  for (const input of s.outbox ?? []) for (const e of input.events) ids.add(e.id);
+  return ids;
+}
+
+// Schedule s without the fields that no listing shows (see Inner), its runs and its recent events.
+function outer(s: Schedule): Omit<Schedule, Inner | 'runs' | 'recentEvents'> {
+  const {
+    active,
+    releasing,
+    sent,
+    pendingMessages,
+    seenMessageIds,
+    secretFor,
+    seenEventIds,
+    holds,
+    outbox,
+    eventSeq,
+    pendingEvents,
+    runs,
+    recentEvents,
+    ...rest
+  } = s;
+  return rest;
+}
+
+// The dotted path of the event id in the JSON of an event (see ScheduleEvents), such as message.id, or '' for none: then the id of an event
+// is the digest of its body. Throws for a path with an empty segment or one longer than idFieldLength.
+function checkIdField(value: unknown) {
+  if (value == null || value === '') return '';
+  const path = typeof value === 'string' ? value.trim() : '';
+  if (!path || path.length > idFieldLength || path.split('.').some((segment) => segment === ''))
+    throw Error(`事件 ID 的位置应为 JSON 里的点分路径，例如 id 或 message.id，最长 ${idFieldLength} 个字符`);
+  return path;
+}
+
+// The cooldown of an event schedule in whole minutes, from a number or the digits that a command gives; defaultCooldown for none.
+function checkCooldown(value: unknown) {
+  if (value == null || value === '') return defaultCooldown;
+  const minutes = typeof value === 'string' && /^\s*\d+\s*$/.test(value) ? Number(value) : value;
+  if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 0 || minutes > cooldownLimit)
+    throw Error(`冷却时间应为 0 到 ${cooldownLimit} 之间的整数分钟`);
+  return minutes;
+}
 
 // Validates an optional list of bot sender IDs for a message-triggered task. Returns undefined when empty or omitted.
 export function normalizeSenderIds(value: unknown): string[] | undefined {
@@ -145,7 +210,7 @@ const deletedReason = '定时任务已删除，这次运行中止了';
 const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const runTimeText = (s: Schedule, due: number) => when(due, s.timeZone ?? localTimeZone());
 
-type RunOptions = { messages?: TriggerMessage[]; manual?: boolean };
+type RunOptions = { messages?: TriggerMessage[]; events?: ExternalEvent[]; manual?: boolean };
 
 function formatTriggerMessages(b: Binding, messages: TriggerMessage[]): string[] {
   const lines = ['', `触发消息（共 ${messages.length} 条）：`];
@@ -174,7 +239,9 @@ function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: Run
     ? `[${isMessageSchedule(s) ? '自动化任务' : '定时任务'}${named(s)} · 第 ${n} 次运行 · 手动立即运行]`
     : options.messages?.length
       ? `[自动化任务${named(s)} · 第 ${n} 次运行 · 收到 ${options.messages.length} 条消息]`
-      : `[定时任务${named(s)} · 第 ${n} 次运行 · ${runTimeText(s, due)}]`;
+      : options.events?.length
+        ? `[自动化任务${named(s)} · 第 ${n} 次运行 · 收到 ${options.events.length} 个事件]`
+        : `[定时任务${named(s)} · 第 ${n} 次运行 · ${runTimeText(s, due)}]`;
   return [
     header,
     '你在自动化任务的一次独立运行中，没有飞书话题，你的最终回复不会发到飞书群里，只会被 Bridge 记为这次运行的结论；本轮结束后你的会话会被关闭。',
@@ -185,6 +252,8 @@ function runPrompt(s: Schedule, b: Binding, n: number, due: number, options: Run
     '任务：',
     s.task,
     ...(options.messages?.length ? formatTriggerMessages(b, options.messages) : []),
+    // The events that no task holds a link of follow the task, as the messages of a message-triggered run do.
+    ...(options.events?.length ? ['', eventText(s, options.events, { holder: false })] : []),
   ].join('\n');
 }
 
@@ -197,22 +266,40 @@ export type RunPlace = {
   chatName?: string;
   messageTime: (messageId: string) => number | undefined;
 };
-// A schedule as the console lists it (see consoleList): without its active and releasing runs, sent buffer or message queue, with what
-// triggers it, its time in words, the time of its next run, whether a run is active, how many messages wait for a run, and the title of
-// the topic of a schedule of mode into.
-export type ConsoleSchedule = Omit<Schedule, 'active' | 'releasing' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
+// The fields of a schedule that only its runs and its events need, which no listing shows: the active and releasing runs, the sent buffer,
+// the message queue and the ids it saw, and what the events of an event schedule left (see events.ts).
+type Inner =
+  | 'active'
+  | 'releasing'
+  | 'sent'
+  | 'pendingMessages'
+  | 'seenMessageIds'
+  | 'secretFor'
+  | 'seenEventIds'
+  | 'holds'
+  | 'outbox'
+  | 'eventSeq'
+  | 'pendingEvents';
+// A schedule as the console lists it (see consoleList): without its inner fields, with what triggers it, its time in words, the time of its
+// next run, whether a run is active, how many messages or events wait, the title of the topic of a schedule of mode into, and the address
+// of an event schedule, which never holds its secret. The recent events of an event schedule stay, as its runs do.
+export type ConsoleSchedule = Omit<Schedule, Inner> & {
   trigger: TriggerKind;
   phrase: string;
   next: number | null;
   active: boolean;
   pendingCount?: number;
   topicTitle?: string | null;
+  address?: string;
 };
 // A run of a schedule, by the id of the schedule and the number of the run, as the labels of its session name it (see runOf).
 export type ScheduleRun = { scheduleId: string; run: number };
-// A schedule as list returns it: without its runs, active and releasing runs, sent buffer or message queue, with the time of its next run.
-export type Listed = Omit<Schedule, 'runs' | 'active' | 'releasing' | 'sent' | 'pendingMessages' | 'seenMessageIds'> & {
+// A schedule as list returns it: without its runs, recent events or inner fields, with the time of its next run, and for an event schedule
+// its address, without its secret, and when it last got an event (null for never).
+export type Listed = Omit<Schedule, 'runs' | 'recentEvents' | Inner> & {
   next: number | null;
+  address?: string;
+  lastEventAt?: number | null;
 };
 
 // A schedule as add takes it, every field still to be checked. A name is optional: the agents' command asks for one, the console and the
@@ -226,7 +313,9 @@ type Asked = {
   cron?: unknown;
   timeZone?: unknown;
   senderIds?: unknown;
-  task: unknown;
+  task?: unknown;
+  idField?: unknown;
+  cooldown?: unknown;
   createdBy?: Record<string, unknown>;
 };
 
@@ -245,6 +334,9 @@ type Deps = {
   app: (id: string) => App;
   send: Platforms['send'];
   members: Platforms['members'];
+  // The public origin of the control plane (BRIDGE_URL), which the address of an event schedule starts with; without it the address is
+  // only its path.
+  url?: string;
   now?: () => number;
   every?: number;
   runTimeoutMs?: number;
@@ -267,6 +359,7 @@ export class Schedules {
   declare every: number;
   declare runTimeoutMs: number;
   declare memberWaitMs: number;
+  declare url: string;
   declare queues: Map<string, Promise<unknown>>;
   declare startingNow: Set<string>;
   declare timer: NodeJS.Timeout | null;
@@ -291,6 +384,7 @@ export class Schedules {
       app,
       send,
       members,
+      url = '',
       now = Date.now,
       every = 10000,
       runTimeoutMs = defaultRunTimeoutMs,
@@ -312,6 +406,7 @@ export class Schedules {
     this.every = every;
     this.runTimeoutMs = runTimeoutMs;
     this.memberWaitMs = memberWaitMs;
+    this.url = url;
     this.queues = new Map();
     this.startingNow = new Set();
     this.timer = null;
@@ -352,22 +447,24 @@ export class Schedules {
     }
   }
 
-  add({ bindingId, mode, name, topicId, trigger, cron, timeZone, senderIds, task, createdBy }: Asked) {
+  add(asked: Asked) {
+    const { bindingId, mode, name, topicId, trigger, cron, timeZone, senderIds, task, createdBy } = asked;
     const b = this.binding(bindingId);
     if (!b) throw Error('会话绑定不存在');
     if (trigger != null && !isTriggerKind(trigger)) {
-      throw Error('触发方式无效，应为 cron 或 message');
+      throw Error('触发方式无效，应为 cron、message 或 event');
     }
     const resolvedTrigger: TriggerKind = trigger ?? 'cron';
-    if (!isMode(mode)) throw Error('模式无效，应为 run 或 into');
-    const nameField = name == null ? {} : { name: checkName(name) };
-
+    if (!isMode(mode)) throw Error('模式无效，应为 run、into 或 none');
     const now = this.now();
     const author: Schedule['createdBy'] = {
       ...(typeof createdBy?.topicId === 'string' && { topicId: createdBy.topicId }),
       ...(typeof createdBy?.openId === 'string' && { openId: createdBy.openId }),
       ...(createdBy?.api === true && { api: true as const }),
     };
+    if (resolvedTrigger === 'event') return this.#addEvent(b, mode, author, asked);
+    if (mode === 'none') throw Error('模式 none 只用于收到外部事件时触发的任务');
+    const nameField = name == null ? {} : { name: checkName(name) };
 
     if (resolvedTrigger === 'message') {
       if (b.chatType !== 'group') throw Error('收到消息时触发的任务只能建在群聊绑定上');
@@ -422,13 +519,72 @@ export class Schedules {
     return structuredClone(s);
   }
 
+  // An event schedule of binding b in mode, made by author (see add). It needs a name: one of mode none has no task to be called by. One of
+  // mode into goes into a topic of the binding that takes input, which may be the resident agent's (see checkInto). One that the agent of
+  // a topic submitted keeps that topic in secretFor, whose agent is then given its address and secret (see ScheduleEvents.handSecrets).
+  #addEvent(b: Binding, mode: Mode, author: Schedule['createdBy'], asked: Asked) {
+    const { name, topicId, cron, timeZone, senderIds, task, idField, cooldown } = asked;
+    if ((cron != null && cron !== '') || (timeZone != null && timeZone !== ''))
+      throw Error('收到外部事件时触发的任务没有定时时间，不需要设置 cron 或时区');
+    if (senderIds != null) throw Error('只有收到消息时触发的任务能限定发送者');
+    const checkedName = checkName(name);
+    let topic: Topic | null = null;
+    if (mode === 'into') {
+      const found = typeof topicId === 'string' ? this.topics.find(topicId) : undefined;
+      topic = found?.bindingId === b.id ? found : null;
+      this.checkInto(topic, { event: true });
+    }
+    const checked = this.checkEvent({ mode, task, idField, cooldown });
+    const now = this.now();
+    const s: Schedule = {
+      id: uuid(),
+      bindingId: b.id,
+      mode,
+      name: checkedName,
+      ...(topic && { topicId: topic.id }),
+      trigger: 'event',
+      task: checked.task,
+      ...(checked.idField && { idField: checked.idField }),
+      cooldown: checked.cooldown,
+      paused: false,
+      createdBy: author,
+      createdAt: now,
+      handledUntil: now,
+      count: 0,
+      runs: [],
+      ...(author.topicId && { secretFor: author.topicId }),
+    };
+    this.store.data.schedules.push(s);
+    this.store.save();
+    this.log(s, `已添加自动化任务 ${short(s)}（收到外部事件时，对不上时${modes[mode]}）`);
+    return structuredClone(s);
+  }
+
   // Throws when topic, the topic of a schedule of mode into that the binding has (none when it has no such topic), cannot take one: it is a
   // session of the resident agent (see residentIntoReason), or takes no input (see Topics.takesInput), so that the schedule would never run.
-  checkInto(topic: Topic | null | undefined) {
+  // An event schedule may go into the resident agent: an event is a thing for it to judge, as a notice left for it is, and needs no record
+  // of a run each time as a time of a schedule does.
+  checkInto(topic: Topic | null | undefined, { event = false } = {}) {
     if (!topic) throw Error('话题不存在');
-    if (this.store.isResident(topic.id)) throw Error(residentIntoReason);
+    if (!event && this.store.isResident(topic.id)) throw Error(residentIntoReason);
     if (!this.topics.takesInput(topic))
       throw Error('该话题当前没有运行中的 Agent 会话，不能添加发进这个话题的定时任务');
+  }
+
+  // The fields of an event schedule of mode, checked: its task, which one of mode none does not have; the dotted path of its event id in the
+  // JSON of an event, '' for none, when the id is the digest of the body; and its cooldown in whole minutes from 0 to cooldownLimit,
+  // defaultCooldown when none is given.
+  checkEvent({ mode, task, idField, cooldown }: { mode: Mode; task: unknown; idField: unknown; cooldown: unknown }) {
+    let checkedTask = '';
+    if (mode !== 'none') checkedTask = this.checkTask(task);
+    else if (typeof task === 'string' && task.trim()) throw Error('模式 none 不另外处理对不上的事件，不需要任务文字');
+    return { task: checkedTask, idField: checkIdField(idField), cooldown: checkCooldown(cooldown) };
+  }
+
+  // The address of event schedule s, to which senders post its events: the public origin of the control plane, when it is known, and the
+  // path of s.
+  address(s: Pick<Schedule, 'id'>) {
+    return this.url + hookPrefix + s.id;
   }
 
   checkTask(task: unknown): string {
@@ -457,15 +613,35 @@ export class Schedules {
       timeZone?: unknown;
       senderIds?: unknown;
       task?: unknown;
+      idField?: unknown;
+      cooldown?: unknown;
       [field: string]: unknown;
     } = {},
   ) {
     const s = this.get(id);
-    const { name, trigger, cron, timeZone, senderIds, task } = fields;
+    const { name, trigger, cron, timeZone, senderIds, task, idField, cooldown } = fields;
     if (trigger != null && trigger !== triggerOf(s)) {
       throw Error('触发方式创建后不能修改');
     }
     const nextName = name != null ? checkName(name) : s.name;
+    if (isEventSchedule(s)) {
+      if (cron != null || timeZone != null) throw Error('收到外部事件时触发的任务没有定时时间，不能修改 cron 或时区');
+      if (senderIds != null) throw Error('只有收到消息时触发的任务能限定发送者');
+      const checked = this.checkEvent({
+        mode: s.mode,
+        task: task ?? s.task,
+        idField: idField ?? s.idField,
+        cooldown: cooldown ?? s.cooldown,
+      });
+      s.task = checked.task;
+      s.cooldown = checked.cooldown;
+      if (checked.idField) s.idField = checked.idField;
+      else delete s.idField;
+      if (nextName) s.name = nextName;
+      this.store.save();
+      this.log(s, `自动化任务 ${short(s)} 已修改`);
+      return structuredClone(s);
+    }
     if (isMessageSchedule(s)) {
       if (cron != null || timeZone != null) {
         throw Error('收到消息时触发的任务没有定时时间，不能修改 cron 或时区');
@@ -551,6 +727,7 @@ export class Schedules {
   // Computes the human-readable trigger phrase and next run timestamp for schedule s.
   // Message-triggered tasks have no next run time; cron tasks whose cron or time zone can no longer be parsed return nextRun: null.
   describeSchedule(s: Schedule, now: number): { cronPhrase: string; nextRun: number | null } {
+    if (isEventSchedule(s)) return { cronPhrase: '收到外部事件时', nextRun: null };
     if (isMessageSchedule(s)) {
       if (!s.senderIds?.length) return { cronPhrase: '群里其他机器人', nextRun: null };
       const seen = this.binding(s.bindingId)?.seenBots ?? [];
@@ -570,39 +747,45 @@ export class Schedules {
     const now = this.now();
     return this.store.data.schedules
       .filter((s) => !s.going && (!bindingId || s.bindingId === bindingId))
-      .map((s) => {
-        const { runs, active, releasing, sent, pendingMessages, seenMessageIds, ...rest } = s;
-        return {
-          ...structuredClone(rest),
-          next: this.describeSchedule(s, now).nextRun,
-        };
-      });
+      .map((s) => ({
+        ...structuredClone(outer(s)),
+        next: this.describeSchedule(s, now).nextRun,
+        ...(isEventSchedule(s) && { address: this.address(s), lastEventAt: s.recentEvents?.at(-1)?.at ?? null }),
+      }));
   }
 
-  // Schedules shaped for the console (/api/state): includes runs, trigger, phrase, next run, active flag and topic title, without sent or queued message bodies.
+  // Schedules shaped for the console (/api/state): with their runs and recent events, trigger, phrase, next run, active flag, how many
+  // messages or events wait, topic title and the address of an event schedule, without their inner fields (see Inner).
   consoleList(): ConsoleSchedule[] {
     const now = this.now();
     return this.store.data.schedules
       .filter((s) => !s.going)
       .map((s) => {
-        const { active, releasing, sent, pendingMessages, seenMessageIds, going, ...rest } = s;
+        const { going, ...rest } = outer(s);
         const { cronPhrase, nextRun } = this.describeSchedule(s, now);
+        const waiting = isEventSchedule(s) ? waitingEventIds(s).size : (s.pendingMessages?.length ?? 0);
         return {
-          ...structuredClone(rest),
+          ...structuredClone({ ...rest, runs: s.runs, ...(s.recentEvents && { recentEvents: s.recentEvents }) }),
           trigger: triggerOf(s),
           phrase: cronPhrase,
           next: nextRun,
-          active: Boolean(active),
-          ...(pendingMessages?.length ? { pendingCount: pendingMessages.length } : {}),
+          active: Boolean(s.active),
+          ...(waiting ? { pendingCount: waiting } : {}),
           ...(s.mode === 'into' && {
             topicTitle: (s.topicId && this.topics.find(s.topicId)?.title) ?? null,
           }),
+          ...(isEventSchedule(s) && { address: this.address(s) }),
         };
       });
   }
 
   runs(id: string) {
     return structuredClone(this.get(id).runs);
+  }
+
+  // The recent events of schedule id (see ScheduleEvents), oldest first; none for a schedule that is not triggered by events.
+  eventsOf(id: string) {
+    return structuredClone(this.get(id).recentEvents ?? []);
   }
 
   get(id: string) {
@@ -630,8 +813,9 @@ export class Schedules {
     }
 
     for (const s of this.store.data.schedules.filter((x) => !x.paused && !x.going)) {
-      if (isMessageSchedule(s)) {
-        if (!s.active && s.pendingMessages?.length) {
+      // A schedule triggered by messages or events has no time: what came for it waits for a run until it has none active.
+      if (isMessageSchedule(s) || isEventSchedule(s)) {
+        if (!s.active && (s.pendingMessages?.length || s.pendingEvents?.length)) {
           tasks.push(enqueue(this.queues, s.id, () => this.drainPending(s)));
         }
         continue;
@@ -672,15 +856,29 @@ export class Schedules {
     return Promise.all(tasks);
   }
 
-  // Starts one merged run for all messages queued on schedule s when it is idle and not paused.
+  // Keeps events, which event schedule s of mode run has for its fallback (see ScheduleEvents), for a run: saved, so that a restart does not
+  // lose them, and given to one run with what else waits once no run of s is active, as the messages of a message-triggered schedule are.
+  // An event that waits already is not kept twice.
+  queueEvents(s: Schedule, events: ExternalEvent[]) {
+    const waiting = new Set((s.pendingEvents ?? []).map((e) => e.id));
+    const added = events.filter((e) => !waiting.has(e.id));
+    if (!added.length) return;
+    s.pendingEvents = [...(s.pendingEvents ?? []), ...added];
+    this.store.save();
+    this.#track(enqueue(this.queues, s.id, () => this.drainPending(s)));
+  }
+
+  // Starts one merged run for all messages or events queued on schedule s when it is idle and not paused.
   async drainPending(s: Schedule) {
-    if (s.paused || !this.#live(s) || s.active || !s.pendingMessages?.length) return;
+    if (s.paused || !this.#live(s) || s.active || !(s.pendingMessages?.length || s.pendingEvents?.length)) return;
     const messages = s.pendingMessages;
+    const events = s.pendingEvents;
     delete s.pendingMessages;
+    delete s.pendingEvents;
     this.store.save();
     const now = this.now();
     try {
-      await this.startRun(s, now, now, { messages });
+      await this.startRun(s, now, now, messages?.length ? { messages } : { events });
     } catch (e) {
       const reason = '运行出错，详见连接日志';
       this.record(s, {
@@ -689,7 +887,7 @@ export class Schedules {
         outcome: 'failed',
         reason,
         endedAt: this.now(),
-        messageCount: messages.length,
+        ...(messages?.length ? { messageCount: messages.length } : { eventCount: events?.length }),
       });
       this.log(s, `自动化任务 ${short(s)} 运行出错，${brief(e)}`, 'error');
       await this.notifyFailure(s, this.binding(s.bindingId), undefined, now, reason);
@@ -700,6 +898,8 @@ export class Schedules {
   // executes asynchronously on the schedule's queue.
   triggerNow(id: string): Promise<void> {
     const s = this.get(id);
+    // A run of an event schedule without an event would not show what the schedule does with one.
+    if (isEventSchedule(s)) throw Error('收到外部事件时触发的任务不能立即运行：要试，就往它的接收地址发一个事件');
     const b = this.binding(s.bindingId);
     if (!b) throw Error('会话绑定不存在');
     if (!b.enabled) throw Error('会话绑定已停用');
@@ -963,6 +1163,7 @@ export class Schedules {
       outcome: 'running',
       n,
       ...(options.messages?.length ? { messageCount: options.messages.length } : {}),
+      ...(options.events?.length ? { eventCount: options.events.length } : {}),
       ...(options.manual ? { manual: true } : {}),
     });
     const active: ActiveRun = {
@@ -1165,7 +1366,8 @@ export class Schedules {
       if (!s.going) await this.notifyFailure(s, this.binding(s.bindingId), active.n, active.due, reason!);
     }
     void this.release(s);
-    if (s.pendingMessages?.length) this.#track(enqueue(this.queues, s.id, () => this.drainPending(s)));
+    if (s.pendingMessages?.length || s.pendingEvents?.length)
+      this.#track(enqueue(this.queues, s.id, () => this.drainPending(s)));
   }
 
   // Starts releasing what the runs of schedule s that are over still hold, each run on its own (see releaseRun) and outside the schedule's
@@ -1264,6 +1466,7 @@ export class Schedules {
       reason,
       endedAt: this.now(),
       ...(options.messages?.length ? { messageCount: options.messages.length } : {}),
+      ...(options.events?.length ? { eventCount: options.events.length } : {}),
       ...(options.manual ? { manual: true } : {}),
     });
     this.log(s, `定时任务 ${short(s)} 第 ${n} 次运行失败，${reason}`, 'error');

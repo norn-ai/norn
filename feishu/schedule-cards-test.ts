@@ -350,3 +350,86 @@ test("the failure of a run, told in the owner's direct chat: a red header that n
     },
   );
 });
+
+test('a schedule triggered by external events is an 自动化任务 on its cards: it shows when it runs, what happens to an event that matches no task, its cooldown and where the event id comes from, a task only when it has one, and never a secret', () => {
+  const event: View = {
+    kind: 'add',
+    name: 'CI 通知',
+    trigger: 'event',
+    phrase: '收到外部事件时',
+    cooldown: 2,
+    task: '看看 CI 为什么失败',
+    taskChanged: false,
+    mode: 'run',
+    here: false,
+    binding: '个人助手',
+  };
+  const pending = readScheduleCard(pendingCard(event, 'p1', '2026-11-06 周五 10:30'));
+  assert.deepEqual(
+    { title: pending.title, subtitle: pending.subtitle },
+    { title: '确认自动化任务', subtitle: 'CI 通知 · 收到外部事件时' },
+  );
+  assert.deepEqual(pending.body.slice(0, 5), [
+    '这个话题里的 Agent 提交了一个收到外部事件时触发的自动化任务，核对无误后点「确认」才会生效。',
+    { fields: { 名称: 'CI 通知', 聊天: '个人助手' } },
+    { fields: { 触发: '收到外部事件时', 冷却: '2 分钟' } },
+    { fields: { 模式: '对不上时：独立运行' } },
+    { panel: '任务', task: '看看 CI 为什么失败', open: true },
+  ]);
+  assert.deepEqual(pending.body[5], {
+    note: [
+      '事件 ID：请求体的 SHA-256',
+      '事件里的链接对上某个任务挂着的链接时，事件交给那个任务的 Agent；对不上时由新的 Agent 在后台独立运行，任务文字后面附上事件。',
+      '确认之后，Bridge 把接收地址和密钥交给这个话题里的 Agent，只给这一次；卡片上不显示密钥。',
+    ].join('\n'),
+  });
+  const modes = (v: Partial<View>) =>
+    readScheduleCard(pendingCard({ ...event, ...v }, 'p1', '2026-11-06 周五 10:30')).body[3];
+  assert.deepEqual(modes({ mode: 'into', here: true }), { fields: { 模式: '对不上时：发进这个话题' } });
+  assert.deepEqual(modes({ mode: 'into', here: true, resident: true }), {
+    fields: { 模式: '对不上时：交给常驻 Agent' },
+  });
+  assert.deepEqual(modes({ mode: 'none', task: '' }), { fields: { 模式: '对不上时：不另外处理' } });
+  const none = readScheduleCard(
+    pendingCard({ ...event, mode: 'none', task: '', cooldown: 0, idField: 'message.id' }, 'p1', '到期'),
+  );
+  assert.deepEqual(none.body[2], { fields: { 触发: '收到外部事件时', 冷却: '不冷却，每个事件单独交' } });
+  assert.ok(!none.body.some((e: unknown) => typeof e === 'object' && e !== null && 'panel' in e));
+  assert.match(JSON.stringify(none.body), /事件 ID：取 JSON 里的 message\.id/);
+
+  // A change that sets another cooldown shows it beside the cooldown, and the card that settles it is an 自动化任务 too.
+  const changed = readScheduleCard(
+    settledCard(
+      { ...event, kind: 'update', formerName: 'CI 通知', scheduleId: 'a1b2c3d4', formerCooldown: 5 },
+      { result: 'confirmed', openId: 'ou_user' },
+    ),
+  );
+  assert.equal(changed.title, '自动化任务已修改');
+  assert.deepEqual(changed.body[1], { fields: { 触发: '收到外部事件时', '冷却（已修改）': '2 分钟\n原来：5 分钟' } });
+
+  assert.deepEqual(
+    readScheduleCard(
+      failureCard({
+        name: 'CI 通知',
+        trigger: 'event',
+        phrase: '收到外部事件时',
+        task: '看看 CI 为什么失败',
+        chat: '个人助手',
+        n: 3,
+        time: '2026-11-06 09:00',
+        reason: 'Agent 没有说明结果就结束了',
+      }),
+    ),
+    {
+      title: '自动化任务运行失败',
+      subtitle: 'CI 通知 · 收到外部事件时',
+      template: 'red',
+      summary: 'CI 通知 运行失败：Agent 没有说明结果就结束了',
+      body: [
+        { fields: { 原因: 'Agent 没有说明结果就结束了' } },
+        { fields: { 任务: '看看 CI 为什么失败', 聊天: '个人助手' } },
+        { fields: { 运行: '第 3 次', 时间: '2026-11-06 09:00' } },
+      ],
+    },
+  );
+});

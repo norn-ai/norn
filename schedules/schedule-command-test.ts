@@ -2,6 +2,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import http from 'node:http';
 import { parse as parseCommand, usage } from './schedule-command.ts';
 import { assert, at, fakeClient, schedule } from '../testing/fixtures.ts';
 const sid = (n: number) => `${n}0000000-0000-4000-8000-00000000000${n}`.slice(0, 36);
@@ -404,5 +405,176 @@ test('norn schedule --help is complete on its own, since the skill that tells ag
       assert.ok(out.includes(fact), fact);
   } finally {
     await client.close();
+  }
+});
+test('norn schedule submits an event schedule with its mode for an event that matches no task, the path of the event id and the cooldown, without a time zone; it lists one with its address, cooldown and last event, and its runs after its recent events', async () => {
+  const id = sid(5);
+  const event = {
+    id,
+    bindingId: 'b',
+    mode: 'none',
+    trigger: 'event',
+    name: 'CI 通知',
+    task: '',
+    cooldown: 5,
+    paused: false,
+    next: null,
+    phrase: '收到外部事件时',
+    address: 'http://bridge.example:8080/hooks/' + id,
+    lastEventAt: at('2026-11-06T10:01:00+08:00'),
+  };
+  const answers: Record<string, unknown> = {
+    add: {
+      proposal: {
+        id: 'p1',
+        kind: 'add',
+        name: 'CI 通知',
+        trigger: 'event',
+        expiresAt: at('2026-11-06T10:30:00+08:00'),
+        timeZone: 'Asia/Shanghai',
+        phrase: '收到外部事件时',
+        next: [],
+      },
+    },
+    list: {
+      binding: { id: 'b', name: '个人助手' },
+      topicId: 't1',
+      schedules: [event, { ...event, id: sid(6), mode: 'run', task: '看看 CI', cooldown: 0, lastEventAt: null }],
+    },
+    runs: {
+      schedule: { ...event, mode: 'run' },
+      events: [
+        {
+          at: at('2026-11-06T10:00:00+08:00'),
+          id: 'evt-1',
+          links: ['https://code.example/mr/1'],
+          result: 'matched',
+          matched: 2,
+        },
+        { at: at('2026-11-06T10:00:30+08:00'), id: 'evt-1', links: ['https://code.example/mr/1'], result: 'duplicate' },
+        { at: at('2026-11-06T10:01:00+08:00'), id: 'evt-2', links: [], result: 'fallback' },
+        { at: at('2026-11-06T10:02:00+08:00'), id: 'evt-3', links: [], result: 'rerouted' },
+      ],
+      runs: [
+        {
+          due: at('2026-11-06T10:01:00+08:00'),
+          at: at('2026-11-06T10:01:00+08:00'),
+          outcome: 'done',
+          n: 1,
+          eventCount: 1,
+          reason: '看过了',
+          conclusion: '流水线已经恢复',
+        },
+      ],
+    },
+  };
+  const client = await fakeClient((op) => [200, answers[op]]);
+  try {
+    assert.deepEqual(
+      parseCommand([
+        'add',
+        '--trigger',
+        'event',
+        '--name',
+        'CI 通知',
+        '--mode',
+        'none',
+        '--id-field',
+        'message.id',
+        '--cooldown',
+        '5',
+      ]),
+      { op: 'add', json: false, trigger: 'event', name: 'CI 通知', mode: 'none', idField: 'message.id', cooldown: '5' },
+    );
+    const add = await schedule(client, [
+      'add',
+      '--trigger',
+      'event',
+      '--name',
+      'CI 通知',
+      '--mode',
+      'none',
+      '--cooldown',
+      '5',
+    ]);
+    assert.deepEqual(add, {
+      code: 0,
+      out: '已在这个话题里发了自动化任务「CI 通知」的确认卡片：收到外部事件时。所有者在卡片上点「确认」后才生效；到 2026-11-06 周五 10:30 还没有确认就作废。确认之后 Bridge 会把接收地址和密钥作为一条消息交给你，只给这一次。\n',
+      err: '',
+    });
+    assert.deepEqual(client.requests.at(-1)![3], {
+      agent: 'w1:p1',
+      trigger: 'event',
+      name: 'CI 通知',
+      mode: 'none',
+      cooldown: '5',
+    });
+    assert.deepEqual(await schedule(client, ['list']), {
+      code: 0,
+      out: [
+        '绑定「个人助手」上有 2 个定时任务：',
+        `「CI 通知」（${id.slice(0, 8)}） · 收到外部事件时 · 对不上时：不另外处理 · 冷却 5 分钟`,
+        `  接收地址：http://bridge.example:8080/hooks/${id}`,
+        '  最近一次收到事件：2026-11-06 周五 10:01',
+        `「CI 通知」（${sid(6).slice(0, 8)}） · 收到外部事件时 · 对不上时：独立运行 · 不冷却`,
+        `  接收地址：http://bridge.example:8080/hooks/${id}`,
+        '  还没有收到事件',
+        '  任务：看看 CI',
+        '',
+      ].join('\n'),
+      err: '',
+    });
+    assert.deepEqual(await schedule(client, ['runs', '5000']), {
+      code: 0,
+      out: [
+        `自动化任务「CI 通知」（${id.slice(0, 8)}）最近收到的 4 个事件（收到外部事件时）：`,
+        '2026-11-06 周五 10:00 · 事件 ID evt-1 · 交给了 2 个任务 · 链接：https://code.example/mr/1',
+        '2026-11-06 周五 10:00 · 事件 ID evt-1 · 重复，没有再交 · 链接：https://code.example/mr/1',
+        '2026-11-06 周五 10:01 · 事件 ID evt-2 · 没有对上的任务，走了兜底',
+        '2026-11-06 周五 10:02 · 事件 ID evt-3 · 交给的任务已经不在，转去兜底',
+        '最近 1 次兜底运行：',
+        '2026-11-06 周五 10:01 · 已完成 · 第 1 次 · 由 1 个事件触发',
+        '  结论：流水线已经恢复',
+        '',
+      ].join('\n'),
+      err: '',
+    });
+  } finally {
+    await client.close();
+  }
+});
+test('norn schedule secret gives an event schedule a new secret through the console with the access key, and prints its address and the secret once', async () => {
+  const requests: [string, string, string | undefined, unknown][] = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push([req.method!, req.url!, req.headers.authorization, JSON.parse(body)]);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ url: 'http://bridge.example:8080/hooks/' + sid(5), secret: 'f'.repeat(64) }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as import('node:net').AddressInfo;
+  try {
+    const r = await schedule({ socket: '/nonexistent' }, ['secret', sid(5)], {
+      env: { BRIDGE_URL: `http://127.0.0.1:${port}`, BRIDGE_ACCESS_KEY: 'k' },
+    });
+    assert.deepEqual(r, {
+      code: 0,
+      out: [
+        '已重置密钥，旧的密钥已经失效。',
+        `接收地址：http://bridge.example:8080/hooks/${sid(5)}`,
+        `密钥：${'f'.repeat(64)}`,
+        '这是唯一一次显示这个密钥：把它写进发送方的配置，发送方用请求头 Authorization: Bearer <密钥> 带上它。',
+        '',
+      ].join('\n'),
+      err: '',
+    });
+    assert.deepEqual(requests, [['POST', '/api/schedules/secret', 'Bearer k', { id: sid(5) }]]);
+    const missing = await schedule({ socket: '/nonexistent' }, ['secret', sid(5)]);
+    assert.equal(missing.code, 1);
+    assert.match(missing.err, /BRIDGE_URL/);
+    assert.equal((await schedule({ socket: '/nonexistent' }, ['secret'])).code, 2);
+  } finally {
+    server.close();
   }
 });

@@ -20,7 +20,10 @@ import type { Mode, TriggerKind } from '../schedules/contracts.ts';
 // A confirmation card shows a view of the schedule: {kind add|update, name (as people read it, after the change), formerName (for a
 // change, the name the schedule had), scheduleId (the short id, once there is one), trigger, phrase, cron, timeZone, next (wall times of the
 // next runs, when they are shown), task, taskChanged, mode, here (whether mode into goes into this topic), topicTitle, binding (what it says
-// of the binding), before (for a changed time, the time it had: {phrase, cron, timeZone})}.
+// of the binding), before (for a changed time, the time it had: {phrase, cron, timeZone})}. A schedule triggered by external events has
+// no time but a cooldown in minutes, with the cooldown it had for a changed one, the path of its event id, and resident when it goes into
+// the resident agent; its mode says what happens to an event that no task holds a link of. Its cards call it an 自动化任务, since it runs
+// at no time, and never show its secret, which only the agent that submitted it is given (see ScheduleEvents).
 type Time = { phrase: string; cron: string; timeZone: string };
 export type View = {
   kind: 'add' | 'update';
@@ -39,6 +42,10 @@ export type View = {
   topicTitle?: string | null;
   binding: string;
   before?: Time;
+  cooldown?: number;
+  formerCooldown?: number;
+  idField?: string;
+  resident?: boolean;
 };
 // How a card ends (see settledCard): confirmed or cancelled by the person openId, expired, or failed for reason.
 export type Outcome = { result: 'confirmed' | 'cancelled' | 'expired' | 'failed'; openId?: string; reason?: string };
@@ -78,9 +85,13 @@ const runTaskShown = 1000;
 // schedule of the app.
 const taskLineLength = 40;
 
-// When a schedule of trigger kind runs, in words: its time, or the messages that it waits for.
+// When a schedule of trigger kind runs, in words: its time, the messages that it waits for, or external events.
 const triggerWords = (trigger: TriggerKind | undefined, phrase: string) =>
-  trigger === 'message' ? `收到消息时（${phrase}）` : phrase;
+  trigger === 'message' ? `收到消息时（${phrase}）` : trigger === 'event' ? '收到外部事件时' : phrase;
+// What a card calls a schedule: one that runs at no time, as one triggered by external events, is an 自动化任务.
+const kindWord = (v: Pick<View, 'trigger'>) => (v.trigger === 'event' ? '自动化任务' : '定时任务');
+// A cooldown in minutes in words, on a card. An event schedule always has one (see Schedules.checkEvent).
+const cooldownWords = (minutes: number | undefined) => (minutes === 0 ? '不冷却，每个事件单独交' : `${minutes} 分钟`);
 
 // A card whose header says what happened (title), in its colour (template), and, when subtitle is given, which schedule. summary, when
 // given, is what the chat list and notifications show instead of the title.
@@ -144,13 +155,35 @@ function taskPanel(task: string, { open, changed = false }: { open: boolean; cha
 }
 
 function modeLabel(v: View) {
+  if (v.trigger === 'event') return '对不上时：' + eventModeLabel(v);
   if (v.mode === 'run') return '独立运行';
   return v.here ? '发进这个话题' : `发进话题「${v.topicTitle ?? '已删除的话题'}」`;
 }
+// What an event schedule does with an event that no task holds a link of.
+function eventModeLabel(v: View) {
+  if (v.mode === 'run') return '独立运行';
+  if (v.mode === 'none') return '不另外处理';
+  if (v.resident) return '交给常驻 Agent';
+  return v.here ? '发进这个话题' : `发进话题「${v.topicTitle ?? '已删除的话题'}」`;
+}
 function modeMeaning(v: View) {
+  if (v.trigger === 'event') return eventMeaning(v);
   if (v.mode === 'run')
     return '每次运行由新的 Agent 在后台执行，不开飞书话题；有需要通知的内容时以机器人发消息，最终回复记为运行结论。';
   return v.here ? '每次运行把任务发给这个话题里的 Agent。' : '每次运行把任务发给那个话题里的 Agent。';
+}
+function eventMeaning(v: View) {
+  const fallback =
+    v.mode === 'run'
+      ? '由新的 Agent 在后台独立运行，任务文字后面附上事件'
+      : v.mode === 'none'
+        ? '只在最近的事件里记下'
+        : v.resident
+          ? '把事件交给常驻 Agent'
+          : v.here
+            ? '把事件发给这个话题里的 Agent'
+            : '把事件发给那个话题里的 Agent';
+  return `事件里的链接对上某个任务挂着的链接时，事件交给那个任务的 Agent；对不上时${fallback}。`;
 }
 // Whether a change gives schedule v another name, as people read it: also when a schedule without a name gets another task, whose first
 // line it is called by.
@@ -164,13 +197,25 @@ function facts(v: View): Field[] {
     ...(renamed(v) && { changed: true, under: '原来：' + v.formerName }),
   };
   const when: Field =
-    v.trigger === 'message'
+    v.trigger === 'message' || v.trigger === 'event'
       ? { label: '触发', value: triggerWords(v.trigger, v.phrase) }
       : { label: '时间', value: v.phrase, ...(v.before && { changed: true, under: '原来：' + v.before.phrase }) };
+  const cooldown: Field[] =
+    v.trigger === 'event'
+      ? [
+          {
+            label: '冷却',
+            value: cooldownWords(v.cooldown),
+            ...(v.formerCooldown != null &&
+              v.formerCooldown !== v.cooldown && { changed: true, under: '原来：' + cooldownWords(v.formerCooldown) }),
+          },
+        ]
+      : [];
   return [
     name,
     { label: '聊天', value: v.binding },
     when,
+    ...cooldown,
     ...(v.next ? [{ label: '下次运行', value: v.next[0] ?? '不会再运行' }] : []),
     { label: '模式', value: modeLabel(v) },
   ];
@@ -179,23 +224,27 @@ function facts(v: View): Field[] {
 // what the mode means, and the short id of a schedule that exists, which an agent or the console may ask for.
 function details(v: View) {
   const lines: string[] = [];
-  if (v.trigger !== 'message') {
+  if (v.trigger === 'event') lines.push(v.idField ? `事件 ID：取 JSON 里的 ${v.idField}` : '事件 ID：请求体的 SHA-256');
+  else if (v.trigger !== 'message') {
     lines.push(`时区 ${v.timeZone}，cron：${v.cron}`);
     if (v.before) lines.push(`原来：时区 ${v.before.timeZone}，cron：${v.before.cron}`);
   }
   if (v.next && v.next.length > 1) lines.push('之后：' + v.next.slice(1).join('、'));
   lines.push(modeMeaning(v));
+  // The secret goes to the agent once the schedule is added, never onto a card, which the people of the chat may read.
+  if (v.trigger === 'event' && v.kind === 'add')
+    lines.push('确认之后，Bridge 把接收地址和密钥交给这个话题里的 Agent，只给这一次；卡片上不显示密钥。');
   if (v.scheduleId) lines.push('ID：' + v.scheduleId);
   return grey(lines.join('\n'));
 }
-// What every confirmation card says of schedule v, whatever its outcome.
+// What every confirmation card says of schedule v, whatever its outcome. A schedule of mode none has no task to show.
 const about = (v: View) => [
   ...fieldRows(facts(v)),
-  taskPanel(v.task, { open: isShort(v.task), changed: v.taskChanged }),
+  ...(v.task ? [taskPanel(v.task, { open: isShort(v.task), changed: v.taskChanged })] : []),
   details(v),
 ];
 const header = (v: View, result: Result) => ({
-  title: headings[v.kind][result],
+  title: headings[v.kind][result].replace('定时任务', kindWord(v)),
   subtitle: `${v.name} · ${triggerWords(v.trigger, v.phrase)}`,
   template: templates[result],
 });
@@ -211,8 +260,8 @@ export function pendingCard(v: View, id: string, expires: string) {
   return headed(header(v, 'pending'), [
     plain(
       v.kind === 'add'
-        ? '这个话题里的 Agent 提交了一个定时任务，核对无误后点「确认」才会生效。'
-        : `这个话题里的 Agent 提交了对定时任务「${v.formerName ?? v.name}」的修改，核对无误后点「确认」才会生效。`,
+        ? `这个话题里的 Agent 提交了一个${v.trigger === 'event' ? '收到外部事件时触发的自动化任务' : '定时任务'}，核对无误后点「确认」才会生效。`
+        : `这个话题里的 Agent 提交了对${kindWord(v)}「${v.formerName ?? v.name}」的修改，核对无误后点「确认」才会生效。`,
     ),
     ...about(v),
     grey(`到 ${expires} 前有效，过期没有确认就不会生效`),
@@ -279,7 +328,7 @@ function taskLine(task: string) {
 // The card that tells the owners in their direct chats that run f failed: the reason first, since it is what the owner acts on, then which
 // task, chat and run, and when.
 export function failureCard(f: Failure) {
-  const kind = f.trigger === 'message' ? '自动化任务' : '定时任务';
+  const kind = f.trigger === 'cron' ? '定时任务' : '自动化任务';
   return headed(
     {
       title: kind + '运行失败',

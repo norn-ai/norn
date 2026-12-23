@@ -1,13 +1,14 @@
 import type { Outcome } from '../tasks/task-types.ts';
 // A schedule that the agent of a topic submitted, or a change to schedule scheduleId, which had the name, the time and the task of before,
-// waiting for its card to be clicked (see AgentSchedules.propose).
+// and for one triggered by external events the path of its event id and its cooldown, waiting for its card to be clicked (see
+// AgentSchedules.propose).
 export type Proposal = { id: string; messageId: string; expiresAt: number } & Submission;
 export type Submission =
   | { kind: 'add'; fields: ScheduleFields; scheduleId?: undefined; before?: undefined }
   | {
       kind: 'update';
       scheduleId: string;
-      before: { name?: string; cron?: string; timeZone?: string; task: string };
+      before: { name?: string; cron?: string; timeZone?: string; task: string; idField?: string; cooldown?: number };
       fields: ScheduleFields;
     };
 export type ScheduleFields = {
@@ -18,10 +19,13 @@ export type ScheduleFields = {
   cron?: string;
   timeZone?: string;
   task: string;
+  // An event schedule: the path of its event id, '' for none, and its cooldown in minutes (see Schedules.checkEvent).
+  idField?: string;
+  cooldown?: number;
 };
 // How an automation task (internally named Schedule) is triggered: 'cron' on a schedule (the default when omitted on legacy records),
-// or 'message' when another bot posts in the bound group.
-export type TriggerKind = 'cron' | 'message';
+// 'message' when another bot posts in the bound group, or 'event' when a sender posts an external event to its address (see events.ts).
+export type TriggerKind = 'cron' | 'message' | 'event';
 // One bot message that triggered or queued for a message-triggered automation task (see Schedules.receiveMessage).
 export type TriggerMessage = {
   messageId: string;
@@ -32,8 +36,36 @@ export type TriggerMessage = {
   contentType: string;
   content: string;
 };
-// The modes of a schedule (see schedules.ts): run starts an agent without a topic, into prompts an existing topic.
-export type Mode = 'run' | 'into';
+// The modes of a schedule (see schedules.ts): run starts an agent without a topic, into prompts an existing topic, and none, which only
+// an event schedule has, does nothing else with an event that no task holds a link of than record it.
+export type Mode = 'run' | 'into' | 'none';
+// An external event that an event schedule took (see ScheduleEvents.receive), kept until it is given: its id, when it came, its links (at
+// most 10 of them, each cut to the length of a link that a task may hold), and its content as Bridge wrote it for the agent, one line of
+// JSON cut to the length that an event may have, with cut set when it was cut. An event that a cooldown held after its twentieth has no
+// content: only its id and links are listed. For a holder of links, link is its link that the event matched, and others how many other
+// holders got the same event.
+export type ExternalEvent = {
+  id: string;
+  at: number;
+  links: string[];
+  content?: string;
+  cut?: true;
+  link?: { url: string; label?: string };
+  others?: number;
+};
+// Where the events of an event schedule go: a holder of links, as tasks/ names it, or the topic of a schedule of mode into.
+export type EventTarget = { holder: string } | { topic: string };
+// The cooldown of a target of an event schedule (see ScheduleEvents.route): until when what comes for it is held, and what is held.
+export type EventHold = { to: EventTarget; until: number; held: ExternalEvent[] };
+// An input of an event schedule that is decided and numbered but not given yet: seq makes its id (see inputIdOf).
+export type EventInput = { seq: number; to: EventTarget; events: ExternalEvent[] };
+// What became of an event that an event schedule took: it went to matched holders, to the fallback of the schedule, was only recorded
+// (mode none), was a duplicate, went to the fallback because its holder was gone when it was given, or the topic of the fallback did not
+// take it.
+export type EventResult = 'matched' | 'fallback' | 'recorded' | 'duplicate' | 'rerouted' | 'undelivered';
+// One of the recent events of an event schedule, without its content: when it came, its id, its links, what became of it, and for matched
+// to how many holders it went.
+export type EventRecord = { at: number; id: string; links: string[]; result: EventResult; matched?: number };
 // A bot message sent into the schedule's bound chat during a topic-less run (see Schedules.sendFromRun), kept so a later thread reply can
 // carry it as context for the new topic's agent.
 export type SentScheduleMessage = {
@@ -72,8 +104,10 @@ export type ReleasingRun = {
   session?: string;
   workspace?: { projectId?: string; branch?: string };
 };
-// An automation task of a binding (internally named Schedule; see Schedules.add). Covers both cron-triggered tasks (trigger omitted or
-// 'cron', with cron and timeZone) and message-triggered tasks (trigger === 'message', with optional senderIds and queued pendingMessages).
+// An automation task of a binding (internally named Schedule; see Schedules.add). Covers cron-triggered tasks (trigger omitted or 'cron',
+// with cron and timeZone), message-triggered tasks (trigger === 'message', with optional senderIds and queued pendingMessages) and
+// event-triggered tasks (trigger === 'event', with the path of the event id, the cooldown in minutes, and what their events left to do,
+// see events.ts). The secret of an event schedule is never on its record but in a collection of its own (see scheduleSecretsState).
 // going marks one that was deleted while a run of it still held a session or a workspace: it is gone from the lists and the commands, and
 // its record goes once its runs released all of it (see Schedules.remove).
 export type Schedule = {
@@ -101,6 +135,19 @@ export type Schedule = {
   sent?: SentScheduleMessage[];
   pendingMessages?: TriggerMessage[];
   seenMessageIds?: string[];
+  // An event schedule: the dotted path of the event id in the JSON of an event, its cooldown in minutes, and the topic whose agent
+  // submitted it and still has to be given its address and secret (see ScheduleEvents.handSecrets).
+  idField?: string;
+  cooldown?: number;
+  secretFor?: string;
+  // What its events left: the ids of the last 500 events, the last 50 events as they are listed, the cooldowns of its targets, the inputs
+  // decided and not given yet with the last number given to one, and the events that wait for a run of mode run.
+  seenEventIds?: string[];
+  recentEvents?: EventRecord[];
+  holds?: EventHold[];
+  outbox?: EventInput[];
+  eventSeq?: number;
+  pendingEvents?: ExternalEvent[];
   going?: true;
 };
 export type Run = {
@@ -116,5 +163,6 @@ export type Run = {
   originalConclusion?: string;
   sentCount?: number;
   messageCount?: number;
+  eventCount?: number;
   manual?: true;
 };
