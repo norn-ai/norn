@@ -80,7 +80,7 @@ type Deps = {
     'topicOf' | 'find' | 'takesInput' | 'topicOfConsumer' | 'replyFollowers' | 'handOff' | 'withTask' | 'chats'
   >;
   topicTasks: Pick<TopicTasks, 'idFor' | 'ended'>;
-  tasks: Pick<Tasks, 'get'>;
+  tasks: Pick<Tasks, 'state'>;
   asks: Pick<Asks, 'askOf' | 'find' | 'handOff'>;
   runs: Pick<Schedules, 'runOf'>;
   apiRuns: Pick<ApiRuns, 'holds'>;

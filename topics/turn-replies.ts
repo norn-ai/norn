@@ -91,7 +91,7 @@ export class TurnReplies {
   #record(t: Topic, event: Reply) {
     const tasks = this.#topics.tasks;
     const task = this.#topics.task(t);
-    if (tasks.get(task).state !== 'open') tasks.reopen(task, 'the agent replied again');
+    if (tasks.state(task) !== 'open') tasks.reopen(task, 'the agent replied again');
     const { text, truncated } = event;
     return tasks.addOutput(task, { text, ...(truncated && { truncated }) }).id;
   }
@@ -109,7 +109,7 @@ export class TurnReplies {
   async #post(t: Topic, output: string) {
     const tasks = this.#topics.tasks;
     const { task } = tasks.output(output);
-    if (tasks.get(task).state !== 'open') tasks.reopen(task, 'the agent replied again');
+    if (tasks.state(task) !== 'open') tasks.reopen(task, 'the agent replied again');
     const d = await tasks.deliver(output, { sink: threadSinkName, to: task });
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
     if (d.state === 'failed') this.#store.log('回复转发', `${b?.name}：${agentNameOf(t)} 的回复${d.error}`, 'error');

@@ -322,8 +322,8 @@ export class Adoption {
       (o) => o !== t && o.machineId === machineId && o.adopted?.kind === x.kind && o.conversation === x.resume,
     );
     const last = latest(same);
-    if (last && this.#store.links.viewFor(last.id, this.#topics.tasks)?.state === 'open')
-      return this.#store.links.idFor(last.id);
+    const task = last && this.#store.links.idFor(last.id);
+    if (task && this.#topics.tasks.state(task) === 'open') return task;
   }
 
   async #redraw(a: App, t: Topic, notice: string) {

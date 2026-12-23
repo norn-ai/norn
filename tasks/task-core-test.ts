@@ -652,3 +652,12 @@ test('the records of a task and the deliveries of an output are found by index, 
     assert.match(planOf(file, table, column), new RegExp(`^SEARCH ${table} USING INDEX ${table}_${column} `));
   assert.deepEqual(reopened.get(id), before);
 });
+
+test('the state of a task is read by itself; an unknown id is not_found', () => {
+  const { tasks } = fixture();
+  const { id } = tasks.create('report');
+  assert.equal(tasks.state(id), 'open');
+  tasks.end(id, 'dropped', 'not needed');
+  assert.equal(tasks.state(id), 'dropped');
+  assert.throws(() => tasks.state('nope'), code('not_found'));
+});

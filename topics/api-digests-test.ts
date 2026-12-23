@@ -13,6 +13,7 @@ import {
   readyTopic,
   residentFixture,
   taskView,
+  wholeReads,
   type TopicOptions,
 } from '../testing/fixtures.ts';
 
@@ -536,6 +537,18 @@ test('digests that wait for a topic that ends never reach its agent', async () =
     await f.settle();
     assert.equal(f.t.state, 'closed');
     assert.deepEqual(f.prompts(), ['先看下日志']);
+  } finally {
+    f.close();
+  }
+});
+
+test('listing the live topics reads no task whole of a topic whose task ended', async () => {
+  const f = await digestFixture();
+  try {
+    f.tasks.end(f.store.links.idFor(f.t.id)!, 'achieved', '周报已发');
+    const read = wholeReads(f.tasks);
+    assert.deepEqual(await f.digests.context(), { topics: [] });
+    assert.deepEqual(read, []);
   } finally {
     f.close();
   }

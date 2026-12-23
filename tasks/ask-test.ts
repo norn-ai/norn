@@ -11,6 +11,7 @@ import {
   replyOf,
   route,
   routeConfig,
+  wholeReads,
 } from '../testing/fixtures.ts';
 
 type Fixture = Awaited<ReturnType<typeof askFixture>>;
@@ -763,10 +764,12 @@ for (const state of ['open', 'closed', 'achieved', 'dropped'] as const)
     if (state === 'achieved' || state === 'dropped') f.tasks.end(f.topics.task(f.t), state, 'done');
     await f.settle();
     f.replies.length = 0;
+    const read = wholeReads(f.tasks);
     const stream = f.rt.stream(ref);
     stream.emit({ type: 'turn.started', continuesTurnId: parent, deliveries: [] });
     stream.finish('afterwards');
     await f.commit();
+    assert.deepEqual(read, []);
     assert.equal(inReviewChat(f).length, 1);
     assert.deepEqual(inAskingChat(f), [], 'the hand-over tells the owner nothing to do');
     assert.equal(f.t.state, state === 'closed' ? 'closed' : 'open');

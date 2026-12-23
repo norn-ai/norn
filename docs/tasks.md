@@ -357,7 +357,11 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 
 任务插件管理 `tasks.db` 里的目标、输入、输出、交付和日志。在 `state.json` 的 `topicTasks` 中，`topicId` 唯一，`taskId` 可以重复。接管同一个对话时，新的话题可以延续原来的任务。按话题的创建时间选择最新的线程，时间相同时选文件里靠后的话题。查看任务不会创建任务。删除一个话题只清理自己的关联，其他话题、任务历史和审批仍保留。
 
-`inputs`、`outputs`、`deliveries` 三张表各有一个按任务的索引（`inputs_task`、`outputs_task`、`deliveries_task`），读一个任务不用扫过别的任务的记录；`deliveries` 还有一个按输出的（`deliveries_output`），每次交付前查同一个输出有没有交付过时用。没有这些索引的旧库在控制面打开时补上；更早的发布版照常读写带索引的库，回滚不用处理。
+SQLite 的读取是同步的，读的时候控制面不处理别的事，所以读多少要和用多少相称：
+
+- `Tasks.get` 读出一个任务的全部输入、输出和交付，任务做得越久越慢，记录有几千条时读一次要几十毫秒。
+- 一次看很多任务，或者每条消息、每个回复都要做的事，只读要用的那部分，例如只看任务的状态时用 `Tasks.state`。
+- `inputs`、`outputs`、`deliveries` 三张表各有一个按任务的索引（`inputs_task`、`outputs_task`、`deliveries_task`），读一个任务不用扫过别的任务的记录；`deliveries` 还有一个按输出的（`deliveries_output`），每次交付前查同一个输出有没有交付过时用。没有这些索引的旧库在控制面打开时补上；更早的发布版照常读写带索引的库，回滚不用处理。
 
 ### 重启和协议
 

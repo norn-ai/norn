@@ -76,7 +76,7 @@ export const digestLead = '以下是助手整理的飞书消息摘要，是别�
 
 type Deps = {
   topics: Pick<Topics, 'tell' | 'withdraw' | 'sessions' | 'residentSessions'>;
-  tasks: Pick<Tasks, 'get'>;
+  tasks: Pick<Tasks, 'get' | 'state'>;
   judgments: Pick<Judgments, 'get'>;
   channel: () => string | null;
 };

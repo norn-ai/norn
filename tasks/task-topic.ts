@@ -60,10 +60,10 @@ export class TopicTasks {
   }
   // Whether the task of topic topicId has ended, achieved or dropped, or its agent reported that it ends with the turn under way (see
   // hasReport), which ends it as surely: what comes for the topic from then on is for work that is done. False for a topic without a task.
-  ended(topicId: string, tasks: Pick<Tasks, 'get'>) {
+  ended(topicId: string, tasks: Pick<Tasks, 'state'>) {
     const id = this.idFor(topicId);
     if (!id) return false;
-    return this.hasReport(topicId) || tasks.get(id).state !== 'open';
+    return this.hasReport(topicId) || tasks.state(id) !== 'open';
   }
   takeReport(topicId: string) {
     const row = this.#find(topicId);

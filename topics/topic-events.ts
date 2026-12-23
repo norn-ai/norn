@@ -174,7 +174,7 @@ export class TopicEvents {
       event.continuesTurnId &&
       (t.state !== 'open' ||
         !t.session ||
-        this.#topics.tasks.get(this.#topics.task(t)).state !== 'open' ||
+        this.#topics.tasks.state(this.#topics.task(t)) !== 'open' ||
         (await this.#sessionOf(t.session))?.status === 'closed')
     )
       return;
@@ -264,7 +264,7 @@ export class TopicEvents {
 
     const tasks = this.#topics.tasks;
     const task = this.#topics.task(t);
-    if (tasks.get(task).state !== 'open') return true;
+    if (tasks.state(task) !== 'open') return true;
     try {
       tasks.end(task, report.achieved ? 'achieved' : 'dropped', report.summary);
     } catch (e) {

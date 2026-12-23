@@ -9,6 +9,7 @@ import {
   refOf,
   residentFixture,
   selfBindFixture,
+  wholeReads,
 } from '../testing/fixtures.ts';
 import type { ClientApi, TranscriptResult } from '../machines/link.ts';
 
@@ -267,6 +268,19 @@ test('a process without a session stays visible without breaking other list entr
     const { agents } = await historyOf(f).run('agents', {});
     assert.equal(agents.length, 2);
     assert.ok(agents.some((x: any) => x.id.endsWith('/orphan') && !x.topic));
+  } finally {
+    f.close();
+  }
+});
+
+test('agents says how the tasks of the topics stand without reading any of them whole', async () => {
+  const f = await directTopic();
+  try {
+    const { run } = historyOf(f);
+    const read = wholeReads(f.tasks);
+    const { agents } = await run('agents', { agent: f.agent });
+    assert.equal(agents[0].topic.task, '进行中');
+    assert.deepEqual(read, []);
   } finally {
     f.close();
   }

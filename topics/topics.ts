@@ -1110,7 +1110,7 @@ export class Topics {
     const id = this.store.links.idFor(t.id);
     if (!id) return '';
     try {
-      return taskWords[this.deps.tasks.get(id).state];
+      return taskWords[this.deps.tasks.state(id)];
     } catch {
       return '';
     }
@@ -1256,7 +1256,7 @@ export class Topics {
       const task = this.task(t);
       // Someone wrote again: an ended task is open before its input is added, and an end that the agent reported in the turn under way no
       // longer stands (see TopicTasks.takeReport).
-      if (this.deps.tasks.get(task).state !== 'open') this.deps.tasks.reopen(task, 'the owner wrote again');
+      if (this.deps.tasks.state(task) !== 'open') this.deps.tasks.reopen(task, 'the owner wrote again');
       this.store.links.takeReport(t.id);
       const recordedText = msg.context ? `${msg.context}\n\n${msg.content}` : msg.content;
       this.deps.tasks.addInput(

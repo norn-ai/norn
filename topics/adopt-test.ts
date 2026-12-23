@@ -25,6 +25,7 @@ import {
   topicFixture,
   webapp,
   withProjects,
+  wholeReads,
 } from '../testing/fixtures.ts';
 // The runtime operations of fixture f as [machine id, operation, params].
 const callsOn = (f: { rt: FakeRuntimes }) => f.rt.calls.map((c, i) => [f.rt.machines[i], ...c]);
@@ -1146,7 +1147,9 @@ test("adopting an agent session that an earlier topic adopted continues that top
       task = f.store.links.idFor(one!.id)!;
     assert.ok(task);
     const before = f.tasks.list().length,
+      read = wholeReads(f.tasks),
       two = await readopt(f, 'om_cmd', 'om_cmd2');
+    assert.deepEqual(read, []);
     two!.createdAt = one!.createdAt;
     assert.deepEqual([two!.state, f.store.links.idFor(two!.id)], ['open', task]);
     assert.deepEqual(f.store.links.holders(task), new Set([one!.id, two!.id]));

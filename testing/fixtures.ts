@@ -953,6 +953,23 @@ export async function readyTopic(options?: TopicOptions) {
 // The task of the topic of fixture f as the core has it.
 export const taskView = (f: { tasks: Tasks; store: Store }) =>
   f.tasks.get(f.store.links.idFor(f.store.data.topics[0].id)!);
+// The ids of the tasks that are read whole from now on, with every input, output and delivery (see Tasks.get) or every record of the journal,
+// in the order of the reads. What looks at many tasks, or is done for every message, reply, turn or click, must read none so: with the records
+// of a few months that takes seconds.
+export function wholeReads(tasks: Tasks) {
+  const get = tasks.get.bind(tasks),
+    journal = tasks.journal.bind(tasks);
+  const ids: string[] = [];
+  tasks.get = (id) => {
+    ids.push(id);
+    return get(id);
+  };
+  tasks.journal = (id, after) => {
+    if (!after) ids.push(id);
+    return journal(id, after);
+  };
+  return ids;
+}
 // Requests as a runtime reports them.
 export const bash: AgentRequest = {
   id: 1,
