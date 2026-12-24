@@ -197,7 +197,6 @@ type Deps = {
     | 'consume'
     | 'forget'
     | 'get'
-    | 'events'
     | 'answer'
     | 'close'
     | 'settled'

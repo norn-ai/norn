@@ -1,7 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import type {
-  AgentRequest,
   CloseHow,
   Consumer,
   PauseReason,
@@ -13,6 +12,7 @@ import type {
   SessionSpec,
   StartSpec,
   StuckReason,
+  WaitingRequest,
 } from './session-types.ts';
 
 // The records of the session layer (see sessions.ts), in tables of their own in the database of the control plane's state directory: the
@@ -24,8 +24,8 @@ import type {
 // - process: the process of its agent while it has one; starting while the agent starts or starts again.
 // - replies: the segments of the turn under way, by their source, so that the end of the turn finds the one that it names its final reply,
 //   which it names by seq (see the turn.ended event). The text stays in session_events.
-// - requests: the requests that the agent waits on; answered: the ids of those among them whose answer the runtime took and whose end it has
-//   not told yet, which nobody can answer again.
+// - requests: the requests that the agent waits on, with when each opened; answered: the ids of those among them whose answer the runtime
+//   took and whose end it has not told yet, which nobody can answer again.
 // - stuck: what the inputs wait on (see StuckReason), said once until it changes or the wait ends.
 // - startRetryAt: when an agent that could not be started again is tried again (see SessionSpec.startRetryAfter); a new input tries at once.
 // - conversation: the agent's conversation, which the agent starts again on. resuming: the conversation that the start of the process asked
@@ -65,10 +65,10 @@ export type SessionRecord = {
   inTurn: boolean;
 
   turnInterrupted?: true;
-  requests: AgentRequest[];
+  requests: WaitingRequest[];
   answered?: string[];
   stuck?: StuckReason;
-  // When the inputs began to wait on stuck, for the machine waits (see Sessions.machineWaits).
+  // When the inputs began to wait on stuck, for the machine waits (see Sessions.machineWaits) and for an agent that waits in its terminal.
   stuckSince?: number;
   startRetryAt?: number;
   conversation?: string;

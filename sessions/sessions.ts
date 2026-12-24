@@ -140,8 +140,11 @@ function statusOf(s: SessionRecord, delivered: boolean): SessionStatus {
   return 'idle';
 }
 
-// The requests of session s that somebody can still answer: a request whose answer the runtime took waits for nobody (see answer).
+// The requests of session s whose answer the runtime did not take yet: one that it took waits for nobody (see answer).
 const unanswered = (s: SessionRecord) => s.requests.filter((r) => !s.answered?.includes(r.id));
+
+// Request request of session session, as #answering names it.
+const answerKey = (session: string, request: string) => `${session} ${request}`;
 
 // Request request of session s is over, or another one opens under its id, which a runtime may count from 1 again.
 function requestGone(s: SessionRecord, request: string) {
@@ -324,6 +327,9 @@ export class Sessions {
   #readings = new Map<string, AbortController>();
   #readers = new Map<string, Set<() => void>>();
   #waiters = new Set<() => void>();
+  // In memory: the requests that an answer is on its way to, by answerKey (see answer). An answer that a stop of the control plane cuts short
+  // leaves the request as it was, until the runtime says that it closed.
+  #answering = new Set<string>();
   // In memory: the consumer sessions that the change under way handed something to, whose inboxes run once it is on disk (see change).
   #handedTo = new Set<string>();
   // In memory: the sessions whose idle agent could not be closed, which is logged once until it is closed.
@@ -558,22 +564,32 @@ export class Sessions {
   }
 
   // Answers request request of the agent of session id; the request closes as answered once the runtime says so. Who may answer is for the
-  // layers above. From the moment that the runtime took the answer nobody can answer the request again, and it is no longer among those
-  // that the session waits on (see get), although its request.closed event comes later. A request that the agent no longer waits on, also
-  // one of an agent that exited, rejects with request_not_found, and a session that ended with closed.
+  // layers above, which may have several people answer at once, in Feishu and on a web page: of their answers only one goes to the runtime.
+  // While it is on its way every other one rejects with request_answering, and once the runtime took it with request_not_found, as for a
+  // request that the agent no longer waits on, also one of an agent that exited. The request is then no longer among those that the session
+  // waits on (see SessionState), although its request.closed event comes later. When the answer does not get through, the request waits as
+  // before. A session that ended rejects with closed.
   async answer(id: SessionId, request: string, answer: Answer) {
     const s = this.#session(id);
     if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
-    if (!s.process || s.answered?.includes(request))
-      throw coded('request_not_found', `Agent 没有在等这个请求：${request}`);
-    await this.#deps.runtime(s.spec.agent.machine).answer(s.process, request, answer);
-    this.#change(() => {
-      const current = this.#session(id);
-      // The event that it closed may have come before the call returned.
-      if (current.process !== s.process || !current.requests.some((r) => r.id === request)) return;
-      current.answered = [...(current.answered ?? []), request];
-      this.#store.saveSession(current);
-    });
+    const asked = unanswered(s).find((r) => r.id === request);
+    if (!s.process || !asked) throw coded('request_not_found', `Agent 没有在等这个请求：${request}`);
+    const key = answerKey(id, request);
+    if (this.#answering.has(key)) throw coded('request_answering', '这个请求正在处理');
+    this.#answering.add(key);
+    try {
+      await this.#deps.runtime(s.spec.agent.machine).answer(s.process, request, answer);
+      this.#change(() => {
+        const current = this.#session(id);
+        // The event that it closed may have come before the call returned, and another request that opened under the same id after it.
+        const waits = current.requests.some((r) => r.id === request && r.openedAt === asked.openedAt);
+        if (current.process !== s.process || !waits) return;
+        current.answered = [...(current.answered ?? []), request];
+        this.#store.saveSession(current);
+      });
+    } finally {
+      this.#answering.delete(key);
+    }
   }
 
   // Interrupts the turn that the agent of session id works on, as Esc does in its terminal. A session without an agent has nothing to
@@ -1212,6 +1228,9 @@ export class Sessions {
     for (const input of [...current, ...queued]) {
       if (input.replyTo) replyTo[input.id] = input.replyTo;
     }
+    const answering = s.requests
+      .map((r) => r.id)
+      .filter((id) => s.answered?.includes(id) || this.#answering.has(answerKey(s.id, id)));
     return {
       session: s.id,
       ...(s.repliesIncomplete && { repliesIncomplete: true as const }),
@@ -1222,7 +1241,9 @@ export class Sessions {
       queued: queued.map((input) => input.id),
       ...(s.inTurn && { turn: { ...(s.parent && { continues: s.parent }) } }),
       replyTo,
-      requests: unanswered(s),
+      requests: unanswered(s).filter((r) => !this.#answering.has(answerKey(s.id, r.id))),
+      ...(answering.length && { answering }),
+      ...(s.stuck === 'terminal' && s.stuckSince !== undefined && { terminalSince: s.stuckSince }),
       ...((s.outage?.notified || s.stuck || s.journal) &&
         s.closedAt === undefined && { stuck: s.outage?.notified ? s.outage.reason : (s.stuck ?? s.journal) }),
       ...(s.report && { report: s.report }),
@@ -1653,7 +1674,7 @@ export class Sessions {
       }
       case 'request.opened':
         requestGone(s, event.request.id);
-        s.requests = [...s.requests, event.request];
+        s.requests = [...s.requests, { ...event.request, openedAt: this.#now() }];
         if (s.stuck === 'terminal') delete s.stuck;
         this.#emit(s, { type: 'request.opened', request: event.request });
         break;
@@ -1663,6 +1684,7 @@ export class Sessions {
         mayBeFree = true;
         break;
       case 'stuck':
+        if (s.stuck !== 'terminal') s.stuckSince = this.#now();
         s.stuck = 'terminal';
         this.#emit(s, { type: 'stuck', reason: 'terminal' });
         break;

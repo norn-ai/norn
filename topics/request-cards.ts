@@ -16,7 +16,7 @@ import type { RequestWait } from '../tasks/waiting.ts';
 
 export type RequestCardsDeps = {
   store: Store;
-  sessions: Pick<Sessions, 'answer' | 'get' | 'events'>;
+  sessions: Pick<Sessions, 'answer' | 'get'>;
   app: (id: string) => App;
   post: (t: Topic, content: { card: object }) => Promise<string>;
   updateCard: Platforms['updateCard'];

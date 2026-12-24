@@ -44,6 +44,8 @@
 
 `Sessions.get` 的 `current` 和 `queued` 列出正在这一轮里和还在排着的输入，`replyTo` 按输入 ID 列出其中指定了消费方的输入的消费方（`norn task waiting` 用它列出还在等回答的请求）。会话层听到一轮开始、还没听到它结束时，`turn` 表示有一轮正在进行；这一轮是 Agent 在某一轮的后台工作完成后自己接着开始的时，`turn.continues` 是被接续的那一轮的 ID（来自 `turn.started` 的 `continuesTurnId`）。话题用它判断 Agent 正在替谁做事，见 [topics.md](topics.md)。
 
+`requests` 是 Agent 在等、现在可以回答的请求，每个带 `openedAt`，会话层收到它的时间；`answering` 是有回答正在路上、或者运行时已经收下但还没报结束的请求的 ID，它们不在 `requests` 里。Agent 停在终端里时，`terminalSince` 是从什么时候开始。这两个时间随会话的记录保存，不用从事件里找。
+
 每条输入恰好出现在一次 `turn.ended` 或一次 `failed` 里：
 
 | 结果 | 什么时候 |
@@ -244,7 +246,7 @@ Claude、Antigravity 这类 Agent 把说的每段话先当作进展报上来，�
 
 ## 回答请求和打断
 
-`Sessions.answer(会话, 请求 ID, 回答)` 回答 Agent 在等的权限请求或提问，回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。运行时收下回答以后，不等这个事件，会话的 `requests` 里就不再有这个请求，再回答一次报 `request_not_found`，所以同一个请求不会回答两次。Agent 已经不在等这个请求，或者进程已经退出时也报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样；会话没有进程时什么都不做。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：飞书话题的请求从审批卡片或者网页（`POST /api/pending/decide`，见 [HTTP 接口](api.md) 的「等所有者处理的事」）回答、用 `/stop` 打断；自动化任务的独立运行和接口运行只拒绝权限请求（见 [自动化任务](automation.md) 的「独立运行」）；后台会话没有卡片，请求由所有者在网页上回答，或者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
+`Sessions.answer(会话, 请求 ID, 回答)` 回答 Agent 在等的权限请求或提问，回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。运行时收下回答以后，不等这个事件，会话的 `requests` 里就不再有这个请求，再回答一次报 `request_not_found`；前一次回答还在路上时，再回答报 `request_answering`。所以不论从哪里来，同一个请求不会回答两次。前一次没有送到时请求照旧在等，可以再回答。回答途中请求结束、同一个 ID 又开了另一个请求时，这次回答不算在新的请求上。Agent 已经不在等这个请求，或者进程已经退出时也报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样；会话没有进程时什么都不做。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：飞书话题的请求从审批卡片或者网页（`POST /api/pending/decide`，见 [HTTP 接口](api.md) 的「等所有者处理的事」）回答、用 `/stop` 打断；自动化任务的独立运行和接口运行只拒绝权限请求（见 [自动化任务](automation.md) 的「独立运行」）；后台会话没有卡片，请求由所有者在网页上回答，或者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
 
 ## 换新的上下文
 

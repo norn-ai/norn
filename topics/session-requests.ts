@@ -17,12 +17,10 @@ export type SessionWaits = { requests: { request: AgentRequest; since?: number }
 // How long the state of one session may take to read. The lists of what waits on the owner read many sessions, and one that cannot be read
 // must not keep the others from the owner.
 const readLimitMs = 3000;
-// How many of the latest waits of a session are read to find when those that are still there began.
-const waitsRead = 50;
 
 // What the agent of session session waits on. A session that is gone, or that cannot be read in time, waits on nothing that anyone can see.
 // The state is the control plane's own record, so a machine that is offline changes nothing here.
-export async function waitsOf(sessions: Pick<Sessions, 'get' | 'events'>, session: string): Promise<SessionWaits> {
+export async function waitsOf(sessions: Pick<Sessions, 'get'>, session: string): Promise<SessionWaits> {
   try {
     return await within(readLimitMs, readWaits(sessions, session));
   } catch {
@@ -30,16 +28,11 @@ export async function waitsOf(sessions: Pick<Sessions, 'get' | 'events'>, sessio
   }
 }
 
-async function readWaits(sessions: Pick<Sessions, 'get' | 'events'>, session: string): Promise<SessionWaits> {
-  const { status, stuck, requests } = await sessions.get(session);
-  const inTerminal = status === 'stuck' && stuck === 'terminal';
-  if (!inTerminal && !requests.length) return { requests: [] };
-  const { events } = await sessions.events([session], { types: ['request.opened', 'stuck'], limit: waitsRead });
-  const openedAt = (id: string) => events.findLast((e) => e.type === 'request.opened' && e.request.id === id)?.at;
-  const stuckAt = events.findLast((e) => e.type === 'stuck' && e.reason === 'terminal')?.at;
+async function readWaits(sessions: Pick<Sessions, 'get'>, session: string): Promise<SessionWaits> {
+  const { status, stuck, terminalSince, requests } = await sessions.get(session);
   return {
-    requests: requests.map((request) => ({ request, ...sinceOf(openedAt(request.id)) })),
-    ...(inTerminal && { terminal: sinceOf(stuckAt) }),
+    requests: requests.map(({ openedAt, ...request }) => ({ request, ...sinceOf(openedAt) })),
+    ...(status === 'stuck' && stuck === 'terminal' && { terminal: sinceOf(terminalSince) }),
   };
 }
 

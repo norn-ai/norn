@@ -152,14 +152,18 @@ export type SessionEvent = { session: SessionId; at: number; cursor: Cursor; for
 // ended.
 export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck' | 'suspended' | 'closed';
 
+// A request that the agent of a session waits on, and when it opened; without a time one that opened before the session layer kept it.
+export type WaitingRequest = AgentRequest & { openedAt?: number };
+
 // A session as it is now, for showing and looking up; what happens in it is told by its events.
 // - current: the inputs of the turn under way; queued: those that wait to be given; replyTo: the consumers that the inputs among them name,
 //   by the id of the input (see Sessions.send).
 // - turn: while a turn of the agent is under way, as far as the session layer has heard of it; continues is the id of the earlier turn that
 //   it goes on with, when the agent started it on its own once background work of that turn was done (see the turn.started event).
-// - requests: the requests that the agent waits on and that can still be answered; one whose answer the runtime took is no longer here, although
-//   its request.closed event comes later.
-// - stuck: while status is stuck, what it waits on (see StuckReason).
+// - requests: the requests that the agent waits on and that can be answered now, with when each opened.
+// - answering: the ids of the other requests of the agent, those that an answer is on its way to and those whose answer the runtime took and
+//   whose request.closed event is still to come: nobody can answer them (see Sessions.answer), but they are not over yet either.
+// - stuck: while status is stuck, what it waits on (see StuckReason); terminalSince: since when, for an agent that waits in its terminal.
 // - report: the latest report of the session (see Sessions.end).
 // - conversation: the id of the agent's conversation, with which the agent starts again and its transcript is read.
 // - lastActiveAt: the latest input, event or change of its agent.
@@ -172,8 +176,10 @@ export type SessionState = {
   queued: string[];
   turn?: { continues?: string };
   replyTo: Record<string, Consumer>;
-  requests: AgentRequest[];
+  requests: WaitingRequest[];
+  answering?: string[];
   stuck?: StuckReason;
+  terminalSince?: number;
   journalReason?: string;
   report?: SessionReport;
   consumers: { consumer: Consumer; types: SessionEventType[] }[];

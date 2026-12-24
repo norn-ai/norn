@@ -1666,6 +1666,95 @@ test('a request whose answer the runtime took waits for nobody from then on, als
   }
 });
 
+test('of two answers to a request only the first reaches the agent: one that comes while it is on its way is refused, the request waits again when the first did not get through, and an answer does not count for a request that took its id meanwhile', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '跑一下测试' });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    const standing = async () => {
+      const { requests, answering } = await f.sessions().get(session);
+      return { waits: requests.map((r) => r.id), answering };
+    };
+    assert.deepEqual(await standing(), { waits: ['q1'], answering: undefined });
+    // The runtime takes its time, and ends each answer as the test says.
+    const under: PromiseWithResolvers<void>[] = [];
+    f.runtime.answer = () => {
+      under.push(Promise.withResolvers<void>());
+      return under.at(-1)!.promise;
+    };
+    const allow = () => f.sessions().answer(session, 'q1', { decision: 'allow' });
+
+    const lost = allow();
+    assert.deepEqual(await standing(), { waits: [], answering: ['q1'] });
+    await assert.rejects(allow(), { code: 'request_answering' });
+    under[0].reject(Object.assign(Error('offline'), { code: 'machine_offline' }));
+    await assert.rejects(lost, { code: 'machine_offline' });
+    assert.deepEqual(await standing(), { waits: ['q1'], answering: undefined });
+
+    const taken = allow();
+    f.clock.now += 1000;
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'answered' });
+    f.runtime.emit('p1', { type: 'request.opened', request: { ...openRequest, inputPreview: 'rm -rf build' } });
+    await f.settle();
+    under[1].resolve();
+    await taken;
+    assert.deepEqual(await standing(), { waits: ['q1'], answering: undefined }, 'nobody answered the new request');
+
+    const last = allow();
+    under[2].resolve();
+    await last;
+    assert.deepEqual(await standing(), { waits: [], answering: ['q1'] }, 'until the runtime says that it closed');
+    await f.restart();
+    assert.deepEqual(await standing(), { waits: [], answering: ['q1'] });
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'answered' });
+    await f.settle();
+    assert.deepEqual(await standing(), { waits: [], answering: undefined });
+    assert.equal(under.length, 3);
+  } finally {
+    f.close();
+  }
+});
+
+test('the state says since when each request waits, and since when the agent waits in its terminal, also after a restart', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '跑一下测试' });
+    await f.settle();
+    const since = f.clock.now;
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    f.clock.now += 1000;
+    f.runtime.emit('p1', { type: 'request.opened', request: question });
+    await f.settle();
+    f.clock.now += 1000;
+    await f.restart();
+    assert.deepEqual((await f.sessions().get(session)).requests, [
+      { ...openRequest, openedAt: since },
+      { ...question, openedAt: since + 1000 },
+    ]);
+    const told = (await f.events('run')).filter((e) => e.type === 'request.opened').map((e) => e.request);
+    assert.deepEqual(told, [openRequest, question], 'the event names the request as the runtime does');
+
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'withdrawn' });
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q2', how: 'withdrawn' });
+    f.runtime.emit('p1', { type: 'stuck' });
+    await f.settle();
+    const stuckAt = f.clock.now;
+    f.clock.now += 1000;
+    f.runtime.emit('p1', { type: 'stuck' });
+    await f.settle();
+    await f.restart();
+    const { stuck, terminalSince } = await f.sessions().get(session);
+    assert.deepEqual({ stuck, terminalSince }, { stuck: 'terminal', terminalSince: stuckAt });
+  } finally {
+    f.close();
+  }
+});
+
 test('the requests that an agent waits on close as withdrawn before anything else when its process goes: it exits, the session closes, or an adopted agent exits', async () => {
   const f = sessionFixture();
   try {
