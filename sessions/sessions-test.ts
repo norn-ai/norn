@@ -1634,6 +1634,38 @@ test('an answer and an interrupt reach the agent of the session; an answer to a 
   }
 });
 
+test('a request whose answer the runtime took waits for nobody from then on, also before the runtime says that it closed and across a restart; a request that opens under the same id again waits again', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '跑一下测试' });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    f.runtime.emit('p1', { type: 'request.opened', request: question });
+    await f.settle();
+    // The runtime takes the answer, and its event that the request closed is still on its way.
+    const took: string[] = [];
+    f.runtime.answer = async (_process, request) => void took.push(request);
+    await f.sessions().answer(session, 'q1', { decision: 'allow' });
+    const waiting = async () => (await f.sessions().get(session)).requests.map((r) => r.id);
+    assert.deepEqual(await waiting(), ['q2']);
+    await assert.rejects(f.sessions().answer(session, 'q1', { decision: 'deny' }), { code: 'request_not_found' });
+    await f.restart();
+    assert.deepEqual(await waiting(), ['q2']);
+    await assert.rejects(f.sessions().answer(session, 'q1', { decision: 'deny' }), { code: 'request_not_found' });
+    assert.deepEqual(took, ['q1']);
+
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'answered' });
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    assert.deepEqual(await waiting(), ['q2', 'q1']);
+    await f.sessions().answer(session, 'q1', { decision: 'deny' });
+    assert.deepEqual(took, ['q1', 'q1']);
+  } finally {
+    f.close();
+  }
+});
+
 test('the requests that an agent waits on close as withdrawn before anything else when its process goes: it exits, the session closes, or an adopted agent exits', async () => {
   const f = sessionFixture();
   try {

@@ -157,6 +157,8 @@ export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck
 //   by the id of the input (see Sessions.send).
 // - turn: while a turn of the agent is under way, as far as the session layer has heard of it; continues is the id of the earlier turn that
 //   it goes on with, when the agent started it on its own once background work of that turn was done (see the turn.started event).
+// - requests: the requests that the agent waits on and that can still be answered; one whose answer the runtime took is no longer here, although
+//   its request.closed event comes later.
 // - stuck: while status is stuck, what it waits on (see StuckReason).
 // - report: the latest report of the session (see Sessions.end).
 // - conversation: the id of the agent's conversation, with which the agent starts again and its transcript is read.

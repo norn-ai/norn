@@ -140,6 +140,16 @@ function statusOf(s: SessionRecord, delivered: boolean): SessionStatus {
   return 'idle';
 }
 
+// The requests of session s that somebody can still answer: a request whose answer the runtime took waits for nobody (see answer).
+const unanswered = (s: SessionRecord) => s.requests.filter((r) => !s.answered?.includes(r.id));
+
+// Request request of session s is over, or another one opens under its id, which a runtime may count from 1 again.
+function requestGone(s: SessionRecord, request: string) {
+  s.requests = s.requests.filter((r) => r.id !== request);
+  s.answered = s.answered?.filter((id) => id !== request);
+  if (!s.answered?.length) delete s.answered;
+}
+
 // The inputs that go together in the next turn: those of queued in order while their texts stay within maxTurnChars, and at least one.
 // Whether input is a command for the agent: text that starts with /, which an agent takes as a command only at the start of a prompt of its
 // own, and only between turns (see AgentRuntime.deliver).
@@ -548,13 +558,22 @@ export class Sessions {
   }
 
   // Answers request request of the agent of session id; the request closes as answered once the runtime says so. Who may answer is for the
-  // layers above. A request that the agent no longer waits on, also one of an agent that exited, rejects with request_not_found, and a session
-  // that ended with closed.
+  // layers above. From the moment that the runtime took the answer nobody can answer the request again, and it is no longer among those
+  // that the session waits on (see get), although its request.closed event comes later. A request that the agent no longer waits on, also
+  // one of an agent that exited, rejects with request_not_found, and a session that ended with closed.
   async answer(id: SessionId, request: string, answer: Answer) {
     const s = this.#session(id);
     if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
-    if (!s.process) throw coded('request_not_found', `Agent 没有在等这个请求：${request}`);
+    if (!s.process || s.answered?.includes(request))
+      throw coded('request_not_found', `Agent 没有在等这个请求：${request}`);
     await this.#deps.runtime(s.spec.agent.machine).answer(s.process, request, answer);
+    this.#change(() => {
+      const current = this.#session(id);
+      // The event that it closed may have come before the call returned.
+      if (current.process !== s.process || !current.requests.some((r) => r.id === request)) return;
+      current.answered = [...(current.answered ?? []), request];
+      this.#store.saveSession(current);
+    });
   }
 
   // Interrupts the turn that the agent of session id works on, as Esc does in its terminal. A session without an agent has nothing to
@@ -1203,7 +1222,7 @@ export class Sessions {
       queued: queued.map((input) => input.id),
       ...(s.inTurn && { turn: { ...(s.parent && { continues: s.parent }) } }),
       replyTo,
-      requests: s.requests,
+      requests: unanswered(s),
       ...((s.outage?.notified || s.stuck || s.journal) &&
         s.closedAt === undefined && { stuck: s.outage?.notified ? s.outage.reason : (s.stuck ?? s.journal) }),
       ...(s.report && { report: s.report }),
@@ -1367,9 +1386,10 @@ export class Sessions {
         .find(({ event }) => event.type === 'stuck' && event.reason === s.stuck);
       if (stuck) waits.push(stuck);
     }
-    if (s.requests.length) {
+    const requests = unanswered(s);
+    if (requests.length) {
       const opened = this.#store.latestOfType(s.id, 'request.opened');
-      for (const request of s.requests) {
+      for (const request of requests) {
         const told = opened.find(({ event }) => event.type === 'request.opened' && event.request.id === request.id);
         if (told) waits.push(told);
       }
@@ -1632,12 +1652,13 @@ export class Sessions {
         break;
       }
       case 'request.opened':
-        s.requests = [...s.requests.filter((r) => r.id !== event.request.id), event.request];
+        requestGone(s, event.request.id);
+        s.requests = [...s.requests, event.request];
         if (s.stuck === 'terminal') delete s.stuck;
         this.#emit(s, { type: 'request.opened', request: event.request });
         break;
       case 'request.closed':
-        s.requests = s.requests.filter((r) => r.id !== event.request);
+        requestGone(s, event.request);
         this.#emit(s, { type: 'request.closed', request: event.request, how: event.how });
         mayBeFree = true;
         break;
@@ -1748,6 +1769,7 @@ export class Sessions {
   #withdrawRequests(s: SessionRecord) {
     for (const request of s.requests) this.#emit(s, { type: 'request.closed', request: request.id, how: 'withdrawn' });
     s.requests = [];
+    delete s.answered;
   }
 
   // Whether the handoff of the renew of session s has yet to go to the agent.
