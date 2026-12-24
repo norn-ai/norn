@@ -30,6 +30,9 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 // A registered observer: its handler and whether a drain of the journal is running for it.
 type Observer = { name: string; handler: Handler; running: Promise<void> | null };
 
+// The error of a delivery that a stop of the control plane cut while it was being sent: nobody knows how far it got.
+export const cutShort = 'interrupted';
+
 // The states of a delivery that is still on its way.
 export const unsettled: DeliveryState[] = ['awaiting', 'sending'];
 
@@ -45,9 +48,9 @@ export class Tasks {
     this.#store.tx(() => {
       for (const d of this.#store.inState('sending')) {
         d.state = 'failed';
-        d.error = 'interrupted';
+        d.error = cutShort;
         this.#store.saveDelivery(d);
-        this.#log(d.task, 'delivery.failed', { delivery: d.id, error: 'interrupted' });
+        this.#log(d.task, 'delivery.failed', { delivery: d.id, error: cutShort });
       }
     });
   }

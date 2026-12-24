@@ -19,7 +19,7 @@ import type { Address, Attachment, Body, DraftView, DocRole, Receipt } from '../
 import { ownerRef } from '../capabilities/owner-channel.ts';
 import type { OwnerMessage, Sent } from '../capabilities/owner-channel.ts';
 import type { Outbox, Progress } from './outbox.ts';
-import { unsettled } from '../tasks/task-core.ts';
+import { cutShort, unsettled } from '../tasks/task-core.ts';
 import { refused } from '../tasks/decisions.ts';
 import type { Tasks } from '../tasks/task-core.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
@@ -111,10 +111,27 @@ type DrawOptions = { failure?: string; onWeb?: boolean };
 function failure(owner: Machine | null, e: any) {
   if (!owner) return noChannel;
   if (e?.code === 'client_offline') return `${owner.name} 的 Bridge 客户端不在线`;
+  if (e?.code === 'disconnected') return `${owner.name} 的 Bridge 客户端在回答之前断开了`;
   if (e?.code === 'channel_unconfigured') return `${owner.name} 的 Bridge 客户端没有配置所有者通道`;
   if (e?.code === 'channel_unreachable' || e?.timedOut) return '所有者通道没有响应';
   if (e?.code === 'channel_refused') return '所有者通道拒绝了这次发送：' + publicText(e?.message);
   return brief(e) || '未知错误';
+}
+// Whether what an owner-channel call that failed with e was to send may have gone out all the same: the call went to the channel, and no
+// answer came back.
+const mayHaveGoneOut = (e: any) =>
+  e?.timedOut === true || e?.code === 'channel_unreachable' || e?.code === 'disconnected';
+// Why the send of a text ended without a result (reason), and what sending it again does: the channel sends a text once under its client id,
+// and a text that the owner changed goes out under another one.
+const textUnsure = (reason: string) => `${reason}，消息可能已经发出。原样重发不会重复；改了正文再发，可能会多发一条`;
+// Why attachment i of attachments did not go out (reason), after the text and the attachments before it did. unsure says that nobody knows
+// whether it did: the channel sends an image once, and a file again on every request.
+function attachmentFailure(attachments: Attachment[], i: number, reason: string, unsure: boolean) {
+  const before = `正文${i ? `和前 ${i} 个附件` : ''}已发出`;
+  const a = attachments[i];
+  if (!unsure) return `${before}，${label(a)} 没有发出去：${reason}`;
+  const again = a.kind === 'image' ? '重发不会重复' : '重发可能会多发一个';
+  return `${before}，不能确定${label(a)} 有没有发出：${reason}。${again}`;
 }
 // How long an image or a file may take to reach Feishu through the owner channel, in ms.
 const uploadMs = 120000;
@@ -164,7 +181,7 @@ export function ownerSink({
               })
             : channelOps.ownerSend(m, { chatId: address.chatId, ...params }))) as Sent;
         } catch (e) {
-          throw Error(failure(m, e));
+          throw Error(mayHaveGoneOut(e) ? textUnsure(failure(m, e)) : failure(m, e));
         }
         progress.text = sent;
         if (prefixed) progress.prefixed = true;
@@ -206,7 +223,7 @@ export function ownerSink({
           progress.attachments[a.id] = r.messageId;
           outbox.record(key, progress);
         } catch (e) {
-          throw Error(`正文${i ? `和前 ${i} 个附件` : ''}已发出，${label(a)} 没有发出去：${failure(m, e)}`);
+          throw Error(attachmentFailure(attachments, i, failure(m, e), mayHaveGoneOut(e)));
         }
       }
       let docs = {};
@@ -530,7 +547,7 @@ export class Messages {
       else await this.drawDecided(t, d);
       void this.tell(t.id, d, judged?.state === 'sent' ? 'judge' : this.edited(d) ? 'edited' : 'confirmed');
     } else if (r.type === 'delivery.failed') {
-      this.store.log('消息', `未能发到 ${to.chatName}：${d.error}`, 'error');
+      this.store.log('消息', `未能发到 ${to.chatName}：${this.failureOf(d)}`, 'error');
       // The judgment sent it and the send failed: the owner has to decide now, with the pending card that shows why.
       if (judged?.state === 'sent' && !this.store.cards.primary(t.id, d.id)) {
         this.deps.judgments.setState(d.id, 'asking');
@@ -595,6 +612,18 @@ export class Messages {
     if (this.deps.tasks.state(d.task) !== 'open') return '这个任务已经结束，草稿不能再发送';
     if (this.judging(d)) return '助手还在判断这条草稿，没有交给所有者确认';
   }
+  // Why the last send of draft d failed, as its card, its agent and the web page are told. A send that a stop of Bridge cut has no reason of its
+  // own, and may have got further than its record says.
+  failureOf(d: Delivery): string {
+    if (d.error !== cutShort) return d.error ?? '';
+    const stopped = '发送时 Bridge 重启了';
+    const { attachments = [] } = d.body as Body;
+    const progress = this.progress(d);
+    if (!progress?.text) return textUnsure(stopped);
+    const next = attachments.findIndex((a) => !Object.hasOwn(progress.attachments, a.id));
+    if (next < 0) return `正文和附件已发出，开放文档权限时 Bridge 重启了`;
+    return attachmentFailure(attachments, next, stopped, true);
+  }
   // The drafts that wait for the decision of an owner (see notWaiting), whether or not their card reached Feishu, each with the topic that
   // shows it (see topicOf), whom it goes to, all that it says and what it answers, why its last send failed, and since when it waits: when the
   // agent drafted it. Its text can change until it went out, which it did when only attachments are left to send.
@@ -615,7 +644,7 @@ export class Messages {
         text,
         ...(quoted && { replyTo: { sender: quoted.sender.name, text: quoted.text } }),
         attachments: attachments.map(({ kind, name, size }) => ({ kind, name, size })),
-        ...(d.state === 'failed' && { failure: d.error ?? '' }),
+        ...(d.state === 'failed' && { failure: this.failureOf(d) }),
         editable: !this.progress(d)?.text,
         since: d.createdAt,
       });
@@ -726,7 +755,7 @@ export class Messages {
       confirmed: '所有者确认后发出了',
       edited: '所有者改过后发出了',
       dropped: '所有者没有发',
-      failed: `发送失败（${clip(String(d.error), 100)}），等所有者处理`,
+      failed: `发送失败（${clip(this.failureOf(d), 100)}），等所有者处理`,
     }[how];
     const input = { id: `draft-${how}:${d.id}`, text: `[Bridge] 你起草发到「${to.chatName}」的消息：${ended}` };
     try {
@@ -785,9 +814,10 @@ export class Messages {
       }
     }
   }
-  // The card of delivery d of topic t as view, with failure above its text when given; onWeb says that the owner decided it on the web page. It
-  // also shows what the judgment made of the draft.
-  cardOf(t: TopicRoute, d: Delivery, view: DraftView, { failure, onWeb }: DrawOptions = {}): object {
+  // The card of delivery d of topic t as view, with failure above its text when given, else with that of its last send; onWeb says that the
+  // owner decided it on the web page. It also shows what the judgment made of the draft.
+  cardOf(t: TopicRoute, d: Delivery, view: DraftView, options: DrawOptions = {}): object {
+    const { failure = this.failureOf(d), onWeb } = options;
     const judgment = this.deps.judgments.get(d.id)?.judgment;
     return draftCard(d, view, {
       topic: t.title,
@@ -888,7 +918,7 @@ export class Messages {
   async decide(id: string, { action, text }: WebDecision): Promise<void> {
     if (action !== 'send' && action !== 'drop') throw refused('invalid_request', '草稿只能发送或者取消发送');
     const d = await this.settle(id, action === 'send', text, webNote);
-    if (d.state === 'failed') throw refused('failed', d.error ?? '');
+    if (d.state === 'failed') throw refused('failed', this.failureOf(d));
   }
   // A click of 这条该先问我 on the record of a draft that the judgment sent: the owner's correction, which the judgment reads from then on. It
   // changes nothing about the draft, which went out. Clicking again records nothing new.

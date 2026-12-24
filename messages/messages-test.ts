@@ -717,6 +717,8 @@ test('edit draws the form and cancel restores the pending card without changing 
     false,
   );
 });
+// What a failed send says when nobody knows whether the text went out: the channel sends it once under its key, and a changed text has another.
+const maybeSent = '消息可能已经发出。原样重发不会重复；改了正文再发，可能会多发一条';
 test('send failures name their cause on a pending card, log an error, and a retry click sends with the same key', async (t) => {
   const cases: [string, Error, string][] = [
     ['client offline', Object.assign(Error('offline'), { code: 'client_offline' }), 'machine-b 的 Bridge 客户端不在线'],
@@ -725,8 +727,17 @@ test('send failures name their cause on a pending card, log an error, and a retr
       Object.assign(Error('no config'), { code: 'channel_unconfigured' }),
       'machine-b 的 Bridge 客户端没有配置所有者通道',
     ],
-    ['channel unreachable', Object.assign(Error('unreachable'), { code: 'channel_unreachable' }), '所有者通道没有响应'],
-    ['request timeout', Object.assign(Error('timeout'), { timedOut: true }), '所有者通道没有响应'],
+    [
+      'channel unreachable',
+      Object.assign(Error('unreachable'), { code: 'channel_unreachable' }),
+      '所有者通道没有响应，' + maybeSent,
+    ],
+    ['request timeout', Object.assign(Error('timeout'), { timedOut: true }), '所有者通道没有响应，' + maybeSent],
+    [
+      'client gone while it sent',
+      Object.assign(Error('连接已断开'), { code: 'disconnected' }),
+      'machine-b 的 Bridge 客户端在回答之前断开了，' + maybeSent,
+    ],
     [
       'channel refused',
       Object.assign(Error('SENDER_CHANGED：账号已更换'), { code: 'channel_refused' }),
@@ -1217,7 +1228,10 @@ test('an attachment that fails fails the delivery with what already went out; �
   const failed = current(f, d),
     progress = f.outbox.progress(d.key);
   assert.equal(failed.state, 'failed');
-  assert.equal(failed.error, '正文和前 1 个附件已发出，文件 季度报告.pdf 没有发出去：所有者通道没有响应');
+  assert.equal(
+    failed.error,
+    '正文和前 1 个附件已发出，不能确定文件 季度报告.pdf 有没有发出：所有者通道没有响应。重发可能会多发一个',
+  );
   assert.deepEqual(progress, { text: sent, attachments: { [ids[0]]: 'img-1' } });
   assert.deepEqual(f.updates.at(-1)!.card, draftCard(failed, 'pending', { topic: '话题', render: 2, now, progress }));
   const updates = f.updates.length;
@@ -2342,6 +2356,25 @@ test('a draft that waits for the owner is listed whole: where it goes, its text 
   const failure = '正文已发出，图片 截图.png 没有发出去：所有者通道拒绝了这次发送：图片太大';
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed', message: failure });
   assert.deepEqual(f.messages.waitingDrafts(), [{ ...whole, failure, editable: false }]);
+});
+test('a send that Bridge stopped in the middle of says that the message may have gone out, and one that stopped among its attachments which of them nobody knows of', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  // What the draft says after a stop while the owner channel works on method, which the next start of the task core finds.
+  const cutAt = async (method: string) => {
+    f.respond(() => chat);
+    const { delivery: d } = await invoke(f, 'send', { chatId: 'chat-2', text: '正文', attachments: files });
+    f.respond((called) => (called === method ? new Promise(() => {}) : sent));
+    void f.messages.decide(d.id, { action: 'send' });
+    await f.flush();
+    await new Tasks(path.join(f.dir, 'tasks.db'), { sinks: {}, policy, now: () => now }).close();
+    return f.messages.waitingDrafts().find((item) => item.draftId === d.id)!.failure;
+  };
+  assert.equal(await cutAt('ownerSend'), '发送时 Bridge 重启了，' + maybeSent);
+  assert.equal(
+    await cutAt('ownerImage'),
+    '正文已发出，不能确定图片 截图.png 有没有发出：发送时 Bridge 重启了。重发不会重复',
+  );
 });
 test('发送 on the web page resolves once the message went out, and the card says that it was sent on the web page; a draft without a judgment is told to the agent as a click tells it', async (t) => {
   const f = fixture({ judge: true, forMember: true });
