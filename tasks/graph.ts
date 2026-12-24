@@ -23,17 +23,21 @@ import type {
 // on whatever becomes of the topic that it was made in, and so is the topic of the resident agent, which nothing hangs under either: the
 // resident hands out the owner's work, and as an upstream it would hide most of that work under one row.
 
+// Where the agent of a topic or a background ask runs, by the names that a view shows (see whereItRuns).
+type Where = Pick<GraphNode, 'machine' | 'agent'>;
+
 // What the graph needs of a topic that is there, which one of a removed binding is not.
 // - openedBy: who opened it for an agent (see Topic.openedBy).
 // - tookOverRun: the topic took over the session of that run, so it is the same agent that goes on, and not a new one.
 // - askers: who follows its final replies since they asked it in its chat (see Topics.replyFollowers).
 // - openedBy and askers say what the records say, also when the one that they name is gone: the origin of the topic stays what it was.
 // - taskId: the task that it holds, which several topics can hold one after the other (see TopicTasks).
-// - viaApi: a caller of the API opened it. activeAt: when it last did something, by its task log.
-export type TopicFacts = {
+// - viaApi: a caller of the API opened it. activeAt: when it last did something, by its task log. chat: the name of its chat.
+export type TopicFacts = Where & {
   id: string;
   title: string;
   bindingId: string;
+  chat?: string;
   state: ConsoleTopicState;
   status?: SessionStatus;
   taskState: TaskState;
@@ -50,7 +54,7 @@ export type TopicFacts = {
 
 // What the graph needs of a background ask, by the names under which the console lists it (see Asks.view). asker is who asked or delegated
 // it; delegated tells which of the two.
-export type AskFacts = {
+export type AskFacts = Where & {
   id: string;
   title: string;
   bindingId: string;
@@ -63,11 +67,11 @@ export type AskFacts = {
   delegated?: true;
 };
 
-// What the graph needs of an automation task that is there, as Schedules.consoleList gives it.
+// What the graph needs of an automation task that is there, as Schedules.consoleList gives it, with the name of its chat.
 export type ScheduleFacts = Pick<
   ConsoleSchedule,
   'id' | 'bindingId' | 'name' | 'task' | 'phrase' | 'paused' | 'active' | 'runs' | 'recentEvents' | 'createdAt'
->;
+> & { chat?: string };
 
 export type GraphFacts = { topics: TopicFacts[]; asks: AskFacts[]; schedules: ScheduleFacts[] };
 
@@ -260,6 +264,8 @@ function recordedAsk(ask: AskLinks): Recorded {
   return { key: `ask:${ask.id}`, createdAt: ask.createdAt, relations };
 }
 
+const whereOf = ({ machine, agent }: Where): Where => ({ ...(machine && { machine }), ...(agent && { agent }) });
+
 // A topic is live until it is closed, also while it waits for the choice of an agent and after its start failed.
 function topicNode(t: TopicFacts): GraphNode {
   return {
@@ -268,6 +274,8 @@ function topicNode(t: TopicFacts): GraphNode {
     id: t.id,
     title: t.title,
     bindingId: t.bindingId,
+    ...(t.chat && { chat: t.chat }),
+    ...whereOf(t),
     state: t.state,
     ...(t.status && { status: t.status }),
     outcome: t.taskState,
@@ -292,6 +300,7 @@ function askNode(ask: AskFacts): GraphNode {
     id: ask.id,
     title: ask.title,
     bindingId: ask.bindingId,
+    ...whereOf(ask),
     state: ask.state,
     ...(ask.status && { status: ask.status }),
     ...(ask.report && { outcome: ask.report.achieved ? ('achieved' as const) : ('dropped' as const) }),
@@ -312,6 +321,7 @@ function scheduleNode(s: ScheduleFacts, now: number): GraphNode {
     id: s.id,
     title: scheduleName(s),
     bindingId: s.bindingId,
+    ...(s.chat && { chat: s.chat }),
     state: s.paused ? 'paused' : 'active',
     ...(lastRun && { outcome: lastRun.outcome }),
     phrase: s.phrase,

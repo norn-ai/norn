@@ -1,13 +1,17 @@
 import { graphRoots, graphTree, rootKeys } from './graph.ts';
+import { whereItRuns } from '../capabilities/agent-configs.ts';
+import type { Store } from './storage.ts';
 import type { GraphFacts } from './graph.ts';
 import type { GraphNodeKey, GraphRootsResponse, GraphTreeResponse } from './graph-types.ts';
 import type { Asks } from '../asks/asks.ts';
 import type { Schedules } from '../schedules/schedules.ts';
+import type { Chats } from '../topics/chats.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
 
 type Deps = {
   topics: Pick<TopicViews, 'graphFacts' | 'graphLinks'>;
-  asks: Pick<Asks, 'view' | 'graphLinks'>;
+  chats: Pick<Chats, 'of'>;
+  asks: Pick<Asks, 'view' | 'find' | 'graphLinks'>;
   schedules: Pick<Schedules, 'consoleList' | 'graphLinks'>;
   now: () => number;
 };
@@ -15,8 +19,10 @@ type Deps = {
 // What GET /api/graph/roots and GET /api/graph/tree answer (see docs/api.md): the graph of root sessions and their trees (see graph.ts) over
 // what the plugins that hold the records say of them now. It is worked out anew for each answer, since there are few enough sessions.
 export class SessionGraph {
+  #store: Pick<Store, 'data'>;
   #deps: Deps;
-  constructor(deps: Deps) {
+  constructor(store: Pick<Store, 'data'>, deps: Deps) {
+    this.#store = store;
     this.#deps = deps;
   }
 
@@ -42,8 +48,12 @@ export class SessionGraph {
   }
 
   async #facts(): Promise<GraphFacts> {
-    const { topics, asks, schedules } = this.#deps;
-    return { topics: await topics.graphFacts(), asks: await asks.view(), schedules: schedules.consoleList() };
+    const { topics, chats, asks, schedules } = this.#deps;
+    return {
+      topics: await topics.graphFacts(),
+      asks: (await asks.view()).map((ask) => ({ ...ask, ...whereItRuns(this.#store.data, asks.find(ask.id) ?? {}) })),
+      schedules: schedules.consoleList().map((s) => ({ ...s, chat: chats.of(s)?.name })),
+    };
   }
 }
 

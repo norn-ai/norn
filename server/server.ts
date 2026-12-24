@@ -384,7 +384,13 @@ const agentRefs = new AgentRefs(store.taskRefs, {
 });
 const scheduleEvents = new ScheduleEvents(store.scheduleSecrets, { schedules, holders: agentRefs, topics });
 // The root sessions and the tree under each, for the session page of the console.
-const sessionGraph = new SessionGraph({ topics: topicViews, asks, schedules, now: Date.now });
+const sessionGraph = new SessionGraph(store.tasks, {
+  topics: topicViews,
+  chats: topics.chats,
+  asks,
+  schedules,
+  now: Date.now,
+});
 const apiTopics = new ApiTopics(store.topics, {
     topics,
     send: (...args) => platforms.send(...args),

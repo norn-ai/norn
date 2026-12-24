@@ -20,6 +20,17 @@ export const isAgentKind = (kind: unknown) => oneOf(agentKinds, kind);
 // What the console and the cards call a configuration unless it is named: machine, kind and model, such as machine-a · Claude · Seed.
 export const configName = (m: Pick<Machine, 'name'>, kind: Kind, model?: string) =>
   [m.name, kinds[kind], model].filter(Boolean).join(' · ');
+// What a view calls the machine and the agent that a record names: the machine by its name, and the agent by that of the configuration that
+// it was started with. An agent without one, as one that was taken over from its terminal, goes by its kind. What the record does not say,
+// or says of a machine or a configuration that was deleted, is left out.
+export function whereItRuns(
+  data: ConfigData,
+  { machineId, agentConfigId, kind }: { machineId?: string; agentConfigId?: string; kind?: string },
+): { machine?: string; agent?: string } {
+  const machine = data.machines.find((m) => m.id === machineId)?.name;
+  const agent = data.agentConfigs.find((c) => c.id === agentConfigId)?.name ?? (kind && (kinds[kind] ?? kind));
+  return { ...(machine && { machine }), ...(agent && { agent }) };
+}
 // A model is named as the agent takes it on its command line, such as sonnet or gpt-5.1-codex, and never starts with a dash.
 const modelName = /^[A-Za-z0-9][A-Za-z0-9._:\/[\]-]{0,99}$/;
 function model(v: unknown) {

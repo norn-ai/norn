@@ -154,6 +154,49 @@ test('the topic of the resident agent is a root with nothing under it, and what 
   }
 });
 
+// What the node of the session whose key is key says of where it runs: its chat, its machine and its agent.
+async function placeOf(f: Fixture, key: string) {
+  const { status, body } = await sessionGraphOf(f).tree(key);
+  assert.equal(status, 200);
+  const { chat, machine, agent } = (body as GraphTreeResponse).nodes.find((node) => node.key === key)!;
+  return { chat, machine, agent };
+}
+
+test('a node names the chat of its topic, the machine and the agent configuration that it runs on and as; a background ask has no chat', async () => {
+  const f = await askFixture();
+  try {
+    f.later(1000);
+    const { topicId: ask } = await f.ask({ chat: undefined, agentConfig: '评审用' });
+    await f.settle();
+    const topic = `topic:${f.t.id}`;
+    assert.deepEqual(await placeOf(f, topic), { chat: '个人助手', machine: 'machine-b', agent: 'machine-b · Claude' });
+    assert.deepEqual(await placeOf(f, `ask:${ask}`), { chat: undefined, machine: 'machine-b', agent: '评审用' });
+    const [root] = (await sessionGraphOf(f).roots()).roots;
+    assert.deepEqual([root.node.key, root.node.machine, root.node.agent], [topic, 'machine-b', 'machine-b · Claude']);
+
+    // An agent that was taken over from its terminal has no configuration: it goes by its kind.
+    Object.assign(f.t, { agentConfigId: undefined, adopted: { kind: 'codex' } });
+    assert.equal((await placeOf(f, topic)).agent, 'Codex');
+    // Nothing is made up for a topic that no routing gave a machine and a configuration yet, or whose records are gone.
+    Object.assign(f.t, { machineId: undefined, adopted: undefined });
+    assert.deepEqual(await placeOf(f, topic), { chat: '个人助手', machine: undefined, agent: undefined });
+    Object.assign(f.t, { machineId: 'deleted', agentConfigId: 'deleted' });
+    assert.deepEqual(await placeOf(f, topic), { chat: '个人助手', machine: undefined, agent: undefined });
+  } finally {
+    f.close();
+  }
+});
+
+test('the node of an automation task names its chat, and neither a machine nor an agent, which it has none of between two runs', async () => {
+  const f = scheduleFixture();
+  try {
+    const s = f.schedules.add(daily);
+    assert.deepEqual(await placeOf(f, `schedule:${s.id}`), { chat: '个人助手', machine: undefined, agent: undefined });
+  } finally {
+    f.close();
+  }
+});
+
 test('the tree of no key or of one of no kind is refused, and that of a session that is not there is not found', async () => {
   const f = await askFixture();
   try {

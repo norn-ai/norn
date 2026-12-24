@@ -24,6 +24,12 @@ export type GraphNode = {
   id: string;
   title: string;
   bindingId: string;
+  // The name of the chat of a topic or an automation task. A background ask has none: nothing of it can be seen in a chat.
+  chat?: string;
+  // The names of the machine that the agent runs on and of its agent configuration, or of the kind of an agent without one, as one that
+  // was taken over from its terminal. Absent while they are not known, and on automation tasks, which have no agent between two runs.
+  machine?: string;
+  agent?: string;
   state: GraphNodeState;
   status?: SessionStatus;
   outcome?: GraphNodeOutcome;

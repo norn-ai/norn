@@ -1,4 +1,5 @@
 import { consoleState } from './console-topics.ts';
+import { whereItRuns } from '../capabilities/agent-configs.ts';
 import { sessionRefOf } from './topics.ts';
 import { sessionWords, statusWords, taskWords } from './opened-topics.ts';
 import { stateOf, waitsOf } from './session-requests.ts';
@@ -166,6 +167,8 @@ export class TopicViews {
       ...this.#linksOf(t, tasks.taskOf(t)),
       title: t.title,
       bindingId: t.bindingId,
+      chat: this.#topics.chats.of(t)?.name,
+      ...whereItRuns(this.#store.data, { ...t, kind: t.adopted?.kind }),
       state: consoleState(t.state),
       status: statuses.get(t.id),
       taskState: tasks.stateOf(t),
