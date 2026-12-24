@@ -71,6 +71,15 @@ export type ScheduleFacts = Pick<
 
 export type GraphFacts = { topics: TopicFacts[]; asks: AskFacts[]; schedules: ScheduleFacts[] };
 
+// What of these facts the place of a node in its tree follows from, which the records of the plugins hold without the state of a session.
+export type TopicLinks = Pick<
+  TopicFacts,
+  'id' | 'createdAt' | 'resident' | 'openedBy' | 'tookOverRun' | 'askers' | 'taskId'
+>;
+export type AskLinks = Pick<AskFacts, 'id' | 'createdAt' | 'asker' | 'delegated'>;
+export type ScheduleLinks = Pick<ScheduleFacts, 'id' | 'createdAt'>;
+export type GraphLinks = { topics: TopicLinks[]; asks: AskLinks[]; schedules: ScheduleLinks[] };
+
 // The most nodes that the answer for one tree holds, against an agent that opens thousands of sessions (see kept).
 const treeLimit = 400;
 
@@ -80,10 +89,11 @@ const kindOrder: GraphEdgeKind[] = ['opened', 'asked', 'delegated', 'continued']
 // What a record says of why a node is there: from whom, and how.
 type Relation = { from: GraphNodeKey; kind: GraphEdgeKind };
 // A node with what its records say. taskId is the task that makes it go on from the topic that held it before.
-type Recorded = { node: GraphNode; relations: Relation[]; taskId?: string };
-// A node in its tree: root is the key of the root of the tree. upstreams are those of its relations that count, each other node once; the
-// first is the one that it hangs under in the tree, and there is none for a root.
-type Placed = { node: GraphNode; upstreams: Relation[]; root: GraphNodeKey };
+type Recorded = Pick<GraphNode, 'key' | 'createdAt' | 'resident'> & { relations: Relation[]; taskId?: string };
+// The place of a node in its tree: root is the key of the root of the tree. upstreams are those of its relations that count, each other node
+// once; the first is the one that it hangs under in the tree, and there is none for a root.
+type Place = { upstreams: Relation[]; root: GraphNodeKey };
+type Placed = Place & { node: GraphNode };
 
 // GET /api/graph/roots: every root with what its whole tree adds up to, the one with the latest activity in its tree first.
 export function graphRoots(facts: GraphFacts, now: number): GraphRoot[] {
@@ -112,37 +122,55 @@ export function graphTree(facts: GraphFacts, key: GraphNodeKey, now: number): Gr
   };
 }
 
-// The nodes of facts, each placed in its tree, in the order of their creation. Only a node created before can be an upstream, so every
-// upstream is placed before what hangs under it, a root before all of its tree, and records that name each other make no loop.
-function placedNodes(facts: GraphFacts, now: number): Placed[] {
-  const recorded: Recorded[] = [
-    ...facts.topics.map(recordedTopic),
-    ...facts.asks.map(recordedAsk),
-    ...facts.schedules.map((s) => ({ node: scheduleNode(s, now), relations: [] })),
-  ].sort((a, b) => compareCreation(a.node, b.node));
+// The key of the root of the tree that each node is in, by the key of the node; a root has its own.
+export function rootKeys(links: GraphLinks): Map<GraphNodeKey, GraphNodeKey> {
+  return new Map([...places(links)].map(([key, { root }]) => [key, root]));
+}
 
-  const placed = new Map<GraphNodeKey, Placed>();
+// The nodes of facts, each placed in its tree, in the order of their creation.
+function placedNodes(facts: GraphFacts, now: number): Placed[] {
+  const nodes = new Map(
+    [
+      ...facts.topics.map(topicNode),
+      ...facts.asks.map(askNode),
+      ...facts.schedules.map((s) => scheduleNode(s, now)),
+    ].map((node) => [node.key, node]),
+  );
+  return [...places(facts)].map(([key, { upstreams, root }]) => ({ node: nodes.get(key)!, upstreams, root }));
+}
+
+// The place of each node, by its key, in the order of their creation. Only a node created before can be an upstream, so every upstream is
+// placed before what hangs under it, a root before all of its tree, and records that name each other make no loop.
+function places(links: GraphLinks): Map<GraphNodeKey, Place> {
+  const recorded: Recorded[] = [
+    ...links.topics.map(recordedTopic),
+    ...links.asks.map(recordedAsk),
+    ...links.schedules.map(({ id, createdAt }) => ({ key: `schedule:${id}` as const, createdAt, relations: [] })),
+  ].sort(compareCreation);
+
+  const placed = new Map<GraphNodeKey, Place & { record: Recorded }>();
   // By task, the latest of the topics placed so far that hold it: the next one that holds it goes on from that one, and not from the first,
   // since each adoption goes on with the conversation of the one before.
   const holders = new Map<string, GraphNodeKey>();
-  for (const { node, relations, taskId } of recorded) {
+  for (const record of recorded) {
+    const { key, relations, taskId } = record;
     const holder = taskId && holders.get(taskId);
     const upstreams = countedUpstreams(
       holder ? [...relations, { from: holder, kind: 'continued' }] : relations,
       placed,
     );
-    const root = upstreams.length ? placed.get(upstreams[0].from)!.root : node.key;
-    placed.set(node.key, { node, upstreams, root });
-    if (taskId) holders.set(taskId, node.key);
+    const root = upstreams.length ? placed.get(upstreams[0].from)!.root : key;
+    placed.set(key, { record, upstreams, root });
+    if (taskId) holders.set(taskId, key);
   }
-  return [...placed.values()];
+  return placed;
 }
 
 // Of relations, those whose upstream counts, the one to hang under first (see kindOrder), and among those of one kind the one created
 // first. An upstream counts when it is among placed, the nodes created before, and is not the resident agent; one that is gone does not,
 // which makes a node that has no other a root. An upstream that several relations name counts once, by the first of them.
-function countedUpstreams(relations: Relation[], placed: Map<GraphNodeKey, Placed>): Relation[] {
-  const nodeOf = (relation: Relation) => placed.get(relation.from)?.node;
+function countedUpstreams(relations: Relation[], placed: Map<GraphNodeKey, { record: Recorded }>): Relation[] {
+  const nodeOf = (relation: Relation) => placed.get(relation.from)?.record;
   return relations
     .filter((relation) => {
       const upstream = nodeOf(relation);
@@ -202,11 +230,11 @@ function kept(tree: Placed[], asked: Placed): Placed[] {
 }
 
 // The order of creation, by the key within the same millisecond, so that of any two nodes one comes first.
-function compareCreation(a: GraphNode, b: GraphNode) {
+function compareCreation(a: Recorded, b: Recorded) {
   return a.createdAt - b.createdAt || compareKeys(a, b);
 }
 
-function compareKeys(a: GraphNode, b: GraphNode) {
+function compareKeys(a: Pick<GraphNode, 'key'>, b: Pick<GraphNode, 'key'>) {
   return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 
@@ -217,19 +245,19 @@ function keyOf(ref: OpenedBy): GraphNodeKey {
 
 // Topic t with its relations. Those of the resident agent are left out, its task too, so that it neither goes on from a topic nor stands
 // between two that hold the same task.
-function recordedTopic(t: TopicFacts): Recorded {
-  const node = topicNode(t);
-  if (t.resident) return { node, relations: [] };
+function recordedTopic(t: TopicLinks): Recorded {
+  const node = { key: `topic:${t.id}` as const, createdAt: t.createdAt };
+  if (t.resident) return { ...node, resident: true, relations: [] };
   const relations: Relation[] = t.askers.map((asker) => ({ from: keyOf(asker), kind: 'asked' }));
   if (t.openedBy) relations.push({ from: keyOf(t.openedBy), kind: t.tookOverRun ? 'continued' : 'opened' });
-  return { node, relations, taskId: t.taskId };
+  return { ...node, relations, taskId: t.taskId };
 }
 
-function recordedAsk(ask: AskFacts): Recorded {
+function recordedAsk(ask: AskLinks): Recorded {
   const relations: Relation[] = ask.asker
     ? [{ from: keyOf(ask.asker), kind: ask.delegated ? 'delegated' : 'asked' }]
     : [];
-  return { node: askNode(ask), relations };
+  return { key: `ask:${ask.id}`, createdAt: ask.createdAt, relations };
 }
 
 // A topic is live until it is closed, also while it waits for the choice of an agent and after its start failed.

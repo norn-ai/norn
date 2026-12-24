@@ -1,6 +1,6 @@
 import test from 'node:test';
 import { assert } from '../testing/fixtures.ts';
-import { graphRoots, graphTree } from './graph.ts';
+import { graphRoots, graphTree, rootKeys as rootKeysOf } from './graph.ts';
 import type { ConsoleSchedule } from '../schedules/schedules.ts';
 import type { SessionStatus } from '../sessions/session-types.ts';
 import type { AskFacts, GraphFacts, TopicFacts } from './graph.ts';
@@ -64,7 +64,13 @@ const facts = (given: Partial<GraphFacts>): GraphFacts => ({ topics: [], asks: [
 const rootsOf = (given: Partial<GraphFacts>) => graphRoots(facts(given), now);
 const rootKeys = (given: Partial<GraphFacts>) => rootsOf(given).map((root) => root.node.key);
 const rootAt = (given: Partial<GraphFacts>, key: GraphNodeKey) => rootsOf(given).find((root) => root.node.key === key)!;
-const treeOf = (given: Partial<GraphFacts>, key: GraphNodeKey) => graphTree(facts(given), key, now)!;
+// The tree that the node with key is in. The root that rootKeys gives each of its nodes is the root of the tree, whichever rule placed them.
+const treeOf = (given: Partial<GraphFacts>, key: GraphNodeKey) => {
+  const tree = graphTree(facts(given), key, now)!;
+  const roots = rootKeysOf(facts(given));
+  for (const node of tree.nodes) assert.equal(roots.get(node.key), tree.nodes[0].key);
+  return tree;
+};
 // The edges of a tree in short, as "from kind to", with those outside the tree in parentheses.
 const edgesOf = (given: Partial<GraphFacts>, key: GraphNodeKey) =>
   treeOf(given, key).edges.map(({ from, kind, to, tree }) => {

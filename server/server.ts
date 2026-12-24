@@ -457,6 +457,8 @@ const agentTasks = new AgentTasks(store.tasks, {
 });
 const apiPending = new ApiPending(store, {
   waits: ownerWaits,
+  graph: sessionGraph,
+  log: logWaits,
   chats: topics.chats,
   messages,
   requestCards: topics.requestCards,

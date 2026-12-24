@@ -38,9 +38,11 @@ import {
   routeProject,
   script,
   scripted,
+  sessionGraphOf,
   until,
   waitingOf,
 } from '../testing/fixtures.ts';
+import type { GraphRoot } from '../tasks/graph-types.ts';
 import type { Call } from '../machines/operations.ts';
 import type { AgentRequest } from '../runtimes/herdr/terminal.ts';
 import type { Topic } from '../topics/contracts.ts';
@@ -105,9 +107,12 @@ async function pendingFixture() {
     now,
   });
   const logged: string[] = [];
+  const graph = { rootKeys: () => sessionGraphOf(f).rootKeys() };
   const waits = ownerWaitsOf(f, { messages, agentSchedules }, logged);
   const api = new ApiPending(f.store, {
     waits,
+    graph,
+    log: (line) => logged.push(line),
     chats: { of: (record) => f.topics.chats.of(record) },
     messages,
     requestCards: { decide: (...args) => f.topics.requestCards.decide(...args) },
@@ -124,6 +129,7 @@ async function pendingFixture() {
     agentSchedules,
     apiRuns,
     logged,
+    graph,
     waits,
     later(ms: number) {
       clock.offset += ms;
@@ -251,8 +257,23 @@ test('GET /api/pending lists everything that waits on the owner, the newest firs
     times,
     times.toSorted((a, b) => b - a),
   );
-  const inGroup = { title: f.t.title, machine: 'machine-b', agent: 'machine-b · Claude', chat: '个人助手' };
-  const inBackground = { title: '评审 MR', machine: 'machine-b', agent: 'machine-b · Claude' };
+  // What the agent of the topic asked in the background and in another chat is in its tree.
+  const root = `topic:${f.t.id}`;
+  const inGroup = {
+    node: root,
+    root,
+    title: f.t.title,
+    machine: 'machine-b',
+    agent: 'machine-b · Claude',
+    chat: '个人助手',
+  };
+  const inBackground = {
+    node: `ask:${ask.id}`,
+    root,
+    title: '评审 MR',
+    machine: 'machine-b',
+    agent: 'machine-b · Claude',
+  };
   const shown = items.map(({ id, since, ...item }) => item);
   const offered = { toolName: 'Bash', preview: 'ls -la', decisions: ['allow', 'allow_always', 'deny'] };
   const next = (items[0] as PendingItem & { kind: 'proposal' }).next;
@@ -297,6 +318,8 @@ test('GET /api/pending lists everything that waits on the owner, the newest firs
     },
     { ...inBackground, kind: 'permission', ...offered },
     {
+      node: `topic:${review.id}`,
+      root,
       title: review.title,
       machine: 'machine-b',
       agent: '评审用',
@@ -588,13 +611,17 @@ test('what cannot be read keeps nothing else from the list: missing names what t
   assert.ok(f.logged[0].includes(f.t.id) && f.logged[0].includes('disk I/O error'));
   assert.ok(f.logged[1].includes(broken.id));
 
-  // A module that cannot say what it has.
+  // A module that cannot say what it has, and a graph that cannot be read, which leaves each item at the root of its own.
   f.agentSchedules.waitingProposals = () => Promise.reject(Error('no proposals'));
+  f.graph.rootKeys = () => {
+    throw Error('no graph');
+  };
   assert.deepEqual(await kinds(), {
     listed: [all[0], all[3]],
-    missing: ['Agent 的请求', '待发消息', '定时任务提案'],
+    missing: ['Agent 的请求', '待发消息', '定时任务提案', '所在的任务'],
   });
-  assert.equal(f.logged.length, 3);
+  for (const { node, root } of await f.items()) assert.equal(root, node);
+  assert.equal(f.logged.length, 4);
 });
 test('an agent that an owner is about to adopt is not listed; once it is bound to a topic, whether from its terminal or from the run of an automation task, its requests are listed under the topic and can be decided', async (t) => {
   const f = await pendingFixture();
@@ -728,10 +755,12 @@ test('GET /api/pending and POST /api/pending/decide answer the access key only, 
   const asking = async () => (await items()).filter((item) => item.kind === 'permission');
   await until(async () => (await asking()).length === 2, 'the topic and the background ask wait on their requests');
   const requests = await asking();
-  assert.deepEqual(requests.map(({ title, machine, chat }) => [title, machine, chat]).sort(), [
-    ['修登录', 'machine-b', route.name],
-    ['评审 MR', 'machine-b', undefined],
+  assert.deepEqual(requests.map(({ node, root, title, machine, chat }) => [node, root, title, machine, chat]).sort(), [
+    ['ask:ask-1', 'topic:t-open', '评审 MR', 'machine-b', undefined],
+    ['topic:t-open', 'topic:t-open', '修登录', 'machine-b', route.name],
   ]);
+  const { roots } = (await call('GET', '/api/graph/roots', bearer)).body;
+  assert.deepEqual(roots.map((root: GraphRoot) => root.node.key).sort(), ['topic:t', 'topic:t-open']);
   for (const { id } of requests) {
     const allow = { id, action: 'allow' };
     assert.deepEqual(await decide(allow), { status: 200, body: { ok: true } });
@@ -745,9 +774,19 @@ test('GET /api/pending and POST /api/pending/decide answer the access key only, 
   );
 
   assert.deepEqual(
-    (await items()).map(({ id, title, machine, agent, chat }) => [id, title, machine, agent, chat]),
+    (await items()).map(({ id, node, root, title, machine, agent, chat }) => [
+      id,
+      node,
+      root,
+      title,
+      machine,
+      agent,
+      chat,
+    ]),
     ['proposal.proposal-1', `draft.${draft.id}`].map((id) => [
       id,
+      'topic:t',
+      'topic:t',
       '排查告警',
       'machine-b',
       routeConfig.name,

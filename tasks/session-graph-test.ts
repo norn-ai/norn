@@ -12,38 +12,29 @@ import {
   openerFixture,
   residentOpener,
   scheduleFixture,
-  topicViewsOf,
+  sessionGraphOf,
   webapp,
   withProjects,
 } from '../testing/fixtures.ts';
-import { SessionGraph } from './session-graph.ts';
 import type { GraphTreeResponse } from './graph-types.ts';
-import type { Asks } from '../asks/asks.ts';
-import type { Schedules } from '../schedules/schedules.ts';
 
-type Fixture = Parameters<typeof topicViewsOf>[0] & { asks?: Asks; schedules?: Schedules };
-
-// The graph over the records of fixture f, whose asks and schedules are the latest that were built, when it has them.
-const graphOf = (f: Fixture) =>
-  new SessionGraph({
-    topics: topicViewsOf(f),
-    asks: { view: async () => (await f.asks?.view()) ?? [] },
-    schedules: { consoleList: () => f.schedules?.consoleList() ?? [] },
-    now: Date.now,
-  });
+type Fixture = Parameters<typeof sessionGraphOf>[0];
 
 // Each root by its key, with how many sessions are under it.
 const rootsOf = async (f: Fixture) => {
-  const { roots } = await graphOf(f).roots();
+  const { roots } = await sessionGraphOf(f).roots();
   return Object.fromEntries(roots.map((root) => [root.node.key, root.descendants]));
 };
 
-// The tree of the session whose key is node: its nodes by key, and its edges as [from, kind, to].
+// The tree of the session whose key is node: its nodes by key, and its edges as [from, kind, to]. rootKeys gives the root of the tree as that
+// of each node.
 async function treeOf(f: Fixture, node: string) {
-  const { status, body } = await graphOf(f).tree(node);
+  const { status, body } = await sessionGraphOf(f).tree(node);
   assert.equal(status, 200);
   const { nodes, edges, omitted } = body as GraphTreeResponse;
   assert.equal(omitted, 0);
+  const roots = sessionGraphOf(f).rootKeys();
+  for (const { key } of nodes) assert.equal(roots.get(key), nodes[0].key);
   return { nodes: nodes.map((node) => node.key), edges: edges.map((edge) => [edge.from, edge.kind, edge.to]) };
 }
 
@@ -169,11 +160,11 @@ test('the tree of no key or of one of no kind is refused, and that of a session 
     f.later(1000);
     const { topicId: ask } = await f.ask({ chat: undefined });
     await f.settle();
-    const statusOf = async (node: string | null) => (await graphOf(f).tree(node)).status;
+    const statusOf = async (node: string | null) => (await sessionGraphOf(f).tree(node)).status;
     for (const node of [null, '', f.t.id, `run:${f.t.id}`]) assert.equal(await statusOf(node), 400);
     const missing = { status: 404, body: { error: '没有这个会话' } };
     for (const node of ['topic:gone', `ask:${f.t.id}`, `topic:${ask}`]) {
-      assert.deepEqual(await graphOf(f).tree(node), missing);
+      assert.deepEqual(await sessionGraphOf(f).tree(node), missing);
     }
     assert.equal(await statusOf(`ask:${ask}`), 200);
   } finally {

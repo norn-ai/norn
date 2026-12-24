@@ -766,6 +766,11 @@ export class Schedules {
       }));
   }
 
+  // What the place of each schedule in the graph of sessions follows from (see tasks/graph.ts).
+  graphLinks() {
+    return this.store.data.schedules.filter((s) => !s.going).map(({ id, createdAt }) => ({ id, createdAt }));
+  }
+
   // Schedules shaped for the console (/api/state): with their runs and recent events, trigger, phrase, next run, active flag, how many
   // messages or events wait, topic title and the address of an event schedule, without their inner fields (see Inner).
   consoleList(): ConsoleSchedule[] {

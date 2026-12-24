@@ -407,6 +407,8 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | --- | --- |
 | `id` | 处理时用的 ID，只含 `A–Z a–z 0–9 . _ ~ -`，在这件事等待期间不变。调用方不解释它的内容。 |
 | `kind` | `draft`、`permission`、`question`、`proposal` 或 `blocked`。 |
+| `node` | 它所在的话题或后台会话：`topic:<ID>` 或 `ask:<ID>`，和会话关系图里节点的 `key` 一样。 |
+| `root` | `node` 所在的树的根的 `key`，和 `GET /api/graph/roots` 里的 `node.key` 一致；它自己就是根时等于 `node`。 |
 | `title` | 话题或后台会话的标题。 |
 | `machine` | Agent 所在机器的名字。 |
 | `agent` | Agent 配置的名称；接管来的 Agent 没有配置，写它的种类，例如「Claude」。 |
@@ -426,7 +428,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 - 权限请求和提问包括话题的和后台会话（`norn task ask`、`norn task delegate`）的。话题的请求不管卡片发没发到飞书都列出。没有给出任何可选操作的权限请求、没有问题的提问只能在终端里回答，列成 `blocked`，`waitsOn` 写它在等什么；处理它得到 400。
 - 不列出：助手还在判断的草稿、任务已经结束的草稿、已过期的定时任务、正在处理的事，以及自动化任务的独立运行和接口运行里的请求（它们有自己的无人值守规则，见 [自动化任务](automation.md) 的「独立运行」）。
 - 草稿、请求和定时任务都从控制面自己的记录读，不问机器，所以机器断开连接时照样列出。停在终端里的 Agent 例外：机器断开连接持续一段时间后，会话层报它在等机器，就不再列。
-- 有读不出来的，只少它自己的条目，其他照常返回：一个会话、一份草稿的发送记录读不出来时少这一个的，一类整个读不出来时少这一类。`missing` 写明少了哪几类：「Agent 的请求」「待发消息」「定时任务提案」；网页要显示出来，不能让所有者以为只有这些。原因记在日志里，一直读不出来时只记第一次。
+- 有读不出来的，只少它自己的条目，其他照常返回：一个会话、一份草稿的发送记录读不出来时少这一个的，一类整个读不出来时少这一类。`missing` 写明少了哪几类：「Agent 的请求」「待发消息」「定时任务提案」；网页要显示出来，不能让所有者以为只有这些。推不出关系图时条目都在，`root` 都等于 `node`，`missing` 里有「所在的任务」。原因记在日志里，一直读不出来时只记第一次。
 
 ### `POST /api/pending/decide`
 
@@ -633,7 +635,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `GET /api/graph/roots`、`GET /api/graph/tree` | `tasks/session-graph.ts` 的 `SessionGraph` 向话题、后台会话和自动化任务取事实，`tasks/graph.ts` 的 `graphRoots` 和 `graphTree` 推出上游、根和树；字段的类型是 `tasks/graph-types.ts`。 |
 | `GET /api/sessions/events` | `server/server.ts` 的 `sessionEvents`：检查会话 ID 的个数和 `limit`，按 2,000,000 个字符的上限裁剪；读事件和其余参数的检查在 `sessions/sessions.ts` 的 `Sessions.events`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），交给会话用 `ResidentSessions.notice`（`topics/resident-sessions.ts`）。 |
-| `GET /api/pending`、`POST /api/pending/decide` | `server/api-pending.ts` 的 `ApiPending`。列表的来源是 `tasks/owner-waits.ts` 的 `OwnerWaits`，和 `norn task waiting` 共用；处理按 ID 的种类交给 `Messages.decide`、`RequestCards.decide`、`Asks.decide` 或 `AgentSchedules.decide`，拒绝的种类是 `tasks/decisions.ts` 的 `Refusal`。请求的读取和回答在 `topics/session-requests.ts`，话题和后台会话共用。路由在跨站检查之前，没有密钥的请求一律得到 401。 |
+| `GET /api/pending`、`POST /api/pending/decide` | `server/api-pending.ts` 的 `ApiPending`。列表的来源是 `tasks/owner-waits.ts` 的 `OwnerWaits`，和 `norn task waiting` 共用；`root` 来自 `SessionGraph.rootKeys`；处理按 ID 的种类交给 `Messages.decide`、`RequestCards.decide`、`Asks.decide` 或 `AgentSchedules.decide`，拒绝的种类是 `tasks/decisions.ts` 的 `Refusal`。请求的读取和回答在 `topics/session-requests.ts`，话题和后台会话共用。路由在跨站检查之前，没有密钥的请求一律得到 401。 |
 
 设计上的几个选择，原因已经写在各节里：
 

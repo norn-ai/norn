@@ -3,6 +3,7 @@ import { mayHaveTakenEffect } from '../sessions/sessions.ts';
 import { kinds } from '../capabilities/agent-configs.ts';
 import { answerable, check } from '../feishu/request-cards.ts';
 import { refused } from '../tasks/decisions.ts';
+import { newComplaints } from '../tasks/owner-waits.ts';
 import { requestWords } from '../tasks/waiting.ts';
 import type { Store } from './storage.ts';
 import type { Ask } from '../asks/contracts.ts';
@@ -11,7 +12,9 @@ import type { Messages } from '../messages/messages.ts';
 import type { AgentSchedules } from '../schedules/agent-schedules.ts';
 import type { AgentRequest, Decision } from '../sessions/session-types.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
+import type { GraphNodeKey } from '../tasks/graph-types.ts';
 import type { OwnerWaits } from '../tasks/owner-waits.ts';
+import type { SessionGraph } from '../tasks/session-graph.ts';
 import type { DraftWait, OnOwner, ProposalWait, RequestWait } from '../tasks/waiting.ts';
 import type { Chats } from '../topics/chats.ts';
 import type { Topic } from '../topics/contracts.ts';
@@ -24,10 +27,13 @@ import type { RequestRef } from '../topics/session-requests.ts';
 // itself: a decision goes to the module that keeps the record, which applies it as it applies a click on the card in Feishu, so that of the
 // two only the one that comes first takes effect.
 
-// An item of the list. title is that of its topic or its background ask, machine and agent name the machine and the agent configuration
-// that its agent runs on and as, chat is the chat of its topic, and since is when it began to wait, in ms.
+// An item of the list. node is its topic or its background ask, by the key that the graph of sessions gives it, and root the root of the tree
+// that this is in (see tasks/graph.ts). title is that of the topic or the ask, machine and agent name the machine and the agent
+// configuration that its agent runs on and as, chat is the chat of its topic, and since is when it began to wait, in ms.
 type Item = {
   id: string;
+  node: GraphNodeKey;
+  root: GraphNodeKey;
   title: string;
   machine: string;
   agent: string;
@@ -48,6 +54,8 @@ type PendingList = { items: PendingItem[]; missing?: string[] };
 
 type Deps = {
   waits: Pick<OwnerWaits, 'onOwner'>;
+  graph: Pick<SessionGraph, 'rootKeys'>;
+  log: (line: string) => void;
   chats: Pick<Chats, 'of'>;
   messages: Pick<Messages, 'decide'>;
   requestCards: Pick<RequestCards, 'decide'>;
@@ -83,19 +91,35 @@ const goneCodes = ['request_not_found', 'process_not_found', 'session_not_found'
 export class ApiPending {
   #store: Pick<Store, 'data'>;
   #deps: Deps;
+  #complain: (lines: string[]) => void;
 
   constructor(store: Pick<Store, 'data'>, deps: Deps) {
     this.#store = store;
     this.#deps = deps;
+    this.#complain = newComplaints(deps.log);
   }
 
   // GET /api/pending: every item, the newest first and those without a time last. What cannot be read keeps nothing else from the list, and
   // missing names it.
   async list(): Promise<PendingList> {
     const { items: waits, missing } = await this.#deps.waits.onOwner();
-    const items = waits.map((wait) => this.#item(wait));
+    const roots = this.#roots();
+    if (!roots) missing.push('所在的任务');
+    const items = waits.map((wait) => this.#item(wait, roots));
     items.sort((a, b) => (b.since ?? -Infinity) - (a.since ?? -Infinity) || 0);
     return { items, ...(missing.length && { missing }) };
+  }
+
+  // The root of the tree that each session is in, or nothing when the graph cannot be read.
+  #roots(): Map<GraphNodeKey, GraphNodeKey> | undefined {
+    try {
+      const roots = this.#deps.graph.rootKeys();
+      this.#complain([]);
+      return roots;
+    } catch (e) {
+      this.#complain([`读不出各条所在的任务，${publicText(e.message)}`]);
+      return undefined;
+    }
   }
 
   // POST /api/pending/decide {id, action, text?, answers?}: 200 once the decision took effect, for a draft once it went out.
@@ -128,13 +152,17 @@ export class ApiPending {
     }
   }
 
-  // What waits, as an item of the list.
-  #item(wait: OnOwner): PendingItem {
+  // What waits, as an item of the list, with its root of roots; without roots, or for a session that they do not know yet, it is taken for a
+  // root itself.
+  #item(wait: OnOwner, roots?: Map<GraphNodeKey, GraphNodeKey>): PendingItem {
     const { topic, since } = wait;
     const holder = 'askers' in topic ? topic : this.#store.data.topics.find((t) => t.id === topic.id);
     const chat = 'askers' in topic ? undefined : this.#deps.chats.of(topic)?.name;
+    const node: GraphNodeKey = 'askers' in topic ? `ask:${topic.id}` : `topic:${topic.id}`;
     const item = (id: string): Item => ({
       id,
+      node,
+      root: roots?.get(node) ?? node,
       title: topic.title,
       machine: this.#machineOf(holder),
       agent: this.#agentOf(holder),

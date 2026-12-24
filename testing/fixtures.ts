@@ -22,6 +22,7 @@ import { Judgments } from '../messages/draft-judgments.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { OwnerWaits } from '../tasks/owner-waits.ts';
+import { SessionGraph } from '../tasks/session-graph.ts';
 import { Waiting } from '../tasks/waiting.ts';
 import { Schedules } from '../schedules/schedules.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
@@ -1195,6 +1196,17 @@ export function ownerWaitsOf(
     log: (line) => logged.push(line),
   });
 }
+// The graph of root sessions over the records of fixture f, whose asks and schedules are the latest that were built, when it has them.
+export const sessionGraphOf = (f: Parameters<typeof topicViewsOf>[0] & { schedules?: Schedules }) =>
+  new SessionGraph({
+    topics: topicViewsOf(f),
+    asks: { view: async () => (await f.asks?.view()) ?? [], graphLinks: () => f.asks?.graphLinks() ?? [] },
+    schedules: {
+      consoleList: () => f.schedules?.consoleList() ?? [],
+      graphLinks: () => f.schedules?.graphLinks() ?? [],
+    },
+    now: Date.now,
+  });
 // norn task waiting over fixture f (see ownerWaitsOf). The runs of automation tasks are those of f.schedules, and nothing runs through the
 // interface.
 export function waitingOf(

@@ -8,7 +8,7 @@ import type { Ask } from '../asks/contracts.ts';
 import type { OpenedBy, SessionRef, Topic } from './contracts.ts';
 import type { Consumer, SessionState } from '../sessions/session-types.ts';
 import type { Asks } from '../asks/asks.ts';
-import type { TopicFacts } from '../tasks/graph.ts';
+import type { TopicFacts, TopicLinks } from '../tasks/graph.ts';
 import type { TaskState } from '../tasks/task-types.ts';
 import type { Found } from '../tasks/owner-waits.ts';
 import type { BlockedWait, OpenTopic, RequestWait, UnansweredAsk } from '../tasks/waiting.ts';
@@ -128,29 +128,47 @@ export class TopicViews {
     };
   }
 
-  // What the graph of root sessions and their trees needs of each topic (see tasks/graph.ts), apart from those of removed bindings, which
-  // wait for their cleanup. A topic that took over the session of a run keeps the workspace of that run (see Topics.takeOver).
+  // The topics that the graph of root sessions and their trees has (see tasks/graph.ts): all but those of removed bindings, which wait for
+  // their cleanup.
+  #inGraph() {
+    return this.#store.data.topics.filter((t) => !t.going);
+  }
+
+  // What the place of topic t in the graph follows from. A topic that took over the session of a run keeps the workspace of that run (see
+  // Topics.takeOver).
+  #linksOf(t: Topic, taskId: string | undefined): TopicLinks {
+    return {
+      id: t.id,
+      createdAt: t.createdAt,
+      resident: this.#topics.store.residents.has(t.id),
+      openedBy: t.openedBy,
+      tookOverRun: t.workspace !== undefined,
+      askers: this.#topics.replyFollowers(t).flatMap((follower) => sessionRefOf(follower) ?? []),
+      taskId,
+    };
+  }
+
+  // What the place of each topic in the graph follows from.
+  graphLinks(): TopicLinks[] {
+    const taskIds = this.#store.links.taskIds();
+    return this.#inGraph().map((t) => this.#linksOf(t, taskIds.get(t.id)));
+  }
+
+  // What the graph needs of each topic.
   async graphFacts(): Promise<TopicFacts[]> {
     const tasks = this.#taskFacts();
     const facts: TopicFacts[] = [];
-    for (const t of this.#store.data.topics) {
-      if (t.going) continue;
+    for (const t of this.#inGraph()) {
       facts.push({
-        id: t.id,
+        ...this.#linksOf(t, tasks.taskOf(t)),
         title: t.title,
         bindingId: t.bindingId,
         state: consoleState(t.state),
         status: await this.#topics.statusOf(t),
         taskState: tasks.stateOf(t),
-        createdAt: t.createdAt,
         activeAt: tasks.activeAt(t),
-        resident: this.#topics.store.residents.has(t.id),
         adopted: t.adopted !== undefined,
         viaApi: t.openKey !== undefined,
-        openedBy: t.openedBy,
-        tookOverRun: t.workspace !== undefined,
-        askers: this.#topics.replyFollowers(t).flatMap((follower) => sessionRefOf(follower) ?? []),
-        taskId: tasks.taskOf(t),
       });
     }
     return facts;

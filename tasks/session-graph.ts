@@ -1,4 +1,4 @@
-import { graphRoots, graphTree } from './graph.ts';
+import { graphRoots, graphTree, rootKeys } from './graph.ts';
 import type { GraphFacts } from './graph.ts';
 import type { GraphNodeKey, GraphRootsResponse, GraphTreeResponse } from './graph-types.ts';
 import type { Asks } from '../asks/asks.ts';
@@ -6,9 +6,9 @@ import type { Schedules } from '../schedules/schedules.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
 
 type Deps = {
-  topics: Pick<TopicViews, 'graphFacts'>;
-  asks: Pick<Asks, 'view'>;
-  schedules: Pick<Schedules, 'consoleList'>;
+  topics: Pick<TopicViews, 'graphFacts' | 'graphLinks'>;
+  asks: Pick<Asks, 'view' | 'graphLinks'>;
+  schedules: Pick<Schedules, 'consoleList' | 'graphLinks'>;
   now: () => number;
 };
 
@@ -23,6 +23,13 @@ export class SessionGraph {
   // Every root session, with what its tree adds up to.
   async roots(): Promise<GraphRootsResponse> {
     return { roots: graphRoots(await this.#facts(), this.#deps.now()) };
+  }
+
+  // The key of the root of the tree that each session is in, by the key of the session, for whoever shows something of a session under its root
+  // (see ApiPending). It reads the records alone and the state of no session, so that a page can ask for it every few seconds.
+  rootKeys(): Map<GraphNodeKey, GraphNodeKey> {
+    const { topics, asks, schedules } = this.#deps;
+    return rootKeys({ topics: topics.graphLinks(), asks: asks.graphLinks(), schedules: schedules.graphLinks() });
   }
 
   // The whole tree that the session whose key is node is in, with the status of the answer: a link may name a session that is no root, and

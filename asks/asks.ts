@@ -33,6 +33,7 @@ import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { RequestRef } from '../topics/session-requests.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
 import type { Found } from '../tasks/owner-waits.ts';
+import type { AskLinks } from '../tasks/graph.ts';
 import type { BlockedWait, RequestWait, UnansweredAsk } from '../tasks/waiting.ts';
 
 // Background asks: the requests that an agent makes of another with norn task ask without naming a chat, such as a review or a diagnosis,
@@ -535,6 +536,16 @@ export class Asks {
       });
     }
     return views;
+  }
+
+  // What the place of each ask in the graph of sessions follows from (see tasks/graph.ts).
+  graphLinks(): AskLinks[] {
+    return this.#store.data.asks.map((ask) => ({
+      id: ask.id,
+      createdAt: ask.createdAt,
+      asker: this.#askerOf(ask).asker,
+      ...(ask.delegation && { delegated: true as const }),
+    }));
   }
 
   // The topic or the ask that asked or delegated ask, and its title, while it is there.
