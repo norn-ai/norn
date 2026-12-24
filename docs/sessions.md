@@ -244,7 +244,7 @@ Claude、Antigravity 这类 Agent 把说的每段话先当作进展报上来，�
 
 ## 回答请求和打断
 
-`Sessions.answer(会话, 请求 ID, 回答)` 回答 Agent 在等的权限请求或提问，回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。Agent 已经不在等这个请求，或者进程已经退出时报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样；会话没有进程时什么都不做。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：飞书话题从审批卡片回答、用 `/stop` 打断；后台会话没有谁回答，请求要所有者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
+`Sessions.answer(会话, 请求 ID, 回答)` 回答 Agent 在等的权限请求或提问，回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。Agent 已经不在等这个请求，或者进程已经退出时报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样；会话没有进程时什么都不做。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：飞书话题从审批卡片回答、用 `/stop` 打断；自动化任务的独立运行和接口运行只拒绝权限请求（见 [自动化任务](automation.md) 的「独立运行」）；后台会话没有谁回答，请求要所有者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
 
 ## 换新的上下文
 

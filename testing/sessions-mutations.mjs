@@ -17,7 +17,7 @@ const continuation = 'a continuation hands its final reply';
 const rows = [
   [
     6,
-    'topics/api-runs.ts',
+    'topics/independent-run.ts',
     "backgroundFallback(run.background, 'blocked')",
     "backgroundFallback(run.background, 'timeout')",
     'API conclusion from settlement permission',
@@ -25,9 +25,9 @@ const rows = [
   ],
   [
     6,
-    'schedules/schedules.ts',
-    "backgroundFallback(active.background, 'blocked')",
-    "backgroundFallback(active.background, 'timeout')",
+    'topics/independent-run.ts',
+    "backgroundFallback(run.background, 'blocked')",
+    "backgroundFallback(run.background, 'timeout')",
     'scheduled conclusion from settlement question',
     'schedules/schedule-runs-test.ts',
   ],

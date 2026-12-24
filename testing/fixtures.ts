@@ -1362,9 +1362,10 @@ export function scheduleFixture(options: TopicOptions = {}) {
       await f.topics.tick();
       await settle();
     },
-    async restartRuns() {
+    // between runs while the control plane is stopped, as in restart.
+    async restartRuns(between?: () => void) {
       schedules.stop();
-      await restart();
+      await restart(between);
       schedules = build();
       schedules.start();
       await settle();

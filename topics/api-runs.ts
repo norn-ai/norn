@@ -1,11 +1,11 @@
 import { failureWords } from '../sessions/handoff.ts';
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import type { Store } from './storage.ts';
-import { clip } from '../feishu/request-cards.ts';
-import { backgroundFallback, runResult, type Conclusion } from '../sessions/run-result.ts';
+import { backgroundFallback, type Conclusion } from '../sessions/run-result.ts';
 import {
   blockedReason,
   exitedReason,
+  followRun,
   interruptedReason,
   promptFailedReason,
   restartFailedReason,
@@ -23,15 +23,16 @@ import type { AgentSpecs } from '../capabilities/agent-spec.ts';
 
 // Runs that a service asks for through the interface (POST /api/runs): the service names an agent configuration and gives a prompt, Bridge
 // starts a fresh agent of that configuration in a temporary workspace, follows it to the end of its turn, and hands back its final reply, or
-// why the run failed. Then Bridge closes the agent and removes the workspace. A run is one turn; a service that needs more submits another
-// run.
+// why the run failed. Then Bridge closes the agent and removes the workspace. A run takes one prompt; a service that needs more submits
+// another run.
 //
-// A run is a session of its own (see sessions/sessions.ts) with one input, the prompt, whose id is the run's id. The capability layer turns
+// A run is a session of its own (see sessions/sessions.ts) whose input is the prompt, with the run's id as its id. The capability layer turns
 // the configuration into the start of the agent in a temporary workspace (see AgentSpecs), the session layer starts and follows the agent,
 // and the session layer reads the events of the session for the run as the external consumer api-run:<id>, keeping how far it got: the
 // start and end of its turn, any continuation boundaries, and what fails it. So a run goes on across a restart of the control plane, which
 // fails only a run whose session was not open yet. The run closes its session once it is over, and removes the workspace once the session
-// is closed.
+// is closed. Nobody attends the run, so a permission that its agent asks for is denied, and the agent gets another input to go on with when
+// that interrupted it (see followRun).
 //
 // The service gets the result by asking for the run, with a wait of up to a minute so that it need not poll: a request that is held for as
 // long as a run takes would not survive a restart of the control plane or a proxy on the way. Every run leaves a record for 7 days, which keeps
@@ -138,7 +139,17 @@ type Deps = {
   records: ApiRunRecords;
   sessions: Pick<
     Sessions,
-    'finalReply' | 'open' | 'send' | 'subscribe' | 'close' | 'consume' | 'forget' | 'get' | 'list' | 'settled'
+    | 'answer'
+    | 'finalReply'
+    | 'open'
+    | 'send'
+    | 'subscribe'
+    | 'close'
+    | 'consume'
+    | 'forget'
+    | 'get'
+    | 'list'
+    | 'settled'
   >;
   agentSpecs: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   machine: (id: string) => Machine;
@@ -151,8 +162,10 @@ type Deps = {
 // that closes under a running run was closed by someone else, and the run reports that as an unexpected exit of its agent.
 const closedUnderRun: [ApiRunFailure, string] = ['exited', exitedReason];
 
-// What fails a run when its input fails, by the reason of the session event (see SessionEventBody).
+// What fails a run, by what followRun says ends it: a wait that nobody can end, or the reason of the event of an input that failed (see
+// SessionEventBody).
 const failureOf: Record<string, [ApiRunFailure, string]> = {
+  blocked: ['blocked', blockedReason],
   exited: ['exited', exitedReason],
   closed: closedUnderRun,
   not_delivered: ['start_failed', promptFailedReason],
@@ -324,38 +337,25 @@ export class ApiRuns {
       case 'turn.started':
         if (run.state === 'starting' && event.inputs.includes(run.id)) run.state = 'running';
         break;
-      case 'turn.ended': {
-        if (isOver(run)) break;
-        const result = runResult(
-          this.#deps.sessions,
-          event,
-          run.id,
-          run.background,
-          run.startedAt + run.timeoutMs,
-          (text) => clip(text, replyLimit),
-        );
-        if (result) {
-          if ('wait' in result) run.background = result.wait;
-          else if (result.unconfirmed) await this.#fail(run, 'unconfirmed', result.note!);
-          else await this.#finish(run, result);
-        }
-        break;
-      }
-      case 'stuck':
-        if (event.reason !== 'terminal') break;
-      // Fall through. A run has nobody to answer a terminal prompt or a remote request.
-      case 'request.opened':
-        if (isOver(run)) break;
-        if (run.background) await this.#finish(run, backgroundFallback(run.background, 'blocked'));
-        else await this.#fail(run, 'blocked', blockedReason);
-        break;
-      case 'failed':
-        if (!isOver(run) && event.inputs.includes(run.id)) await this.#fail(run, ...failureOf[event.reason]);
-        break;
       case 'closed':
         if (!isOver(run)) this.#end(run, 'failed', ...closedUnderRun);
         await this.#release(run);
         break;
+      default: {
+        if (isOver(run)) break;
+        const end = await followRun(run, event, {
+          sessions: this.#deps.sessions,
+          input: run.id,
+          deadline: run.startedAt + run.timeoutMs,
+          replyLimit,
+          save: () => this.#deps.records.save(run),
+          log: (line, level) => this.#log(`接口运行 ${short(run)} ${line}`, level),
+        });
+        if (!end) break;
+        if ('failed' in end) await this.#fail(run, ...failureOf[end.failed]);
+        else if (end.conclusion.unconfirmed) await this.#fail(run, 'unconfirmed', end.conclusion.note!);
+        else await this.#finish(run, end.conclusion);
+      }
     }
     this.#deps.records.save(run);
   }
@@ -459,8 +459,8 @@ export class ApiRuns {
     return work;
   }
 
-  #log(line: string) {
-    this.#store.log('接口运行', line, 'error');
+  #log(line: string, level: 'info' | 'error' = 'error') {
+    this.#store.log('接口运行', line, level);
   }
 
   // Every 10 seconds: ends the runs that took too long, also those whose machine is gone, releases what the runs that are over have not

@@ -6,7 +6,7 @@ import { sendReply } from '../feishu/reply-cards.ts';
 import { runCard, failureCard, undeliveredCard } from '../feishu/schedule-cards.ts';
 import { eventText } from './event-text.ts';
 import { checkName, named, scheduleName, short } from './names.ts';
-import { backgroundFallback, runResult, type Conclusion } from '../sessions/run-result.ts';
+import { backgroundFallback, type Conclusion } from '../sessions/run-result.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
@@ -21,6 +21,7 @@ import {
   blockedReason as runBlockedReason,
   conclusionLimit,
   exitedReason as runExitedReason,
+  followRun,
   interruptedReason as runInterruptedReason,
   promptFailedReason,
   restartFailedReason,
@@ -52,9 +53,11 @@ import type { AskModel } from '../capabilities/model.ts';
 // its time zone (see cron.ts) a schedule either runs a fresh agent without a Feishu topic (mode run) or gives its task to the agent of one
 // topic of the binding (mode into).
 //
-// A run of mode run is a session of its own (see sessions/sessions.ts) with one input, the task: the capability layer routes the task and
+// A run of mode run is a session of its own (see sessions/sessions.ts) whose input is the task: the capability layer routes the task and
 // turns the configuration it chose into the start of an agent in the run's workspace (see routeTask and AgentSpecs), the session layer
 // starts and follows the agent, and the run reads the events of its session under its own name, saving how far it read after each event.
+// Nobody attends it, so a permission that its agent asks for is denied, and the agent gets another input to go on with when that
+// interrupted it (see followRun).
 // The agent posts to the bound chat only when it calls norn schedule send, and says with norn task end whether the job was done (see
 // Sessions.end), which alone decides whether the run is done or failed once the turn ends; its final reply is the run's conclusion. A run
 // that is over closes its session, which closes the agent, and then removes its workspace; what it cannot release yet, as on a machine that
@@ -194,12 +197,13 @@ function settledBy(report: RunReport | undefined): { outcome: 'done' | 'failed';
 const pluginLabel = 'schedule';
 // The events of its session that a run reads.
 const consumedTypes: SessionEventType[] = ['request.opened', 'stuck', 'turn.ended', 'failed', 'ended', 'closed'];
-// The one name of run n of schedule s on every layer: its workspace, the single input of its session and the consumer that reads the events
+// The one name of run n of schedule s on every layer: its workspace, the input of its session that is the task, and the consumer that reads the events
 // of its session.
 export const runIdOf = (s: Pick<Schedule, 'id'>, n: number) => `schedule-${s.id}-${n}`;
-// Why a run fails when its input fails, by the reason of the session event. An input fails as closed only once the run closed its session
-// itself, when it is over.
+// Why a run fails, by what followRun says ends it: a wait that nobody can end, or the reason of the event of an input that failed. An input
+// fails as closed only once the run closed its session itself, when it is over.
 const failedReasons: Record<string, string> = {
+  blocked: runBlockedReason,
   exited: runExitedReason,
   not_delivered: promptFailedReason,
   kind_unsupported: failureWords.kind_unsupported,
@@ -328,7 +332,7 @@ type Deps = {
   topics: Pick<Topics, 'find' | 'sessionOf' | 'takesInput' | 'promptRun' | 'notify' | 'post'>;
   sessions: Pick<
     Sessions,
-    'finalReply' | 'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'settled'
+    'answer' | 'finalReply' | 'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'settled'
   >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   // The record of the workspaces of the capability layer, where routing reserves the branch of a run.
@@ -1107,7 +1111,7 @@ export class Schedules {
   // routed starts no run.
   //
   // The run is recorded as active first. Then the capability layer prepares its agent in the run's workspace (see AgentSpecs.agentSpec), and
-  // the run's session is opened, subscribed to under the run's name and given the task as its one input. The session is recorded once all of
+  // the run's session is opened, subscribed to under the run's name and given the task as its input. The session is recorded once all of
   // that is done, so a run that a restart finds without one lost its start (see continueAfterRestart). A failure at any step ends the run
   // with its reason, and what was made is released (see endRun).
   async startRun(s: Schedule, due: number, at: number, options: RunOptions = {}) {
@@ -1265,49 +1269,33 @@ export class Schedules {
   // the run is over changes nothing, and one that comes again after a restart finds the run as the event left it.
   async handle(s: Schedule, active: ActiveRun, event: SessionEvent) {
     if (s.active !== active || event.session !== active.session) return;
-    const runId = runIdOf(s, active.n);
     switch (event.type) {
       case 'ended':
         // The report does not stop the agent, which writes its final reply after it: it counts when the turn ends, and a later report
-        // replaces it.
-        if (!active.background)
+        // replaces it. The report of the turn that left background work stays as it is while the run waits on that work, unless the agent
+        // got another input after a denied request (see followRun), whose turn reports like the first one.
+        if (!active.background || active.denials?.input)
           active.report = { outcome: event.achieved ? 'achieved' : 'dropped', reason: event.summary };
         break;
-      case 'turn.ended': {
-        const result = runResult(
-          this.sessions,
-          event,
-          runId,
-          active.background,
-          active.startedAt + this.runTimeoutMs,
-          (text) => clip(text, conclusionLimit),
-        );
-        if (result) {
-          if ('wait' in result) active.background = result.wait;
-          else return this.finishRun(s, active, result);
-        }
-        break;
-      }
-      case 'stuck':
-        if (event.reason !== 'terminal') break;
-      // Fall through. A run has nobody to answer a terminal prompt or a remote request.
-      case 'request.opened':
-        if (active.background) return this.finishRun(s, active, backgroundFallback(active.background, 'blocked'));
-        await this.endRun(s, { outcome: 'failed', reason: runBlockedReason });
-        return;
-      case 'failed': {
-        const reason = failedReasons[event.reason];
-        if (event.inputs.includes(runId) && reason) {
-          await this.endRun(s, { outcome: 'failed', reason });
-          return;
-        }
-        break;
-      }
       case 'closed':
         // Only the run closes its session, once it is over: a session that closes under a run that is not over was closed by someone else,
         // and the run reports that as an unexpected exit of its agent.
         await this.endRun(s, { outcome: 'failed', reason: runExitedReason });
         return;
+      default: {
+        const end = await followRun(active, event, {
+          sessions: this.sessions,
+          input: runIdOf(s, active.n),
+          deadline: active.startedAt + this.runTimeoutMs,
+          replyLimit: conclusionLimit,
+          save: () => this.store.save(),
+          log: (line, level) => this.log(s, `定时任务 ${short(s)} 第 ${active.n} 次运行${line}`, level),
+        });
+        if (!end) break;
+        if ('conclusion' in end) return this.finishRun(s, active, end.conclusion);
+        const reason = failedReasons[end.failed];
+        if (reason) return this.endRun(s, { outcome: 'failed', reason });
+      }
     }
     this.store.save();
   }

@@ -129,7 +129,7 @@ export type RequestCard = { request: string; messageId: string; title: string };
 // The open COT of the turn under way of a topic, under message origin, and whether it shows the agent waiting (see Cot).
 export type TopicCot = Cot & { origin: string; waiting: boolean };
 // Why a run that a service asked for through the interface failed (see ApiRuns): the agent did not start, the run took longer than its time
-// allows, the agent waited for an answer that nobody can give, the agent exited or was gone, or the control plane restarted while the run
+// allows, the agent waited for an answer that nobody can give (see followRun), the agent exited or was gone, or the control plane restarted while the run
 // started.
 export const apiRunFailures = ['start_failed', 'timeout', 'blocked', 'exited', 'interrupted', 'unconfirmed'] as const;
 export type ApiRunFailure = (typeof apiRunFailures)[number];
@@ -151,6 +151,7 @@ export type ApiRun = {
   timeoutMs: number;
   reply?: string;
   background?: import('../sessions/run-result.ts').Background;
+  denials?: import('./independent-run.ts').Denials;
   failure?: ApiRunFailure;
   reason?: string;
   workspaceId: string;

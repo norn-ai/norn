@@ -64,6 +64,7 @@ const columns = [
   'conversation',
   'releasing',
   'background',
+  'denials',
 ];
 
 test('a table that the release before this one wrote opens with every run as it was, also when it is opened again, and takes new runs', async () => {
@@ -115,6 +116,8 @@ test('a new table has the columns of this version, and a run reads back as it wa
       cwd: '/ws/r',
       session: 's',
       conversation: 'c',
+      background: { turns: ['t1'], original: '先给结论' },
+      denials: { count: 1, event: '7', interrupts: true, input: 'r/denied-1', turns: ['t2'] },
       releasing: true,
     });
     records.save(saved);

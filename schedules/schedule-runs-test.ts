@@ -15,7 +15,6 @@ import {
   allowed,
   assert,
   at,
-  bash,
   coded,
   daily,
   refOf,
@@ -986,14 +985,15 @@ test('a run that times out or cannot start its agent fails, and only the direct 
   }
 });
 
-test('a request of the agent fails the run at the first commit that shows it, and a prompt in its terminal at the second, both as blocked; the agent is closed', async () => {
+test('a question of the agent fails the run at the first commit that shows it, and a prompt in its terminal at the second, both as blocked; the agent is closed', async () => {
   const f = scheduleFixture();
   try {
     f.at('2026-11-06T09:00:00+08:00');
     const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
     f.at('2026-11-06T09:05:00+08:00');
     await f.tick();
-    f.rt.requests.a1 = [{ ...bash, id: 7 }];
+    const questions = [{ question: '发到哪个群', header: '', options: [{ label: '个人助手' }], multiSelect: false }];
+    f.rt.requests.a1 = [{ id: 7, kind: 'question', toolName: 'AskUserQuestion', inputPreview: '', questions }];
     f.rt.stream('a1').open(7);
     await f.commit();
     assert.deepEqual(
