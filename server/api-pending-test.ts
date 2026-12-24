@@ -532,8 +532,8 @@ test('while a machine is disconnected everything is listed as before, and a deci
   const before = await f.items();
   f.rt.down = coded('client_offline', '机器 machine-b 离线');
   f.sessions.unavailable('m', 'machine_offline', '客户端离线或机器已停用');
-  const failure = 'machine-b 的 Bridge 客户端不在线';
-  f.fake.fail.ownerSend = Error(failure);
+  const failure = '发送失败：machine-b 的 Bridge 客户端不在线';
+  f.fake.fail.ownerSend = Error('machine-b 的 Bridge 客户端不在线');
   assert.deepEqual(await f.items(), before);
   for (const { id } of before.filter((item) => item.kind === 'permission'))
     assert.deepEqual(await f.decide(id, 'allow'), {
@@ -868,7 +868,7 @@ test('GET /api/pending and POST /api/pending/decide answer the access key only, 
       route.name,
     ]),
   );
-  const failure = '没有在线的机器提供所有者通道';
+  const failure = '发送失败：没有在线的机器提供所有者通道';
   assert.deepEqual(await decide({ ...decision, action: 'send' }), { status: 502, body: { error: failure } });
   assert.deepEqual(
     (await items()).map((item) => 'failure' in item && item.failure),

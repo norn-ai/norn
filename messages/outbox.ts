@@ -6,11 +6,21 @@ import type { Sent } from '../capabilities/owner-channel.ts';
 // the agent drafts them until the draft is sent or not sent, when they are removed. The agent's machine reads them when the draft is made,
 // so that the card shows what really goes out; the client of the owner's machine gets them only when the owner clicks 发送. Next to them is
 // what of each send already went out (see Progress): the owner channel sends a file again on every request, so a retry after a partial failure has to
-// skip what went out. Everything here is 0600 in a 0700 directory.
+// skip what went out. The progress of a draft that was not sent to its end stays, so that its card says at any time what went out.
+// Everything here is 0600 in a 0700 directory.
 
 // What of the send under one delivery key already went out: the text, once sent, and whether it went out behind the agent prefix, and the message id of each image or file by its id
-// (null for a file whose message the owner channel did not name).
-export type Progress = { text?: Sent; prefixed?: boolean; attachments: Record<string, string | null> };
+// (null for a file whose message the owner channel did not name); and unanswered, the message that may have gone out besides.
+export type Progress = {
+  text?: Sent;
+  prefixed?: boolean;
+  attachments: Record<string, string | null>;
+  unanswered?: Unanswered;
+};
+// The message id (the delivery key for the text, else the id of the attachment) that the owner channel was asked to send without an answer:
+// it may have gone out. reason is why none came, and is missing when a stop of Bridge cut the send. later is why a later try to send it did
+// not go out, which says nothing about this one.
+export type Unanswered = { id: string; reason?: string; later?: string };
 // Ids are UUIDs that Bridge made, so no id can name a path outside the directory.
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const checked = (id: string) => {
@@ -48,8 +58,10 @@ export class Outbox {
       throw Error(`这条消息的发送记录读不出来（${key}.json），不能确定已经发出了哪些`, { cause: e });
     }
   }
-  // Records progress p of the send under key; the file is replaced in one rename, so a crash leaves the old record or the new one.
+  // Records progress p of the send under key; the file is replaced in one rename, so a crash leaves the old record or the new one. There is
+  // none for a send of which nothing went out.
   record(key: string, p: Progress) {
+    if (!p.text && !p.unanswered) return this.remove([], [key]);
     const file = path.join(this.dir, checked(key) + '.json'),
       temporary = file + '.' + randomUUID();
     fs.writeFileSync(temporary, JSON.stringify(p), { mode: 0o600 });

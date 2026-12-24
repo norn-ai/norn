@@ -444,7 +444,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 | `kind` | 是什么 | 其他字段 |
 | --- | --- | --- |
-| `draft` | 等所有者确认的草稿，见 [消息](messages.md) 的「待确认卡片」 | `to: {chatId, name, direct}`（`chatId` 是所有者通道的聊天 ID）、`text`、`prefix?`（发出时加在正文前面的字，例如「【Agent 消息】」，不在 `text` 里）、`replyTo?: {sender, text, at}`（`at` 是原消息的时间，毫秒）、`thread?`（`true` 表示发在飞书话题里）、`attachments: {kind, name, size}[]`、`docAccess?`（`view` 或 `edit`：发出后给这个聊天开放正文里的文档的什么权限）、`judgment?`（助手的判断，和卡片上的那一行一样）、`failure?`（上次发送没有成功的原因）、`editable`（正文已经发出、只差附件时是 false） |
+| `draft` | 等所有者确认的草稿，见 [消息](messages.md) 的「待确认卡片」 | `to: {chatId, name, direct}`（`chatId` 是所有者通道的聊天 ID）、`text`、`prefix?`（发出时加在正文前面的字，例如「【Agent 消息】」，不在 `text` 里）、`replyTo?: {sender, text, at}`（`at` 是原消息的时间，毫秒）、`thread?`（`true` 表示发在飞书话题里）、`attachments: {kind, name, size}[]`、`docAccess?`（`view` 或 `edit`：发出后给这个聊天开放正文里的文档的什么权限）、`judgment?`（助手的判断，和卡片上的那一行一样）、`failure?`（上次发送没有成功时的说明，一句完整的话，和卡片上的一样，照原样显示，前面不要再加「发送失败」）、`editable`（正文已经发出、只差附件时是 false） |
 | `permission` | Agent 的权限请求，见 [话题](topics.md) 的「审批与提问」 | `toolName`、`description?`、`preview`、`decisions`（可以选的操作：`allow`、`allow_always`、`deny`）、`notice?`（有一次回答没有结果、不能确定 Agent 有没有收到时写明这一点，和飞书卡片上的那一行是同一句） |
 | `question` | Agent 的提问 | `description?`、`questions: {question, header?, options: {label, description?}[], multiple}[]`、`notice?`（同上） |
 | `proposal` | 等所有者确认的定时任务，见 [自动化任务](automation.md) 的「确认卡片」 | `change`（`add` 或 `update`）、`current?: {id, name, schedule, cooldown?, task}`（修改时，修改前的样子，`id` 是 ID 的前 8 位）、`name`、`schedule`（时间的文字描述）、`mode`（怎么运行，例如「独立运行」）、`cooldown?`（收到外部事件时触发的任务的冷却时间）、`notes`（卡片上的灰色说明，一行一项：时区和 cron、每次运行在哪里、结果发到哪里等）、`next`（接下来几次运行，毫秒；不按时间触发的是空的）、`task`、`expiresAt` |
@@ -479,7 +479,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 `error` 是给所有者看的中文。得到 502 以后：
 
-- 草稿仍在列表里，带 `failure`，可以再发一次。所有者通道没有响应，或者发送途中断开、Bridge 重启时，不知道消息发出去没有，`failure` 写明「消息可能已经发出」：原样重发不会重复，改了正文再发可能会多发一条（见 [消息](messages.md) 的「发送没有结果时」）。
+- 草稿仍在列表里，带 `failure`，可以再发一次；`error` 和 `failure` 是同一句话。肯定没有发出去时以「发送失败：」开头。所有者通道没有响应，或者发送途中断开、Bridge 重启时，不知道消息发出去没有，写明「之前那次发送没有结果，可能已经发出」和再发一次会不会重复；之后再处理多少次、Bridge 重启过没有，这句话都留着，直到那次发送有了结果（见 [消息](messages.md) 的「发送没有结果时」）。
 - 请求在 Agent 仍在等待时仍在列表里，可以再回答一次。机器没有及时响应、回答途中断开连接，或者 Agent 运行时连不上时，`error` 写明「不能确定 Agent 有没有收到回答」，条目从此带 `notice`；机器本来就断开着时回答没有发出去，只写「<机器名> 与 Bridge 断开连接」。
 - 定时任务不能生效时（例如要修改的任务已被删除）这次提交就结束了，和卡片上点「确认」一样，不再列出。
 

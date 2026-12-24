@@ -1,6 +1,7 @@
 import { ownerChannel } from '../capabilities/owner-channel.ts';
 import test from 'node:test';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { Messages } from './messages.ts';
 import { Judgments } from './draft-judgments.ts';
 import { Outbox } from './outbox.ts';
@@ -156,7 +157,10 @@ function judgingMessages(f: TopicFixture) {
 const deliveryOf = (id: string) =>
   ({
     id,
+    key: randomUUID(),
+    body: { text: '正文', mentions: [] },
     target: { sink: 'as-owner', to: { chatId: 'oc_prod', chatName: '产品讨论', chatType: 'group' } },
+    error: null,
   }) as Parameters<Messages['tell']>[1];
 const told = (how: string) => `[Bridge] 你起草发到「产品讨论」的消息：${how}`;
 // The agent ref is in a turn, as its runtime lists it.

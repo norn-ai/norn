@@ -199,12 +199,12 @@ test('a draft that waits for the owner’s confirmation is listed with where it 
       '所有者在等的事：没有。',
     ]);
     // The owner clicks 发送 and the owner channel fails: the draft still waits for the owner, who can send it again.
-    f.fake.fail.ownerSend = Error('所有者通道没有响应');
+    f.fake.fail.ownerSend = Error('坏了');
     await f.tasks.decide(toWang.id, true);
     await f.messageCommands.run(f.m, 'messages', 'withdraw', { agent: f.ref(t), draftId: toTeam.id });
     assert.deepEqual(await f.told(f.ref(t)), [
       '在等所有者处理的事：',
-      `- 话题「排查告警」${where}起草的消息在等所有者确认：发给王五的私聊，「周报今天发」，10:05 起草。上次发送失败：所有者通道没有响应。`,
+      `- 话题「排查告警」${where}起草的消息在等所有者确认：发给王五的私聊，「周报今天发」，10:05 起草。发送失败：坏了。`,
       '',
       '所有者在等的事：没有。',
     ]);

@@ -148,32 +148,24 @@ test('a bold draft title escapes markdown punctuation in the chat name', () => {
   assert.deepEqual(card.body.elements[0], { tag: 'markdown', content: String.raw`**发到 \*重点\* \[入口\]\(x\)**` });
 });
 
-test('a pending draft of a failed delivery shows the delivery error unless a failure is given, and a draft without one shows none', () => {
-  const shown = (failure?: string) =>
-    JSON.stringify(
-      draftCard(groupDraft, 'pending', { topic: '整理周报', render: 1, now, ...(failure && { failure }) }),
-    );
-  assert.match(shown(), /发送失败：所有者通道没有响应/);
-  assert.match(shown('正文不能为空'), /发送失败：正文不能为空/);
-  assert.doesNotMatch(shown('正文不能为空'), /所有者通道没有响应/);
-  assert.doesNotMatch(
-    JSON.stringify(draftCard(privateDraft, 'pending', { topic: '整理周报', render: 1, now })),
-    /发送失败/,
-  );
-});
-
 test('a pending group draft adds a failure above its text and describes the quoted source with a non-today time', () => {
   const title = '发到 示例小组',
     about = '以你的身份发送，引用 赵六 1月2日 10:49 的消息';
   assert.deepEqual(
-    draftCard(groupDraft, 'pending', { topic: '整理周报', render: 8, now, quoted: groupSource }),
+    draftCard(groupDraft, 'pending', {
+      topic: '整理周报',
+      render: 8,
+      now,
+      quoted: groupSource,
+      failure: '发送失败：所有者通道拒绝了这次发送',
+    }),
     untitled(
       title,
       [
         heading(title),
         grey('话题：整理周报'),
         grey(about),
-        plain('发送失败：所有者通道没有响应'),
+        plain('发送失败：所有者通道拒绝了这次发送'),
         quote(textOf(groupDraft)),
         actions(groupDraft, 8),
       ],
@@ -270,7 +262,7 @@ test('sent, dropped and withdrawn drafts retain their destination and text, show
   const dropped: Delivery = { ...privateDraft, state: 'rejected' };
   const droppedTitle = '回复 孙七';
   assert.deepEqual(
-    draftCard(dropped, 'dropped', { topic: '整理周报', render: 11, now }),
+    draftCard(dropped, 'dropped', { topic: '整理周报', render: 11, now, ended: '未发送' }),
     untitled(
       droppedTitle,
       [
@@ -432,23 +424,16 @@ test('a sent draft with doc access says how many docs got access and which did n
   );
 });
 
-test('once the text of a draft went out, its pending card has no 修改 and its dropped card says what went out', () => {
-  const failed: Delivery = {
-    ...attached,
-    state: 'failed',
-    error: '正文和前 1 个附件已发出，文件 季度报告.pdf 没有发出去：所有者通道没有响应',
-  };
-  const progress = { text: { messageId: 's1', at: old, owner: '所有者' }, attachments: { [ids[0]]: 's2' } },
-    title = '发到 示例小组';
+test('once the text of a draft went out, its pending card has no 修改', () => {
+  const title = '发到 示例小组';
   assert.deepEqual(
-    draftCard(failed, 'pending', { topic: '整理周报', render: 8, now, progress }),
+    draftCard(attached, 'pending', { topic: '整理周报', render: 8, now, editable: false }),
     untitled(
       title,
       [
         heading(title),
         grey('话题：整理周报'),
         grey('以你的身份发送'),
-        plain('发送失败：' + failed.error),
         quote(textOf(attached)),
         files,
         access,
@@ -456,41 +441,13 @@ test('once the text of a draft went out, its pending card has no 修改 and its 
           tag: 'column_set',
           horizontal_spacing: '8px',
           columns: [
-            callbackButton('发送', 'primary', { draft: 'send', deliveryId: failed.id, render: 8 }),
-            callbackButton('不发', 'default', { draft: 'drop', deliveryId: failed.id, render: 8 }),
+            callbackButton('发送', 'primary', { draft: 'send', deliveryId: attached.id, render: 8 }),
+            callbackButton('不发', 'default', { draft: 'drop', deliveryId: attached.id, render: 8 }),
           ],
         },
       ],
       true,
     ),
-  );
-  assert.deepEqual(
-    (
-      draftCard({ ...failed, state: 'rejected' }, 'dropped', { topic: '整理周报', render: 9, now, progress }) as any
-    ).body.elements.at(-1),
-    plain('已发出正文和 1 个附件，其余未发送'),
-  );
-  assert.deepEqual(
-    (
-      draftCard({ ...failed, state: 'rejected' }, 'dropped', {
-        topic: '整理周报',
-        render: 9,
-        now,
-        progress: { ...progress, attachments: {} },
-      }) as any
-    ).body.elements.at(-1),
-    plain('已发出正文，其余未发送'),
-  );
-  assert.deepEqual(
-    (
-      draftCard({ ...failed, state: 'rejected' }, 'dropped', {
-        topic: '整理周报',
-        render: 9,
-        now,
-        progress: { attachments: {} },
-      }) as any
-    ).body.elements.at(-1),
-    plain('未发送'),
   );
 });
 

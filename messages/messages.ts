@@ -27,6 +27,15 @@ import type { Click } from '../feishu/request-cards.ts';
 import type { Address, Attachment, Body, DraftView, DocRole, Receipt } from '../feishu/outbound-cards.ts';
 import { ownerRef } from '../capabilities/owner-channel.ts';
 import type { OwnerMessage, Sent } from '../capabilities/owner-channel.ts';
+import {
+  attachmentsOut,
+  endedUnsent,
+  failedSend,
+  label,
+  nextMessage,
+  unansweredSend,
+  wentOutBefore,
+} from './send-words.ts';
 import type { Outbox, Progress } from './outbox.ts';
 import { cutShort, unsettled } from '../tasks/task-core.ts';
 import { refused } from '../tasks/decisions.ts';
@@ -120,8 +129,10 @@ const cardTooLong = '正文太长，确认卡片放不下，请缩短';
 const anyId = '0'.repeat(36);
 // Why the text of a draft cannot change when only its attachments are left to send.
 const textWentOut = '正文已经发出，不能再修改';
+// How a draft ended, or that its send did not succeed, as its agent is told (see Messages.tell).
+type DraftOutcome = 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed';
 // What a drawing of the card of a draft shows besides the draft (see Messages.cardOf).
-type DrawOptions = { failure?: string; onWeb?: boolean };
+type DrawOptions = { notBegun?: string; onWeb?: boolean };
 // The reason a send or a read failed, shared by owner-channel calls and the sink. Unknown errors retain only their short public explanation.
 function failure(owner: Machine | null, e: any) {
   if (!owner) return noChannel;
@@ -136,18 +147,8 @@ function failure(owner: Machine | null, e: any) {
 // answer came back.
 const mayHaveGoneOut = (e: any) =>
   e?.timedOut === true || e?.code === 'channel_unreachable' || e?.code === 'disconnected';
-// Why the send of a text ended without a result (reason), and what sending it again does: the channel sends a text once under its client id,
-// and a text that the owner changed goes out under another one.
-const textUnsure = (reason: string) => `${reason}，消息可能已经发出。原样重发不会重复；改了正文再发，可能会多发一条`;
-// Why attachment i of attachments did not go out (reason), after the text and the attachments before it did. unsure says that nobody knows
-// whether it did: the channel sends an image once, and a file again on every request.
-function attachmentFailure(attachments: Attachment[], i: number, reason: string, unsure: boolean) {
-  const before = `正文${i ? `和前 ${i} 个附件` : ''}已发出`;
-  const a = attachments[i];
-  if (!unsure) return `${before}，${label(a)} 没有发出去：${reason}`;
-  const again = a.kind === 'image' ? '重发不会重复' : '重发可能会多发一个';
-  return `${before}，不能确定${label(a)} 有没有发出：${reason}。${again}`;
-}
+// The errors of a delivery with which the release before wrote down a send that got no answer, always at their end, as one that failed.
+const unansweredThen = ['所有者通道没有响应', '连接已断开'];
 // How long an image or a file may take to reach Feishu through the owner channel, in ms.
 const uploadMs = 120000;
 // The type of an image by its first bytes, for the kinds that Feishu shows as pictures; undefined for anything else.
@@ -161,15 +162,14 @@ function imageType(b: Buffer) {
 }
 // Draft d in a line of the log.
 const draftText = (d: Delivery) => `发到「${(d.target as { to: Address }).to.chatName}」的草稿（ID ${d.id}）`;
-// What a person calls attachment a: 图片 <name> or 文件 <name>.
-const label = (a: Attachment) => `${a.kind === 'image' ? '图片' : '文件'} ${a.name}`;
 // The sink as-owner of the task core: sends a body to an address as the owner through the owner channel, as a reply when the address has replyTo (inside
 // the thread of the message it replies to when the address has thread), else to its chat. Its attachments follow in their order, each where
 // the text went: to the chat, quoting the same message, or inside the same thread. Then the chat gets the role of docAccess on the docs that
 // the owner channel finds in the sent text; that this fails does not undo the send, and the receipt says so. The delivery's key is the channel's client
 // id of the text, which it sends at most once, and an attachment's id that of the attachment; the channel sends a file again on every request,
-// so what went out is recorded in the outbox after each step, and a retry sends only the rest. It resolves to the receipt and rejects with
-// the explanation of failure, which names what already went out.
+// so what went out is recorded in the outbox after each step, and a retry sends only the rest. So is a message whose send got no answer
+// (see Unanswered), from before the call, so that a stop of Bridge leaves it recorded. It resolves to the receipt and rejects with the
+// explanation of failure, which names what already went out.
 export function ownerSink({
   owner,
   channelOps,
@@ -181,67 +181,90 @@ export function ownerSink({
       const m = owner(),
         { text, mentions, attachments = [], docAccess } = body as Body,
         address = to as Address;
-      if (!m) throw Error(failure(null, null));
-      // Only a body with attachments can go out in part, so only its progress is kept.
-      const progress: Progress = attachments.length ? outbox.progress(key) : { attachments: {} };
-      let sent = progress.text;
-      // A text that already went out keeps the prefix it went out with, whatever the switch says now.
-      const prefixed = sent ? Boolean(progress.prefixed) : prefix;
-      if (!sent) {
-        try {
-          const params = { clientId: key, text: outgoingText(text, prefixed), mentions };
-          sent = (await (address.replyTo
-            ? channelOps.ownerReply(m, {
-                messageId: address.replyTo,
-                ...params,
-                ...(address.thread && { thread: true }),
-              })
-            : channelOps.ownerSend(m, { chatId: address.chatId, ...params }))) as Sent;
-        } catch (e) {
-          throw Error(mayHaveGoneOut(e) ? textUnsure(failure(m, e)) : failure(m, e));
-        }
-        progress.text = sent;
-        if (prefixed) progress.prefixed = true;
-        if (attachments.length) outbox.record(key, progress);
+      const progress = outbox.progress(key);
+      if (!m) {
+        if (progress.unanswered)
+          outbox.record(key, { ...progress, unanswered: { ...progress.unanswered, later: noChannel } });
+        const partly = progress.text && nextMessage({ key, body }, progress);
+        throw Error(partly ? `${wentOutBefore(attachmentsOut(progress))}，其余没有发出去：${noChannel}` : noChannel);
       }
+      // Sends message id with ask, and rejects with what followed by why it did not go out. once says that the channel sends the message a
+      // single time, however often it is asked: its refusal then means that no earlier try got through either.
+      const attempt = async <T>(id: string, once: boolean, what: string, ask: () => Promise<T>): Promise<T> => {
+        const earlier = progress.unanswered;
+        progress.unanswered = { id };
+        outbox.record(key, progress);
+        try {
+          const answer = await ask();
+          delete progress.unanswered;
+          return answer;
+        } catch (e) {
+          const reason = failure(m, e);
+          const settled = earlier?.id !== id || (once && e?.code === 'channel_refused');
+          if (mayHaveGoneOut(e)) progress.unanswered = { id, reason };
+          else if (settled) delete progress.unanswered;
+          else progress.unanswered = { ...earlier, later: reason };
+          outbox.record(key, progress);
+          throw Error(what + reason);
+        }
+      };
+      // A text that already went out keeps the prefix it went out with, whatever the switch says now.
+      const prefixed = progress.text ? Boolean(progress.prefixed) : prefix;
+      if (!progress.text) {
+        const params = { clientId: key, text: outgoingText(text, prefixed), mentions };
+        progress.text = await attempt(
+          key,
+          true,
+          '',
+          async () =>
+            (await (address.replyTo
+              ? channelOps.ownerReply(m, {
+                  messageId: address.replyTo,
+                  ...params,
+                  ...(address.thread && { thread: true }),
+                })
+              : channelOps.ownerSend(m, { chatId: address.chatId, ...params }))) as Sent,
+        );
+        if (prefixed) progress.prefixed = true;
+        outbox.record(key, progress);
+      }
+      const sent = progress.text;
       for (const [i, a] of attachments.entries()) {
         if (Object.hasOwn(progress.attachments, a.id)) continue;
-        try {
+        const what = `${wentOutBefore(i)}，${label(a)} 没有发出去：`;
+        const { messageId } = await attempt(a.id, a.kind === 'image', what, async () => {
           const bytes = outbox.read(a.id),
             data = bytes.toString('base64'),
             where = { chatId: address.chatId, ...(address.replyTo && { replyTo: address.replyTo }) };
           if (address.thread && a.kind === 'file' && !sent.threadRoot)
             throw Error('所有者通道没有说回复发进了哪个话题');
-          const r =
-            a.kind === 'image'
-              ? await channelOps.ownerImage(
-                  m,
-                  {
-                    ...where,
-                    clientId: a.id,
-                    name: a.name,
-                    mimeType: imageType(bytes) ?? '',
-                    data,
-                    ...(address.thread && { thread: true }),
-                  },
-                  { timeoutMs: uploadMs },
-                )
-              : await channelOps.ownerFile(
-                  m,
-                  {
-                    ...where,
-                    clientId: a.id,
-                    name: a.name,
-                    data,
-                    ...(address.thread && { threadRoot: sent.threadRoot }),
-                  },
-                  { timeoutMs: uploadMs },
-                );
-          progress.attachments[a.id] = r.messageId;
-          outbox.record(key, progress);
-        } catch (e) {
-          throw Error(attachmentFailure(attachments, i, failure(m, e), mayHaveGoneOut(e)));
-        }
+          return a.kind === 'image'
+            ? channelOps.ownerImage(
+                m,
+                {
+                  ...where,
+                  clientId: a.id,
+                  name: a.name,
+                  mimeType: imageType(bytes) ?? '',
+                  data,
+                  ...(address.thread && { thread: true }),
+                },
+                { timeoutMs: uploadMs },
+              )
+            : channelOps.ownerFile(
+                m,
+                {
+                  ...where,
+                  clientId: a.id,
+                  name: a.name,
+                  data,
+                  ...(address.thread && { threadRoot: sent.threadRoot }),
+                },
+                { timeoutMs: uploadMs },
+              );
+        });
+        progress.attachments[a.id] = messageId;
+        outbox.record(key, progress);
       }
       let docs = {};
       if (docAccess) {
@@ -287,7 +310,25 @@ export class Messages {
     this.unposted = new Set();
     this.sweeping = false;
     this.posting = new Set();
+    this.markUnanswered();
     deps.tasks.observe('thread-cards', (r) => this.view(r));
+  }
+  // At start: a send that a stop of Bridge cut before it was recorded, or that the release before wrote down as one that failed, got no
+  // answer, which its progress says from then on, since the error of the delivery is that of the last send only.
+  markUnanswered() {
+    const { tasks, outbox } = this.deps;
+    for (const d of tasks.deliveriesTo(sinkName, ['awaiting', 'failed'])) {
+      const reason = unansweredThen.find((words) => d.error?.endsWith(words));
+      if (d.error !== cutShort && !reason) continue;
+      try {
+        const progress = this.progress(d);
+        const next = nextMessage(d, progress);
+        if (!next || progress.unanswered?.id === next.id) continue;
+        outbox.record(d.key, { ...progress, unanswered: { id: next.id, ...(reason && { reason }) } });
+      } catch (e) {
+        this.store.log('消息', `${draftText(d)}的发送记录没有更新：${brief(e)}`, 'error');
+      }
+    }
   }
   // Registers the operations of norn message, for the agents of sessions; each is done for the topic of the agent.
   register(commands: Commands) {
@@ -385,9 +426,13 @@ export class Messages {
     if (!d) throw Error(`本话题没有 ID 以 ${id} 开头的草稿：只能撤回这个话题里起草的草稿，ID 见 reply 或 send 的输出`);
     if (d.state === 'sending') throw Error('这份草稿正在发送，不能撤回');
     if (d.state === 'delivered') throw Error('这份草稿已经发出，不能撤回');
-    if (d.state === 'failed')
-      throw Error('所有者点过「发送」但没有发出去，不能撤回：由所有者在卡片上重试或者点「不发」');
     if (d.state === 'rejected') throw Error('这份草稿已经不发了，不用撤回');
+    // Also one that was put back to waiting as the owner sent it again, when Bridge stopped then.
+    if (d.error !== null) {
+      const unsure = unansweredSend(d, this.progress(d));
+      const how = unsure ? '发送没有结果，消息可能已经发出' : '没有发出去';
+      throw Error(`所有者点过「发送」但${how}，不能撤回：由所有者在卡片上重试或者点「不发」`);
+    }
     if (this.editing.has(d.id)) throw Error('所有者正在修改这份草稿，不能撤回：等所有者改完发送或者取消修改');
     const delivery = this.deps.tasks.withdraw(d.id);
     await this.deps.tasks.settled();
@@ -485,8 +530,9 @@ export class Messages {
       this.store.log('消息', `草稿的附件未能删除：${brief(e)}`, 'error');
     }
   }
-  // Removes the bytes and the progress of a draft once it was sent or not sent, and those of the drafts that failed in a task that ended,
-  // whose retry the task core refuses from then on.
+  // Removes the bytes of a draft once it was sent or not sent, and those of the drafts that failed in a task that ended, whose retry the
+  // task core refuses from then on. The progress goes only once the draft was sent: otherwise it says what went out, for a card that is
+  // drawn later and for a task that is reopened.
   clean(r: JournalRecord) {
     const one = r.type === 'delivery.delivered' || r.type === 'delivery.rejected';
     if (!one && r.type !== 'task.ended') return;
@@ -495,16 +541,16 @@ export class Messages {
       if (d && 'sink' in d.target && d.target.sink === sinkName)
         this.deps.outbox.remove(
           ((d.body as Body).attachments ?? []).map((a) => a.id),
-          [d.key],
+          d.state === 'delivered' ? [d.key] : [],
         );
   }
   // The delivery that journal record r is about, as it is now, if it is about one.
   recorded(r: JournalRecord): Delivery | undefined {
     return typeof r.data.delivery === 'string' ? this.deps.tasks.delivery(r.data.delivery) : undefined;
   }
-  // What of the send of delivery d already went out, for a draft with attachments, the only kind that can go out in part.
-  progress(d: Delivery): Progress | undefined {
-    return (d.body as Body).attachments?.length ? this.deps.outbox.progress(d.key) : undefined;
+  // What of the send of delivery d already went out, or may have.
+  progress(d: Delivery): Progress {
+    return this.deps.outbox.progress(d.key);
   }
   // What a record changes where the topic talks (see Topics.post): a task that ended or reopened gets a notice with the reason; an input that is a message gets its source card. The cards of
   // deliveries are for the owners alone (see post): an awaiting delivery gets its draft card, or a redrawn one when a retry made it await again;
@@ -564,7 +610,7 @@ export class Messages {
       else await this.drawDecided(t, d);
       void this.tell(t.id, d, judged?.state === 'sent' ? 'judge' : this.edited(d) ? 'edited' : 'confirmed');
     } else if (r.type === 'delivery.failed') {
-      this.store.log('消息', `未能发到 ${to.chatName}：${this.failureOf(d)}`, 'error');
+      this.store.log('消息', `发到 ${to.chatName}：${this.outcomeOf(d, 'failed').said}`, 'error');
       // The judgment sent it and the send failed: the owner has to decide now, with the pending card that shows why.
       if (judged?.state === 'sent' && !this.store.cards.primary(t.id, d.id)) {
         this.deps.judgments.setState(d.id, 'asking');
@@ -629,22 +675,15 @@ export class Messages {
     if (this.deps.tasks.state(d.task) !== 'open') return '这个任务已经结束，草稿不能再发送';
     if (this.judging(d)) return '助手还在判断这条草稿，没有交给所有者确认';
   }
-  // Why the last send of draft d failed, as its card, its agent and the web page are told. A send that a stop of Bridge cut has no reason of its
-  // own, and may have got further than its record says.
-  failureOf(d: Delivery): string {
-    if (d.error !== cutShort) return d.error ?? '';
-    const stopped = '发送时 Bridge 重启了';
-    const { attachments = [] } = d.body as Body;
-    const progress = this.progress(d);
-    if (!progress?.text) return textUnsure(stopped);
-    const next = attachments.findIndex((a) => !Object.hasOwn(progress.attachments, a.id));
-    if (next < 0) return `正文和附件已发出，开放文档权限时 Bridge 重启了`;
-    return attachmentFailure(attachments, next, stopped, true);
+  // Why the last send of draft d did not succeed, as its card and the web page tell the owner, whole (see failedSend).
+  failureOf(d: Delivery): string | undefined {
+    const failed = failedSend(d, this.progress(d));
+    return failed?.hint ? `${failed.said}。${failed.hint}` : failed?.said;
   }
   // Whether the text of a draft goes out behind the agent prefix, with progress for what of its send went out: a text that went out keeps the
   // prefix that it went out with, whatever the switch says now.
-  prefixed(progress: Progress | undefined): boolean {
-    return progress?.text ? Boolean(progress.prefixed) : this.deps.prefix;
+  prefixed(progress: Progress): boolean {
+    return progress.text ? Boolean(progress.prefixed) : this.deps.prefix;
   }
   // The drafts that wait for the decision of an owner (see notWaiting), whether or not their card reached Feishu, each with the topic that
   // shows it (see topicOf) and what the card tells: whom it goes to, all that it says and what it answers, what it carries, what the judge made
@@ -661,6 +700,7 @@ export class Messages {
       const quoted = this.quoted(d.task, to.replyTo);
       const progress = this.progress(d);
       const judgment = judgmentLine(this.deps.judgments.get(d.id)?.judgment ?? undefined);
+      const failure = this.failureOf(d);
       const draft: DraftWait = {
         kind: 'draft',
         topic,
@@ -673,8 +713,8 @@ export class Messages {
         attachments: attachments.map(({ kind, name, size }) => ({ kind, name, size })),
         ...(docAccess && { docAccess }),
         ...(judgment && { judgment }),
-        ...(d.state === 'failed' && { failure: this.failureOf(d) }),
-        editable: !progress?.text,
+        ...(failure !== undefined && { failure }),
+        editable: !progress.text,
         since: d.createdAt,
       };
       return [draft];
@@ -771,22 +811,38 @@ export class Messages {
   edited(d: Delivery): boolean {
     return (d.body as Body).text !== (this.deps.tasks.output(d.output).body as Body).text;
   }
-  // Tells the agent of topic t how draft d ended, with the judgment on: an input of its session under draft-<how>:<delivery id>, which the
-  // agent gets at once, without a word in the thread: that Bridge told the agent tells the owner nothing to do, and what the agent
-  // replies to it shows there (see Topics.tell). The resident gets it whether its session is open or not (see ResidentSessions.tell). A
-  // topic without an open session has nobody to tell, and is not started again for it. Never rejects.
-  async tell(topicId: string, d: Delivery, how: 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed') {
+  // How draft d ended or stands, for its agent and the log, and the name of that. A send without a result has a name of its own: it says
+  // more than one that failed, and has to reach an agent that heard of such a one before (see tell). When the progress of d cannot be read,
+  // nobody knows what went out, and that is all there is to say.
+  outcomeOf(d: Delivery, how: DraftOutcome): { name: DraftOutcome | 'unanswered'; said: string } {
+    if (how === 'judge') return { name: how, said: '助手判断后直接发出了' };
+    if (how === 'confirmed') return { name: how, said: '所有者确认后发出了' };
+    if (how === 'edited') return { name: how, said: '所有者改过后发出了' };
+    try {
+      const progress = this.progress(d);
+      if (how === 'dropped')
+        return {
+          name: how,
+          said: endedUnsent(d, progress, { unsent: '所有者没有发', stoppedSending: '所有者没有再发' }),
+        };
+      const failed = failedSend(d, progress);
+      return { name: failed?.hint ? 'unanswered' : how, said: failed?.said ?? '' };
+    } catch (e) {
+      return { name: how, said: brief(e) };
+    }
+  }
+  // Tells the agent of topic t how draft d ended, with the judgment on: an input of its session under draft-<name>:<delivery id> (see
+  // outcomeOf), of which a session takes one, which the agent gets at once, without a word in the thread: that Bridge told the agent tells
+  // the owner nothing to do, and what the agent replies to it shows there (see Topics.tell). The resident gets it whether its session is
+  // open or not (see ResidentSessions.tell). A topic without an open session has nobody to tell, and is not started again for it. Never
+  // rejects.
+  async tell(topicId: string, d: Delivery, how: DraftOutcome) {
     const t = this.store.routes().find((x) => x.id === topicId);
     if (!t || !this.deps.judge || t.going || (!t.resident && t.state !== 'open')) return;
     const to = (d.target as { to: Address }).to;
-    const ended = {
-      judge: '助手判断后直接发出了',
-      confirmed: '所有者确认后发出了',
-      edited: '所有者改过后发出了',
-      dropped: '所有者没有发',
-      failed: `发送失败（${clip(this.failureOf(d), 100)}），等所有者处理`,
-    }[how];
-    const input = { id: `draft-${how}:${d.id}`, text: `[Bridge] 你起草发到「${to.chatName}」的消息：${ended}` };
+    const { name, said } = this.outcomeOf(d, how);
+    const ended = how === 'failed' ? `${clip(said, 400)}，等所有者处理` : said;
+    const input = { id: `draft-${name}:${d.id}`, text: `[Bridge] 你起草发到「${to.chatName}」的消息：${ended}` };
     try {
       await this.deps.topics.tellDraft(t.id, input);
     } catch (e) {
@@ -843,20 +899,25 @@ export class Messages {
       }
     }
   }
-  // The card of delivery d of topic t as view, with failure above its text when given, else with that of its last send; onWeb says that the
-  // owner decided it on the web page. It also shows what the judgment made of the draft.
+  // The card of delivery d of topic t as view, with why its last send did not succeed above its text, and why the one that the owner asked
+  // for now did not begin (notBegun); onWeb says that the owner decided it on the web page. It also shows what the judgment made of the
+  // draft.
   cardOf(t: TopicRoute, d: Delivery, view: DraftView, options: DrawOptions = {}): object {
-    const { failure = this.failureOf(d), onWeb } = options;
+    const { notBegun, onWeb } = options;
     const judgment = this.deps.judgments.get(d.id)?.judgment;
     const progress = this.progress(d);
+    const failure = [this.failureOf(d), notBegun && `这次没有发送：${notBegun}`].filter(Boolean).join('\n');
+    const stoppedSending = onWeb ? '已在网页上取消发送' : '已取消发送';
+    const unsent = onWeb ? stoppedSending : '未发送';
     return draftCard(d, view, {
       topic: t.title,
       render: ++this.renders,
       now: this.deps.now(),
       quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
       prefix: this.prefixed(progress),
-      progress,
+      editable: !progress.text,
       ...(failure && { failure }),
+      ...(view === 'dropped' && { ended: endedUnsent(d, progress, { unsent, stoppedSending }) }),
       ...(judgment && { judgment }),
       ...(onWeb && { onWeb }),
     });
@@ -920,13 +981,13 @@ export class Messages {
     const notWaiting = this.notWaiting(d);
     if (notWaiting !== undefined) return toast('info', notWaiting);
     if (v.draft === 'edit') {
-      let progress: Progress | undefined;
+      let progress: Progress;
       try {
         progress = this.progress(d);
       } catch (e) {
         return toast('error', brief(e));
       }
-      if (progress?.text) return toast('info', textWentOut);
+      if (progress.text) return toast('info', textWentOut);
       this.editing.add(d.id);
       void this.draw(topic, d, 'editing');
       return toast('info', '请修改正文');
@@ -945,11 +1006,11 @@ export class Messages {
     try {
       await this.settle(d.id, approve, text);
     } catch (e) {
-      const failure = brief(e) || '未知错误';
+      const notBegun = brief(e) || '未知错误';
       const { to } = d.target as { to: Address };
-      this.store.log('消息', `未能发到 ${to.chatName}：${failure}`, 'error');
+      this.store.log('消息', `发到 ${to.chatName}：没有发送，${notBegun}`, 'error');
       const now = this.deps.tasks.delivery(d.id);
-      if (approve && now && this.notWaiting(now) === undefined) await this.draw(t, now, 'pending', { failure });
+      if (approve && now && this.notWaiting(now) === undefined) await this.draw(t, now, 'pending', { notBegun });
     }
   }
   // What the owner decided on the web page about the draft with delivery id (see ApiPending): send, with text when they changed it, or drop.
@@ -959,7 +1020,7 @@ export class Messages {
   async decide(id: string, { action, text }: WebDecision): Promise<void> {
     if (action !== 'send' && action !== 'drop') throw refused('invalid_request', '草稿只能发送或者取消发送');
     const d = await this.settle(id, action === 'send', text, webNote);
-    if (d.state === 'failed') throw refused('failed', this.failureOf(d));
+    if (d.state === 'failed') throw refused('failed', this.failureOf(d) ?? '');
   }
   // A click of 这条该先问我 on the record of a draft that the judgment sent: the owner's correction, which the judgment reads from then on. It
   // changes nothing about the draft, which went out. Clicking again records nothing new.
@@ -983,7 +1044,11 @@ export class Messages {
     this.editing.delete(id);
     try {
       if (d.state === 'failed') await tasks.retry(id);
-      return await tasks.decide(id, approve, body, note);
+      const { key } = d;
+      const decided = tasks.decide(id, approve, body, note);
+      // A changed text goes out under a key of its own.
+      if (tasks.delivery(id)!.key !== key) this.deps.outbox.remove([], [key]);
+      return await decided;
     } catch (e) {
       // Another decision came first while the failed draft was put back.
       if (e.code === 'bad_state' || e.code === 'ended') throw refused('settled', '这条草稿已经处理过');
@@ -991,15 +1056,21 @@ export class Messages {
     }
   }
   // The body of draft d with text as its text, and without those mentions whose @name the new text no longer has. The core gives a body that
-  // differs a new key. Throws invalid_request for a text that cannot go out, for one whose card would not fit, as when an agent drafts it
-  // (see draft), and once the text of d went out.
+  // differs a new key, so the body itself keeps that a send of the text before got no answer. Throws invalid_request for a text that cannot
+  // go out, for one whose card would not fit, as when an agent drafts it (see draft), and once the text of d went out.
   rewritten(d: Delivery, text: unknown): Body {
-    if (this.progress(d)?.text) throw refused('invalid_request', textWentOut);
+    const progress = this.progress(d);
+    if (progress.text) throw refused('invalid_request', textWentOut);
     if (typeof text !== 'string' || !text.trim()) throw refused('invalid_request', '正文不能为空');
     const body = d.body as Body;
     if (text === body.text) return body;
     const { to } = d.target as { to: Address };
-    const changed = { ...body, text, mentions: body.mentions.filter((m) => text.includes('@' + m.name)) };
+    const changed: Body = {
+      ...body,
+      text,
+      mentions: body.mentions.filter((m) => text.includes('@' + m.name)),
+      ...(unansweredSend(d, progress) && { unansweredBefore: true }),
+    };
     if (!this.cardFits(to, changed, this.topicOf(d.task, d.id)?.title ?? '', this.quoted(d.task, to.replyTo)))
       throw refused('invalid_request', cardTooLong);
     return changed;

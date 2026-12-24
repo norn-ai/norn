@@ -4,7 +4,6 @@ import type { ButtonValue } from './request-cards.ts';
 import type { Mention, OwnerChat } from '../capabilities/owner-channel.ts';
 import type { OwnerMessage, Sent, DocGrant } from '../capabilities/owner-channel.ts';
 import type { Delivery } from '../tasks/task-types.ts';
-import type { Progress } from '../messages/outbox.ts';
 import type { Judgment } from '../messages/draft-judgments.ts';
 // Feishu cards (JSON 2.0) of the owner's channel in the thread of a topic (see Messages), which the bot posts without a header like the other
 // status cards of Bridge (see message-cards.ts): the card of a message that the agent brought in, and the card of a message that it drafted
@@ -45,8 +44,15 @@ export type Attachment = { kind: 'image' | 'file'; name: string; size: number; i
 // The role on a doc that a chat gets: view or edit.
 export type DocRole = 'view' | 'edit';
 // What a message that the owner sends says: its text, which holds @<name> for each of the mentions, the images and files that go out after
-// it in their order, and docAccess, the role on the docs that it links which its chat gets once it is sent.
-export type Body = { text: string; mentions: Mention[]; attachments?: Attachment[]; docAccess?: DocRole };
+// it in their order, and docAccess, the role on the docs that it links which its chat gets once it is sent. unansweredBefore says that the
+// owner changed the text after a send of an earlier one that got no answer, which may have gone out (see Unanswered in messages/outbox.ts).
+export type Body = {
+  text: string;
+  mentions: Mention[];
+  attachments?: Attachment[];
+  docAccess?: DocRole;
+  unansweredBefore?: true;
+};
 // What went out for a body (the receipt of its delivery): the text, prefixed when it went out behind the agent prefix, the message id of each attachment in its order (null when
 // the owner channel did not name it), and for docAccess, what became of each doc, or docsError when they could not be opened at all.
 export type Receipt = Sent & {
@@ -171,12 +177,14 @@ export function judgmentLine(j?: Judgment) {
   if (j.dryRun) return `助手判断（试运行）：${j.send ? '可以直接发' : '要问你'} · ${reason}`;
   if (!j.send) return `助手：${reason}`;
 }
-// The card of delivery d, a message for the owner's channel, as view, where quoted is the message that a reply quotes. pending: where it goes and
-// as whom (with 发在话题里 for a reply into a thread), the text, what it carries besides (see carried), 发送, 修改 and 不发, and
-// 发送失败：<failure> above the text when the last attempt failed (failure, else the delivery's error). progress is what of its send went out
-// (see Outbox): once the text did, 修改 is gone, and dropped says what went out. editing: a form whose input, named text, holds the text,
-// with 发送, which submits it, and 取消; it holds the body without the agent prefix, which prefix shows on the other views while it is on. sent, dropped and withdrawn keep the text but have no buttons; sent says what became of the doc access. Every button carries {draft:<its action>,deliveryId:d.id,render}: every drawing of a card that can be clicked needs its own render
-// number (see pending in request-cards.ts). onWeb says that the owner decided on the web page, which sent and dropped then tell.
+// The card of delivery d, a message for the owner's channel, as view, where quoted is the message that a reply quotes. pending: where it
+// goes and as whom (with 发在话题里 for a reply into a thread), the text, what it carries besides (see carried), 发送, 修改 and 不发, and failure
+// above the text, which says why the last attempt did not succeed. editable is off once the text went out, which has no 修改 any more. ended
+// is what the owner's decision not to send it left, which dropped says. Both failure and ended are complete lines (see send-words.ts).
+// editing: a form whose input, named text, holds the text, with 发送, which submits it, and 取消; it holds the body without the agent prefix,
+// which prefix shows on the other views while it is on. sent, dropped and withdrawn keep the text but have no buttons; sent says what
+// became of the doc access. Every button carries {draft:<its action>,deliveryId:d.id,render}: every drawing of a card that can be clicked
+// needs its own render number (see pending in request-cards.ts). onWeb says that the owner sent it on the web page, which sent then tells.
 export function draftCard(
   d: Delivery,
   view: DraftView,
@@ -185,8 +193,9 @@ export function draftCard(
     render,
     now,
     quoted,
-    failure = d.error ?? undefined,
-    progress,
+    failure,
+    editable = true,
+    ended,
     prefix = false,
     judgment,
     onWeb = false,
@@ -196,7 +205,8 @@ export function draftCard(
     now: number;
     quoted?: OwnerMessage;
     failure?: string;
-    progress?: Progress;
+    editable?: boolean;
+    ended?: string;
     prefix?: boolean;
     judgment?: Judgment;
     onWeb?: boolean;
@@ -254,18 +264,17 @@ export function draftCard(
     topicLine,
     grey(about),
     ...(verdict ? [plain(verdict)] : []),
-    ...(view === 'pending' && failure ? [plain('发送失败：' + failure)] : []),
+    ...(view === 'pending' && failure ? [plain(failure)] : []),
     quote(outgoingText(text, view === 'sent' ? Boolean((d.receipt as Receipt).prefixed) : prefix)),
     ...carried(body),
   ];
-  const went = progress?.text ? Object.keys(progress.attachments).length : undefined;
   if (view === 'pending')
     elements.push({
       tag: 'column_set',
       horizontal_spacing: '8px',
       columns: [
         column('发送', 'primary', send),
-        ...(went === undefined ? [column('修改', 'default', { draft: 'edit', deliveryId, render })] : []),
+        ...(editable ? [column('修改', 'default', { draft: 'edit', deliveryId, render })] : []),
         column('不发', 'default', { draft: 'drop', deliveryId, render }),
       ],
     });
@@ -274,12 +283,7 @@ export function draftCard(
     elements.push(plain(`${onWeb ? '已在网页上' : '已'}发送给 ${to.chatName} · ${wallTime(receipt.at, now)}`));
     if (body.docAccess) elements.push(plain(opened(body.docAccess, receipt)));
   }
-  if (view === 'dropped') {
-    const cancelled = onWeb ? '已在网页上取消发送' : '未发送';
-    elements.push(
-      plain(went === undefined ? cancelled : `已发出正文${went ? `和 ${went} 个附件` : ''}，其余${cancelled}`),
-    );
-  }
+  if (view === 'dropped' && ended) elements.push(plain(ended));
   if (view === 'withdrawn') elements.push(plain('Agent 已撤回'));
   return untitled(title, elements, { update_multi: true });
 }

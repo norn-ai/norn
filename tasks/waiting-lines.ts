@@ -23,7 +23,7 @@ export function waitingLines(view: WaitingView, now: number) {
         return `${topic}有一张「${item.request}」卡片在等所有者点。`;
       case 'draft': {
         const to = item.direct ? `发给${item.to}的私聊` : `发到「${item.to}」`;
-        const failure = item.failure != null ? `上次发送失败：${item.failure}。` : '';
+        const failure = item.failure != null ? `${item.failure}。` : '';
         return `${topic}起草的消息在等所有者确认：${to}，「${item.text}」，${time(item.since)} 起草。${failure}`;
       }
       case 'proposal': {

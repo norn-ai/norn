@@ -12,7 +12,7 @@ import { Outbox } from './outbox.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { Store } from '../server/storage.ts';
 import { Tasks } from '../tasks/task-core.ts';
-import { wholeReads } from '../testing/fixtures.ts';
+import { coded, wholeReads } from '../testing/fixtures.ts';
 import { sourceCard, draftCard } from '../feishu/outbound-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import type { Call } from '../machines/operations.ts';
@@ -172,18 +172,20 @@ function fixture(
   store.data.topics.push(topic);
   store.save();
   const outbox = new Outbox(path.join(dir, 'outbox'));
-  const tasks = new Tasks(path.join(dir, 'tasks.db'), {
-    sinks: {
-      'as-owner': ownerSink({
-        owner: () => ownerOf(),
-        channelOps: ownerChannel(call),
-        outbox,
-        prefix: options.prefix ?? false,
-      }),
-    },
-    policy,
-    now: () => clock,
-  });
+  const openTasks = () =>
+    new Tasks(path.join(dir, 'tasks.db'), {
+      sinks: {
+        'as-owner': ownerSink({
+          owner: () => ownerOf(),
+          channelOps: ownerChannel(call),
+          outbox,
+          prefix: options.prefix ?? false,
+        }),
+      },
+      policy,
+      now: () => clock,
+    });
+  let tasks = openTasks();
   const judgments = new Judgments(path.join(dir, 'tasks.db'));
   // The topic's task is made when something first needs it, as Topics.task does.
   const withTask: Deps['topics']['withTask'] = (id, run) => {
@@ -221,8 +223,11 @@ function fixture(
   };
   const messages = new Messages(store.messages, deps);
   // The registry of the commands, in which a session holds every agent: what the topic of a caller is, is the fake caller's to say.
-  const commands = new Commands({ sessions: { caller: () => ({ session: 'session-1', labels: {} }) } });
-  messages.register(commands);
+  const commandsOf = (m: Messages) => {
+    const commands = new Commands({ sessions: { caller: () => ({ session: 'session-1', labels: {} }) } });
+    m.register(commands);
+    return commands;
+  };
   const api = new ApiDrafts(store.messages, { tasks, judgments, messages, now: () => clock });
   // Wait for the observers of the task core and for the asynchronous work that a click deliberately does not make Feishu's callback wait for.
   const flush = async () => {
@@ -231,7 +236,7 @@ function fixture(
       await tasks.settled();
     }
   };
-  return {
+  const f = {
     dir,
     store,
     topic,
@@ -239,7 +244,15 @@ function fixture(
     judgments,
     messages,
     acting,
-    commands,
+    commands: commandsOf(messages),
+    // Bridge stops, also in the middle of a send, and starts again on the same state.
+    async restart() {
+      await tasks.close();
+      f.tasks = deps.tasks = tasks = openTasks();
+      f.messages = new Messages(store.messages, deps);
+      f.commands = commandsOf(f.messages);
+      await flush();
+    },
     api,
     deps,
     held,
@@ -279,6 +292,7 @@ function fixture(
       fs.rmSync(dir, { recursive: true });
     },
   };
+  return f;
 }
 // Calls one op with its answer narrowed to that op, just as message-command consumes MessageOps.
 async function invoke<K extends keyof MessageOps>(
@@ -597,7 +611,10 @@ test('drop rejects the delivery and a later stale send click does not send it', 
   assert.deepEqual(f.messages.click(app, click(d, 'drop')), toast('已取消发送'));
   await f.flush();
   assert.equal(current(f, d).state, 'rejected');
-  assert.deepEqual(f.updates.at(-1)!.card, draftCard(current(f, d), 'dropped', { topic: '话题', render: 2, now }));
+  assert.deepEqual(
+    f.updates.at(-1)!.card,
+    draftCard(current(f, d), 'dropped', { topic: '话题', render: 2, now, ended: '未发送' }),
+  );
   const updates = f.updates.length;
   assert.deepEqual(f.messages.click(app, click(d, 'send')), toast('这条消息已取消发送'));
   await f.flush();
@@ -676,7 +693,7 @@ test('withdraw refuses a missing id, a draft of another task, an ambiguous prefi
   await assert.rejects(withdraw(sending.id), (e: Error) => e.message === '这份草稿已经发出，不能撤回');
   const failed = await draft();
   sends(() => {
-    throw Object.assign(Error('x'), { code: 'channel_unreachable' });
+    throw Object.assign(Error('x'), { code: 'channel_refused' });
   });
   f.messages.click(app, click(failed, 'send'));
   await f.flush();
@@ -717,10 +734,12 @@ test('edit draws the form and cancel restores the pending card without changing 
     false,
   );
 });
-// What a failed send says when nobody knows whether the text went out: the channel sends it once under its key, and a changed text has another.
-const maybeSent = '消息可能已经发出。原样重发不会重复；改了正文再发，可能会多发一条';
+// What is said of a send that got no result, and what sending a text again does: the channel sends it once under its key, and a changed
+// text has another.
+const noResult = '之前那次发送没有结果，可能已经发出';
+const again = '原样重发不会重复；改了正文再发，可能会多发一条';
 test('send failures name their cause on a pending card, log an error, and a retry click sends with the same key', async (t) => {
-  const cases: [string, Error, string][] = [
+  const cases: [string, Error, string, unsure?: true][] = [
     ['client offline', Object.assign(Error('offline'), { code: 'client_offline' }), 'machine-b 的 Bridge 客户端不在线'],
     [
       'channel unconfigured',
@@ -730,13 +749,15 @@ test('send failures name their cause on a pending card, log an error, and a retr
     [
       'channel unreachable',
       Object.assign(Error('unreachable'), { code: 'channel_unreachable' }),
-      '所有者通道没有响应，' + maybeSent,
+      '所有者通道没有响应',
+      true,
     ],
-    ['request timeout', Object.assign(Error('timeout'), { timedOut: true }), '所有者通道没有响应，' + maybeSent],
+    ['request timeout', Object.assign(Error('timeout'), { timedOut: true }), '所有者通道没有响应', true],
     [
       'client gone while it sent',
       Object.assign(Error('连接已断开'), { code: 'disconnected' }),
-      'machine-b 的 Bridge 客户端在回答之前断开了，' + maybeSent,
+      'machine-b 的 Bridge 客户端在回答之前断开了',
+      true,
     ],
     [
       'channel refused',
@@ -744,7 +765,7 @@ test('send failures name their cause on a pending card, log an error, and a retr
       '所有者通道拒绝了这次发送：SENDER_CHANGED：账号已更换',
     ],
   ];
-  for (const [name, error, reason] of cases)
+  for (const [name, error, reason, unsure] of cases)
     await t.test(name, async (t) => {
       const f = fixture();
       t.after(f.close);
@@ -757,14 +778,11 @@ test('send failures name their cause on a pending card, log an error, and a retr
       await f.flush();
       const failed = current(f, d);
       assert.equal(failed.state, 'failed');
-      assert.equal(failed.error, reason);
-      assert.deepEqual(f.updates.at(-1)!.card, draftCard(failed, 'pending', { topic: '话题', render: 2, now }));
-      assert.deepEqual(lastLog(f), {
-        at: lastLog(f).at,
-        kind: '消息',
-        level: 'error',
-        message: '未能发到 产品讨论：' + reason,
-      });
+      const failure = unsure ? `${noResult}：${reason}。${again}` : '发送失败：' + reason;
+      assert.deepEqual(
+        f.updates.at(-1)!.card,
+        draftCard(failed, 'pending', { topic: '话题', render: 2, now, failure }),
+      );
       f.respond(() => sent);
       assert.deepEqual(f.messages.click(app, click(d, 'send')), toast('正在发送'));
       await f.flush();
@@ -778,7 +796,7 @@ test('send failures name their cause on a pending card, log an error, and a retr
       assert.deepEqual(f.updates.at(-1)!.card, draftCard(current(f, d), 'sent', { topic: '话题', render: 4, now }));
     });
 });
-test('a refused send keeps the full multiline explanation of the owner channel on the card and in the log', async (t) => {
+test('a refused send keeps the full multiline explanation of the owner channel on the card', async (t) => {
   const f = fixture();
   t.after(f.close);
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
@@ -791,10 +809,10 @@ test('a refused send keeps the full multiline explanation of the owner channel o
   });
   f.messages.click(app, click(d, 'send'));
   await f.flush();
-  assert.equal(current(f, d).error, reason);
-  assert.deepEqual(f.updates.at(-1)!.card, draftCard(current(f, d), 'pending', { topic: '话题', render: 2, now }));
-  assert.equal(lastLog(f).message, '未能发到 产品讨论：' + reason);
-  assert.equal(lastLog(f).level, 'error');
+  assert.deepEqual(
+    f.updates.at(-1)!.card,
+    draftCard(current(f, d), 'pending', { topic: '话题', render: 2, now, failure: '发送失败：' + reason }),
+  );
 });
 test('a send click without an owner fails on the card and can be retried after configuration', async (t) => {
   const f = fixture();
@@ -803,9 +821,8 @@ test('a send click without an owner fails on the card and can be retried after c
   f.setOwner(null);
   f.messages.click(app, click(d, 'send'));
   await f.flush();
-  assert.equal(current(f, d).error, '没有在线的机器提供所有者通道');
   assert.equal(current(f, d).state, 'failed');
-  assert.equal(lastLog(f).message, '未能发到 产品讨论：没有在线的机器提供所有者通道');
+  assert.ok(linesOf(f.updates.at(-1)!.card).includes('发送失败：没有在线的机器提供所有者通道'));
   f.setOwner(ownerMachine);
   f.messages.click(app, click(d, 'send'));
   await f.flush();
@@ -820,15 +837,9 @@ test('an edit form with whitespace-only text is refused on the card and sends no
   assert.equal(current(f, d).state, 'awaiting');
   assert.deepEqual(
     f.updates.at(-1)!.card,
-    draftCard(current(f, d), 'pending', { topic: '话题', render: 2, now, failure: '正文不能为空' }),
+    draftCard(current(f, d), 'pending', { topic: '话题', render: 2, now, failure: '这次没有发送：正文不能为空' }),
   );
   assert.equal(f.calls.filter((c) => c.method === 'ownerSend').length, 0);
-  assert.deepEqual(lastLog(f), {
-    at: lastLog(f).at,
-    kind: '消息',
-    level: 'error',
-    message: '未能发到 产品讨论：正文不能为空',
-  });
 });
 test('two clicks of the same card while a send is in flight produce only one send', async (t) => {
   const f = fixture();
@@ -1226,14 +1237,12 @@ test('an attachment that fails fails the delivery with what already went out; �
   f.messages.click(app, click(d, 'send'));
   await f.flush();
   const failed = current(f, d),
-    progress = f.outbox.progress(d.key);
+    failure = `正文和前 1 个附件已发出，文件 季度报告.pdf ${noResult}：所有者通道没有响应。重发可能会多发一个`;
   assert.equal(failed.state, 'failed');
-  assert.equal(
-    failed.error,
-    '正文和前 1 个附件已发出，不能确定文件 季度报告.pdf 有没有发出：所有者通道没有响应。重发可能会多发一个',
+  assert.deepEqual(
+    f.updates.at(-1)!.card,
+    draftCard(failed, 'pending', { topic: '话题', render: 2, now, failure, editable: false }),
   );
-  assert.deepEqual(progress, { text: sent, attachments: { [ids[0]]: 'img-1' } });
-  assert.deepEqual(f.updates.at(-1)!.card, draftCard(failed, 'pending', { topic: '话题', render: 2, now, progress }));
   const updates = f.updates.length;
   assert.deepEqual(f.messages.click(app, click(d, 'edit')), toast('正文已经发出，不能再修改'));
   await f.flush();
@@ -1251,7 +1260,7 @@ test('an attachment that fails fails the delivery with what already went out; �
   assert.deepEqual(current(f, d).receipt, { ...sent, attachments: ['img-1', 'file-1'], docs: [doc] });
   assert.deepEqual(f.kept(), []);
 });
-test('不发 after a partial send says on the card what went out and removes the bytes and the progress', async (t) => {
+test('不发 after a partial send says on the card what went out and removes the bytes', async (t) => {
   const f = fixture();
   t.after(f.close);
   f.respond((method) => {
@@ -1273,9 +1282,9 @@ test('不发 after a partial send says on the card what went out and removes the
   await f.flush();
   assert.deepEqual(
     f.updates.at(-1)!.card,
-    draftCard(current(f, d), 'dropped', { topic: '话题', render: 3, now, progress: { text: sent, attachments: {} } }),
+    draftCard(current(f, d), 'dropped', { topic: '话题', render: 3, now, ended: '已发出正文，其余未发送' }),
   );
-  assert.deepEqual(f.kept(), []);
+  for (const id of idsOf(d)) assert.ok(!f.kept().includes(id));
 });
 test('doc access that fails does not undo the sent message: the delivery is delivered and the card says why access was not opened', async (t) => {
   const f = fixture();
@@ -2008,7 +2017,7 @@ test('a failed send is told to the agent with its reason, and a draft of a topic
   f.messages.click(app, click(d, 'send', undefined, 'om_dm_1'));
   await f.flush();
   assert.equal(f.held.length, 1);
-  assert.match(f.held[0].text, /发送失败（.+），等所有者处理/);
+  assert.equal(f.held[0].text, '[Bridge] 你起草发到「产品讨论」的消息：发送失败：boom，等所有者处理');
   f.topic.state = 'closed';
   f.respond(() => sent);
   f.messages.click(app, click(d, 'send', undefined, 'om_dm_1'));
@@ -2357,7 +2366,7 @@ test('a draft that waits for the owner is listed whole: where it goes, its text 
     if (method === 'ownerReply') return sent;
     throw Object.assign(Error('图片太大'), { code: 'channel_refused' });
   });
-  const failure = '正文已发出，图片 截图.png 没有发出去：所有者通道拒绝了这次发送：图片太大';
+  const failure = '发送失败：正文已发出，图片 截图.png 没有发出去：所有者通道拒绝了这次发送：图片太大';
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed', message: failure });
   assert.deepEqual((await f.messages.waitingDrafts()).items, [{ ...whole, failure, editable: false }]);
 });
@@ -2404,25 +2413,299 @@ test('a draft whose text went out says for good whether it went out behind the p
     await failSend();
   }
 });
-test('a send that Bridge stopped in the middle of says that the message may have gone out, and one that stopped among its attachments which of them nobody knows of', async (t) => {
+// ---- sends without a result
+
+const lostSends: [string, Error, string][] = [
+  ['the channel does not answer', coded('channel_unreachable', 'x'), '所有者通道没有响应'],
+  ['the client does not answer in time', Object.assign(Error('x'), { timedOut: true }), '所有者通道没有响应'],
+  ['the client goes', coded('disconnected', '连接已断开'), 'machine-b 的 Bridge 客户端在回答之前断开了'],
+];
+const [[, noAnswer]] = lostSends;
+const offline = coded('client_offline', 'offline');
+const refusal = coded('channel_refused', '内容不合适');
+// What the agent is told of a draft to the chat 产品讨论.
+const told = (words: string) => `[Bridge] 你起草发到「产品讨论」的消息：${words}`;
+// Lets each send to the owner channel end as the method says: with an answer, or with the error that failing gives it.
+const answerSends = (f: ReturnType<typeof fixture>, failing: Record<string, Error> = {}) =>
+  f.respond((method) => {
+    if (failing[method]) throw failing[method];
+    if (method === 'ownerChat') return chat;
+    return method === 'ownerImage' || method === 'ownerFile' ? { messageId: method } : sent;
+  });
+const failureOf = async (f: ReturnType<typeof fixture>, d: Delivery) => {
+  const { items } = await f.messages.waitingDrafts();
+  return items.find((item) => item.draftId === d.id)!.failure;
+};
+// Sends d on the web page, which fails, and resolves to why, which its card, the list and the answer of the web page all say.
+const failSend = async (f: ReturnType<typeof fixture>, d: Delivery, text?: string) => {
+  const e = await f.messages.decide(d.id, { action: 'send', ...(text !== undefined && { text }) }).then(
+    () => assert.fail('the send went through'),
+    (e: Error & { code: string }) => e,
+  );
+  assert.equal(e.code, 'failed');
+  await f.flush();
+  assert.equal(await failureOf(f, d), e.message);
+  assert.ok(linesOf(f.updates.at(-1)!.card).includes(e.message), 'the card says the same');
+  return e.message;
+};
+// Ends d without sending it, and resolves to what its card says of that and to what its agent is told.
+const dropIt = async (f: ReturnType<typeof fixture>, d: Delivery, where: 'web' | 'card') => {
+  if (where === 'web') await f.messages.decide(d.id, { action: 'drop' });
+  else f.messages.click(app, click(d, 'drop'));
+  await f.flush();
+  return { card: linesOf(f.updates.at(-1)!.card).at(-1), agent: f.held.at(-1)!.text };
+};
+const withFiles = async (f: ReturnType<typeof fixture>, more: object = {}) =>
+  (await invoke(f, 'send', { chatId: 'chat-2', text: '正文', attachments: files, ...more })).delivery;
+
+test('a draft whose send got no result says for good that it may have gone out, and never that it was not sent: on the web page, on its card and to its agent, wherever the owner ends it, also after a restart', async (t) => {
+  for (const [name, error, reason] of lostSends)
+    for (const where of ['web', 'card'] as const)
+      for (const restart of [false, true])
+        await t.test(`${name}, ended on the ${where}${restart ? ' after a restart' : ''}`, async (t) => {
+          const f = fixture({ judge: true, forMember: true });
+          t.after(f.close);
+          const d = await draftOfSend(f);
+          answerSends(f, { ownerSend: error });
+          const failure = `${noResult}：${reason}。${again}`;
+          assert.equal(await failSend(f, d), failure);
+          assert.equal(f.held.at(-1)!.text, told(`${noResult}：${reason}，等所有者处理`));
+          if (restart) await f.restart();
+          assert.equal(await failureOf(f, d), failure);
+          assert.deepEqual(await dropIt(f, d, where), {
+            card: `${where === 'web' ? '已在网页上取消发送' : '已取消发送'}，${noResult}`,
+            agent: told(`所有者没有再发，${noResult}`),
+          });
+        });
+});
+test('an attachment whose send got no result is said to have gone out perhaps, next to what did go out and what did not, also once the draft is ended and after a restart', async (t) => {
+  const f = fixture({ judge: true, forMember: true });
+  t.after(f.close);
+  const first = await withFiles(f);
+  answerSends(f, { ownerImage: noAnswer });
+  assert.equal(await failSend(f, first), `正文已发出，图片 截图.png ${noResult}：所有者通道没有响应。重发不会重复`);
+  assert.equal(f.held.at(-1)!.text, told(`正文已发出，图片 截图.png ${noResult}：所有者通道没有响应，等所有者处理`));
+  await f.restart();
+  assert.deepEqual(await dropIt(f, first, 'web'), {
+    card: `已发出正文；图片 截图.png ${noResult}；其余已在网页上取消发送`,
+    agent: told(`已发出正文；图片 截图.png ${noResult}；其余所有者没有发`),
+  });
+
+  answerSends(f);
+  const second = await withFiles(f);
+  answerSends(f, { ownerFile: noAnswer });
+  assert.equal(
+    await failSend(f, second),
+    `正文和前 1 个附件已发出，文件 季度报告.pdf ${noResult}：所有者通道没有响应。重发可能会多发一个`,
+  );
+  // Nothing is left that surely did not go out.
+  assert.deepEqual(await dropIt(f, second, 'card'), {
+    card: `已发出正文和 1 个附件；文件 季度报告.pdf ${noResult}；已取消发送`,
+    agent: told(`已发出正文和 1 个附件；文件 季度报告.pdf ${noResult}；所有者没有再发`),
+  });
+});
+test('a later send that did not even begin says nothing about one without a result before it, while the answer of the channel to the same message settles it', async (t) => {
+  const f = fixture({ judge: true, forMember: true });
+  t.after(f.close);
+  const unsure = async (failing: Record<string, Error>) => {
+    answerSends(f);
+    const d = await withFiles(f);
+    answerSends(f, failing);
+    await failSend(f, d);
+    return d;
+  };
+  const refused = '所有者通道拒绝了这次发送：内容不合适';
+  const notSent = 'machine-b 的 Bridge 客户端不在线';
+
+  const text = await unsure({ ownerSend: noAnswer });
+  answerSends(f, { ownerSend: offline });
+  assert.equal(await failSend(f, text), `${noResult}；这次没有发出去：${notSent}。${again}`);
+  f.setOwner(null);
+  assert.equal(await failSend(f, text), `${noResult}；这次没有发出去：没有在线的机器提供所有者通道。${again}`);
+  assert.equal(f.held.at(-1)!.text, told(`${noResult}；这次没有发出去：没有在线的机器提供所有者通道，等所有者处理`));
+  f.setOwner(ownerMachine);
+  // The channel sends a text once, so one that went out before would not be refused now.
+  answerSends(f, { ownerSend: refusal });
+  assert.equal(await failSend(f, text), '发送失败：' + refused);
+  assert.deepEqual(await dropIt(f, text, 'web'), { card: '已在网页上取消发送', agent: told('所有者没有发') });
+
+  const image = await unsure({ ownerImage: noAnswer });
+  answerSends(f, { ownerImage: refusal });
+  assert.equal(await failSend(f, image), `发送失败：正文已发出，图片 截图.png 没有发出去：${refused}`);
+  assert.deepEqual(await dropIt(f, image, 'card'), {
+    card: '已发出正文，其余未发送',
+    agent: told('已发出正文，其余所有者没有发'),
+  });
+
+  // The channel sends a file on every request, so its refusal is about this request alone.
+  const file = await unsure({ ownerFile: noAnswer });
+  answerSends(f, { ownerFile: refusal });
+  assert.equal(
+    await failSend(f, file),
+    `正文和前 1 个附件已发出，文件 季度报告.pdf ${noResult}；这次没有发出去：${refused}。重发可能会多发一个`,
+  );
+
+  // What went out in the end leaves nothing open, and what fails after it is told as it ended.
+  const passed = await unsure({ ownerSend: noAnswer });
+  answerSends(f, { ownerImage: offline });
+  assert.equal(await failSend(f, passed), `发送失败：正文已发出，图片 截图.png 没有发出去：${notSent}`);
+  answerSends(f);
+  await f.messages.decide(passed.id, { action: 'send' });
+  assert.equal(current(f, passed).state, 'delivered');
+});
+test('the agent hears of a send without a result also after one that surely failed', async (t) => {
+  const f = fixture({ judge: true, forMember: true });
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  const said = [];
+  for (const error of [offline, noAnswer]) {
+    answerSends(f, { ownerSend: error });
+    await failSend(f, d);
+    said.push(f.held.at(-1));
+  }
+  assert.deepEqual(
+    said.map((h) => h!.text),
+    [
+      told('发送失败：machine-b 的 Bridge 客户端不在线，等所有者处理'),
+      told(`${noResult}：所有者通道没有响应，等所有者处理`),
+    ],
+  );
+  // A session takes one input under an id.
+  assert.notEqual(said[0]!.key, said[1]!.key);
+});
+test('a draft of which a part went out says so also when the next try finds no machine for the rest', async (t) => {
   const f = fixture();
   t.after(f.close);
-  // What the draft says after a stop while the owner channel works on method, which the next start of the task core finds.
-  const cutAt = async (method: string) => {
-    f.respond(() => chat);
-    const { delivery: d } = await invoke(f, 'send', { chatId: 'chat-2', text: '正文', attachments: files });
+  const d = await withFiles(f, { text: linked, docAccess: 'view' });
+  answerSends(f, { ownerFile: refusal });
+  await failSend(f, d);
+  f.setOwner(null);
+  const noMachine = '没有在线的机器提供所有者通道';
+  assert.equal(await failSend(f, d), `发送失败：正文和前 1 个附件已发出，其余没有发出去：${noMachine}`);
+  // Only the access to the docs is left.
+  f.setOwner(ownerMachine);
+  f.respond((method) => (method === 'ownerDocAccess' ? new Promise(() => {}) : { messageId: 'x' }));
+  void f.messages.decide(d.id, { action: 'send' });
+  await f.flush();
+  await f.restart();
+  f.setOwner(null);
+  assert.equal(await failSend(f, d), `正文和附件已发出，这次没有做完：${noMachine}`);
+});
+test('a changed text does not settle the send of the one before it: when it is refused, the earlier one may still have gone out', async (t) => {
+  const f = fixture({ judge: true, forMember: true });
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  answerSends(f, { ownerSend: noAnswer });
+  await failSend(f, d);
+  answerSends(f, { ownerSend: refusal });
+  assert.equal(
+    await failSend(f, d, '改过的正文'),
+    `${noResult}；这次没有发出去：所有者通道拒绝了这次发送：内容不合适。再发可能会多发一条`,
+  );
+  answerSends(f, { ownerSend: noAnswer });
+  assert.equal(await failSend(f, d), `${noResult}：所有者通道没有响应。再发可能会多发一条`);
+  await f.restart();
+  assert.deepEqual(await dropIt(f, d, 'web'), {
+    card: '已在网页上取消发送，' + noResult,
+    agent: told('所有者没有再发，' + noResult),
+  });
+});
+test('a send that a stop of Bridge cut says that it may have gone out, wherever it was cut, and what went out before it', async (t) => {
+  const f = fixture({ judge: true, forMember: true });
+  t.after(f.close);
+  // What the draft says after a stop while the owner channel works on method.
+  const cutAt = async (d: Delivery, method: string) => {
     f.respond((called) => (called === method ? new Promise(() => {}) : sent));
     void f.messages.decide(d.id, { action: 'send' });
     await f.flush();
-    await new Tasks(path.join(f.dir, 'tasks.db'), { sinks: {}, policy, now: () => now }).close();
-    const { items } = await f.messages.waitingDrafts();
-    return items.find((item) => item.draftId === d.id)!.failure;
+    await f.restart();
+    assert.ok(linesOf(f.updates.at(-1)!.card).includes((await failureOf(f, d))!));
+    return failureOf(f, d);
   };
-  assert.equal(await cutAt('ownerSend'), '发送时 Bridge 重启了，' + maybeSent);
+  const cut = '发送时 Bridge 重启了';
+  answerSends(f);
+  const d = await withFiles(f, { text: linked, docAccess: 'view' });
+  assert.equal(await cutAt(d, 'ownerSend'), `${noResult}：${cut}。${again}`);
+  answerSends(f, { ownerSend: offline });
+  assert.equal(await failSend(f, d), `${noResult}；这次没有发出去：machine-b 的 Bridge 客户端不在线。${again}`);
+  assert.equal(await cutAt(d, 'ownerImage'), `正文已发出，图片 截图.png ${noResult}：${cut}。重发不会重复`);
   assert.equal(
-    await cutAt('ownerImage'),
-    '正文已发出，不能确定图片 截图.png 有没有发出：发送时 Bridge 重启了。重发不会重复',
+    await cutAt(d, 'ownerFile'),
+    `正文和前 1 个附件已发出，文件 季度报告.pdf ${noResult}：${cut}。重发可能会多发一个`,
   );
+  assert.equal(await cutAt(d, 'ownerDocAccess'), '正文和附件已发出，开放文档权限时 Bridge 重启了');
+  assert.deepEqual(await dropIt(f, d, 'web'), {
+    card: '已发出正文和 2 个附件，不能确定文档权限有没有开放',
+    agent: told('已发出正文和 2 个附件，不能确定文档权限有没有开放'),
+  });
+});
+test('a send without a result of the release before, which wrote it down as one that failed, may have gone out too', async (t) => {
+  const f = fixture({ judge: true, forMember: true });
+  t.after(f.close);
+  // That release wrote down the reason alone.
+  for (const [reason, method] of [
+    ['所有者通道没有响应', 'ownerSend'],
+    ['连接已断开', 'ownerSend'],
+    ['所有者通道没有响应', 'ownerImage'],
+  ]) {
+    answerSends(f);
+    const d = await withFiles(f);
+    answerSends(f, { [method]: Error(reason) });
+    await failSend(f, d);
+    await f.restart();
+    const before = method === 'ownerImage' ? '正文已发出，图片 截图.png ' : '';
+    const failure = `${before}${noResult}：${reason}。${before ? '重发不会重复' : again}`;
+    assert.equal(await failureOf(f, d), failure);
+    await f.restart();
+    assert.equal(await failureOf(f, d), failure);
+    assert.match((await dropIt(f, d, 'web')).agent, new RegExp(noResult));
+  }
+});
+test('an agent cannot take back a draft that may have gone out, and is told so, also when Bridge stopped as the owner sent it again', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  answerSends(f, { ownerSend: noAnswer });
+  await failSend(f, d);
+  const refused = new RegExp('可能已经发出，不能撤回');
+  await assert.rejects(invoke(f, 'withdraw', { draftId: d.id }), refused);
+  // Put back to waiting, and not sent yet.
+  await f.tasks.retry(d.id);
+  assert.equal(current(f, d).state, 'awaiting');
+  assert.match((await failureOf(f, d))!, new RegExp(noResult));
+  await assert.rejects(invoke(f, 'withdraw', { draftId: d.id }), refused);
+});
+test('a text of the form that cannot go out does not hide on the card that an earlier send may have gone out', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  answerSends(f, { ownerSend: noAnswer });
+  const failure = await failSend(f, d);
+  f.messages.click(app, click(d, 'send', '  '));
+  await f.flush();
+  const lines = linesOf(f.updates.at(-1)!.card);
+  assert.ok(lines.includes(`${failure}\n这次没有发送：正文不能为空`));
+});
+test('a card that reaches Feishu only after its draft was ended on the web page says too that the send before may have gone out', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  f.refused.oc_dm = f.refused.ou_owner = Error('飞书拒收');
+  answerSends(f, { ownerSend: noAnswer });
+  await judge(f, d);
+  await f.flush();
+  assert.equal(current(f, d).state, 'failed');
+  delete f.refused.oc_dm;
+  delete f.refused.ou_owner;
+  const release = f.holdSends();
+  const sweeping = f.messages.sweep();
+  await new Promise<void>((r) => setImmediate(r));
+  await f.messages.decide(d.id, { action: 'drop' });
+  await f.flush();
+  release();
+  await sweeping;
+  await f.flush();
+  assert.equal(linesOf(f.updates.at(-1)!.card).at(-1), '已在网页上取消发送，' + noResult);
 });
 test('a text changed by the owner that does not fit the card is refused as a draft that does not fit, on the web page and from the form of the card, and changes nothing: a draft that failed still waits to be sent again under its key', async (t) => {
   const f = fixture();
@@ -2442,7 +2725,7 @@ test('a text changed by the owner that does not fit the card is refused as a dra
   await f.flush();
   assert.deepEqual(current(f, d), failed);
   assert.equal(sendsOf(f).length, 1);
-  assert.ok(linesOf(f.updates.at(-1)!.card).includes('发送失败：' + tooLong.message));
+  assert.ok(linesOf(f.updates.at(-1)!.card).includes('发送失败：坏了\n这次没有发送：' + tooLong.message));
 });
 test('a draft whose record of what went out cannot be read is missing alone, and is still the owner’s to end', async (t) => {
   const f = fixture();
@@ -2535,7 +2818,7 @@ test('a send on the web page that fails leaves the draft listed with the reason 
   f.respond(() => {
     throw Object.assign(Error('x'), { code: 'client_offline' });
   });
-  const failure = 'machine-b 的 Bridge 客户端不在线';
+  const failure = '发送失败：machine-b 的 Bridge 客户端不在线';
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed', message: failure });
   await f.flush();
   assert.deepEqual(
