@@ -70,6 +70,8 @@
 
 `GET /api/topics/detail?id=<话题 ID>` 在能读到任务时返回 `task`，其中 `goal` 是任务目标，`state` 为 `open`、`achieved` 或 `dropped`。多个话题可以共享同一个任务。没有任务时省略 `task`，查询不会创建任务。
 
+详情的 `chatId` 是话题所在聊天在飞书里的 ID（`oc_…`）。`rootPosition` 是话题的根消息在聊天里的位置（飞书的 `message_position`），`rootAt` 是它的发送时间（毫秒），都是数字：拿不到应用的消息 ID 的客户端，可以用聊天 ID 加上位置或时间找到这个话题。这两项和打开话题的链接来自对根消息的同一次读取，消息读不到、飞书没有给或者给的不是数字时没有这两项，详情的其余部分照常返回。常驻 Agent 的话题是整个私聊，没有根消息，所以没有这两项。
+
 详情的 `sessions` 是这个话题在会话层还有记录的会话 ID，最早的在前，已经结束的也在：话题在会话结束以后再收到消息会开新的会话，会话层在会话结束 7 天后删掉它的记录。话题插件按话题的标签（`{plugin: 'topic', topic: <话题 ID>}`）用 `Sessions.list` 找出它们，会话层只认标签。管理台用这些 ID 读会话的事件（见下面「会话的事件」）。
 
 详情的 `transcript` 只在 `sessions` 为空时有：会话层已经删掉这个话题的全部会话，控制面才调话题所在机器的客户端的 `readTranscript` 读 Agent 对话里最近的 100 条（最多等 15 秒），按话题记下的机器、Agent 类型、对话 ID 和目录读，结果的几种形式和后台会话的一样（见下面「后台会话」）。`sessions` 不为空时详情里没有 `transcript`，控制面也不向机器读：管理台这时读的是会话的事件，再读对话文件只会让打开详情多等，结果用不上。
@@ -634,7 +636,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `GET /api/topics/context`、`POST /api/topics/digest` | `topics/api-digests.ts` 的 `ApiDigests`，交付用 `Topics.tell`（常驻 Agent 用 `ResidentSessions.tell`）。 |
 | `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，会话层通过 `machines/machine-runtime.ts` 的代理按游标读取机器事件流（见 [会话层](sessions.md)）。 |
 | `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`（`sessions` 用 `Sessions.get` 看会话还在不在）；会话不在了才读对话，用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
-| `GET /api/topics/detail` | `topics/topic-detail.ts` 的 `TopicDetail`，`sessions` 用 `Sessions.list` 按话题的标签找，找不到时才用 `TopicDetail.readTranscript` 读 `transcript`；字段的类型是同一个文件的 `ConsoleTopicDetail`。 |
+| `GET /api/topics/detail` | `topics/topic-detail.ts` 的 `TopicDetail`，`sessions` 用 `Sessions.list` 按话题的标签找，找不到时才用 `TopicDetail.readTranscript` 读 `transcript`；根消息只读一次，链接、`rootPosition` 和 `rootAt` 都从它来；字段的类型是同一个文件的 `ConsoleTopicDetail`。 |
 | `GET /api/graph/roots`、`GET /api/graph/tree` | `tasks/session-graph.ts` 的 `SessionGraph` 向话题、后台会话和自动化任务取事实，`tasks/graph.ts` 的 `graphRoots` 和 `graphTree` 推出上游、根和树；字段的类型是 `tasks/graph-types.ts`。 |
 | `GET /api/sessions/events` | `server/server.ts` 的 `sessionEvents`：检查会话 ID 的个数和 `limit`，按 2,000,000 个字符的上限裁剪；读事件和其余参数的检查在 `sessions/sessions.ts` 的 `Sessions.events`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），交给会话用 `ResidentSessions.notice`（`topics/resident-sessions.ts`）。 |

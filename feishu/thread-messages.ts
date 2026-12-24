@@ -17,6 +17,8 @@ export type ThreadMessage = {
 export type FeishuMessage = {
   message_id?: string;
   create_time?: string;
+  // Where the message stands in the main flow of its chat, a whole number in digits.
+  message_position?: string;
   msg_type?: string;
   deleted?: boolean;
   thread_id?: string;

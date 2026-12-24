@@ -9,13 +9,13 @@ function example(id: string, title: string, task?: TopicTaskInfo, resident = fal
     createdAt: 1700000000000,
     error: '',
     state: 'ready' as const,
+    chatId: 'oc_chat1',
     agentName: 'feishu-' + id.slice(0, 8),
   };
   const topic: ConsoleTopic = {
     ...common,
     bindingId: 'b1',
     appId: 'a1',
-    chatId: 'oc_chat1',
     rootId: 'om_' + id,
     session: id,
     status: 'idle',

@@ -7,6 +7,7 @@ import { after, test } from 'node:test';
 import { Store } from '../server/storage.ts';
 import type { TranscriptResult } from '../machines/link.ts';
 import type { App } from '../feishu/contracts.ts';
+import type { FeishuMessage } from '../feishu/thread-messages.ts';
 import type { Machine } from '../machines/contracts.ts';
 import type { Topic } from './contracts.ts';
 import type { ConsoleTopicDetail } from './topic-detail.ts';
@@ -136,6 +137,7 @@ test('returns task, location, Feishu thread link, and transcript for a running t
       state: 'ready',
       error: '',
       createdAt: 1700000000000,
+      chatId: 'oc_chat1',
       chatName: '研发群',
       chatType: 'group',
       projectName: '示例项目',
@@ -310,6 +312,98 @@ test('the detail of a topic reads no transcript from its machine while the sessi
     assert.deepEqual(gone.sessions, []);
     assert.deepEqual(gone.transcript, { status: 'ok', incomplete: false, entries: [] });
     assert.deepEqual(read, ['s-1']);
+  } finally {
+    f.close();
+  }
+});
+
+test('the detail says where the root message of the topic is in its chat and when it was sent, from the one read that finds the thread, and leaves out what Feishu does not say or says in another form', async () => {
+  const f = setup('root-message');
+  try {
+    f.addTopic();
+    const read: string[] = [];
+    let root: (() => FeishuMessage | undefined) | undefined;
+    const detail = new TopicDetail(f.store.topics, {
+      tasks: f.tasks,
+      topics: f.topics,
+      sessions: f.sessions,
+      getMessage: async (_app, messageId) => {
+        read.push(messageId);
+        return root!();
+      },
+      readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
+    });
+    const rootOf = async (message: () => FeishuMessage | undefined) => {
+      root = message;
+      read.length = 0;
+      const answer = await detail.get('t1');
+      assert.equal(answer.status, 200);
+      assert.deepEqual(read, ['om_root1'], 'one read of the root message, and no other');
+      const { chatId, feishuUrlKind, rootPosition, rootAt } = answer.body as ConsoleTopicDetail;
+      assert.equal(chatId, 'oc_chat1');
+      return {
+        feishuUrlKind,
+        rootPosition,
+        rootAt,
+        present: ['rootPosition', 'rootAt'].filter((k) => k in answer.body),
+      };
+    };
+    const thread = { thread_id: 'omt_1' };
+    assert.deepEqual(await rootOf(() => ({ ...thread, message_position: '412', create_time: '1700000000123' })), {
+      feishuUrlKind: 'thread',
+      rootPosition: 412,
+      rootAt: 1700000000123,
+      present: ['rootPosition', 'rootAt'],
+    });
+    // The first message of a chat, one without a thread.
+    assert.deepEqual(await rootOf(() => ({ message_position: '0' })), {
+      feishuUrlKind: 'chat',
+      rootPosition: 0,
+      rootAt: undefined,
+      present: ['rootPosition'],
+    });
+    const none = { rootPosition: undefined, rootAt: undefined, present: [] };
+    for (const [message_position, create_time] of [
+      ['', ''],
+      ['-1', '-5'],
+      ['12a', 'yesterday'],
+      ['1.5', '1e12'],
+      [null, null],
+      ['9'.repeat(30), '9'.repeat(30)],
+    ] as string[][])
+      assert.deepEqual(await rootOf(() => ({ ...thread, message_position, create_time })), {
+        feishuUrlKind: 'thread',
+        ...none,
+      });
+    assert.deepEqual(await rootOf(() => undefined), { feishuUrlKind: 'chat', ...none });
+    const failing = () => {
+      throw Error('feishu api down');
+    };
+    assert.deepEqual(await rootOf(failing), { feishuUrlKind: 'chat', ...none });
+  } finally {
+    f.close();
+  }
+});
+
+test('the detail of the topic of a resident agent, which is the whole chat and has no root message, reads none', async () => {
+  const f = setup('resident-root');
+  try {
+    f.addTopic({ rootId: 'bridge:1' });
+    f.store.residents.create('t1');
+    let reads = 0;
+    const detail = new TopicDetail(f.store.topics, {
+      tasks: f.tasks,
+      topics: f.topics,
+      sessions: f.sessions,
+      getMessage: async () => {
+        reads += 1;
+        return undefined;
+      },
+      readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
+    });
+    const body = (await detail.get('t1')).body as ConsoleTopicDetail;
+    assert.deepEqual([body.chatId, body.feishuUrlKind], ['oc_chat1', 'chat']);
+    assert.deepEqual(['rootPosition' in body, 'rootAt' in body, reads], [false, false, 0]);
   } finally {
     f.close();
   }
