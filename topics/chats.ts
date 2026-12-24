@@ -1,5 +1,6 @@
 import { directBindings } from '../feishu/owner-chat.ts';
 import { openToMembers } from './access.ts';
+import { hasResident } from './resident.ts';
 import type { Store } from './storage.ts';
 import type { Binding } from '../feishu/contracts.ts';
 
@@ -9,6 +10,11 @@ import type { Binding } from '../feishu/contracts.ts';
 // A chat as norn task chats lists it: the binding's name, whether the chat is a group or the owner's direct chat (p2p), and whether the
 // binding is enabled; a topic can only be opened in an enabled one.
 export type ChatEntry = { name: string; chatType: Binding['chatType']; enabled: boolean };
+
+// A chat in which a message of the owner gets an agent to work, as GET /api/chats lists it for a web page on which the owner hands out work:
+// the ID that Feishu gives the chat and its app, by which the page finds them in Feishu, whether it is a direct chat with the bot, and
+// whether a resident agent takes the messages there.
+export type WorkChat = { chatId: string; name: string; direct: boolean; appId: string; resident?: true };
 
 export class Chats {
   #store: Store;
@@ -20,6 +26,26 @@ export class Chats {
   // Every chat, in the order of the bindings.
   list(): ChatEntry[] {
     return this.#store.data.bindings.map((b) => ({ name: b.name, chatType: b.chatType, enabled: b.enabled }));
+  }
+
+  // The chats that take work now, in the order of the bindings: a disabled binding answers nothing, and neither does any chat of an app that is
+  // disabled, whose bot is not connected.
+  takingWork(): WorkChat[] {
+    const { apps, bindings } = this.#store.data;
+    return bindings.flatMap((b) => {
+      const app = apps.find((a) => a.id === b.appId);
+      if (!b.enabled || !app?.enabled) return [];
+      const direct = b.chatType === 'p2p';
+      return [
+        {
+          chatId: b.chatId,
+          name: b.name,
+          direct,
+          appId: app.appId,
+          ...(hasResident(b) && { resident: true as const }),
+        },
+      ];
+    });
   }
 
   // The one enabled binding named name exactly, in which an agent is doing something (binding, opening a topic, asking). Throws with the

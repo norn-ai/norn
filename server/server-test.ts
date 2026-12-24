@@ -2058,7 +2058,7 @@ test('the console reads the root sessions and the tree under one with the access
   }
 });
 
-test('a web page reads the detail of a schedule and where each node of the graph runs with the access key, and nothing without a login or the key', async () => {
+test('a web page reads the chats that take work, the detail of a schedule and where each node of the graph runs with the access key, and nothing without a login or the key', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),
     port = await freePort();
@@ -2099,7 +2099,10 @@ test('a web page reads the detail of a schedule and where each node of the graph
       });
       return { status: r.status, body: await r.json() };
     };
-    assert.deepEqual(await get('schedules/detail?id=s', ''), { status: 401, body: { error: '请先登录' } });
+    for (const query of ['chats', 'schedules/detail?id=s'])
+      assert.deepEqual(await get(query, ''), { status: 401, body: { error: '请先登录' } });
+
+    assert.deepEqual(await get('chats'), { status: 200, body: { chats: [] } });
 
     const { status, body } = await get('schedules/detail?id=s');
     assert.equal(status, 200);

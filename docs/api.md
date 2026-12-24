@@ -1,6 +1,6 @@
 # HTTP 接口
 
-这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，网页客户端读会话关系图和自动化任务详情的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
+这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，网页客户端读会话关系图、自动化任务详情和聊天列表的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
 
 外部系统给「收到外部事件时」触发的自动化任务交事件的接收地址 `POST /hooks/<任务 ID>` 不在 `/api/` 下，只认那个任务自己的密钥，见下面「外部事件的接收地址」。
 
@@ -147,6 +147,20 @@
 | `createdAt` | 创建时间，毫秒。 |
 | `activeAt` | 最近一次活动的时间，毫秒。话题是话题创建和它的任务日志最后一条记录里较晚的，和 `norn task waiting` 说的一样；后台会话是 `/api/state` 里的 `lastActiveAt`；自动化任务有一次运行正在进行时是现在，否则是各条运行记录的结束时间（没有结束时间的取处理时间）和最近的外部事件的收到时间（`recentEvents`）里最晚的，两样都没有时是创建时间。 |
 | `live` | 没有结束时为 `true`：话题的状态不是 `closed`（启动失败的也算没有结束），后台会话是 `starting` 或 `open`，自动化任务有一次运行正在进行。它不表示 Agent 在工作：会话要到 7 天没有动静才关，这期间 Agent 大多空闲或者已经退出，看 `status` 才知道。 |
+
+## 可以交给 Agent 的聊天
+
+`GET /api/chats` 给网页客户端列出所有者可以在里面把事情交给 Agent 的聊天，要求登录或访问密钥，只读。回答 200 和 `{chats}`，按绑定的先后排，每项的字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `chatId` | 聊天在飞书里的 ID（`oc_…`）。 |
+| `name` | 聊天的名字。 |
+| `direct` | 是不是和机器人的私聊。 |
+| `appId` | 机器人所属的飞书应用的 App ID（`cli_…`），不是 Bridge 给应用的 ID：客户端用它在飞书里认出这个机器人，在群里 @ 它。 |
+| `resident` | 这个私聊里有常驻 Agent 时为 `true`，否则没有这一项。 |
+
+停用的绑定不列，停用的应用的聊天也不列：机器人没有连上飞书，消息发过去没有人接。
 
 ## 经接口开话题
 
@@ -645,6 +659,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`（`sessions` 用 `Sessions.get` 看会话还在不在）；会话不在了才读对话，用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
 | `GET /api/topics/detail` | `topics/topic-detail.ts` 的 `TopicDetail`，`sessions` 用 `Sessions.list` 按话题的标签找，找不到时才用 `TopicDetail.readTranscript` 读 `transcript`；根消息只读一次，链接、`rootPosition` 和 `rootAt` 都从它来；字段的类型是同一个文件的 `ConsoleTopicDetail`。 |
 | `GET /api/schedules/detail` | `schedules/schedules.ts` 的 `Schedules.consoleDetail`，和 `/api/state` 的列表用同一份视图；运行开出的话题用 `Topics.openedByRuns` 找；字段的类型是同一个文件的 `ConsoleScheduleDetail`。 |
+| `GET /api/chats` | `topics/chats.ts` 的 `Chats.takingWork`。 |
 | `GET /api/graph/roots`、`GET /api/graph/tree` | `tasks/session-graph.ts` 的 `SessionGraph` 向话题、后台会话和自动化任务取事实，`tasks/graph.ts` 的 `graphRoots` 和 `graphTree` 推出上游、根和树；字段的类型是 `tasks/graph-types.ts`。 |
 | `GET /api/sessions/events` | `server/server.ts` 的 `sessionEvents`：检查会话 ID 的个数和 `limit`，按 2,000,000 个字符的上限裁剪；读事件和其余参数的检查在 `sessions/sessions.ts` 的 `Sessions.events`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），交给会话用 `ResidentSessions.notice`（`topics/resident-sessions.ts`）。 |
