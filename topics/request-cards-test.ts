@@ -1017,6 +1017,7 @@ test('a decision on the web page that does not reach the agent leaves the reques
 });
 // The answers to a request that went out without a result, as the two ways to lose it say it: the machine did not answer in time, and the
 // connection broke while the answer was under way.
+const unansweredBefore = '之前提交的回答没有结果，不能确定 Agent 有没有收到。可以再提交一次';
 const lost = {
   late: () => Object.assign(Error('timed out'), { timedOut: true }),
   cut: () => coded('disconnected', 'the client disconnected'),
@@ -1034,7 +1035,7 @@ test('a click whose answer gets no result says on the card that nobody knows whe
       await f.settled();
       const again = f.updated[0][2];
       assert.equal(f.updated.length, 1, name);
-      assert.match(again.body!.elements[0].text!.content!, /不能确定 Agent 有没有收到/);
+      assert.equal(again.body!.elements[0].text!.content, unansweredBefore);
       assert.equal(again.header!.template, 'orange');
       assert.notEqual(f.value(again, 'allow').render, f.value(card, 'allow').render);
       assert.equal(f.cards().length, 1, 'the card itself stays, so that it can show the end');
@@ -1051,7 +1052,7 @@ test('a click whose answer gets no result says on the card that nobody knows whe
     }
   }
 });
-test('a decision on the web page that gets no result leaves the card as it is, and the card shows the decision once the runtime says that it took it, also when that comes first', async () => {
+test('a decision on the web page that gets no result says so on the card, which can still be answered, and the card shows the decision once the runtime says that it took it, also when that comes first', async () => {
   const f = await requestTopic(bash, edit);
   try {
     await f.openRequests();
@@ -1060,12 +1061,14 @@ test('a decision on the web page that gets no result leaves the card as it is, a
     };
     await assert.rejects(decide(f, bash, { action: 'deny' }), { code: 'runtime_unreachable', timedOut: true });
     await f.settled();
-    assert.deepEqual(f.updated, []);
+    const [again] = f.updated.map((u) => u[2]);
+    assert.equal(again.body!.elements[0].text!.content, unansweredBefore);
+    assert.ok(f.value(again, 'allow'));
     f.rt.stream('a1').emit({ type: 'request.closed', request: '1', how: 'answered' });
     await f.commit();
     await f.settled();
     assert.deepEqual(
-      f.updated.map((u) => [u[1], lastLine(u[2])]),
+      f.updated.slice(1).map((u) => [u[1], lastLine(u[2])]),
       [['om_bot_1', '已在网页上拒绝']],
     );
 
@@ -1079,16 +1082,76 @@ test('a decision on the web page that gets no result leaves the card as it is, a
     await later(5);
     f.rt.stream('a1').emit({ type: 'request.closed', request: '2', how: 'answered' });
     await f.commit();
-    assert.equal(f.updated.length, 1);
+    assert.equal(f.updated.length, 2);
     fail();
     await assert.rejects(decided, { code: 'machine_offline', notSent: false });
     await f.settled();
     assert.deepEqual(
-      f.updated.slice(1).map((u) => [u[1], lastLine(u[2])]),
+      f.updated.slice(2).map((u) => [u[1], lastLine(u[2])]),
       [['om_bot_2', '已在网页上允许']],
     );
   } finally {
     f.close();
+  }
+});
+test('every card of a request that was answered without a result says so: one on its way to Feishu meanwhile, one that Feishu refused before, and one that is there when the control plane stops during the answer', async () => {
+  const noteOf = (card: Card) => card.body!.elements[0].text?.content;
+  const noResult = (f: RequestFixture) => {
+    f.rt.on.answer = () => {
+      throw lost.late();
+    };
+    return assert.rejects(decide(f, bash, { action: 'allow' }), { timedOut: true });
+  };
+  const underWay = await requestTopic(bash);
+  try {
+    const reply = underWay.topics.deps.reply;
+    let release!: () => void;
+    underWay.topics.deps.reply = (...args) => new Promise((r) => (release = () => r(reply(...args))));
+    const opening = underWay.openRequests();
+    await later(5);
+    await noResult(underWay);
+    release();
+    await opening;
+    await underWay.settled();
+    assert.deepEqual(
+      underWay.updated.map((u) => noteOf(u[2])),
+      [unansweredBefore],
+    );
+  } finally {
+    underWay.close();
+  }
+  const refused = await requestTopic(bash);
+  try {
+    const reply = refused.topics.deps.reply;
+    refused.topics.deps.reply = () => Promise.reject(Error('飞书没有响应'));
+    await refused.openRequests();
+    await noResult(refused);
+    refused.topics.deps.reply = reply;
+    await refused.tick();
+    assert.deepEqual(refused.cards().map(noteOf), [unansweredBefore]);
+  } finally {
+    refused.close();
+  }
+  const stopped = await requestTopic(bash);
+  try {
+    await stopped.openRequests();
+    stopped.rt.on.answer = () => new Promise(() => {});
+    stopped.click('om_bot_1', stopped.value(stopped.cards()[0], 'allow'));
+    await later(5);
+    await stopped.restart();
+    assert.deepEqual(
+      stopped.updated.map((u) => [u[1], noteOf(u[2])]),
+      [['om_bot_1', unansweredBefore]],
+    );
+    await stopped.restart();
+    await stopped.withdrawRequest(1);
+    await stopped.settled();
+    assert.equal(
+      lastLine(stopped.updated.at(-1)![2]),
+      'Agent 不再等待这个请求。之前提交的回答没有结果，不能确定 Agent 有没有收到',
+    );
+  } finally {
+    stopped.close();
   }
 });
 test('the card of a request that ended after an answer without a result says that nobody knows whether the agent got it, and one that was answered without Bridge knowing with what says only that', async () => {
@@ -1114,14 +1177,12 @@ test('the card of a request that ended after an answer without a result says tha
     f.rt.stream('a1').emit({ type: 'request.closed', request: '3', how: 'answered' });
     await f.commit();
     await f.settled();
-    assert.deepEqual(
-      f.updated.map((u) => [u[1], lastLine(u[2])]),
-      [
-        ['om_bot_1', 'Agent 不再等待这个请求。之前提交的回答没有结果，不能确定 Agent 有没有收到'],
-        ['om_bot_2', '已回答'],
-        ['om_bot_3', '已回答'],
-      ],
-    );
+    // The last that each card shows.
+    assert.deepEqual(Object.entries(Object.fromEntries(f.updated.map((u) => [u[1], lastLine(u[2])]))), [
+      ['om_bot_1', 'Agent 不再等待这个请求。之前提交的回答没有结果，不能确定 Agent 有没有收到'],
+      ['om_bot_2', '已回答'],
+      ['om_bot_3', '已回答'],
+    ]);
     assert.deepEqual(f.records(), []);
   } finally {
     f.close();

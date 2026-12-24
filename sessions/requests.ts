@@ -19,6 +19,10 @@ export type RequestRef = RequestIdentity & { check: string | undefined };
 export const refTo = (r: WaitingRequest): RequestRef => ({ id: r.id, openedAt: r.openedAt, check: check(r) });
 export const isNamedBy = (r: WaitingRequest, ref: RequestRef) => sameRequest(r, ref) && check(r) === ref.check;
 
+// What whoever shows request r says next to it, if anything: it was answered before, without a result.
+export const noticeOn = (r: WaitingRequest) =>
+  r.unsure ? '之前提交的回答没有结果，不能确定 Agent 有没有收到。可以再提交一次' : undefined;
+
 // What request r asks, in short. The fields go in the order and the places that they had before the runtime interface, so that the
 // permissions shown then keep their check.
 export function check(r: AgentRequest) {

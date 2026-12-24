@@ -1,7 +1,7 @@
 import type { CardActionEvent } from '@larksuite/channel';
-import { answerable, check } from '../sessions/requests.ts';
+import { answerable, check, noticeOn } from '../sessions/requests.ts';
 import { hideAddressesInPlainText } from './card-text.ts';
-import type { AgentRequest, Answer, Decision, RequestQuestion } from '../sessions/session-types.ts';
+import type { AgentRequest, Answer, Decision, RequestQuestion, WaitingRequest } from '../sessions/session-types.ts';
 // Feishu cards (JSON 2.0) for the requests an agent waits on (see AgentRequest in agent-runtime.ts), and the answers read back from their clicks
 // (see Topics.click). Text from the agent is shown as plain text, never as markdown.
 // What a submitted form holds, by the names of its elements (see SDK's CardActionEvent).
@@ -143,13 +143,13 @@ function question(q: RequestQuestion, i: number, form?: Form) {
   ];
 }
 // The card of a waiting request. Every drawing needs its own render number: the channel drops a click that repeats the card, person and
-// button value of an earlier one. form holds the choices of a submission to keep when a question card is drawn again, and unsure says that
-// nobody knows whether the agent got an earlier submission.
-export function pending(r: AgentRequest, render: number, form?: Form, unsure = false) {
+// button value of an earlier one. form holds the choices of a submission to keep when a question card is drawn again.
+export function pending(r: WaitingRequest, render: number, form?: Form) {
   const value = { request: r.id, check: check(r), render };
   const template = r.kind === 'question' ? 'blue' : 'orange';
   if (!answerable(r)) return card(title(r), template, [...describe(r), plain('只能到终端里处理')]);
-  const note = unsure ? [plain('上次提交的回答没有结果，不能确定 Agent 有没有收到。可以再提交一次')] : [];
+  const notice = noticeOn(r);
+  const note = notice ? [plain(notice)] : [];
   if (r.kind === 'question')
     return card(title(r), template, [
       ...note,

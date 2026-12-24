@@ -348,7 +348,7 @@ export class Sessions {
   #readers = new Map<string, Set<() => void>>();
   #waiters = new Set<() => void>();
   // In memory: the requests that an answer is on its way to, by answerKey (see answer). An answer that a stop of the control plane cuts short
-  // leaves the request as it was, until the runtime says that it closed.
+  // leaves the request waiting, marked as unsure, until the runtime says that it closed.
   #answering = new Set<string>();
   // In memory: the consumer sessions that the change under way handed something to, whose inboxes run once it is on disk (see change).
   #handedTo = new Set<string>();
@@ -583,22 +583,44 @@ export class Sessions {
     return reply && { text: reply.text, ...(reply.truncated && { truncated: true as const }) };
   }
 
+  // Records whether nobody knows if the agent of session id got an answer to request request, as long as it waits on it.
+  #sayUnsure(id: SessionId, request: RequestIdentity, unsure: boolean) {
+    this.#change(() => {
+      const s = this.#session(id);
+      s.requests = s.requests.map((r) => {
+        if (!sameRequest(r, request)) return r;
+        const { unsure: _, ...known } = r;
+        return unsure ? { ...known, unsure } : known;
+      });
+      this.#store.saveSession(s);
+    });
+  }
+
   // Answers request request of the agent of session id, which another one under the same id is not (see RequestIdentity); the request closes
   // as answered once the runtime says so. Who may answer is for the layers above, which may have several people answer at once: of their
   // answers only one goes to the runtime. While it is on its way every other one rejects with request_answering, and once the runtime took it
   // with request_not_found, as for a request that the agent no longer waits on, also one of an agent that exited. The request is then no
   // longer among those that the session waits on (see SessionState), although its request.closed event comes later. When the answer does not
-  // get through, the request waits as before. A session that ended rejects with closed.
+  // get through, the request waits as before, and says from then on when nobody knows whether it did (unsure). A session that ended rejects
+  // with closed.
   async answer(id: SessionId, request: RequestIdentity, answer: Answer) {
     const s = this.#session(id);
     if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
-    if (!s.process || !unanswered(s).some((r) => sameRequest(r, request)))
-      throw coded('request_not_found', `Agent 没有在等这个请求：${request.id}`);
+    const asked = unanswered(s).find((r) => sameRequest(r, request));
+    if (!s.process || !asked) throw coded('request_not_found', `Agent 没有在等这个请求：${request.id}`);
     const key = answerKey(id, request);
     if (this.#answering.has(key)) throw coded('request_answering', '这个请求正在处理');
     this.#answering.add(key);
     try {
-      await this.#deps.runtime(s.spec.agent.machine).answer(s.process, request.id, answer);
+      // Before the call, so that a stop of the control plane during it leaves this said.
+      if (!asked.unsure) this.#sayUnsure(id, request, true);
+      try {
+        await this.#deps.runtime(s.spec.agent.machine).answer(s.process, request.id, answer);
+      } catch (e) {
+        // That this answer did not get through says nothing about an earlier one.
+        if (!asked.unsure && !mayHaveTakenEffect(e)) this.#sayUnsure(id, request, false);
+        throw e;
+      }
       this.#change(() => {
         const current = this.#session(id);
         // The event that it closed may have come before the call returned, and another request that opened under the same id after it.

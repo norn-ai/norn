@@ -569,6 +569,7 @@ const lostAnswers: [string, Error, string][] = [
   ],
   ['the client was offline, so nothing was sent', coded('client_offline', '机器离线'), 'machine-b 与 Bridge 断开连接'],
 ];
+const unansweredBefore = '之前提交的回答没有结果，不能确定 Agent 有没有收到。可以再提交一次';
 test('an answer without a result says so, and that nobody knows whether the agent got it unless nothing was sent; the request stays listed and can be answered again, in a topic and in the background', async (t) => {
   const f = await pendingFixture();
   t.after(f.close);
@@ -583,15 +584,43 @@ test('an answer without a result says so, and that nobody knows whether the agen
       assert.deepEqual(await f.decide(id, 'allow'), { status: 502, body: { error: words } }, name);
       assert.equal((await f.only('permission')).id, id, name);
     }
+    assert.equal(
+      (await f.only('permission')).notice,
+      unansweredBefore,
+      'one of the answers may have reached the agent',
+    );
     f.rt.on.answer = () =>
       machineRuntime((() => Promise.reject(Error('unused'))) as Call)
         .of({ ...f.m, enabled: false })
         .answer('p', '1', { decision: 'allow' });
     assert.deepEqual(await f.decide(id, 'allow'), { status: 502, body: { error: '机器已停用' } });
+    assert.equal((await f.only('permission')).notice, unansweredBefore);
     f.rt.on.answer = answerOnce;
     assert.deepEqual(await f.decide(id, 'allow'), done);
     assert.deepEqual(await f.items(), []);
   }
+});
+test('an item whose answer got no result says so while it waits, a permission as a question, and one whose answer was not sent does not', async (t) => {
+  const f = await pendingFixture();
+  t.after(f.close);
+  await f.request('a1', bash);
+  await f.request('a1', question);
+  const answers = { '用哪种数据库？': ['SQLite'] };
+  const notices = async () => [(await f.only('permission')).notice, (await f.only('question')).notice];
+  f.rt.on.answer = () => {
+    throw coded('client_offline', '机器离线');
+  };
+  assert.equal((await f.decide((await f.only('permission')).id, 'allow')).status, 502);
+  assert.deepEqual(await notices(), [undefined, undefined]);
+  const late = () => {
+    throw Object.assign(Error('请求超时：answer'), { timedOut: true });
+  };
+  f.rt.on.answer = late;
+  assert.equal((await f.decide((await f.only('question')).id, 'answer', { answers })).status, 502);
+  assert.deepEqual(await notices(), [undefined, unansweredBefore]);
+  f.rt.on.answer = late;
+  assert.equal((await f.decide((await f.only('permission')).id, 'allow')).status, 502);
+  assert.deepEqual(await notices(), [unansweredBefore, unansweredBefore]);
 });
 test('what cannot be read keeps nothing else from the list: missing names what the list is short of, and the log says why, once for as long as it stays so', async (t) => {
   const f = await pendingFixture();

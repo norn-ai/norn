@@ -1725,6 +1725,45 @@ test('of two answers to a request only the first reaches the agent: one that com
   }
 });
 
+test('a request that somebody answered without getting a result says so until it is over: also after a restart, after a stop of the control plane during the answer and after a later answer that did not get through', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    const q1 = { id: 'q1', openedAt: f.clock.now };
+    await f.sessions().send(session, { id: 'i1', text: '跑一下测试' });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    const unsure = async () => (await f.sessions().get(session)).requests.map((r) => r.unsure ?? false);
+    const answerWith = async (error: Error) => {
+      f.runtime.answer = () => Promise.reject(error);
+      await assert.rejects(f.sessions().answer(session, q1, { decision: 'allow' }), error);
+      return unsure();
+    };
+    // To a client that is offline nothing is sent.
+    const offline = Object.assign(Error('offline'), { code: 'machine_offline' });
+    const late = Object.assign(Error('timed out'), { timedOut: true });
+    assert.deepEqual(await unsure(), [false]);
+    assert.deepEqual(await answerWith(offline), [false]);
+    assert.deepEqual(await answerWith(late), [true]);
+    assert.deepEqual(await answerWith(offline), [true]);
+    await f.restart();
+    assert.deepEqual(await unsure(), [true]);
+
+    f.clock.now += 1000;
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'withdrawn' });
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    assert.deepEqual(await unsure(), [false], 'nobody answered the new request');
+    f.runtime.answer = () => new Promise(() => {});
+    void f.sessions().answer(session, { ...q1, openedAt: q1.openedAt + 1000 }, { decision: 'allow' });
+    await f.restart();
+    assert.deepEqual(await unsure(), [true]);
+  } finally {
+    f.close();
+  }
+});
+
 test('the state says since when each request waits, and since when the agent waits in its terminal, also after a restart', async () => {
   const f = sessionFixture();
   try {

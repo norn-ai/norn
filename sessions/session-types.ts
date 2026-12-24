@@ -153,7 +153,8 @@ export type SessionEvent = { session: SessionId; at: number; cursor: Cursor; for
 export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck' | 'suspended' | 'closed';
 
 // A request that the agent of a session waits on, and when it opened; without a time one that opened before the session layer kept it.
-export type WaitingRequest = AgentRequest & { openedAt?: number };
+// unsure says that somebody answered it and nobody knows whether the agent got that (see mayHaveTakenEffect).
+export type WaitingRequest = AgentRequest & { openedAt?: number; unsure?: true };
 // What tells a request from every other one of its session: the id that the runtime gave it, and when it opened. A runtime may count its ids
 // from 1 again after a restart, as herdr does, so by the time that somebody answers a request its id alone can name another one, which may
 // ask the same. One without a time is never the same as one with a time.

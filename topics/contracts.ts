@@ -125,8 +125,8 @@ export type Given = { digest: true };
 // msg:<messageId>.
 export type Reaction = { messageId: string; reactionId: string };
 // The card of a request that the agent of the topic waits on (see RequestCards): the id of the request and when it opened (see
-// RequestIdentity in sessions/session-types.ts).
-export type RequestCard = { request: string; openedAt?: number; messageId: string; title: string };
+// RequestIdentity in sessions/session-types.ts); unsure while it says that an answer to the request got no result.
+export type RequestCard = { request: string; openedAt?: number; messageId: string; title: string; unsure?: true };
 // The open COT of the turn under way of a topic, under message origin, and whether it shows the agent waiting (see Cot).
 export type TopicCot = Cot & { origin: string; waiting: boolean };
 // Why a run that a service asked for through the interface failed (see ApiRuns): the agent did not start, the run took longer than its time

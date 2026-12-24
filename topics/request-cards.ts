@@ -9,7 +9,8 @@ import {
   expired,
   failed,
 } from '../feishu/request-cards.ts';
-import { isNamedBy, sameRequest } from '../sessions/requests.ts';
+import { sameRequest } from '../sessions/requests.ts';
+import { enqueue } from '../store/core.ts';
 import { mayHaveTakenEffect } from '../sessions/sessions.ts';
 import { refused } from '../tasks/decisions.ts';
 import { agentNameOf } from './agent-name.ts';
@@ -59,10 +60,12 @@ export class RequestCards {
   //   Feishu refused it. One missing card can leave an agent waiting for hours, so these are tried again with every tick (see postAgain).
   // - #posting: the requests whose card is on its way to Feishu → the card that takes its place once it is there, when the owner answered
   //   first on the web page.
+  // And #updates, by the message of a card: its updates, one after the other, so that the last one is what the card shows.
   #underWay = new Map<string, Promise<void>>();
   #unsure = new Map<string, object[]>();
   #unposted = new Map<string, { t: Topic; r: WaitingRequest; refused?: true }>();
   #posting = new Map<string, { last?: object }>();
+  #updates = new Map<string, Promise<unknown>>();
   // A counter that numbers card drawings (separate from Adoption's counter, which is safe because Feishu dedupes clicks by card message,
   // operator and button value, and request cards and adopt pickers are different messages).
   #renders = 0;
@@ -86,18 +89,21 @@ export class RequestCards {
       const standing = await this.#standing(t, r);
       if (standing === 'over') this.#unposted.delete(key);
       if (standing === 'answering') this.#unposted.set(key, { ...this.#unposted.get(key), t, r });
-      if (standing !== 'waits') return;
-      const messageId = await this.#deps.post(t, { card: pending(r, ++this.#renders) });
+      if (standing === 'over' || standing === 'answering') return;
+      const messageId = await this.#deps.post(t, { card: pending(standing, ++this.#renders) });
       this.#unposted.delete(key);
       const c = {
         request: r.id,
         ...(r.openedAt !== undefined && { openedAt: r.openedAt }),
         messageId,
         title: title(r),
+        ...(standing.unsure && { unsure: true as const }),
       };
       this.#deps.update(t, { cards: [...t.cards, c] });
       this.#deps.store.log('请求卡片', `${agentNameOf(t)}：已发送请求 #${r.id} 的卡片`);
-      if (posting.last) await this.drop(t, c, posting.last);
+      if (posting.last) await this.#drop(t, c, posting.last);
+      // The owner answered on the web page meanwhile, without a result, which the card does not say yet.
+      else if (this.#unsure.has(key) && !standing.unsure) await this.#drawAgain(t, c);
     } catch (e) {
       if (posting.last) return;
       const triedBefore = this.#unposted.get(key)?.refused;
@@ -114,12 +120,13 @@ export class RequestCards {
     return t.cards.find((c) => sameRequest(requestOf(c), request));
   }
 
-  // How request r of the agent of topic t stands: the agent waits on it, an answer is on its way to the agent or was taken, or it is over. A
-  // topic that did not record its session yet, which its start is about to do, has only just heard of the request.
-  async #standing(t: Topic, r: WaitingRequest): Promise<'waits' | 'answering' | 'over'> {
-    if (!t.session) return 'waits';
+  // How request r of the agent of topic t stands: as the agent waits on it now, an answer is on its way to the agent or was taken, or it is
+  // over. A topic that did not record its session yet, which its start is about to do, has only just heard of the request.
+  async #standing(t: Topic, r: WaitingRequest): Promise<WaitingRequest | 'answering' | 'over'> {
+    if (!t.session) return r;
     const { requests, answering } = await this.#deps.sessions.get(t.session);
-    if (requests.some((x) => sameRequest(x, r))) return 'waits';
+    const waiting = requests.find((x) => sameRequest(x, r));
+    if (waiting) return waiting;
     return answering?.some((x) => sameRequest(x, r)) ? 'answering' : 'over';
   }
 
@@ -158,8 +165,8 @@ export class RequestCards {
     this.#unsure.delete(key);
     const c = this.#cardOf(t, request);
     if (!c) return;
-    if (how === 'answered') return this.drop(t, c, unsure.length === 1 ? unsure[0] : answeredSomehow(c.title));
-    return this.drop(t, c, unsure.length ? endedUnsure(c.title) : expired(c.title));
+    if (how === 'answered') return this.#drop(t, c, unsure.length === 1 ? unsure[0] : answeredSomehow(c.title));
+    return this.#drop(t, c, unsure.length || c.unsure ? endedUnsure(c.title) : expired(c.title));
   }
 
   // Request request of topic t was answered: the card that it has, or that is on its way, shows last, and no card goes out for it any more.
@@ -171,18 +178,42 @@ export class RequestCards {
     const posting = this.#posting.get(key);
     if (posting) posting.last = last;
     const c = this.#cardOf(t, request);
-    if (c) await this.drop(t, c, last);
+    if (c) await this.#drop(t, c, last);
   }
 
-  // Drops record c and shows card, its last one. At most once: the record is dropped before Feishu is called, and a failed update is only
-  // logged.
-  async drop(t: Topic, c: RequestCard, card: object) {
+  // Drops record c and shows card, its last one. At most once: the record is dropped before Feishu is called.
+  async #drop(t: Topic, c: RequestCard, card: object) {
     this.#deps.update(t, { cards: t.cards.filter((x) => x !== c) });
-    try {
-      await this.#deps.updateCard(this.#deps.app(t.appId), c.messageId, card);
-    } catch (e) {
-      this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${c.request} 的卡片未能更新，${brief(e)}`, 'error');
-    }
+    await this.#update(t, c, async () => card);
+  }
+
+  // Draws card c of topic t again as its request stands now, with buttons that can be clicked again, the choices of form kept. Nothing for a
+  // card that has shown its last by then, or whose request nobody can answer now.
+  #drawAgain(t: Topic, c: RequestCard, form?: Form) {
+    return this.#update(t, c, async () => {
+      if (!t.cards.includes(c)) return undefined;
+      const { requests } = await this.#deps.sessions.get(t.session!);
+      const request = requests.find((r) => sameRequest(r, requestOf(c)));
+      if (!request) return undefined;
+      if (request.unsure) {
+        c.unsure = true;
+        this.#deps.update(t, { cards: t.cards });
+      }
+      return pending(request, ++this.#renders, form);
+    });
+  }
+
+  // Shows what draw gives, if anything, on card c of topic t, after the updates of the card that are under way. A failed update is only
+  // logged. Never rejects.
+  #update(t: Topic, c: RequestCard, draw: () => Promise<object | undefined>) {
+    return enqueue(this.#updates, c.messageId, async () => {
+      try {
+        const card = await draw();
+        if (card) await this.#deps.updateCard(this.#deps.app(t.appId), c.messageId, card);
+      } catch (e) {
+        this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${c.request} 的卡片未能更新，${brief(e)}`, 'error');
+      }
+    });
   }
 
   // The requests of topic t are over when the topic ends or is wrapped up: its remaining cards say so (see closed).
@@ -192,19 +223,24 @@ export class RequestCards {
   }
 
   // Expires the cards of topic t whose request its session does not have any more, as after a restart. One whose answer the runtime took
-  // is there until its request.closed event comes, which says what the card shows.
+  // is there until its request.closed event comes, which says what the card shows. A card whose request was being answered when the control
+  // plane stopped says that this answer has no result.
   async expireStale(t: Topic) {
     if (!t.cards?.length) return;
-    let there = (_c: RequestCard) => false;
+    let there: (RequestIdentity & Pick<WaitingRequest, 'unsure'>)[] = [];
     if (t.session && t.state === 'open') {
       try {
         const { requests, answering } = await this.#deps.sessions.get(t.session);
-        there = (c) => [...requests, ...(answering ?? [])].some((r) => sameRequest(r, requestOf(c)));
+        there = [...requests, ...(answering ?? [])];
       } catch {
         // Nobody can answer a request of a session that cannot be read.
       }
     }
-    for (const c of [...t.cards]) if (!there(c)) await this.#over(t, requestOf(c), 'withdrawn');
+    for (const c of [...t.cards]) {
+      const request = there.find((r) => sameRequest(r, requestOf(c)));
+      if (!request) await this.#over(t, requestOf(c), 'withdrawn');
+      else if (request.unsure) await this.#drawAgain(t, c);
+    }
   }
 
   // A click on a request card by someone on the app's allowlist (see Platforms), which waits for the returned callback response: Feishu
@@ -228,11 +264,19 @@ export class RequestCards {
   // ApiPending): resolves once the agent has the answer, which the card then shows. Rejects with invalid_request for an answer that the
   // request does not take, with settled when its topic ended, with request_answering when somebody else answers the request, and with
   // request_not_found when the agent does not wait on it any more. When the answer does not get through, or nobody knows whether it did
-  // (see mayHaveTakenEffect), it rejects with what the session layer says, and the request waits as before, with its card.
+  // (see mayHaveTakenEffect), it rejects with what the session layer says, and the request waits as before, with its card, which says so in
+  // the second case.
   async decide(session: string, ref: RequestRef, decision: WebDecision) {
     const t = this.#deps.store.data.topics.find((x) => x.session === session && isOpen(x));
     if (!t) throw refused('settled', '这个 Agent 的话题已经结束，请求已失效');
-    await this.#whileAnswering(t, ref, () => this.#answer(t, ref, 'web', (request) => webAnswer(request, decision)));
+    try {
+      await this.#whileAnswering(t, ref, () => this.#answer(t, ref, 'web', (request) => webAnswer(request, decision)));
+    } catch (e) {
+      const c = this.#cardOf(t, ref);
+      // Who decided does not wait for Feishu.
+      if (c && mayHaveTakenEffect(e)) void this.#drawAgain(t, c);
+      throw e;
+    }
   }
 
   // Runs answer, which answers request request of topic t, as an answer under way (see #underWay), next to any other to the same request.
@@ -246,18 +290,19 @@ export class RequestCards {
     return work;
   }
 
-  // Resolves once the answers under way have ended. For tests.
+  // Resolves once the answers under way have ended and the cards show how. For tests.
   async settled() {
     await Promise.all(this.#underWay.values());
+    await Promise.all(this.#updates.values());
   }
 
   // Gives the agent of topic t the answer of who to the request that ref names, for a click as for a decision on the web page, and shows it
-  // on the card. The answer is what answerOf makes of the request; null is one that is not complete, and nothing is given. Resolves to the
-  // request, and to whether there was an answer to give.
+  // on the card. The answer is what answerOf makes of the request; null is one that is not complete, and nothing is given. Resolves to
+  // whether there was an answer to give.
   async #answer(t: Topic, ref: RequestRef, who: Decider, answerOf: (request: WaitingRequest) => Answer | null) {
     const request = await waitingRequest(this.#deps.sessions, t.session!, ref);
     const answer = answerOf(request);
-    if (!answer) return { request, given: false };
+    if (!answer) return false;
     const last = settled(request, answer, who);
     try {
       await this.#deps.sessions.answer(t.session!, request, answer);
@@ -270,47 +315,29 @@ export class RequestCards {
     this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${request.id} 已${where}回答`);
     // The agent has its answer, and who gave it does not wait for Feishu.
     void this.#showAnswer(t, request, last);
-    return { request, given: true };
+    return true;
   }
 
   // Answers the request of record c from a click, or draws its card again when a question is left unanswered. The card must still show the
-  // request; the record keeps only its title. Never rejects.
+  // request; the record keeps only its title. It is drawn again too when nobody knows whether the agent got the answer, says so, and can be
+  // clicked again while the agent waits. A second answer cannot do harm: the runtime refuses it once the request is over. The card itself
+  // stays, so that it shows the answer when the runtime says later that it took it (see #over). Never rejects.
   async #applyClick(t: Topic, c: RequestCard, { operator, action }: Click, complete: boolean) {
     const ref = { ...requestOf(c), check: action.value!.check };
     try {
       if (t.state !== 'open') return await this.#over(t, requestOf(c), 'withdrawn');
-      const { request, given } = await this.#answer(t, ref, operator, (r) => (complete ? answerOf(r, action) : null));
-      if (!given) await this.#drawAgain(t, c, request, action.formValue);
+      const given = await this.#answer(t, ref, operator, (r) => (complete ? answerOf(r, action) : null));
+      if (!given) await this.#drawAgain(t, c, action.formValue);
     } catch (e) {
       if (e.code === 'request_not_found') return await this.#over(t, requestOf(c), 'withdrawn');
       // Whoever answers it now shows on the card how that ended.
       if (e.code === 'request_answering') return;
       this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${c.request} 未能回答，${brief(e)}`, 'error');
       if (!t.cards?.includes(c)) return;
-      if (mayHaveTakenEffect(e)) return await this.#askAgain(t, c, ref, action.formValue);
+      if (mayHaveTakenEffect(e)) return await this.#drawAgain(t, c, action.formValue);
       // The answer did not reach the agent: a request that it still waits on gets a new card, as the failed card promises.
-      await this.drop(t, c, failed(c.title));
+      await this.#drop(t, c, failed(c.title));
       await this.#offerAgain(t, ref);
-    }
-  }
-
-  // Draws card c of topic t, which shows request, with buttons that can be clicked again, the choices of form kept; unsure says on it that
-  // nobody knows whether the agent got the answer before.
-  async #drawAgain(t: Topic, c: RequestCard, request: WaitingRequest, form?: Form, unsure = false) {
-    const again = pending(request, ++this.#renders, form, unsure);
-    await this.#deps.updateCard(this.#deps.app(t.appId), c.messageId, again);
-  }
-
-  // Nobody knows whether the agent of topic t got the answer that card c was clicked for: the card says so and can be clicked again while the
-  // agent waits on the request. A second answer cannot do harm: the runtime refuses it once the request is over. The card itself stays, so
-  // that it shows the answer when the runtime says later that it took it (see #over). Never rejects.
-  async #askAgain(t: Topic, c: RequestCard, ref: RequestRef, form?: Form) {
-    try {
-      const { requests } = await this.#deps.sessions.get(t.session!);
-      const request = requests.find((x) => isNamedBy(x, ref));
-      if (request) await this.#drawAgain(t, c, request, form, true);
-    } catch (e) {
-      this.#deps.store.log('请求卡片', `${agentNameOf(t)}：请求 #${c.request} 的卡片未能更新，${brief(e)}`, 'error');
     }
   }
 

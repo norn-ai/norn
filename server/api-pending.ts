@@ -1,5 +1,5 @@
 import { publicText } from '../store/core.ts';
-import { answerable, refTo } from '../sessions/requests.ts';
+import { answerable, noticeOn, refTo } from '../sessions/requests.ts';
 import { mayHaveTakenEffect } from '../sessions/sessions.ts';
 import { whereItRuns } from '../capabilities/agent-configs.ts';
 import { refused } from '../tasks/decisions.ts';
@@ -10,7 +10,7 @@ import type { Ask } from '../asks/contracts.ts';
 import type { Asks } from '../asks/asks.ts';
 import type { Messages } from '../messages/messages.ts';
 import type { AgentSchedules } from '../schedules/agent-schedules.ts';
-import type { AgentRequest, Decision } from '../sessions/session-types.ts';
+import type { Decision, RequestQuestion, WaitingRequest } from '../sessions/session-types.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
 import type { GraphNodeKey } from '../tasks/graph-types.ts';
 import type { OwnerWaits } from '../tasks/owner-waits.ts';
@@ -44,8 +44,15 @@ type OfWait<W extends OnOwner, Left extends keyof W> = Omit<W, 'topic' | 'since'
 export type PendingItem = Item &
   (
     | OfWait<DraftWait, 'draftId'>
-    | { kind: 'permission'; toolName: string; description?: string; preview: string; decisions: Decision[] }
-    | { kind: 'question'; description?: string; questions: NonNullable<AgentRequest['questions']> }
+    | {
+        kind: 'permission';
+        toolName: string;
+        description?: string;
+        preview: string;
+        decisions: Decision[];
+        notice?: string;
+      }
+    | { kind: 'question'; description?: string; questions: RequestQuestion[]; notice?: string }
     | ({ change: 'add' | 'update' } & OfWait<ProposalWait, 'proposalId'>)
     | { kind: 'blocked'; waitsOn?: string }
   );
@@ -200,13 +207,15 @@ export class ApiPending {
 
 // What the agent asks with request: the decisions that it offers, or its questions; or what it waits on in its terminal, when it can only be
 // answered there.
-function asked(request: AgentRequest) {
+function asked(request: WaitingRequest) {
   if (!answerable(request)) return { kind: 'blocked' as const, waitsOn: requestWords(request) };
   const { kind, toolName, inputPreview: preview, decisions = [], questions = [] } = request;
   const description = request.description ? { description: request.description } : {};
+  const said = noticeOn(request);
+  const notice = said ? { notice: said } : {};
   return kind === 'permission'
-    ? { kind, toolName, ...description, preview, decisions }
-    : { kind, ...description, questions };
+    ? { kind, toolName, ...description, preview, decisions, ...notice }
+    : { kind, ...description, questions, ...notice };
 }
 
 // An item by its id, which says which record it is and stays the same while the item waits: draft.<delivery>, proposal.<proposal>,
