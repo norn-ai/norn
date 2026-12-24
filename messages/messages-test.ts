@@ -2504,54 +2504,57 @@ test('an attachment whose send got no result is said to have gone out perhaps, n
     agent: told(`已发出正文和 1 个附件；文件 季度报告.pdf ${noResult}；所有者没有再发`),
   });
 });
-test('a later send that did not even begin says nothing about one without a result before it, while the answer of the channel to the same message settles it', async (t) => {
+test('a later try that does not go out settles no send without a result before it, whatever is sent and whyever it fails: both are said, also once the owner ends the draft', async (t) => {
+  // What went out before each of the messages of a draft, and what sending it again does.
+  const cases: [string, string, string, string, string][] = [
+    ['ownerSend', '', again, '', '所有者没有再发'],
+    ['ownerImage', '正文已发出，图片 截图.png ', '重发不会重复', '已发出正文；图片 截图.png ', '其余所有者没有发'],
+    [
+      'ownerFile',
+      '正文和前 1 个附件已发出，文件 季度报告.pdf ',
+      '重发可能会多发一个',
+      '已发出正文和 1 个附件；文件 季度报告.pdf ',
+      '所有者没有再发',
+    ],
+  ];
+  // The channel answers with an error for much that has nothing to do with the message, such as a login that ran out.
+  const laterTries: [string, Error | null, string][] = [
+    ['the channel refuses it', refusal, '所有者通道拒绝了这次发送：内容不合适'],
+    ['the client is offline', offline, 'machine-b 的 Bridge 客户端不在线'],
+    ['no machine has the channel', null, '没有在线的机器提供所有者通道'],
+  ];
+  for (const [method, before, hint, out, rest] of cases)
+    for (const [name, error, reason] of laterTries)
+      await t.test(`${method}: ${name}`, async (t) => {
+        const f = fixture({ judge: true, forMember: true });
+        t.after(f.close);
+        const d = await withFiles(f);
+        answerSends(f, { [method]: noAnswer });
+        await failSend(f, d);
+        if (error) answerSends(f, { [method]: error });
+        else f.setOwner(null);
+        // Trying once more changes nothing about it either.
+        for (let i = 0; i < 2; i++)
+          assert.equal(await failSend(f, d), `${before}${noResult}；这次没有发出去：${reason}。${hint}`);
+        await f.restart();
+        const { card, agent } = await dropIt(f, d, 'web');
+        assert.ok(card!.includes(noResult), card);
+        const ended = before ? `${out}${noResult}；${rest}` : `${rest}，${noResult}`;
+        assert.equal(agent, told(ended));
+      });
+});
+test('a send without a result is settled once the message goes out after all, and what fails after it is told as it ended', async (t) => {
   const f = fixture({ judge: true, forMember: true });
   t.after(f.close);
-  const unsure = async (failing: Record<string, Error>) => {
-    answerSends(f);
-    const d = await withFiles(f);
-    answerSends(f, failing);
-    await failSend(f, d);
-    return d;
-  };
-  const refused = '所有者通道拒绝了这次发送：内容不合适';
-  const notSent = 'machine-b 的 Bridge 客户端不在线';
-
-  const text = await unsure({ ownerSend: noAnswer });
-  answerSends(f, { ownerSend: offline });
-  assert.equal(await failSend(f, text), `${noResult}；这次没有发出去：${notSent}。${again}`);
-  f.setOwner(null);
-  assert.equal(await failSend(f, text), `${noResult}；这次没有发出去：没有在线的机器提供所有者通道。${again}`);
-  assert.equal(f.held.at(-1)!.text, told(`${noResult}；这次没有发出去：没有在线的机器提供所有者通道，等所有者处理`));
-  f.setOwner(ownerMachine);
-  // The channel sends a text once, so one that went out before would not be refused now.
-  answerSends(f, { ownerSend: refusal });
-  assert.equal(await failSend(f, text), '发送失败：' + refused);
-  assert.deepEqual(await dropIt(f, text, 'web'), { card: '已在网页上取消发送', agent: told('所有者没有发') });
-
-  const image = await unsure({ ownerImage: noAnswer });
+  const d = await withFiles(f);
+  answerSends(f, { ownerSend: noAnswer });
+  await failSend(f, d);
   answerSends(f, { ownerImage: refusal });
-  assert.equal(await failSend(f, image), `发送失败：正文已发出，图片 截图.png 没有发出去：${refused}`);
-  assert.deepEqual(await dropIt(f, image, 'card'), {
-    card: '已发出正文，其余未发送',
-    agent: told('已发出正文，其余所有者没有发'),
-  });
-
-  // The channel sends a file on every request, so its refusal is about this request alone.
-  const file = await unsure({ ownerFile: noAnswer });
-  answerSends(f, { ownerFile: refusal });
-  assert.equal(
-    await failSend(f, file),
-    `正文和前 1 个附件已发出，文件 季度报告.pdf ${noResult}；这次没有发出去：${refused}。重发可能会多发一个`,
-  );
-
-  // What went out in the end leaves nothing open, and what fails after it is told as it ended.
-  const passed = await unsure({ ownerSend: noAnswer });
-  answerSends(f, { ownerImage: offline });
-  assert.equal(await failSend(f, passed), `发送失败：正文已发出，图片 截图.png 没有发出去：${notSent}`);
+  const refused = '图片 截图.png 没有发出去：所有者通道拒绝了这次发送：内容不合适';
+  assert.equal(await failSend(f, d), `发送失败：正文已发出，${refused}`);
   answerSends(f);
-  await f.messages.decide(passed.id, { action: 'send' });
-  assert.equal(current(f, passed).state, 'delivered');
+  await f.messages.decide(d.id, { action: 'send' });
+  assert.equal(current(f, d).state, 'delivered');
 });
 test('the agent hears of a send without a result also after one that surely failed', async (t) => {
   const f = fixture({ judge: true, forMember: true });

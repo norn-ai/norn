@@ -188,9 +188,9 @@ export function ownerSink({
         const partly = progress.text && nextMessage({ key, body }, progress);
         throw Error(partly ? `${wentOutBefore(attachmentsOut(progress))}，其余没有发出去：${noChannel}` : noChannel);
       }
-      // Sends message id with ask, and rejects with what followed by why it did not go out. once says that the channel sends the message a
-      // single time, however often it is asked: its refusal then means that no earlier try got through either.
-      const attempt = async <T>(id: string, once: boolean, what: string, ask: () => Promise<T>): Promise<T> => {
+      // Sends message id with ask, and rejects with what followed by why it did not go out. A try that failed says nothing about an earlier
+      // one without an answer: the channel refuses a message for much besides the message, such as a login that ran out.
+      const attempt = async <T>(id: string, what: string, ask: () => Promise<T>): Promise<T> => {
         const earlier = progress.unanswered;
         progress.unanswered = { id };
         outbox.record(key, progress);
@@ -200,10 +200,9 @@ export function ownerSink({
           return answer;
         } catch (e) {
           const reason = failure(m, e);
-          const settled = earlier?.id !== id || (once && e?.code === 'channel_refused');
           if (mayHaveGoneOut(e)) progress.unanswered = { id, reason };
-          else if (settled) delete progress.unanswered;
-          else progress.unanswered = { ...earlier, later: reason };
+          else if (earlier?.id === id) progress.unanswered = { ...earlier, later: reason };
+          else delete progress.unanswered;
           outbox.record(key, progress);
           throw Error(what + reason);
         }
@@ -214,7 +213,6 @@ export function ownerSink({
         const params = { clientId: key, text: outgoingText(text, prefixed), mentions };
         progress.text = await attempt(
           key,
-          true,
           '',
           async () =>
             (await (address.replyTo
@@ -232,7 +230,7 @@ export function ownerSink({
       for (const [i, a] of attachments.entries()) {
         if (Object.hasOwn(progress.attachments, a.id)) continue;
         const what = `${wentOutBefore(i)}，${label(a)} 没有发出去：`;
-        const { messageId } = await attempt(a.id, a.kind === 'image', what, async () => {
+        const { messageId } = await attempt(a.id, what, async () => {
           const bytes = outbox.read(a.id),
             data = bytes.toString('base64'),
             where = { chatId: address.chatId, ...(address.replyTo && { replyTo: address.replyTo }) };
