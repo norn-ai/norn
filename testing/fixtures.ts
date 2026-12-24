@@ -21,6 +21,7 @@ import { sinkName as ownerSinkName } from '../messages/messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
+import { OwnerWaits } from '../tasks/owner-waits.ts';
 import { Waiting } from '../tasks/waiting.ts';
 import { Schedules } from '../schedules/schedules.ts';
 import { Workspaces } from '../capabilities/workspaces.ts';
@@ -30,7 +31,7 @@ import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import type { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { FakeAgentRuntime } from './fake-agent-runtime.ts';
 import { Sessions } from '../sessions/sessions.ts';
-import { Asks } from '../asks/asks.ts';
+import { Asks, consumerOf as askConsumer } from '../asks/asks.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { main as runCommand } from '../schedules/schedule-command.ts';
 import { Registrations } from '../feishu/registration.ts';
@@ -1173,24 +1174,35 @@ export function agentHistoryOf(
 // The views of the topics of fixture f (see TopicViews), with the background asks of f.asks, the latest that were built, when it has them.
 export const topicViewsOf = (f: { store: Store; topics: Topics; asks?: Asks }) =>
   new TopicViews({ store: f.store.topics, topics: f.topics, asks: { find: (id) => f.asks?.find(id) } });
-// What waits on the owner and what the owner waits on (see norn task waiting) over the topics of fixture f: their stuck agents and unanswered
-// request cards, and the stuck agents of the background asks of f.asks; the open topics of the direct chats and the requests of norn task
-// ask, those to topics and those in the background of f.asks, when it has them. A fixture without Messages and agent schedules has no
-// drafts and no schedule cards to list. The runs of automation tasks are those of f.schedules, and nothing runs through the interface.
-export function waitingOf(f: { store: Store; topics: Topics; asks?: Asks; schedules?: Schedules }) {
-  const views = topicViewsOf(f);
+// What waits on the owner and what the owner waits on over the topics of fixture f (see OwnerWaits), put together as server.ts does it, with
+// the background asks of f.asks, the latest that were built, when it has them. A fixture without Messages and agent schedules has no drafts
+// and no schedule cards to list. logged collects what the reading logs.
+export function ownerWaitsOf(
+  f: { store: Store; topics: Topics; asks?: Asks },
+  modules: Partial<Pick<ConstructorParameters<typeof OwnerWaits>[0], 'messages' | 'agentSchedules'>> = {},
+  logged: string[] = [],
+) {
+  const nothing = { items: [], unread: [] };
+  return new OwnerWaits({
+    topicViews: topicViewsOf(f),
+    asks: {
+      waitingAgents: async () => (await f.asks?.waitingAgents()) ?? nothing,
+      unanswered: async () => (await f.asks?.unanswered()) ?? nothing,
+    },
+    messages: { waitingDrafts: async () => nothing },
+    agentSchedules: { waitingProposals: async () => nothing },
+    ...modules,
+    log: (line) => logged.push(line),
+  });
+}
+// norn task waiting over fixture f (see ownerWaitsOf). The runs of automation tasks are those of f.schedules, and nothing runs through the
+// interface.
+export function waitingOf(
+  f: { store: Store; topics: Topics; asks?: Asks; schedules?: Schedules },
+  waits = ownerWaitsOf(f),
+) {
   return new Waiting({
-    onOwner: [
-      () => views.stuckAgents(),
-      () => f.topics.requestCards.waitingRequests(),
-      async () => (await f.asks?.stuckAgents()) ?? [],
-      async () => (await f.asks?.waitingRequests()) ?? [],
-    ],
-    ownerOn: [
-      () => views.openInDirectChats(),
-      () => views.unansweredAsks(),
-      async () => (await f.asks?.unanswered()) ?? [],
-    ],
+    waits,
     topics: f.topics,
     runs: { runOf: (caller) => f.schedules?.runOf(caller) },
     apiRuns: { holds: () => false },
@@ -1718,6 +1730,19 @@ export async function machineFixture({ herdr, env = {} }: { herdr?: string; env?
     },
   };
 }
+// The runtime of testing/scripted-runtime.ts for the configuration of a client, and the files of dir through which a test speaks to it: what it
+// appends to events, and the commands that the runtime got.
+export const scripted = (settings: object) => ({
+  module: path.join(bridgeDir, 'testing/scripted-runtime.ts'),
+  settings,
+});
+export function script(dir: string) {
+  const events = path.join(dir, 'events'),
+    calls = path.join(dir, 'calls');
+  fs.writeFileSync(events, '');
+  fs.writeFileSync(calls, '');
+  return { events, calls, commands: () => fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean) };
+}
 // A fake herdr in dir (see fake-herdr-program.ts) for the commands that the herdr runtime module runs: a prompt of w1:p1 fails with
 // herdr's error line after a line of noise, a prompt of w2:p1 waits for a child (its pid and the child's go to dir/pid and dir/child),
 // an interrupt answers after 0.3 s and a snapshot answers an empty session.
@@ -1908,20 +1933,29 @@ export function residentOpener() {
 export function removeDir(dir: string) {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 }
-// Leaves in the database of the task core of state directory state what a control plane that ran the adopted topic topic left when it
-// stopped: the session of the topic under its id, with the topic as its consumer from its first event, holding agent of machine, which it
-// took over as an adoption does (see Adoption). The machine answers the takeover as its client would: it claims the agent and lists it.
+// Leaves in the database of the task core of state directory state what a control plane that ran the adopted topic topic, or the background
+// ask ask, left when it stopped: the session of the topic or the ask under its id, with that as its consumer from its first event, holding
+// agent of machine, which it took over as an adoption does (see Adoption). The machine answers the takeover as its client would: it claims
+// the agent and lists it.
 export async function adoptedSession(
   state: string,
-  { machine, topic, agent }: { machine: Machine; topic: string; agent: AgentState },
+  {
+    machine,
+    agent,
+    ...holder
+  }: { machine: Machine; agent: Pick<AgentState, 'ref'> & Partial<AgentState> } & ({ topic: string } | { ask: string }),
 ) {
   const database = path.join(state, 'tasks.db');
   const runtime = new FakeAgentRuntime();
   runtime.attach = async (ref) => ({ process: ref });
   const sessions = new Sessions({ runtime: () => runtime, database });
+  const { id, labels, external } =
+    'topic' in holder
+      ? { id: holder.topic, labels: topicLabels(holder.topic), external: topicConsumer(holder.topic) }
+      : { id: holder.ask, labels: { plugin: 'ask' }, external: askConsumer(holder.ask) };
   await sessions.open(
-    { title: 't', labels: topicLabels(topic), agent: { machine: machine.id, adopt: agent.ref } },
-    { id: topic, consumers: [{ consumer: { external: topicConsumer(topic) }, types: allEventTypes }] },
+    { title: 't', labels, agent: { machine: machine.id, adopt: agent.ref } },
+    { id, consumers: [{ consumer: { external }, types: allEventTypes }] },
   );
   await sessions.settled();
   await sessions.stop();

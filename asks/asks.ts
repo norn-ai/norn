@@ -3,8 +3,9 @@ import { handoffText, replyText } from '../sessions/handoff.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import { chosenConfig, chosenConfigText, startableConfigs } from '../capabilities/agent-configs.ts';
 import { withoutAttachments } from '../feishu/attachments.ts';
-import { waitingRequest, waitsOf, webAnswer } from '../topics/session-requests.ts';
+import { stateOf, waitingRequest, waitsOf, webAnswer } from '../topics/session-requests.ts';
 import { refused } from '../tasks/decisions.ts';
+import { foundIn } from '../tasks/owner-waits.ts';
 import { askerTag, sessionRefOf } from '../topics/topics.ts';
 import { idleExitMs } from '../topics/lifecycle.ts';
 import { sessionWords, statusWords, taskWords } from '../topics/opened-topics.ts';
@@ -29,8 +30,9 @@ import type { Workspaces } from '../capabilities/workspaces.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { AskModel } from '../capabilities/model.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
-import type { RequestRef, SessionWaits } from '../topics/session-requests.ts';
+import type { RequestRef } from '../topics/session-requests.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
+import type { Found } from '../tasks/owner-waits.ts';
 import type { BlockedWait, RequestWait, UnansweredAsk } from '../tasks/waiting.ts';
 
 // Background asks: the requests that an agent makes of another with norn task ask without naming a chat, such as a review or a diagnosis,
@@ -93,6 +95,8 @@ const logKind = '后台调用';
 
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
 const short = (ask: Ask) => ask.id.slice(0, 8);
+// Ask ask in a line of the log.
+const askText = (ask: Ask) => `后台会话「${ask.title}」（ID ${ask.id}）`;
 
 // What command, norn message or norn schedule, tells the agent of an ask: they show cards in a Feishu thread for the owner to decide on, and
 // an ask has none. What it has goes into its reply, which reaches who asked.
@@ -427,18 +431,16 @@ export class Asks {
   // The asks whose answer has not come back, which the owner waits on (see tasks/waiting.ts): one that starts, or an open one with inputs
   // that have no outcome yet, or a delegation whose report is owed, from askers that are still there (see places). Each with what its agent
   // is doing and since when: its latest input.
-  async unanswered(): Promise<UnansweredAsk[]> {
-    const items: UnansweredAsk[] = [];
-    for (const ask of this.#store.data.asks) {
-      if (ask.state !== 'starting' && ask.state !== 'open') continue;
+  async unanswered(): Promise<Found<UnansweredAsk>> {
+    const there = this.#store.data.asks.filter((ask) => ask.state === 'starting' || ask.state === 'open');
+    return foundIn(there, askText, async (ask) => {
       const waiting = ask.unanswered.map((input) => ask.askers[input]).filter((asker) => asker !== undefined);
       if (ask.delegation?.owed) waiting.push(ask.delegation.delegator);
       const askers = this.#places(waiting);
-      if (!askers.length) continue;
+      if (!askers.length) return [];
       const session = ask.state === 'open' ? await this.#sessionState(ask.id) : undefined;
-      items.push({ kind: 'ask', topic: ask, askers, status: statusOf(ask, session), since: ask.lastInputAt });
-    }
-    return items;
+      return [{ kind: 'ask', topic: ask, askers, status: statusOf(ask, session), since: ask.lastInputAt }];
+    });
   }
 
   // The askers that are still there, each once, as the asks or the topics that they are: an ask while it starts or is open, and a topic while
@@ -483,25 +485,18 @@ export class Asks {
     };
   }
 
-  // The agents of the open asks that wait in their terminal for something that only the owner can do there, for the view of what waits on the
-  // owner (see tasks/waiting.ts). An ask whose machine is offline waits on the machine, not on the owner.
-  async stuckAgents(): Promise<BlockedWait[]> {
-    return this.#waitsOfOpen((ask, { terminal }) => (terminal ? [{ kind: 'blocked', topic: ask, ...terminal }] : []));
-  }
-
-  // The requests that the agents of the open asks wait on, permissions and questions. An ask has no thread, so nothing of Feishu shows them:
-  // the owner answers on the web page (see decide) or in the terminal.
-  async waitingRequests(): Promise<RequestWait[]> {
-    return this.#waitsOfOpen((ask, { requests }) =>
-      requests.map((wait) => ({ kind: 'request', topic: ask, session: ask.id, ...wait })),
-    );
-  }
-
-  // What waitsIn finds in what the session of each open ask waits on, together.
-  async #waitsOfOpen<T>(waitsIn: (ask: Ask, waits: SessionWaits) => T[]): Promise<T[]> {
+  // What the agents of the open asks wait on that only the owner can give (see tasks/waiting.ts): the requests that can be answered now, and
+  // the waits in a terminal. An ask has no thread, so nothing of Feishu shows its requests: the owner answers on the web page (see decide) or
+  // in the terminal. An ask whose machine is offline waits on the machine, not on the owner.
+  async waitingAgents(): Promise<Found<RequestWait | BlockedWait>> {
     const open = this.#store.data.asks.filter((ask) => ask.state === 'open');
-    const found = await Promise.all(open.map(async (ask) => waitsIn(ask, await waitsOf(this.#deps.sessions, ask.id))));
-    return found.flat();
+    return foundIn(open, askText, async (ask) => {
+      const { requests, terminal } = await waitsOf(this.#deps.sessions, ask.id);
+      return [
+        ...requests.map((wait) => ({ kind: 'request' as const, topic: ask, session: ask.id, ...wait })),
+        ...(terminal ? [{ kind: 'blocked' as const, topic: ask, ...terminal }] : []),
+      ];
+    });
   }
 
   // What the owner decided on the web page about the request that ref names, of the agent of the ask with id id (see ApiPending): resolves
@@ -940,13 +935,8 @@ export class Asks {
   }
 
   // The session of the ask with id id as the session layer has it now, or nothing once it is gone or before it opened.
-  async #sessionState(id: string) {
-    try {
-      return await this.#deps.sessions.get(id);
-    } catch (e) {
-      if (e.code === 'session_not_found') return undefined;
-      throw e;
-    }
+  #sessionState(id: string) {
+    return stateOf(this.#deps.sessions, id);
   }
 
   // In the queue of ask: gives input to its agent as an input that names no consumer, like the first. For a delegation a report on it is

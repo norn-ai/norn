@@ -189,7 +189,7 @@ test('norn task list leaves out the opened topics whose task ended more than 7 d
     assert.equal(longOpen.title, '一直开着');
     const waitedOn = await topicViewsOf(f).openInDirectChats();
     assert.deepEqual(
-      waitedOn.map((x) => x.topic.title),
+      waitedOn.items.map((x) => x.topic.title),
       ['一直开着'],
     );
   } finally {

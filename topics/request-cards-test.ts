@@ -15,6 +15,7 @@ import {
   plainText,
   readyTopic,
   requestTopic,
+  topicViewsOf,
 } from '../testing/fixtures.ts';
 const edit: RuntimeRequest = {
   id: 2,
@@ -693,8 +694,12 @@ type RequestFixture = Awaited<ReturnType<typeof requestTopic>>;
 // What the owner decides on the web page about a request that the list gave (see ApiPending).
 const decide = (f: RequestFixture, listed: RuntimeRequest, decision: { action: unknown; answers?: unknown }) =>
   f.topics.requestCards.decide(f.t.session!, { request: String(listed.id), check: check(inSession(listed)) }, decision);
-const listedRequests = async (f: RequestFixture) =>
-  (await f.topics.requestCards.waitingRequests()).map((wait) => wait.request.id);
+const waitingAgents = async (f: RequestFixture) => {
+  const { items, unread } = await topicViewsOf(f).waitingAgents();
+  assert.deepEqual(unread, []);
+  return items.filter((wait) => wait.kind === 'request');
+};
+const listedRequests = async (f: RequestFixture) => (await waitingAgents(f)).map((wait) => wait.request.id);
 // The text of the last line of a card, which says how it ended.
 const lastLine = (card: Card) => {
   const last = card.body!.elements.at(-1)!;
@@ -708,7 +713,7 @@ test('a request that waits is listed whole, with its topic, its session and sinc
   try {
     const before = Date.now();
     await f.openRequests();
-    const waits = await f.topics.requestCards.waitingRequests();
+    const waits = await waitingAgents(f);
     assert.deepEqual(
       waits.map(({ since, ...wait }) => wait),
       [bash, ask].map((r) => ({

@@ -2194,7 +2194,7 @@ test('the drafts that wait for the owner, those that wait for the judgment and a
 
   const read = wholeReads(f.tasks);
   assert.deepEqual(
-    f.messages.waitingDrafts().map((x) => x.draftId),
+    (await f.messages.waitingDrafts()).items.map((x) => x.draftId),
     [waiting.id],
   );
   assert.deepEqual(
@@ -2319,7 +2319,11 @@ const linesOf = (card: object): string[] => {
 };
 const sendsOf = (f: ReturnType<typeof fixture>) =>
   f.calls.filter((c) => c.method === 'ownerSend' || c.method === 'ownerReply');
-const listed = (f: ReturnType<typeof fixture>) => f.messages.waitingDrafts().map((x) => x.draftId);
+const listed = async (f: ReturnType<typeof fixture>) => {
+  const { items, unread } = await f.messages.waitingDrafts();
+  assert.deepEqual(unread, []);
+  return items.map((x) => x.draftId);
+};
 const settledCode = { code: 'settled' };
 // Holds the next send in the owner channel until the returned function lets it end.
 function holdSend(f: ReturnType<typeof fixture>) {
@@ -2348,14 +2352,14 @@ test('a draft that waits for the owner is listed whole: where it goes, its text 
     editable: true,
     since: now,
   };
-  assert.deepEqual(f.messages.waitingDrafts(), [whole]);
+  assert.deepEqual((await f.messages.waitingDrafts()).items, [whole]);
   f.respond((method) => {
     if (method === 'ownerReply') return sent;
     throw Object.assign(Error('图片太大'), { code: 'channel_refused' });
   });
   const failure = '正文已发出，图片 截图.png 没有发出去：所有者通道拒绝了这次发送：图片太大';
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed', message: failure });
-  assert.deepEqual(f.messages.waitingDrafts(), [{ ...whole, failure, editable: false }]);
+  assert.deepEqual((await f.messages.waitingDrafts()).items, [{ ...whole, failure, editable: false }]);
 });
 test('a send that Bridge stopped in the middle of says that the message may have gone out, and one that stopped among its attachments which of them nobody knows of', async (t) => {
   const f = fixture();
@@ -2368,7 +2372,8 @@ test('a send that Bridge stopped in the middle of says that the message may have
     void f.messages.decide(d.id, { action: 'send' });
     await f.flush();
     await new Tasks(path.join(f.dir, 'tasks.db'), { sinks: {}, policy, now: () => now }).close();
-    return f.messages.waitingDrafts().find((item) => item.draftId === d.id)!.failure;
+    const { items } = await f.messages.waitingDrafts();
+    return items.find((item) => item.draftId === d.id)!.failure;
   };
   assert.equal(await cutAt('ownerSend'), '发送时 Bridge 重启了，' + maybeSent);
   assert.equal(
@@ -2396,6 +2401,30 @@ test('a text changed by the owner that does not fit the card is refused as a dra
   assert.equal(sendsOf(f).length, 1);
   assert.ok(linesOf(f.updates.at(-1)!.card).includes('发送失败：' + tooLong.message));
 });
+test('a draft whose record of what went out cannot be read is missing alone, and is still the owner’s to end', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const { delivery: broken } = await invoke(f, 'send', { chatId: 'chat-2', text: '坏的', attachments: files });
+  const whole = await draftOfSend(f);
+  fs.writeFileSync(path.join(f.dir, 'outbox', broken.key + '.json'), '{"text":');
+  const { items, unread } = await f.messages.waitingDrafts();
+  assert.deepEqual(
+    items.map((x) => x.draftId),
+    [whole.id],
+  );
+  assert.equal(unread.length, 1);
+  assert.ok(unread[0].includes(broken.id));
+  assert.match(json(f.messages.click(app, click(broken, 'edit'))), /"error".*发送记录读不出来/);
+  await assert.rejects(f.messages.decide(broken.id, { action: 'send', text: '新的' }), /发送记录读不出来/);
+  f.messages.click(app, click(broken, 'send', '新的'));
+  await f.flush();
+  assert.equal(current(f, broken).state, 'awaiting');
+  assert.deepEqual(sendsOf(f), []);
+  await f.messages.decide(broken.id, { action: 'drop' });
+  await f.flush();
+  assert.equal(current(f, broken).state, 'rejected');
+  assert.deepEqual((await f.messages.waitingDrafts()).unread, []);
+});
 test('发送 on the web page resolves once the message went out, and the card says that it was sent on the web page; a draft without a judgment is told to the agent as a click tells it', async (t) => {
   const f = fixture({ judge: true, forMember: true });
   t.after(f.close);
@@ -2405,7 +2434,7 @@ test('发送 on the web page resolves once the message went out, and the card sa
   const deciding = f.messages.decide(d.id, { action: 'send' }).then(() => (done = true));
   await new Promise<void>((r) => setImmediate(r));
   assert.equal(done, false);
-  assert.deepEqual(listed(f), []);
+  assert.deepEqual(await listed(f), []);
   end();
   await deciding;
   assert.equal(current(f, d).state, 'delivered');
@@ -2429,7 +2458,7 @@ test('a text changed on the web page goes out as one changed on the card: under 
     await assert.rejects(f.messages.decide(d.id, { action: 'send', text: bad }), { code: 'invalid_request' });
   for (const action of ['edit', 'constructor', undefined])
     await assert.rejects(f.messages.decide(d.id, { action }), { code: 'invalid_request' });
-  assert.deepEqual([listed(f), sendsOf(f), f.updates], [[d.id], [], []]);
+  assert.deepEqual([await listed(f), sendsOf(f), f.updates], [[d.id], [], []]);
   await f.messages.decide(d.id, { action: 'send', text: '@孙七 看一下新的' });
   const { params } = sendsOf(f)[0];
   assert.deepEqual([params.text, params.mentions], ['@孙七 看一下新的', [mentions[1]]]);
@@ -2467,7 +2496,7 @@ test('a send on the web page that fails leaves the draft listed with the reason 
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed', message: failure });
   await f.flush();
   assert.deepEqual(
-    f.messages.waitingDrafts().map((x) => [x.draftId, x.failure]),
+    (await f.messages.waitingDrafts()).items.map((x) => [x.draftId, x.failure]),
     [[d.id, failure]],
   );
   assert.deepEqual(
@@ -2480,7 +2509,7 @@ test('a send on the web page that fails leaves the draft listed with the reason 
     sendsOf(f).map((c) => c.params.clientId),
     [d.key, d.key],
   );
-  assert.deepEqual(listed(f), []);
+  assert.deepEqual(await listed(f), []);
 });
 test('of a click and a decision on the web page about the same draft, whichever comes first is the one that counts, also when the draft failed before: it is sent once', async (t) => {
   const f = fixture();
@@ -2553,7 +2582,7 @@ test('a draft that the judgment still holds is neither listed nor decided on the
   const f = fixture({ judge: true });
   t.after(f.close);
   const d = await draftOfSend(f);
-  assert.deepEqual(listed(f), []);
+  assert.deepEqual(await listed(f), []);
   for (const action of ['send', 'drop'])
     await assert.rejects(f.messages.decide(d.id, { action }), { code: 'settled', message: /助手还在判断/ });
   // A draft whose record the observer has not seen has no row of the judgment yet, only the mark that it was made with.
@@ -2564,14 +2593,14 @@ test('a draft that the judgment still holds is neither listed nor decided on the
   const to = { chatId: 'chat-2', chatName: '产品讨论', chatType: 'group', judging: true };
   const delivering = f.tasks.deliver(output.id, { sink: 'as-owner', to });
   const [early] = f.tasks.deliveriesTo('as-owner', ['awaiting']).filter((x) => x.task === unseen.id);
-  assert.deepEqual(listed(f), []);
+  assert.deepEqual(await listed(f), []);
   await assert.rejects(f.messages.decide(early.id, { action: 'send' }), settledCode);
   await delivering;
   await f.flush();
   assert.equal(sendsOf(f).length, 0);
 
   f.advance(300000);
-  assert.deepEqual(listed(f).sort(), [d.id, early.id].sort());
+  assert.deepEqual((await listed(f)).sort(), [d.id, early.id].sort());
   await f.messages.decide(d.id, { action: 'send' });
   await f.messages.sweep();
   await f.flush();
@@ -2588,11 +2617,11 @@ test('a draft of a task that ended, or of a topic whose binding was removed, is 
   });
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed' });
   f.topic.going = true;
-  assert.deepEqual(listed(f), []);
+  assert.deepEqual(await listed(f), []);
   delete f.topic.going;
-  assert.deepEqual(listed(f), [d.id]);
+  assert.deepEqual(await listed(f), [d.id]);
   f.tasks.end(d.task, 'dropped', '不做了');
-  assert.deepEqual(listed(f), []);
+  assert.deepEqual(await listed(f), []);
   for (const action of ['send', 'drop']) await assert.rejects(f.messages.decide(d.id, { action }), settledCode);
   await assert.rejects(f.messages.decide('00000000-0000-4000-8000-000000000000', { action: 'send' }), settledCode);
 });
@@ -2636,7 +2665,7 @@ test('a draft without a card whose send on the web page failed is still the owne
   await assert.rejects(f.messages.decide(id, { action: 'send' }), { code: 'failed' });
   refuse();
   await drafting;
-  assert.deepEqual(listed(f), [id]);
+  assert.deepEqual(await listed(f), [id]);
   Object.assign(f.messages.deps, { send: () => Promise.reject(Error('飞书未连接')) });
   f.respond(() => sent);
   await f.messages.decide(id, { action: 'send' });

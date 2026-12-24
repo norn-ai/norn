@@ -2,7 +2,7 @@ import { isRecord } from '../store/core.ts';
 import { answerable, check } from '../feishu/request-cards.ts';
 import { refused } from '../tasks/decisions.ts';
 import type { Sessions } from '../sessions/sessions.ts';
-import type { AgentRequest, Answer } from '../sessions/session-types.ts';
+import type { AgentRequest, Answer, SessionState } from '../sessions/session-types.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
 
 // What the agent of a session waits on that only the owner can give, for the plugins whose sessions show it to the owner: the topics, whose
@@ -10,26 +10,26 @@ import type { WebDecision } from '../tasks/decisions.ts';
 // herdr counts from 1 again after a restart, so a request is named by its id and the check of what it asks (see check).
 export type RequestRef = { request: string; check: string | undefined };
 
-// - requests: the requests that nobody answered, with when each opened.
+// - requests: the requests that can be answered now, with when each opened.
 // - terminal: the agent waits in its terminal for something that no request stands for, and since when.
 export type SessionWaits = { requests: { request: AgentRequest; since?: number }[]; terminal?: { since?: number } };
 
-// How long the state of one session may take to read. The lists of what waits on the owner read many sessions, and one that cannot be read
-// must not keep the others from the owner.
-const readLimitMs = 3000;
-
-// What the agent of session session waits on. A session that is gone, or that cannot be read in time, waits on nothing that anyone can see.
-// The state is the control plane's own record, so a machine that is offline changes nothing here.
-export async function waitsOf(sessions: Pick<Sessions, 'get'>, session: string): Promise<SessionWaits> {
+// The state of session session, or nothing once the session is gone; one that cannot be read rejects.
+export async function stateOf(sessions: Pick<Sessions, 'get'>, session: string): Promise<SessionState | undefined> {
   try {
-    return await within(readLimitMs, readWaits(sessions, session));
-  } catch {
-    return { requests: [] };
+    return await sessions.get(session);
+  } catch (e) {
+    if (e.code === 'session_not_found') return undefined;
+    throw e;
   }
 }
 
-async function readWaits(sessions: Pick<Sessions, 'get'>, session: string): Promise<SessionWaits> {
-  const { status, stuck, terminalSince, requests } = await sessions.get(session);
+// What the agent of session session waits on, as the control plane recorded it, so that a machine that is offline changes nothing here. A
+// session that is gone waits on nothing; one that cannot be read rejects.
+export async function waitsOf(sessions: Pick<Sessions, 'get'>, session: string): Promise<SessionWaits> {
+  const state = await stateOf(sessions, session);
+  if (!state) return { requests: [] };
+  const { status, stuck, terminalSince, requests } = state;
   return {
     requests: requests.map(({ openedAt, ...request }) => ({ request, ...sinceOf(openedAt) })),
     ...(status === 'stuck' && stuck === 'terminal' && { terminal: sinceOf(terminalSince) }),
@@ -37,19 +37,6 @@ async function readWaits(sessions: Pick<Sessions, 'get'>, session: string): Prom
 }
 
 const sinceOf = (at: number | undefined) => (at === undefined ? {} : { since: at });
-
-// What work resolves to, or a rejection once ms went by.
-async function within<T>(ms: number, work: Promise<T>): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(Error('timed out')), ms);
-  });
-  try {
-    return await Promise.race([work, late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 // The request of session session that ref names, for whoever answers it: it has to be the one that whoever decided saw. A request that the
 // agent no longer waits on, or whose id names another request by now, rejects with request_not_found, as Sessions.answer does, and one that

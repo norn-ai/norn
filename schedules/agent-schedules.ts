@@ -16,7 +16,9 @@ import type { Platforms } from '../feishu/platform.ts';
 import type { Click, Decider } from '../feishu/request-cards.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { View, Outcome } from '../feishu/schedule-cards.ts';
+import { foundIn } from '../tasks/owner-waits.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
+import type { Found } from '../tasks/owner-waits.ts';
 import type { ProposalWait } from '../tasks/waiting.ts';
 // Schedules as the agent of a topic manages them with norn schedule (see schedule-command.ts). The agent is known by its machine, the one
 // whose client passed its request on (see Clients), and its pane, which resolve to the open topic whose session holds that agent (see
@@ -433,9 +435,10 @@ export class AgentSchedules {
   // expired (see expire). Each with its topic, the schedule that it changes (none for a new one), the schedule's name once it takes effect,
   // when it runs, its next runs from now (none for one that something else triggers), its task, when its card went out (it lives for wait, see
   // propose) and when it expires.
-  waitingProposals(): ProposalWait[] {
+  waitingProposals(): Promise<Found<ProposalWait>> {
     const now = this.now();
-    return this.store.routes().flatMap((t) => {
+    const topicText = (t: Destination) => `话题「${t.title}」（ID ${t.id}）提交的定时任务`;
+    return foundIn(this.store.routes(), topicText, (t) => {
       const p = this.store.routing.proposal(t.id);
       if (t.going || !p?.messageId || p.expiresAt <= now) return [];
       const { card, next = [] } = this.view(t, p, now);

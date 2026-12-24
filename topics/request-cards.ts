@@ -14,7 +14,7 @@ import { mayHaveTakenEffect } from '../sessions/sessions.ts';
 import { refused } from '../tasks/decisions.ts';
 import { agentNameOf } from './agent-name.ts';
 import { brief, toast } from './notices.ts';
-import { waitingRequest, waitsOf, webAnswer } from './session-requests.ts';
+import { waitingRequest, webAnswer } from './session-requests.ts';
 import type { Store } from './storage.ts';
 import type { App } from '../feishu/contracts.ts';
 import type { RequestCard, Topic } from './contracts.ts';
@@ -24,7 +24,6 @@ import type { Sessions } from '../sessions/sessions.ts';
 import type { AgentRequest, Answer, SessionEvent } from '../sessions/session-types.ts';
 import type { RequestRef } from './session-requests.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
-import type { RequestWait } from '../tasks/waiting.ts';
 
 export type RequestCardsDeps = {
   store: Store;
@@ -68,15 +67,6 @@ export class RequestCards {
 
   constructor(deps: RequestCardsDeps) {
     this.#deps = deps;
-  }
-
-  // The requests that the agents of the open topics wait on, whether or not their cards reached Feishu.
-  async waitingRequests(): Promise<RequestWait[]> {
-    const waits = this.#deps.store.data.topics.filter(isOpen).map(async (t) => {
-      const { requests } = await waitsOf(this.#deps.sessions, t.session!);
-      return requests.map((wait) => ({ kind: 'request' as const, topic: t, session: t.session!, ...wait }));
-    });
-    return (await Promise.all(waits)).flat();
   }
 
   // The agent of topic t waits on request r: its card goes where the topic's messages go. A request that has a card already, as when the

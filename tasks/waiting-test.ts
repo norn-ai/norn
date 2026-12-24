@@ -17,7 +17,7 @@ import {
   fixtureApp,
   refOf,
   route,
-  topicViewsOf,
+  ownerWaitsOf,
   wholeReads,
 } from '../testing/fixtures.ts';
 import type { Call } from '../machines/operations.ts';
@@ -80,15 +80,8 @@ async function waitingFixture({ judge = false } = {}) {
     prefix: true,
     now: () => f.clock.now,
   });
-  const views = topicViewsOf(f);
   const waiting = new Waiting({
-    onOwner: [
-      () => views.stuckAgents(),
-      () => f.topics.requestCards.waitingRequests(),
-      () => messages.waitingDrafts(),
-      () => f.agents.waitingProposals(),
-    ],
-    ownerOn: [() => views.openInDirectChats(), () => views.unansweredAsks()],
+    waits: ownerWaitsOf(f, { messages, agentSchedules: f.agents }),
     topics: f.topics,
     runs: {
       runOf: (caller) => (caller.labels === run.labels ? { scheduleId: 's', run: 1 } : f.schedules.runOf(caller)),
@@ -241,7 +234,7 @@ test('a draft that the judgment holds waits on the judge, not yet on the owner: 
   }
 });
 
-test('a permission or question card that nobody answered is listed with its title until its request is gone; Bridge records no time for it', async () => {
+test('a permission or question card that nobody answered is listed with its title until its request is gone', async () => {
   const f = await waitingFixture();
   try {
     const t = await f.start(f.dm, 'om_1', '修登录');
@@ -262,7 +255,7 @@ test('a permission or question card that nobody answered is listed with its titl
   }
 });
 
-test('an agent that waits in its terminal is listed once the notice of that wait was given, and no longer once it goes on; Bridge records no time for it', async () => {
+test('an agent that waits in its terminal is listed once the notice of that wait was given, and no longer once it goes on', async () => {
   const f = await waitingFixture();
   try {
     const t = await f.start(f.dm, 'om_1', '修登录');
@@ -486,8 +479,10 @@ test('each group lists the newest first, what has no time before the rest, at mo
       { kind: 'topic', topic: record('new'), status: '运行中', activeAt: at(9) },
     ];
     const waiting = new Waiting({
-      onOwner: [() => drafts, () => [stuck]],
-      ownerOn: [() => topics],
+      waits: {
+        onOwner: async () => ({ items: [...drafts, stuck], missing: [] }),
+        ownerOn: async () => ({ items: topics, missing: [] }),
+      },
       topics: f.topics,
       runs: { runOf: () => undefined },
       apiRuns: { holds: () => false },
@@ -505,6 +500,24 @@ test('each group lists the newest first, what has no time before the rest, at mo
     );
     assert.equal(view.ownerOn.more, 0);
     assert.equal(waitingLines(view, at(10)).split('\n')[21], '另外还有 3 项没有列出。');
+  } finally {
+    f.close();
+  }
+});
+
+test('each group says of what kinds some could not be read, also when it lists nothing, so that nobody takes a short list for the whole', async () => {
+  const f = await waitingFixture();
+  try {
+    const t = await f.start(f.dm, 'om_1', '修登录');
+    await f.finishTurn(t);
+    f.messages.waitingDrafts = () => Promise.reject(Error('disk I/O error'));
+    f.agents.waitingProposals = () => Promise.reject(Error('disk I/O error'));
+    assert.deepEqual((await f.told(f.ref(t))).slice(0, 4), [
+      '在等所有者处理的事：',
+      '待发消息、定时任务提案没有读全，可能还有没列出的。',
+      '',
+      '所有者在等的事：',
+    ]);
   } finally {
     f.close();
   }

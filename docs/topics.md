@@ -1248,7 +1248,7 @@ pane 当前的 Agent 打开了外部回答设置时，Herdr 让 hook 等待答�
 
 **在网页上回答。** `RequestCards.decide` 和点击共用回答请求和重画卡片的方法（`#answer`）。两边同时回答时只有一个生效，由 `Sessions.answer` 保证（见 [会话层](sessions.md) 的「回答请求和打断」），后到的一个得到 `request_answering`（「这个请求正在处理」），网页的接口回答 409；话题和后台会话都靠它，各自不再判断。
 
-- 等在网页上的请求从会话的 `requests` 读（`RequestCards.waitingRequests`），不从卡片的记录读，所以卡片没发出去的也能回答。
+- 等在网页上的请求从会话的 `requests` 读（`TopicViews.waitingAgents`），不从卡片的记录读，所以卡片没发出去的也能回答。
 - 拒绝时带「用户在网页上拒绝了这次操作」。没有送到 Agent 时，网页得到原因，卡片不动，请求照样在等。
 - 卡片正在发往飞书时，发到以后马上改成结果；飞书拒收、等着重发的不再重发。
 - 后台会话的请求没有卡片，由 `Asks.decide` 回答，检查请求和回答的是同两个函数（`topics/session-requests.ts` 的 `waitingRequest` 和 `webAnswer`），见 [任务](tasks.md) 的「后台会话」。

@@ -1,7 +1,8 @@
 import { consoleState } from './console-topics.ts';
 import { sessionRefOf } from './topics.ts';
 import { sessionWords, statusWords, taskWords } from './opened-topics.ts';
-import { waitsOf } from './session-requests.ts';
+import { stateOf, waitsOf } from './session-requests.ts';
+import { foundIn } from '../tasks/owner-waits.ts';
 import type { Store } from './storage.ts';
 import type { Ask } from '../asks/contracts.ts';
 import type { OpenedBy, SessionRef, Topic } from './contracts.ts';
@@ -9,7 +10,8 @@ import type { Consumer, SessionState } from '../sessions/session-types.ts';
 import type { Asks } from '../asks/asks.ts';
 import type { TopicFacts } from '../tasks/graph.ts';
 import type { TaskState } from '../tasks/task-types.ts';
-import type { BlockedWait, OpenTopic, UnansweredAsk } from '../tasks/waiting.ts';
+import type { Found } from '../tasks/owner-waits.ts';
+import type { BlockedWait, OpenTopic, RequestWait, UnansweredAsk } from '../tasks/waiting.ts';
 import type { OpenedTopic } from './opened-topics.ts';
 import type { Topics } from './topics.ts';
 
@@ -46,49 +48,49 @@ export class TopicViews {
     return state ? sessionWords(state) : statusWords[t.state];
   }
 
-  // The open topics whose agent waits in its terminal for something that only the owner can do there, each with since when.
-  async stuckAgents(): Promise<BlockedWait[]> {
+  // What the agents of the open topics wait on that only the owner can give, each with since when: the requests that can be answered now,
+  // whether or not their cards reached Feishu, and the waits in a terminal.
+  async waitingAgents(): Promise<Found<RequestWait | BlockedWait>> {
     const open = this.#store.data.topics.filter((t) => t.state === 'open' && t.session && !t.going);
-    const stuck = open.map(async (topic): Promise<BlockedWait[]> => {
-      const { terminal } = await waitsOf(this.#topics.sessions, topic.session!);
-      return terminal ? [{ kind: 'blocked', topic, ...terminal }] : [];
+    return foundIn(open, topicText, async (topic) => {
+      const { requests, terminal } = await waitsOf(this.#topics.sessions, topic.session!);
+      return [
+        ...requests.map((wait) => ({ kind: 'request' as const, topic, session: topic.session!, ...wait })),
+        ...(terminal ? [{ kind: 'blocked' as const, topic, ...terminal }] : []),
+      ];
     });
-    return (await Promise.all(stuck)).flat();
   }
 
   // The topics of the owner's direct chats whose task has not ended, whoever opened them, which the owner waits on: what each agent is doing,
   // and when it last did something. The resident is the owner's conversation with it, not work that the owner waits on.
-  async openInDirectChats(): Promise<OpenTopic[]> {
+  async openInDirectChats(): Promise<Found<OpenTopic>> {
     const direct = new Set(this.#store.data.bindings.filter((b) => b.chatType === 'p2p').map((b) => b.id));
     const tasks = this.#taskFacts();
     const open = this.#store.data.topics.filter(
       (t) =>
         direct.has(t.bindingId) && !this.#topics.store.residents.has(t.id) && !t.going && tasks.stateOf(t) === 'open',
     );
-    const items: OpenTopic[] = [];
-    for (const t of open)
-      items.push({ kind: 'topic', topic: t, status: await this.statusOf(t), activeAt: tasks.activeAt(t) });
-    return items;
+    return foundIn(open, topicText, async (t) => [
+      { kind: 'topic', topic: t, status: await this.statusOf(t), activeAt: tasks.activeAt(t) },
+    ]);
   }
 
   // The requests of other agents to topics whose answer has not come back, which the owner waits on: inputs of the sessions of topics that
   // name another topic or a background ask as their consumer and have no outcome yet, and messages of such requests that wait for their
   // topic to start. Each with what the asked agent is doing, and since when: the last time that something was given to it.
-  async unansweredAsks(): Promise<UnansweredAsk[]> {
-    const asks: UnansweredAsk[] = [];
-    for (const t of this.#store.data.topics) {
-      if (t.going) continue;
-      const state = await this.#sessionOf(t);
+  async unansweredAsks(): Promise<Found<UnansweredAsk>> {
+    const there = this.#store.data.topics.filter((t) => !t.going);
+    return foundIn(there, topicText, async (t) => {
+      const state = t.state === 'open' && t.session ? await stateOf(this.#topics.sessions, t.session) : undefined;
       const consumers = state ? Object.values(state.replyTo) : (t.pending ?? []).map((msg) => msg.replyTo);
       const askers: (Topic | Ask)[] = [];
       for (const consumer of consumers) {
         const asker = consumer && this.#askerOf(consumer);
         if (asker && !askers.includes(asker)) askers.push(asker);
       }
-      if (!askers.length) continue;
-      asks.push({ kind: 'ask', topic: t, askers, status: await this.statusOf(t), since: this.#lastGiven(t) });
-    }
-    return asks;
+      if (!askers.length) return [];
+      return [{ kind: 'ask', topic: t, askers, status: await this.statusOf(t), since: this.#lastGiven(t) }];
+    });
   }
 
   // The topic or the background ask that consumer is, or nothing.
@@ -182,6 +184,9 @@ export class TopicViews {
     };
   }
 }
+
+// Topic t in a line of the log.
+const topicText = (t: Topic) => `话题「${t.title}」（ID ${t.id}）`;
 
 // Whether opened, who opened a topic, is the topic or the background ask opener; the run of a schedule is neither.
 function sameOpener(opened: OpenedBy, opener: SessionRef) {

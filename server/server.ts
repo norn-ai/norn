@@ -53,9 +53,9 @@ import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentRefs } from '../tasks/agent-refs.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { SessionGraph } from '../tasks/session-graph.ts';
+import { OwnerWaits } from '../tasks/owner-waits.ts';
 import { Waiting } from '../tasks/waiting.ts';
 import { ApiPending } from './api-pending.ts';
-import type { OnOwner, Source } from '../tasks/waiting.ts';
 import { ServiceCalls } from '../capabilities/service-calls.ts';
 import { staticFile, sendStatic } from './web-assets.ts';
 import { Clients } from '../machines/clients.ts';
@@ -432,27 +432,16 @@ const agentHistory = new AgentHistory(store.tasks, {
   online: (m) => clients.online(m.id),
   readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
-// What waits on the owner (see tasks/waiting.ts), from the records of the modules that keep them: the agents of topics and of background asks
-// that wait in their terminal, the requests of both that nobody answered, the drafts that wait for the owner's confirmation, and the schedules
-// that wait to be confirmed.
-const onOwner: Source<OnOwner>[] = [
-  () => topicViews.stuckAgents(),
-  () => topics.requestCards.waitingRequests(),
-  () => messages.waitingDrafts(),
-  () => agentSchedules.waitingProposals(),
-  () => asks.stuckAgents(),
-  () => asks.waitingRequests(),
-];
-// The same with what the owner waits on, for the agents that may read it: the open topics of the owner's direct chats and the requests of norn
-// task ask, in a chat or in the background, whose answer has not come back.
-const waiting = new Waiting({
-  onOwner,
-  ownerOn: [() => topicViews.openInDirectChats(), () => topicViews.unansweredAsks(), () => asks.unanswered()],
+const agentSchedules = new AgentSchedules(store.schedules, {
   topics,
-  runs: schedules,
-  apiRuns,
-  asks,
+  schedules,
+  app: (id) => platforms.app(id),
+  updateCard: (...args) => platforms.updateCard(...args),
 });
+// What waits on the owner and what the owner waits on, for the agents that may read it and for the web page on which the owner decides.
+const logWaits = (line: string) => store.log('等所有者处理的事', line, 'error');
+const ownerWaits = new OwnerWaits({ topicViews, asks, messages, agentSchedules, log: logWaits });
+const waiting = new Waiting({ waits: ownerWaits, topics, runs: schedules, apiRuns, asks });
 const agentTasks = new AgentTasks(store.tasks, {
   topics,
   adoption: topics.adoption,
@@ -466,14 +455,8 @@ const agentTasks = new AgentTasks(store.tasks, {
   online: ready,
   send: (...args) => platforms.send(...args),
 });
-const agentSchedules = new AgentSchedules(store.schedules, {
-  topics,
-  schedules,
-  app: (id) => platforms.app(id),
-  updateCard: (...args) => platforms.updateCard(...args),
-});
 const apiPending = new ApiPending(store, {
-  onOwner,
+  waits: ownerWaits,
   chats: topics.chats,
   messages,
   requestCards: topics.requestCards,

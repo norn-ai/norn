@@ -22,7 +22,9 @@ import type { Outbox, Progress } from './outbox.ts';
 import { cutShort, unsettled } from '../tasks/task-core.ts';
 import { refused } from '../tasks/decisions.ts';
 import type { Tasks } from '../tasks/task-core.ts';
+import { foundIn } from '../tasks/owner-waits.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
+import type { Found } from '../tasks/owner-waits.ts';
 import type { DraftWait } from '../tasks/waiting.ts';
 import type { Delivery, Input, JournalRecord, Sink } from '../tasks/task-types.ts';
 import type { CardActionResponse } from '@larksuite/channel';
@@ -148,6 +150,8 @@ function imageType(b: Buffer) {
     return 'image/webp';
   if (b.subarray(0, 2).toString('latin1') === 'BM') return 'image/bmp';
 }
+// Draft d in a line of the log.
+const draftText = (d: Delivery) => `发到「${(d.target as { to: Address }).to.chatName}」的草稿（ID ${d.id}）`;
 // What a person calls attachment a: 图片 <name> or 文件 <name>.
 const label = (a: Attachment) => `${a.kind === 'image' ? '图片' : '文件'} ${a.name}`;
 // The sink as-owner of the task core: sends a body to an address as the owner through the owner channel, as a reply when the address has replyTo (inside
@@ -631,16 +635,16 @@ export class Messages {
   // The drafts that wait for the decision of an owner (see notWaiting), whether or not their card reached Feishu, each with the topic that
   // shows it (see topicOf), whom it goes to, all that it says and what it answers, why its last send failed, and since when it waits: when the
   // agent drafted it. Its text can change until it went out, which it did when only attachments are left to send.
-  waitingDrafts(): DraftWait[] {
-    const drafts: DraftWait[] = [];
-    for (const d of this.deps.tasks.deliveriesTo(sinkName, ['awaiting', 'failed'])) {
-      if (this.notWaiting(d) !== undefined) continue;
+  waitingDrafts(): Promise<Found<DraftWait>> {
+    const drafts = this.deps.tasks.deliveriesTo(sinkName, ['awaiting', 'failed']);
+    return foundIn(drafts, draftText, (d) => {
+      if (this.notWaiting(d) !== undefined) return [];
       const topic = this.topicOf(d.task, d.id);
-      if (!topic || topic.going) continue;
+      if (!topic || topic.going) return [];
       const { to } = d.target as { to: Address };
       const { text, attachments = [] } = d.body as Body;
       const quoted = this.quoted(d.task, to.replyTo);
-      drafts.push({
+      const draft: DraftWait = {
         kind: 'draft',
         topic,
         draftId: d.id,
@@ -651,9 +655,9 @@ export class Messages {
         ...(d.state === 'failed' && { failure: this.failureOf(d) }),
         editable: !this.progress(d)?.text,
         since: d.createdAt,
-      });
-    }
-    return drafts;
+      };
+      return [draft];
+    });
   }
   // Applies a judgment to the draft with delivery id: to send it goes out as the owner, with a record card for the owners (see postRecord); to ask, or
   // as a dry run, the owner gets the confirm card. Rejects with code unknown_draft for a draft that Bridge never made as the owner, and
@@ -849,11 +853,16 @@ export class Messages {
     }
   }
   // Replaces the card of delivery d of topic t, and each of its copies (see MessageCards.ids), as view (see cardOf). A delivery that has no card
-  // yet is not drawn. A failed replacement is only logged: in particular, it never turns a successful send into a retry.
+  // yet is not drawn. A failed replacement is only logged: in particular, it never turns a successful send into a retry. Never rejects.
   async draw(t: TopicRoute, d: Delivery, view: DraftView, options?: DrawOptions): Promise<void> {
     const cards = this.store.cards.ids(t.id, d.id);
     if (!cards.length) return;
-    const card = this.cardOf(t, d, view, options);
+    let card: object;
+    try {
+      card = this.cardOf(t, d, view, options);
+    } catch (e) {
+      return this.store.log('消息', `确认卡片未能画出：${brief(e)}`, 'error');
+    }
     for (const cardId of cards) {
       try {
         await this.deps.updateCard(this.deps.app(t.appId), cardId, card);
@@ -889,7 +898,13 @@ export class Messages {
     const notWaiting = this.notWaiting(d);
     if (notWaiting !== undefined) return toast('info', notWaiting);
     if (v.draft === 'edit') {
-      if (this.progress(d)?.text) return toast('info', textWentOut);
+      let progress: Progress | undefined;
+      try {
+        progress = this.progress(d);
+      } catch (e) {
+        return toast('error', brief(e));
+      }
+      if (progress?.text) return toast('info', textWentOut);
       this.editing.add(d.id);
       void this.draw(topic, d, 'editing');
       return toast('info', '请修改正文');

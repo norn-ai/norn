@@ -67,6 +67,11 @@ export default function scripted({
         fs.appendFileSync(calls, 'deliver ' + process + ' ' + input.id + ' ' + JSON.stringify(input.text) + '\n');
         return deliver(process, input);
       };
+      const answer = log.answer.bind(log);
+      log.answer = async (process, request, given) => {
+        fs.appendFileSync(calls, 'answer ' + process + ' ' + request + ' ' + JSON.stringify(given) + '\n');
+        return answer(process, request, given);
+      };
       log.detach = async (process) => {
         fs.appendFileSync(calls, 'detach ' + process + '\n');
         log.exit(process, 'detached');

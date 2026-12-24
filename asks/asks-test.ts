@@ -1035,12 +1035,13 @@ test('the requests of the agents of background asks and delegations wait for the
     f.rt.stream(ref).open(1);
   }
   await f.commit();
-  const waits = await f.asks.waitingRequests();
+  const listed = async () => (await f.asks.waitingAgents()).items.filter((wait) => wait.kind === 'request');
+  const waits = await listed();
   assert.deepEqual(
     waits.map((wait) => [wait.topic.id, wait.session, wait.request.toolName, typeof wait.since]),
     [asked, delegated].map((id) => [id, id, 'Bash', 'number']),
   );
-  assert.deepEqual(await f.asks.stuckAgents(), []);
+  assert.equal((await f.asks.waitingAgents()).items.length, waits.length);
   const answers = () => f.rt.calls.filter((c) => c[0] === 'answer').map((c) => [c[1].agent, c[1].answer.decision]);
   const [first, second] = waits.map(({ session, request }) => ({
     decide: (action: string) => f.asks.decide(session, { request: request.id, check: check(request) }, { action }),
@@ -1053,13 +1054,13 @@ test('the requests of the agents of background asks and delegations wait for the
   await assert.rejects(second.decide('send'), { code: 'invalid_request' });
   assert.deepEqual(answers(), [[refs[0], 'allow']]);
   assert.deepEqual(
-    (await f.asks.waitingRequests()).map((wait) => wait.session),
+    (await listed()).map((wait) => wait.session),
     [delegated],
   );
   await f.sessions.close(delegated);
   await f.settle();
   await assert.rejects(second.decide('allow'), settled);
-  assert.deepEqual(await f.asks.waitingRequests(), []);
+  assert.deepEqual(await listed(), []);
   assert.deepEqual(answers(), [[refs[0], 'allow']]);
 });
 

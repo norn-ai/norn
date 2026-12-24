@@ -17,6 +17,7 @@ import {
   fixtureApp,
   noAsks,
   scheduleFixture,
+  ownerWaitsOf,
   topicViewsOf,
 } from '../testing/fixtures.ts';
 import type { Thrown } from '../testing/fixtures.ts';
@@ -81,8 +82,7 @@ async function commandsFixture() {
     asks: { placeOf: () => undefined },
   });
   const waiting = new Waiting({
-    onOwner: [],
-    ownerOn: [],
+    waits: ownerWaitsOf(f),
     topics: f.topics,
     runs: f.schedules,
     apiRuns,

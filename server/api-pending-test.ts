@@ -14,24 +14,31 @@ import { Schedules } from '../schedules/schedules.ts';
 import { ApiRunRecords } from '../topics/api-run-records.ts';
 import { ApiRuns } from '../topics/api-runs.ts';
 import { Tasks } from '../tasks/task-core.ts';
+import { topicConsumer } from '../topics/topics.ts';
 import { waitingLines } from '../tasks/waiting-lines.ts';
 import {
+  adoptedSession,
   agentTasksOf,
   askFixture,
   assert,
   bash,
+  bridgeClient,
   bridgeServer,
   coded,
   commandsOf,
+  configFile,
   fixtureApp,
   freePort,
   listed,
+  ownerWaitsOf,
   refOf,
   removeDir,
   route,
   routeConfig,
   routeProject,
-  topicViewsOf,
+  script,
+  scripted,
+  until,
   waitingOf,
 } from '../testing/fixtures.ts';
 import type { Call } from '../machines/operations.ts';
@@ -42,7 +49,7 @@ import type { PendingItem } from './api-pending.ts';
 
 // The list of what waits on the owner and the decisions on it, as the web page reaches them, over askFixture wired as server.ts wires it: f.t
 // is a topic of the group 个人助手 whose agent is a1. What goes out as the owner goes nowhere, and fails with f.fake.fail.ownerSend; f.sent()
-// gives the texts that went out.
+// gives the texts that went out. f.later(ms) moves the clock of everything, and f.logged has what the reading of the items logged.
 async function pendingFixture() {
   const f = await askFixture();
   const started = Date.now();
@@ -97,15 +104,10 @@ async function pendingFixture() {
     readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
     now,
   });
+  const logged: string[] = [];
+  const waits = ownerWaitsOf(f, { messages, agentSchedules }, logged);
   const api = new ApiPending(f.store, {
-    onOwner: [
-      () => topicViewsOf(f).stuckAgents(),
-      () => f.topics.requestCards.waitingRequests(),
-      () => messages.waitingDrafts(),
-      () => agentSchedules.waitingProposals(),
-      () => f.asks.stuckAgents(),
-      () => f.asks.waitingRequests(),
-    ],
+    waits,
     chats: { of: (record) => f.topics.chats.of(record) },
     messages,
     requestCards: { decide: (...args) => f.topics.requestCards.decide(...args) },
@@ -115,26 +117,29 @@ async function pendingFixture() {
   const commands = commandsOf(f, [messages, agentSchedules]);
   let roots = 0;
   const tasks = agentTasksOf(f, async () => `om_bound_${++roots}`, { runs: schedules, asks: f.asks });
-  const close = f.close;
+  const { close, later } = f;
   return Object.assign(f, {
     messages,
     schedules,
     agentSchedules,
     apiRuns,
-    clock,
+    logged,
+    waits,
+    later(ms: number) {
+      clock.offset += ms;
+      later(ms);
+    },
     sent: () =>
       f.tasks
         .deliveriesTo('as-owner')
         .filter((d) => d.state === 'delivered')
         .map((d) => (d.body as { text: string }).text),
     now,
-    // The agent of topic t drafts text to the chat 产品讨论.
-    draft: async (text: string, t: Topic = f.t) =>
-      (
-        (await commands.run(f.m, 'messages', 'send', { agent: refOf(f, t), chatId: 'chat-2', text })) as {
-          delivery: Delivery;
-        }
-      ).delivery,
+    // The agent of f.t drafts text, with attachments, to the chat 产品讨论.
+    async draft(text: string, attachments: object[] = []) {
+      const body = { agent: refOf(f, f.t), chatId: 'chat-2', text, attachments };
+      return ((await commands.run(f.m, 'messages', 'send', body)) as { delivery: Delivery }).delivery;
+    },
     propose: (task: string, t: Topic = f.t) =>
       commands.run(f.m, 'schedules', 'add', {
         agent: refOf(f, t),
@@ -183,6 +188,7 @@ async function pendingFixture() {
       await f.settle();
       return { id: topicId as string, ref: f.rt.agents.at(-1)!.ref };
     },
+    list: () => api.list(),
     items: async () => (await api.list()).items,
     // The one item of kind.
     async only<K extends PendingItem['kind']>(kind: K) {
@@ -220,17 +226,21 @@ const question: AgentRequest = {
 test('GET /api/pending lists everything that waits on the owner, the newest first, with where it comes from and all that it says', async (t) => {
   const f = await pendingFixture();
   t.after(f.close);
+  f.later(1000);
   const ask = await f.askAway();
+  f.later(1000);
   const review = await f.stuckTopic();
   await f.request('a1', bash, question);
+  f.later(1000);
   await f.request(ask.ref, { ...bash, id: 7, description: undefined });
   const text = '正文'.repeat(300);
   const task = '总结昨天的提交，'.repeat(60);
-  f.clock.offset = 3600000;
+  f.later(3600000);
   const draft = await f.draft(text);
-  f.clock.offset += 60000;
+  f.later(60000);
   await f.propose(task);
-  const items = await f.items();
+  const { items, missing } = await f.list();
+  assert.equal(missing, undefined);
   assert.deepEqual(
     items.slice(0, 2).map((item) => item.kind),
     ['proposal', 'draft'],
@@ -280,7 +290,13 @@ test('GET /api/pending lists everything that waits on the owner, the newest firs
       ],
     },
     { ...inBackground, kind: 'permission', ...offered },
-    { title: review.title, machine: 'machine-b', agent: '评审用', chat: '评审群', kind: 'blocked' },
+    {
+      title: review.title,
+      machine: 'machine-b',
+      agent: '评审用',
+      chat: '评审群',
+      kind: 'blocked',
+    },
   ])
     assert.ok(
       shown.some((x) => isDeepStrictEqual(x, item)),
@@ -514,31 +530,47 @@ test('an answer without a result says so, and that nobody knows whether the agen
     assert.deepEqual(await f.items(), []);
   }
 });
-test('a session that cannot be read keeps nothing else from the list, and one that never answers holds it no longer than a few seconds', async (t) => {
+test('what cannot be read keeps nothing else from the list: missing names what the list is short of, and the log says why, once for as long as it stays so', async (t) => {
   const f = await pendingFixture();
   t.after(f.close);
   const ask = await f.askAway();
   await f.request('a1', bash);
   await f.request(ask.ref, bash);
+  const broken = await f.draft('坏的', [
+    { kind: 'file', name: '日志.txt', data: Buffer.from('日志').toString('base64') },
+  ]);
   await f.draft('正文');
+  await f.propose('总结');
+  const kinds = async () => {
+    const { items, missing } = await f.list();
+    return { listed: items.map((item) => `${item.kind} ${item.chat ?? '后台'}`).sort(), missing };
+  };
+  const all = ['draft 个人助手', 'draft 个人助手', 'permission 个人助手', 'permission 后台', 'proposal 个人助手'];
+  assert.deepEqual(await kinds(), { listed: all, missing: undefined });
+
+  // One session and one record of a send that nobody can read.
   const get = f.sessions.get.bind(f.sessions);
   f.sessions.get = async (id) => {
     if (id === f.t.session) throw Error('disk I/O error');
     return get(id);
   };
-  const kinds = async () => (await f.items()).map((item) => [item.kind, item.chat ?? 'background']).sort();
-  const others = [
-    ['draft', '个人助手'],
-    ['permission', 'background'],
-  ];
-  assert.deepEqual(await kinds(), others);
-  f.sessions.get = (id) => (id === f.t.session ? new Promise(() => {}) : get(id));
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const listing = kinds();
-  // Everything that can be read is read by now.
-  await new Promise((r) => setImmediate(r));
-  t.mock.timers.tick(5000);
-  assert.deepEqual(await listing, others);
+  const outbox = path.join(f.dir, 'outbox');
+  fs.mkdirSync(outbox, { recursive: true });
+  fs.writeFileSync(path.join(outbox, broken.key + '.json'), '{"text":');
+  const short = { listed: [all[0], all[3], all[4]], missing: ['Agent 的请求', '待发消息'] };
+  assert.deepEqual(await kinds(), short);
+  assert.deepEqual(await kinds(), short);
+  assert.equal(f.logged.length, 2);
+  assert.ok(f.logged[0].includes(f.t.id) && f.logged[0].includes('disk I/O error'));
+  assert.ok(f.logged[1].includes(broken.id));
+
+  // A module that cannot say what it has.
+  f.agentSchedules.waitingProposals = () => Promise.reject(Error('no proposals'));
+  assert.deepEqual(await kinds(), {
+    listed: [all[0], all[3]],
+    missing: ['Agent 的请求', '待发消息', '定时任务提案'],
+  });
+  assert.equal(f.logged.length, 3);
 });
 test('an agent that an owner is about to adopt is not listed; once it is bound to a topic, whether from its terminal or from the run of an automation task, its requests are listed under the topic and can be decided', async (t) => {
   const f = await pendingFixture();
@@ -571,14 +603,15 @@ test('an agent that an owner is about to adopt is not listed; once it is bound t
   );
 });
 
-test('GET /api/pending and POST /api/pending/decide answer the access key only, whatever else a request carries, and with it list what waits in the state of the control plane and decide it', async (t) => {
+test('GET /api/pending and POST /api/pending/decide answer the access key only, whatever else a request carries, and with it list what waits in the state of the control plane, of every kind and from every place, and decide it', async (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')));
   t.after(() => removeDir(dir));
   const state = path.join(dir, 'state');
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   fs.mkdirSync(state);
-  // A topic whose agent is gone, with a draft and a schedule that still wait for the owner.
+  // A topic whose agent is gone, with a draft and a schedule that still wait for the owner; and a topic and a background ask of its agent,
+  // whose agents wait on a permission request each once the client of their machine is in (see testing/scripted-runtime.ts).
   const tasks = new Tasks(path.join(state, 'tasks.db'), {
     sinks: { 'as-owner': { send: async () => ({}) } },
     policy: { deliver: () => 'approve', end: () => 'allow' },
@@ -589,6 +622,9 @@ test('GET /api/pending and POST /api/pending/decide answer the access key only, 
   const { id: output } = tasks.addOutput(task.id, { text: '告警已经恢复', mentions: [] });
   const draft = await tasks.deliver(output, { sink: 'as-owner', to });
   await tasks.close();
+  const machine = { id: 'm', name: 'machine-b', enabled: true };
+  await adoptedSession(state, { machine, topic: 't-open', agent: { ref: 'w1:p1' } });
+  await adoptedSession(state, { machine, ask: 'ask-1', agent: { ref: 'w1:p2' } });
   const topic = { id: 't', bindingId: 'b', appId: 'a', chatId: 'oc_1', rootId: 'om_1', title: '排查告警' };
   const proposal = {
     id: 'proposal-1',
@@ -600,7 +636,7 @@ test('GET /api/pending and POST /api/pending/decide answer the access key only, 
   fs.writeFileSync(
     path.join(state, 'state.json'),
     JSON.stringify({
-      machines: [{ id: 'm', name: 'machine-b', enabled: true }],
+      machines: [machine],
       apps: [{ id: 'a', name: 'bot', appId: 'cli_bot', allowedUsers: ['ou_owner'], enabled: false }],
       projects: [routeProject],
       agentConfigs: [routeConfig],
@@ -610,6 +646,18 @@ test('GET /api/pending and POST /api/pending/decide answer the access key only, 
           ...topic,
           ...{ machineId: 'm', agentConfigId: 'c', state: 'closed', error: '', routed: true, swept: true },
           ...{ messageIds: [], reactions: [], cards: [], createdAt: 1, endedAt: Date.now() },
+        },
+        {
+          ...{ ...topic, id: 't-open', rootId: 'om_2', title: '修登录' },
+          ...{ machineId: 'm', state: 'open', session: 't-open', adopted: { kind: 'claude' }, error: '' },
+          ...{ messageIds: ['om_2'], reactions: [], cards: [], createdAt: 2 },
+        },
+      ],
+      asks: [
+        {
+          ...{ id: 'ask-1', title: '评审 MR', bindingId: 'b', appId: 'a', state: 'open', askers: {}, unanswered: [] },
+          ...{ asker: { external: topicConsumer('t-open') }, machineId: 'm', agentConfigId: 'c', kind: 'claude' },
+          ...{ createdAt: 3, lastInputAt: Date.now() },
         },
       ],
       topicTasks: [{ topicId: 't', taskId: task.id }],
@@ -636,7 +684,42 @@ test('GET /api/pending and POST /api/pending/decide answer the access key only, 
     assert.deepEqual(await call('POST', '/api/pending/decide', headers, decision), refused);
   }
   const bearer = { authorization: 'Bearer ' + key };
-  const items = async () => (await call('GET', '/api/pending', bearer)).body.items as PendingItem[];
+  const items = async () => {
+    const { items, ...rest } = (await call('GET', '/api/pending', bearer)).body;
+    assert.deepEqual(rest, {});
+    return items as PendingItem[];
+  };
+  const decide = (body: object) => call('POST', '/api/pending/decide', bearer, body);
+
+  const { events, calls, commands } = script(dir);
+  const { config } = (await call('POST', '/api/machines/token', bearer, { id: 'm' })).body;
+  const runtime = scripted({ events, calls, waiting: true });
+  const client = bridgeClient(configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime })), {
+    BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock'),
+  });
+  t.after(async () => {
+    client.kill();
+    await client.exited;
+  });
+  const asking = async () => (await items()).filter((item) => item.kind === 'permission');
+  await until(async () => (await asking()).length === 2, 'the topic and the background ask wait on their requests');
+  const requests = await asking();
+  assert.deepEqual(requests.map(({ title, machine, chat }) => [title, machine, chat]).sort(), [
+    ['修登录', 'machine-b', route.name],
+    ['评审 MR', 'machine-b', undefined],
+  ]);
+  for (const { id } of requests) {
+    const allow = { id, action: 'allow' };
+    assert.deepEqual(await decide(allow), { status: 200, body: { ok: true } });
+    assert.equal((await decide(allow)).status, 409);
+  }
+  assert.deepEqual(
+    commands()
+      .filter((c) => c.startsWith('answer '))
+      .sort(),
+    ['answer w1:p1 1 {"decision":"allow"}', 'answer w1:p2 1 {"decision":"allow"}'],
+  );
+
   assert.deepEqual(
     (await items()).map(({ id, title, machine, agent, chat }) => [id, title, machine, agent, chat]),
     ['proposal.proposal-1', `draft.${draft.id}`].map((id) => [
@@ -647,7 +730,6 @@ test('GET /api/pending and POST /api/pending/decide answer the access key only, 
       route.name,
     ]),
   );
-  const decide = (body: object) => call('POST', '/api/pending/decide', bearer, body);
   const failure = '没有在线的机器提供所有者通道';
   assert.deepEqual(await decide({ ...decision, action: 'send' }), { status: 502, body: { error: failure } });
   assert.deepEqual(

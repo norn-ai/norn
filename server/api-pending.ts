@@ -11,7 +11,8 @@ import type { Messages } from '../messages/messages.ts';
 import type { AgentSchedules } from '../schedules/agent-schedules.ts';
 import type { AgentRequest, Decision } from '../sessions/session-types.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
-import type { DraftWait, OnOwner, ProposalWait, RequestWait, Source } from '../tasks/waiting.ts';
+import type { OwnerWaits } from '../tasks/owner-waits.ts';
+import type { DraftWait, OnOwner, ProposalWait, RequestWait } from '../tasks/waiting.ts';
 import type { Chats } from '../topics/chats.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { RequestCards } from '../topics/request-cards.ts';
@@ -24,21 +25,28 @@ import type { RequestRef } from '../topics/session-requests.ts';
 
 // An item of the list. title is that of its topic or its background ask, machine and agent name the machine and the agent configuration
 // that its agent runs on and as, chat is the chat of its topic, and since is when it began to wait, in ms.
-type Item = { id: string; title: string; machine: string; agent: string; chat?: string; since?: number };
+type Item = {
+  id: string;
+  title: string;
+  machine: string;
+  agent: string;
+  chat?: string;
+  since?: number;
+};
+type OfWait<W extends OnOwner, Left extends keyof W> = Omit<W, 'topic' | 'since' | Left>;
 export type PendingItem = Item &
   (
-    | ({ kind: 'draft' } & Pick<DraftWait, 'to' | 'text' | 'replyTo' | 'attachments' | 'failure' | 'editable'>)
+    | OfWait<DraftWait, 'draftId'>
     | { kind: 'permission'; toolName: string; description?: string; preview: string; decisions: Decision[] }
     | { kind: 'question'; description?: string; questions: NonNullable<AgentRequest['questions']> }
-    | ({ kind: 'proposal'; change: 'add' | 'update' } & Pick<
-        ProposalWait,
-        'name' | 'schedule' | 'next' | 'task' | 'expiresAt'
-      >)
+    | ({ change: 'add' | 'update' } & OfWait<ProposalWait, 'proposalId' | 'change'>)
     | { kind: 'blocked'; waitsOn?: string }
   );
+// missing: the kinds of items of which some could not be read, when there are any.
+type PendingList = { items: PendingItem[]; missing?: string[] };
 
 type Deps = {
-  onOwner: Source<OnOwner>[];
+  waits: Pick<OwnerWaits, 'onOwner'>;
   chats: Pick<Chats, 'of'>;
   messages: Pick<Messages, 'decide'>;
   requestCards: Pick<RequestCards, 'decide'>;
@@ -80,11 +88,13 @@ export class ApiPending {
     this.#deps = deps;
   }
 
-  // GET /api/pending: every item, the newest first and those without a time last.
-  async list(): Promise<{ items: PendingItem[] }> {
-    const waits = await Promise.all(this.#deps.onOwner.map((source) => source()));
-    const items = waits.flat().map((wait) => this.#item(wait));
-    return { items: items.sort((a, b) => (b.since ?? -Infinity) - (a.since ?? -Infinity) || 0) };
+  // GET /api/pending: every item, the newest first and those without a time last. What cannot be read keeps nothing else from the list, and
+  // missing names it.
+  async list(): Promise<PendingList> {
+    const { items: waits, missing } = await this.#deps.waits.onOwner();
+    const items = waits.map((wait) => this.#item(wait));
+    items.sort((a, b) => (b.since ?? -Infinity) - (a.since ?? -Infinity) || 0);
+    return { items, ...(missing.length && { missing }) };
   }
 
   // POST /api/pending/decide {id, action, text?, answers?}: 200 once the decision took effect, for a draft once it went out.
@@ -132,16 +142,14 @@ export class ApiPending {
     });
     switch (wait.kind) {
       case 'draft': {
-        const { kind, draftId, to, text, replyTo, attachments, failure, editable } = wait;
-        const optional = { ...(replyTo && { replyTo }), ...(failure !== undefined && { failure }) };
-        return { ...item(`draft.${draftId}`), kind, to, text, attachments, editable, ...optional };
+        const { draftId, topic: _, since: __, ...told } = wait;
+        return { ...item(`draft.${draftId}`), ...told };
       }
       case 'request':
         return { ...item(requestId(wait)), ...asked(wait.request) };
       case 'proposal': {
-        const { kind, proposalId, name, schedule, next, task, expiresAt } = wait;
-        const change = wait.change === undefined ? 'add' : 'update';
-        return { ...item(`proposal.${proposalId}`), kind, change, name, schedule, next, task, expiresAt };
+        const { proposalId, topic: _, since: __, ...told } = wait;
+        return { ...item(`proposal.${proposalId}`), ...told, change: told.change ? 'update' : 'add' };
       }
       case 'blocked':
         return { ...item(`blocked.${topic.id}`), kind: wait.kind };

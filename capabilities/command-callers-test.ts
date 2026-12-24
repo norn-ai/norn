@@ -21,7 +21,7 @@ import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { Skills } from '../skill-platform/skills.ts';
 import { ServiceCalls } from './service-calls.ts';
-import { askFixture, assert, fixtureApp, listed, otherApp, route } from '../testing/fixtures.ts';
+import { askFixture, assert, fixtureApp, listed, otherApp, ownerWaitsOf, route } from '../testing/fixtures.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import type { Binding } from '../feishu/contracts.ts';
 import type { Machine } from '../machines/contracts.ts';
@@ -114,15 +114,7 @@ async function world() {
     updateCard: async () => {},
   });
   const waiting = new Waiting({
-    onOwner: [
-      () => topicViews.stuckAgents(),
-      () => f.topics.requestCards.waitingRequests(),
-      () => messages.waitingDrafts(),
-      () => agentSchedules.waitingProposals(),
-      () => f.asks.stuckAgents(),
-      () => f.asks.waitingRequests(),
-    ],
-    ownerOn: [() => topicViews.openInDirectChats(), () => topicViews.unansweredAsks(), () => f.asks.unanswered()],
+    waits: ownerWaitsOf(f, { messages, agentSchedules }),
     topics: f.topics,
     runs: schedules,
     apiRuns,
@@ -344,8 +336,8 @@ test('the agent of a background ask that norn message and norn schedule refuse l
     ];
     for (const [kind, op, body, refusal] of refused)
       assert.equal(await outcome(w, 'ask', kind, op, body), refusal, `${kind} ${op}`);
-    assert.deepEqual(w.messages.waitingDrafts(), []);
-    assert.deepEqual(w.agentSchedules.waitingProposals(), []);
+    assert.deepEqual((await w.messages.waitingDrafts()).items, []);
+    assert.deepEqual((await w.agentSchedules.waitingProposals()).items, []);
     assert.deepEqual(w.store.data.schedules, schedulesBefore);
     assert.equal(w.replies.length, repliesBefore);
   } finally {

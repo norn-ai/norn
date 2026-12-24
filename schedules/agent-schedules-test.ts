@@ -732,7 +732,7 @@ test('a schedule that an agent submitted waits for the owner whole: its task is 
     f.at('2026-11-06T10:00:00+08:00');
     const text = '总结昨天的提交，'.repeat(30);
     const { proposal } = await f.call('add', { ...weekdays930, task: text });
-    assert.deepEqual(f.agents.waitingProposals(), [
+    assert.deepEqual((await f.agents.waitingProposals()).items, [
       {
         kind: 'proposal',
         topic: f.store.schedules.routes().find((x) => x.id === t.id),
@@ -792,12 +792,12 @@ test('a proposal that expired is not listed and is refused on the web page as ex
       });
     const adding = f.call('add', weekdays930);
     await until(() => post !== undefined, 'the card is on its way');
-    assert.deepEqual(f.agents.waitingProposals(), []);
+    assert.deepEqual((await f.agents.waitingProposals()).items, []);
     post();
     const { proposal } = await adding;
-    assert.equal(f.agents.waitingProposals().length, 1);
+    assert.equal((await f.agents.waitingProposals()).items.length, 1);
     f.clock.now = proposal.expiresAt;
-    assert.deepEqual(f.agents.waitingProposals(), []);
+    assert.deepEqual((await f.agents.waitingProposals()).items, []);
     await assert.rejects(f.agents.decide(proposal.id, { action: 'confirm' }), { code: 'settled', message: /已过期/ });
     await f.drawn();
     assert.deepEqual(f.store.data.schedules, []);
@@ -819,7 +819,7 @@ test('a proposal confirmed on the web page that cannot take effect fails with th
     });
     await f.drawn();
     assert.equal(readScheduleCard(f.updated.at(-1)![2]).body.at(-1), '没有生效：定时任务不存在');
-    assert.deepEqual(f.agents.waitingProposals(), []);
+    assert.deepEqual((await f.agents.waitingProposals()).items, []);
     await assert.rejects(f.agents.decide(proposal.id, { action: 'confirm' }), { code: 'settled' });
   } finally {
     f.close();

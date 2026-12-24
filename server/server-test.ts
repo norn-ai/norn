@@ -11,14 +11,6 @@ import { Sessions } from '../sessions/sessions.ts';
 import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
 import type { SessionSpec } from '../sessions/session-types.ts';
 import type { AddressInfo } from 'node:net';
-const scripted = (settings: object) => ({ module: path.join(bridgeDir, 'testing/scripted-runtime.ts'), settings });
-function script(dir: string) {
-  const events = path.join(dir, 'events'),
-    calls = path.join(dir, 'calls');
-  fs.writeFileSync(events, '');
-  fs.writeFileSync(calls, '');
-  return { events, calls, commands: () => fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean) };
-}
 import type { Binding } from '../feishu/contracts.ts';
 import type { Skill } from '../skill-platform/contracts.ts';
 import type { Log } from '../store/core.ts';
@@ -39,6 +31,8 @@ import {
   git,
   type Json,
   later,
+  script,
+  scripted,
   scriptedHerdr,
   skillText,
   spawned,

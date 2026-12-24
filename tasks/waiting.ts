@@ -8,14 +8,14 @@ import type { Topics } from '../topics/topics.ts';
 import type { ApiRuns } from '../topics/api-runs.ts';
 import type { Schedules } from '../schedules/schedules.ts';
 import type { Asks } from '../asks/asks.ts';
+import type { OwnerWaits, Reading } from './owner-waits.ts';
 import { upstreamBlock } from './upstream.ts';
 
 // What waits on the owner, and what the owner waits on. Each kind of item is found by the module that keeps its records, which answers for
-// those records alone: the drafts by Messages, the requests of the agents of topics by RequestCards and those of background asks by Asks, the
-// schedules that wait to be confirmed by AgentSchedules, the agents of topics stuck in their terminal, the open topics of the owner's direct
-// chats and the requests of norn task ask to topics by TopicViews, and the requests of norn task ask in the background and their stuck agents
-// by Asks. The composition root (see server.ts) hands their answers to the two readers: Waiting, for norn task waiting, which an agent reads,
-// and ApiPending, for the web page on which the owner decides (see server/api-pending.ts). Nothing here is stored: a view comes from the
+// those records alone: the drafts by Messages, the schedules that wait to be confirmed by AgentSchedules, what the agents of topics wait on,
+// the open topics of the owner's direct chats and the requests of norn task ask to topics by TopicViews, and what the agents of background
+// asks wait on and those asks by Asks. OwnerWaits puts them together for the two readers: Waiting, for norn task waiting, which an agent
+// reads, and ApiPending, for the web page on which the owner decides (see server/api-pending.ts). Nothing here is stored: a view comes from the
 // records on every call, so it can never disagree with them, and it holds no rule of when to remind the owner of anything: the agent that
 // reads it judges that. What the agent reads of it are the lines of waiting-lines.ts, which the command line loads without this module.
 //
@@ -28,8 +28,8 @@ import { upstreamBlock } from './upstream.ts';
 //   (the chat, by its id in the owner channel, and its name, or that of the other person of a direct chat), its text, the message that it
 //   answers, if it answers one, its attachments, why its last send failed when it did, and whether its text can still change; since is when
 //   the agent drafted it;
-// - a permission or a question of its agent, whose session is session, that nobody answered yet (see topics/session-requests.ts); without
-//   since when its events do not say when it opened;
+// - a permission or a question of its agent, whose session is session, that can be answered now (see topics/session-requests.ts); without
+//   since when the session does not know when it opened;
 // - its agent, which waits in its terminal for something that only the owner can do there; without since in the same way;
 // - a schedule that its agent submitted, which waits to be confirmed: the id of the proposal, the short id of the schedule that it changes
 //   (none for a new one), the schedule's name as people read it (see schedules/names.ts), when it runs, its next runs, its task, when its
@@ -95,8 +95,9 @@ export type Place = { topicId: string; title: string; chat: string };
 export type Shown<T> = T extends unknown
   ? Omit<T, 'topic' | 'askers'> & { topic: Place } & (T extends { askers: unknown[] } ? { askers: Place[] } : unknown)
   : never;
-// One group of the view: at most maxListed items, and how many more there are.
-export type Listed<T> = { items: T[]; more: number };
+// One group of the view: at most maxListed items, how many more there are, and the kinds of items of which some could not be read, when there
+// are any (see OwnerWaits).
+export type Listed<T> = { items: T[]; more: number; missing?: string[] };
 // What norn task waiting answers.
 export type WaitingView = { onOwner: Listed<Shown<Told>>; ownerOn: Listed<Shown<OwnerOn>> };
 
@@ -105,12 +106,9 @@ const maxListed = 20;
 // How many characters of the text of a draft and of the task of a proposal it shows: enough to tell them apart.
 const textShown = 80;
 
-// The sources of each group, asked in their order (see server.ts), each of which may answer at once or later; and the plugins whose
-// sessions hold agents, which say whether a session of theirs holds the caller.
-export type Source<T> = () => T[] | Promise<T[]>;
+// waits has the items of both groups; the plugins whose sessions hold agents say whether a session of theirs holds the caller.
 type Deps = {
-  onOwner: Source<OnOwner>[];
-  ownerOn: Source<OwnerOn>[];
+  waits: Pick<OwnerWaits, 'onOwner' | 'ownerOn'>;
   topics: Pick<Topics, 'topicOf' | 'chats' | 'topicOfConsumer' | 'replyFollowers'>;
   runs: Pick<Schedules, 'runOf'>;
   apiRuns: Pick<ApiRuns, 'holds'>;
@@ -126,8 +124,11 @@ export class Waiting {
 
   // The view: the items of the sources whose topics all count (see counts), each group newest first.
   async view(): Promise<WaitingView> {
-    const onOwner = await this.listed(this.deps.onOwner, (item) => this.shown(told(item)));
-    return { onOwner, ownerOn: await this.listed(this.deps.ownerOn, (item) => this.shown(item)) };
+    const { waits } = this.deps;
+    return {
+      onOwner: this.listed(await waits.onOwner(), (item) => this.shown(told(item))),
+      ownerOn: this.listed(await waits.ownerOn(), (item) => this.shown(item)),
+    };
   }
 
   // Registers norn task waiting, for the agents of sessions.
@@ -162,15 +163,15 @@ export class Waiting {
     return this.deps.topics.chats.ownersOnly(t);
   }
 
-  // The items of sources whose topics all count, as show shows them: what holds an agent now first, then the newest first, at most maxListed
+  // The items of reading whose topics all count, as show shows them: what holds an agent now first, then the newest first, at most maxListed
   // of them.
-  async listed<T extends OnOwner | OwnerOn, S>(sources: Source<T>[], show: (item: T) => S): Promise<Listed<S>> {
-    const answers = await Promise.all(sources.map((source) => source()));
-    const items = answers
-      .flat()
-      .filter((item) => topicsOf(item).every((t) => this.counts(t)))
-      .sort(newestFirst);
-    return { items: items.slice(0, maxListed).map(show), more: Math.max(0, items.length - maxListed) };
+  listed<T extends OnOwner | OwnerOn, S>({ items: read, missing }: Reading<T>, show: (item: T) => S): Listed<S> {
+    const items = read.filter((item) => topicsOf(item).every((t) => this.counts(t))).sort(newestFirst);
+    return {
+      items: items.slice(0, maxListed).map(show),
+      more: Math.max(0, items.length - maxListed),
+      ...(missing.length && { missing }),
+    };
   }
 
   // Item as the view shows it, its topics named by their places.
@@ -204,8 +205,8 @@ function told(item: OnOwner): Told {
     case 'blocked':
       return { kind, topic };
     case 'proposal': {
-      const { proposalId: _, next: __, task, ...rest } = item;
-      return { ...rest, task: clip(task, textShown) };
+      const { change, name, schedule, task, since, expiresAt } = item;
+      return { kind, topic, ...(change && { change }), name, schedule, task: clip(task, textShown), since, expiresAt };
     }
   }
 }
