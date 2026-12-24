@@ -257,7 +257,7 @@ export class FakeAgentRuntime implements AgentRuntime {
     process: ProcessId,
     input: string | undefined,
     text?: string,
-    more: { reason?: 'cancelled'; backgroundPending?: boolean } = {},
+    more: { reason?: 'cancelled' | 'unconfirmed'; backgroundPending?: boolean } = {},
   ) {
     if (text !== undefined) this.emit(process, { type: 'reply', text });
     const joined = this.#turns.get(process)?.joined ?? [];

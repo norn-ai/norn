@@ -1,4 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { Sessions } from '../sessions/sessions.ts';
 import { bash, assert, agentTasksOf, coded, daily, scheduleFixture, until } from '../testing/fixtures.ts';
 import { runFixture, submit } from '../testing/api-run-fixture.ts';
@@ -13,6 +16,8 @@ const minute = 60000;
 
 // What a run came to, in the words that both kinds have: state, the final reply that it keeps, and why.
 type Result = { state: string; reply?: string; reason?: string };
+// What the record of a run of either kind has of its background work and its denials.
+type Recorded = { background?: object; denials?: object };
 
 // The waits of the session layer before it hands a run an event again whose handling failed (see Sessions.consume): list has each in
 // milliseconds, and one lasts until end().
@@ -63,6 +68,13 @@ async function scheduleRun() {
       return { state: run.outcome, reply: run.conclusion, reason: run.reason };
     },
     notices: () => f.posted.length,
+    // Changes the record of the run while Bridge is stopped.
+    rewrite(change: (run: Recorded) => void) {
+      const file = path.join(f.dir, 'state.json');
+      const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+      change(state.schedules[0].active);
+      fs.writeFileSync(file, JSON.stringify(state));
+    },
   };
 }
 async function interfaceRun() {
@@ -81,6 +93,18 @@ async function interfaceRun() {
       return { state, reply, reason };
     },
     notices: () => f.posted.length,
+    rewrite(change: (run: Recorded) => void) {
+      const db = new DatabaseSync(f.database);
+      const row = db.prepare('select background, denials from api_runs where id = ?').get(id) as Record<string, string>;
+      const run: Recorded = { background: JSON.parse(row.background), denials: JSON.parse(row.denials) };
+      change(run);
+      db.prepare('update api_runs set background = ?, denials = ? where id = ?').run(
+        JSON.stringify(run.background),
+        JSON.stringify(run.denials),
+        id,
+      );
+      db.close();
+    },
   };
 }
 type Started = Awaited<ReturnType<typeof scheduleRun>> | Awaited<ReturnType<typeof interfaceRun>>;
@@ -468,10 +492,19 @@ forBoth('a turn of the next input that ends cancelled with no denial in it is th
   await a.interrupted();
   assertRunning(a);
   await a.report('achieved', '写好了');
-  await a.interrupted();
+  await a.interrupted({ backgroundPending: true });
   assert.ok(!['running', 'starting'].includes(a.result().state));
   assert.equal(a.inputs().length, 2);
 });
+
+forBoth(
+  'a turn that the runtime cannot confirm is the end of the run, also when it left background work',
+  async (a) => {
+    a.log.endTurn('a1', a.log.turnInput('a1'), undefined, { reason: 'unconfirmed', backgroundPending: true });
+    await a.settle();
+    assert.deepEqual([a.result().state, a.result().reason], ['failed', '无法确认是否完成']);
+  },
+);
 
 // Runs with background work: the turn of the task ended with the final reply 'original' and work in the background, whose continuation asks
 // for a permission.
@@ -555,6 +588,43 @@ forBoth(
   },
 );
 
+// herdr says that the report of a background subagent goes on from the turn before it, whoever that turn was of.
+forBoth('background work that ends after a person typed in the terminal has the conclusion', async (a) => {
+  await a.report('achieved', '写好了');
+  await a.completes('original', { backgroundPending: true });
+  a.log.emit('a1', { type: 'turn.started' });
+  const typed = a.latestTurn();
+  await a.completes('你好');
+  assertRunning(a);
+  await a.continues(typed);
+  await a.completes('后台也做完了');
+  assertDone(a, '后台也做完了');
+});
+
+// A record of the release before had the turns whose background work the run followed. Bridge can be updated in the middle of a run.
+forBoth('a run whose record is of the release before goes on after the update', async (a) => {
+  const first = await inBackground(a);
+  await a.interrupted();
+  await a.restart(() =>
+    a.rewrite((run) => {
+      run.background = { turns: [first], ...run.background! };
+      run.denials = { ...run.denials!, turns: ['turn-9'] };
+    }),
+  );
+  assertRunning(a);
+  await a.completes('还在后台跑', { backgroundPending: true });
+  await a.restart(() =>
+    a.rewrite((run) => {
+      run.background = { turns: [first, 'turn-9'], ...run.background! };
+    }),
+  );
+  assertRunning(a);
+  await a.continues(a.latestTurn());
+  await a.completes('都做完了');
+  assertDone(a, '都做完了');
+  assert.deepEqual([a.answers().length, a.inputs().length], [1, 2]);
+});
+
 forBoth('background work that a denial interrupted keeps the first final reply when the time is over', async (a) => {
   await inBackground(a);
   await a.interrupted();
@@ -582,6 +652,19 @@ forBoth(
     await a.interrupted();
     await a.completes(undefined);
     assertOriginal(a, '后台工作停在等待操作上');
+  },
+);
+
+forBoth(
+  'background work that a denial interrupted keeps the first final reply when the next turn has none and leaves background work again',
+  async (a) => {
+    await inBackground(a);
+    await a.interrupted();
+    await a.completes(undefined, { backgroundPending: true });
+    assertRunning(a);
+    a.advance(30 * minute);
+    await a.f.tick();
+    assertOriginal(a, '后台工作没有在期限内完成');
   },
 );
 

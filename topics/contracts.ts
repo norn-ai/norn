@@ -150,7 +150,7 @@ export type ApiRun = {
   endedAt?: number;
   timeoutMs: number;
   reply?: string;
-  background?: import('../sessions/run-result.ts').Background;
+  background?: import('./independent-run.ts').Background;
   denials?: import('./independent-run.ts').Denials;
   failure?: ApiRunFailure;
   reason?: string;

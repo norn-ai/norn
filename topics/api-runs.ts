@@ -1,14 +1,15 @@
 import { failureWords } from '../sessions/handoff.ts';
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import type { Store } from './storage.ts';
-import { backgroundFallback, type Conclusion } from '../sessions/run-result.ts';
 import {
+  backgroundFallback,
   blockedReason,
   exitedReason,
   followRun,
   interruptedReason,
   promptFailedReason,
   restartFailedReason,
+  type Conclusion,
 } from './independent-run.ts';
 import type { ApiRunRecords } from './api-run-records.ts';
 import type { ApiRun, ApiRunFailure } from './contracts.ts';

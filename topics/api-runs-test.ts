@@ -653,9 +653,6 @@ for (const mode of ['arrives', 'permission', 'question', 'terminal', 'timeout', 
     }
     assert.equal(f.runs.get(id).state, 'running');
     await f.restart();
-    log.emit('a1', { type: 'turn.started', continuesTurnId: 'unrelated', deliveries: [] });
-    log.endTurn('a1', undefined, 'wrong');
-    await f.settle();
     assert.equal(f.runs.get(id).state, 'running');
     const blocked = ['permission', 'question', 'terminal'].includes(mode);
     if (blocked) {

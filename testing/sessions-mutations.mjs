@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const run = promisify(execFile);
 const sessions = 'sessions/sessions.ts',
-  runs = 'sessions/run-result.ts',
+  runs = 'topics/independent-run.ts',
   herdr = 'runtimes/herdr/durable-runtime.ts';
 const check = (n, from, to, title, file = sessions) => [n, file, from, to, title, 'sessions/sessions-test.ts'];
 const fixture = (from, to) => check(6, from, to, 'the machine fixture starts a turn', 'testing/fake-agent-runtime.ts');
@@ -17,7 +17,7 @@ const continuation = 'a continuation hands its final reply';
 const rows = [
   [
     6,
-    'topics/independent-run.ts',
+    runs,
     "backgroundFallback(run.background, 'blocked')",
     "backgroundFallback(run.background, 'timeout')",
     'API conclusion from settlement permission',
@@ -25,7 +25,7 @@ const rows = [
   ],
   [
     6,
-    'topics/independent-run.ts',
+    runs,
     "backgroundFallback(run.background, 'blocked')",
     "backgroundFallback(run.background, 'timeout')",
     'scheduled conclusion from settlement question',
@@ -104,16 +104,16 @@ const rows = [
   [
     3,
     runs,
-    'if (event.at >= deadline)',
-    'if (event.at > deadline)',
+    'if (event.at >= context.deadline)',
+    'if (event.at > context.deadline)',
     'API conclusion from settlement late',
     'topics/api-runs-test.ts',
   ],
   [
     3,
     runs,
-    'if (pending && !reply)',
-    'if (false)',
+    'return reply ? { conclusion: { reply } } : undefined;',
+    'return { conclusion: { reply } };',
     'scheduled conclusion from settlement arrives',
     'schedules/schedule-runs-test.ts',
   ],
@@ -129,7 +129,7 @@ const rows = [
   [
     3,
     runs,
-    'reply: background.original',
+    'reply: original',
     'reply: undefined',
     'scheduled conclusion from settlement timeout',
     'schedules/schedule-runs-test.ts',

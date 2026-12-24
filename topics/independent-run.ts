@@ -1,6 +1,5 @@
 import { publicText } from '../store/core.ts';
 import { clip } from '../feishu/request-cards.ts';
-import { backgroundFallback, runResult, type Background, type Conclusion } from '../sessions/run-result.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { FailureReason, SessionEvent } from '../sessions/session-types.ts';
 
@@ -31,9 +30,11 @@ const goOnText =
 // - count: how many it denied; event: the cursor of the event of the latest one, by which an event that comes again is recognised.
 // - interrupts: a request was denied since the agent last got an input, so a turn that ends cancelled was ended by the denial.
 // - input: the id of the input that the agent got after an interrupted turn, until the turn that answers it ended.
-// - turns: the turns that a denial interrupted, and those that went on with their work before that input was answered. Background work
-//   that they left still belongs to the run.
-export type Denials = { count: number; event: string; interrupts?: true; input?: string; turns: string[] };
+export type Denials = { count: number; event: string; interrupts?: true; input?: string };
+
+// What a run keeps while it waits on the background work that a turn left: original is the final reply that it had by then, if any. Records
+// of earlier releases also name turns, which nothing reads any more.
+export type Background = { original?: string };
 
 // What a run of either kind records of how far it got.
 type FollowedRun = { background?: Background; denials?: Denials };
@@ -47,6 +48,9 @@ type RunContext = {
   save: () => void;
   log: (line: string, level: 'info' | 'error') => void;
 };
+// The conclusion of the agent of a run: its final reply, and a note on what is missing. unconfirmed: the runtime cannot tell whether the agent
+// finished.
+export type Conclusion = { reply?: string; note?: string; unconfirmed?: true };
 // What ends a run: the conclusion of its agent, or why it fails.
 export type RunEnd = { conclusion: Conclusion } | { failed: 'blocked' | FailureReason };
 
@@ -71,6 +75,13 @@ export async function followRun(
   }
 }
 
+// The conclusion of a run whose background work brought none: the final reply from before it, and why there is no later one.
+export function backgroundFallback({ original }: Background, reason: 'blocked' | 'timeout'): Conclusion {
+  const note = reason === 'blocked' ? '后台工作停在等待操作上' : '后台工作没有在期限内完成';
+  return { reply: original, note: original ? note : `${noReply}，${note}` };
+}
+const noReply = '这一轮没有最终回复';
+
 // Nobody can give the agent what it waits on: the run ends with the final reply that it had before its background work, or fails.
 function blocked(run: FollowedRun): RunEnd {
   return run.background ? { conclusion: backgroundFallback(run.background, 'blocked') } : { failed: 'blocked' };
@@ -91,7 +102,7 @@ async function denied(
     const count = before?.count ?? 0;
     if (count >= denialLimit) return false;
     // Saved before the answer: after a restart in between, the request counts once, and the turn that the denial interrupts is known as such.
-    run.denials = { ...before, turns: before?.turns ?? [], count: count + 1, event: cursor, interrupts: true };
+    run.denials = { ...before, count: count + 1, event: cursor, interrupts: true };
     save();
   }
   try {
@@ -118,47 +129,45 @@ async function denied(
 // The codes of an answer to a request that the agent no longer waits on (see Sessions.answer).
 const notWaitedOn = ['request_not_found', 'process_not_found', 'closed', 'session_not_found'];
 
-// A turn of the session ended. The turn that answers the latest input of the run has its conclusion, unless a denial interrupted it: then the
-// agent gets another input to go on with. An agent that a denial does not interrupt ends its turn as completed, and gets none.
+// A turn of the session ended. The turn of the latest input of the run has the conclusion, unless a denial interrupted it: then the agent
+// gets another input to go on with. An agent that a denial does not interrupt ends its turn as completed, and gets none. A turn that left
+// background work leaves the conclusion to the turns that the agent goes on with by itself: the first one with a final reply has it. Which
+// turn that one goes on from does not matter: the agent of the session works for this run only, and once somebody typed in its terminal,
+// herdr names the turn of that.
 async function turnEnded(
   run: FollowedRun,
   event: Extract<SessionEvent, { type: 'turn.ended' }>,
   context: RunContext,
 ): Promise<RunEnd | undefined> {
   const { denials, background } = run;
-  const answers = denials?.input !== undefined && event.inputs.includes(denials.input);
-  const waits = denials?.input !== undefined && !answers;
+  const next = denials?.input;
+  const answers = event.inputs.includes(next ?? context.input);
   // A turn that the runtime cannot confirm may have been completed, so it is not taken for an interrupted one.
   if (denials?.interrupts && event.reason === 'cancelled') {
     // An input that still waits for its turn is the one to go on with.
-    if (!waits) denials.input = await goOn(event.session, denials.count, context);
+    if (!next || answers) denials.input = await goOn(event.session, denials.count, context);
     delete denials.interrupts;
-    if (event.turnId) denials.turns.push(event.turnId);
     return;
   }
-  if (denials && waits) {
-    const parents = [...denials.turns, ...(background?.turns ?? [])];
-    if (event.turnId && event.continuesTurnId && parents.includes(event.continuesTurnId))
-      denials.turns.push(event.turnId);
-    return;
+  const finalReply = () => clip(context.sessions.finalReply(event)?.text.trim() ?? '', context.replyLimit);
+  if (!answers) {
+    if (next || !background || !event.continuesTurnId) return;
+    if (event.at >= context.deadline) return { conclusion: backgroundFallback(background, 'timeout') };
+    const reply = finalReply();
+    return reply ? { conclusion: { reply } } : undefined;
   }
-  const result = runResult(
-    context.sessions,
-    event,
-    denials?.input ?? context.input,
-    answers ? undefined : background,
-    context.deadline,
-    (text) => clip(text, context.replyLimit),
-  );
-  if (!result) return;
-  if ('wait' in result) {
-    run.background = answers ? joined(background, denials.turns, result.wait) : result.wait;
+  const confirmed = !event.unconfirmed && event.reason !== 'cancelled';
+  const reply = confirmed ? finalReply() : '';
+  if (confirmed && event.backgroundPending) {
+    run.background = { original: reply || background?.original };
     delete denials?.input;
     return;
   }
+  if (reply) return { conclusion: { reply } };
   // Without a final reply after the denial, the one from before the background work is still the conclusion.
-  if (answers && background && !result.reply) return blocked(run);
-  return { conclusion: result };
+  if (background) return blocked(run);
+  if (event.unconfirmed) return { conclusion: { unconfirmed: true, note: '无法确认是否完成' } };
+  return { conclusion: { note: event.reason === 'cancelled' ? '这一轮已取消' : noReply } };
 }
 
 // Gives the agent the input to go on with after denial number count interrupted its turn, and returns the id of the input. The id makes the
@@ -171,11 +180,4 @@ async function goOn(session: string, count: number, { sessions, input }: RunCont
     if (e.code !== 'closed') throw e;
   }
   return id;
-}
-
-// The background work that the run waits on once the turn after a denial left some: that of this turn, of the turns before it, and of the
-// interrupted ones, with the latest final reply.
-function joined(before: Background | undefined, interrupted: string[], left: Background): Background {
-  const original = left.original ?? before?.original;
-  return { turns: [...(before?.turns ?? []), ...interrupted, ...left.turns], ...(original && { original }) };
 }

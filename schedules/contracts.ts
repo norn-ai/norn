@@ -94,7 +94,7 @@ export type ActiveRun = {
   branch?: string;
   cwd?: string;
   session?: string;
-  background?: import('../sessions/run-result.ts').Background;
+  background?: import('../topics/independent-run.ts').Background;
   denials?: import('../topics/independent-run.ts').Denials;
   triggerMessages?: { messageId: string; senderId?: string; senderName?: string; createTime?: number }[];
   report?: RunReport;

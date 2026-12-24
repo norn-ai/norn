@@ -6,7 +6,6 @@ import { sendReply } from '../feishu/reply-cards.ts';
 import { runCard, failureCard, undeliveredCard } from '../feishu/schedule-cards.ts';
 import { eventText } from './event-text.ts';
 import { checkName, named, scheduleName, short } from './names.ts';
-import { backgroundFallback, type Conclusion } from '../sessions/run-result.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { mentionMembers, membersOrNone, defaultMemberWaitMs } from '../feishu/mentions.ts';
@@ -18,6 +17,7 @@ import type { Workspaces } from '../capabilities/workspaces.ts';
 import { startableConfigs, chosenConfigText } from '../capabilities/agent-configs.ts';
 
 import {
+  backgroundFallback,
   blockedReason as runBlockedReason,
   conclusionLimit,
   exitedReason as runExitedReason,
@@ -25,6 +25,7 @@ import {
   interruptedReason as runInterruptedReason,
   promptFailedReason,
   restartFailedReason,
+  type Conclusion,
 } from '../topics/independent-run.ts';
 import type { Store } from './storage.ts';
 import type { Caller } from '../capabilities/commands.ts';
