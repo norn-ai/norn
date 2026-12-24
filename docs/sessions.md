@@ -246,7 +246,7 @@ Claude、Antigravity 这类 Agent 把说的每段话先当作进展报上来，�
 
 ## 回答请求和打断
 
-`Sessions.answer(会话, 请求 ID, 回答)` 回答 Agent 在等的权限请求或提问，回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。运行时收下回答以后，不等这个事件，会话的 `requests` 里就不再有这个请求，再回答一次报 `request_not_found`；前一次回答还在路上时，再回答报 `request_answering`。所以不论从哪里来，同一个请求不会回答两次。前一次没有送到时请求照旧在等，可以再回答。回答途中请求结束、同一个 ID 又开了另一个请求时，这次回答不算在新的请求上。Agent 已经不在等这个请求，或者进程已经退出时也报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样；会话没有进程时什么都不做。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：飞书话题的请求从审批卡片或者网页（`POST /api/pending/decide`，见 [HTTP 接口](api.md) 的「等所有者处理的事」）回答、用 `/stop` 打断；自动化任务的独立运行和接口运行只拒绝权限请求（见 [自动化任务](automation.md) 的「独立运行」）；后台会话没有卡片，请求由所有者在网页上回答，或者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
+`Sessions.answer(会话, 请求 ID, 回答)` 回答 Agent 在等的权限请求或提问，回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。运行时收下回答以后，不等这个事件，会话的 `requests` 里就不再有这个请求，再回答一次报 `request_not_found`；前一次回答还在路上时，再回答报 `request_answering`。所以不论从哪里来，同一个请求不会回答两次。前一次没有送到时请求照旧在等，可以再回答。机器没有及时响应、途中断开连接或者运行时连不上时，不知道 Agent 收到没有（`mayHaveTakenEffect`），调用方要把这一点告诉所有者。回答途中请求结束、同一个 ID 又开了另一个请求时，这次回答不算在新的请求上。Agent 已经不在等这个请求，或者进程已经退出时也报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样；会话没有进程时什么都不做。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：飞书话题的请求从审批卡片或者网页（`POST /api/pending/decide`，见 [HTTP 接口](api.md) 的「等所有者处理的事」）回答、用 `/stop` 打断；自动化任务的独立运行和接口运行只拒绝权限请求（见 [自动化任务](automation.md) 的「独立运行」）；后台会话没有卡片，请求由所有者在网页上回答，或者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
 
 ## 换新的上下文
 

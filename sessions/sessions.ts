@@ -129,6 +129,12 @@ export function waitsOnAgent(state: Pick<SessionState, 'status' | 'stuck' | 'jou
   return state.status === 'stuck' && state.stuck !== undefined && ownWait(state.stuck, state.journalReason);
 }
 
+// Whether a request to a machine that failed with e, such as an answer (see Sessions.answer), may have taken effect all the same: the machine
+// did not answer in time, the connection to its client broke while the request was under way, or its runtime was out of its client's reach.
+// To a client that was offline nothing was sent.
+export const mayHaveTakenEffect = (e: Error & { code?: string; timedOut?: boolean; notSent?: boolean }) =>
+  e.timedOut === true || e.code === 'runtime_unreachable' || (e.code === 'machine_offline' && e.notSent === false);
+
 // The status of session s, for showing; what happens in it is told by its events.
 function statusOf(s: SessionRecord, delivered: boolean): SessionStatus {
   if (s.closedAt !== undefined) return 'closed';

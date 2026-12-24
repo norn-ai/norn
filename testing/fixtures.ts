@@ -1016,7 +1016,7 @@ export async function requestTopic(...requests: AgentRequest[]) {
         action: { tag: 'button', value, formValue },
       } as Click),
     settled: async () => {
-      await Promise.all([...f.topics.requestCards.answering.values(), ...f.topics.adoption.answering.values()]);
+      await Promise.all([f.topics.requestCards.settled(), ...f.topics.adoption.answering.values()]);
       await f.settle();
     },
   });
@@ -1075,7 +1075,7 @@ export async function adoptFixture(binding?: Partial<Binding>) {
   f.unreacted.length = 0;
   f.api.length = 0;
   const settled = async () => {
-    await Promise.all([...f.topics.requestCards.answering.values(), ...f.topics.adoption.answering.values()]);
+    await Promise.all([f.topics.requestCards.settled(), ...f.topics.adoption.answering.values()]);
     await f.settle();
   };
   return Object.assign(f, {

@@ -51,22 +51,20 @@ async function within<T>(ms: number, work: Promise<T>): Promise<T> {
   }
 }
 
-// Gives the agent of session session the answer that answerOf makes of the request that ref names, and resolves to both; an answer of null
-// is one that is not complete, and nothing is given. The request is read first and has to be the one that whoever decided saw: a request
-// that the agent no longer waits on, or whose id names another request by now, rejects with request_not_found, as a runtime does that has no
-// such request. The other rejections are those of Sessions.answer and of answerOf.
-export async function answerRequest(
-  sessions: Pick<Sessions, 'get' | 'answer'>,
+// The request of session session that ref names, for whoever answers it: it has to be the one that whoever decided saw. A request that the
+// agent no longer waits on, or whose id names another request by now, rejects with request_not_found, as Sessions.answer does, and one that
+// another answer is on its way to, or that the runtime took an answer for, with request_answering.
+export async function waitingRequest(
+  sessions: Pick<Sessions, 'get'>,
   session: string,
   ref: RequestRef,
-  answerOf: (request: AgentRequest) => Answer | null,
-): Promise<{ request: AgentRequest; answer: Answer | null }> {
-  const request = (await sessions.get(session)).requests.find((r) => r.id === ref.request);
+): Promise<AgentRequest> {
+  const { requests, answering } = await sessions.get(session);
+  if (answering?.includes(ref.request)) throw Object.assign(Error('这个请求正在处理'), { code: 'request_answering' });
+  const request = requests.find((r) => r.id === ref.request);
   if (!request || check(request) !== ref.check)
     throw Object.assign(Error('Agent 不再等待这个请求'), { code: 'request_not_found' });
-  const answer = answerOf(request);
-  if (answer) await sessions.answer(session, request.id, answer);
-  return { request, answer };
+  return request;
 }
 
 // The answer that the owner gave request on the web page: one of the decisions that it offers, or for each of its questions the options

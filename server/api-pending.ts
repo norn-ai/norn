@@ -1,4 +1,5 @@
 import { publicText } from '../store/core.ts';
+import { mayHaveTakenEffect } from '../sessions/sessions.ts';
 import { kinds } from '../capabilities/agent-configs.ts';
 import { answerable, check } from '../feishu/request-cards.ts';
 import { refused } from '../tasks/decisions.ts';
@@ -51,22 +52,24 @@ type Answer = { status: number; body: { ok: true } | { error: string } };
 const statuses: Record<string, number> = {
   invalid_request: 400,
   settled: 409,
+  request_answering: 409,
   request_not_found: 409,
   process_not_found: 409,
   session_not_found: 409,
   closed: 409,
 };
-// What the owner is told when the answer to a request did not reach the agent on machine, by the code of the error.
-const notAnswered: Record<string, (machine: string) => string> = {
-  request_not_found: () => gone,
-  process_not_found: () => gone,
-  session_not_found: () => gone,
-  closed: () => gone,
-  machine_offline: (machine) => `${machine} 与 Bridge 断开连接`,
-  runtime_unreachable: (machine) => `${machine} 的 Agent 运行时连不上`,
-  timed_out: (machine) => `${machine} 没有及时响应，不能确定 Agent 有没有收到`,
-};
-const gone = 'Agent 不再等待这个请求';
+// Why the answer to a request did not get through to the agent on machine, for error e of the session layer, in the words of the owner; and
+// that nobody knows whether it did when the call may have taken effect all the same (see mayHaveTakenEffect). Nothing for an error that says
+// it itself.
+function notAnswered(e: Error & { code?: string; timedOut?: boolean; notSent?: boolean }, machine: string) {
+  if (goneCodes.includes(e.code!)) return 'Agent 不再等待这个请求';
+  const unsure = mayHaveTakenEffect(e) ? '，不能确定 Agent 有没有收到回答' : '';
+  if (e.timedOut) return `${machine} 没有及时响应${unsure}`;
+  if (e.code === 'runtime_unreachable') return `${machine} 的 Agent 运行时连不上${unsure}`;
+  // The error of a machine that Bridge does not work with any more has no notSent, and says so itself.
+  if (e.code === 'machine_offline' && e.notSent !== undefined) return `${machine} 与 Bridge 断开连接${unsure}`;
+}
+const goneCodes = ['request_not_found', 'process_not_found', 'session_not_found', 'closed'];
 
 export class ApiPending {
   #store: Pick<Store, 'data'>;
@@ -93,7 +96,7 @@ export class ApiPending {
       await this.#apply(item, decision);
       return { status: 200, body: { ok: true } };
     } catch (e) {
-      const words = item.kind === 'request' && notAnswered[e.code]?.(this.#machineNameOf(item.session));
+      const words = item.kind === 'request' && notAnswered(e, this.#machineNameOf(item.session));
       const error = words || publicText(e.message);
       return { status: statuses[e.code] ?? 502, body: { error: error || '处理没有成功' } };
     }

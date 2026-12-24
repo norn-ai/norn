@@ -1047,7 +1047,7 @@ test('the requests of the agents of background asks and delegations wait for the
   }));
   const settled = { code: 'settled' };
   const onItsWay = first.decide('allow');
-  await assert.rejects(first.decide('deny'), settled);
+  await assert.rejects(first.decide('deny'), { code: 'request_answering' });
   await onItsWay;
   await assert.rejects(first.decide('deny'), { code: 'request_not_found' });
   await assert.rejects(second.decide('send'), { code: 'invalid_request' });

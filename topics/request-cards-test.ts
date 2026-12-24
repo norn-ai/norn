@@ -459,7 +459,7 @@ test('a click gets its toast at once; the decision then goes to the agent outsid
     assert.deepEqual(f.click('om_bot_1', f.value(card, 'allow')), { toast: { type: 'info', content: '正在提交' } });
     assert.deepEqual(answersOf(f), []);
     // Only the click is waited for here: settling the topics would wait for the reply that holds the queue.
-    await Promise.all(f.topics.requestCards.answering.values());
+    await f.topics.requestCards.settled();
     assert.deepEqual(answersOf(f), [['answer', { agent: 'a1', request: 1, answer: { decision: 'allow' } }]]);
     assert.deepEqual(f.updated, [
       [
@@ -701,6 +701,7 @@ const lastLine = (card: Card) => {
   return last.text?.content ?? last.content;
 };
 const settledCode = { code: 'settled' };
+const answeringCode = { code: 'request_answering' };
 
 test('a request that waits is listed whole, with its topic, its session and since when it waits, and no longer once it was decided on the web page', async () => {
   const f = await requestTopic(bash, ask);
@@ -781,7 +782,7 @@ test('of a click and a decision on the web page about the same request, whicheve
     f.click('om_bot_1', f.value(one, 'allow'));
     await later(5);
     assert.deepEqual(await listedRequests(f), ['4']);
-    await assert.rejects(decide(f, bash, { action: 'deny' }), settledCode);
+    await assert.rejects(decide(f, bash, { action: 'deny' }), answeringCode);
     release();
     await f.settled();
     await assert.rejects(decide(f, bash, { action: 'deny' }), { code: 'request_not_found' });
@@ -792,7 +793,7 @@ test('of a click and a decision on the web page about the same request, whicheve
     assert.deepEqual(f.click('om_bot_2', f.value(two, 'allow')), {
       toast: { type: 'info', content: '正在提交，请稍候' },
     });
-    await assert.rejects(decide(f, { ...bash, id: 4 }, { action: 'allow' }), settledCode);
+    await assert.rejects(decide(f, { ...bash, id: 4 }, { action: 'allow' }), answeringCode);
     release();
     await decided;
     assert.deepEqual(f.click('om_bot_2', f.value(two, 'allow')), {
@@ -940,6 +941,118 @@ test('a decision on the web page that does not reach the agent leaves the reques
     await assert.rejects(decided, { code: 'machine_offline' });
     await f.settled();
     assert.deepEqual(f.updated[1], ['a', 'om_bot_2', expiredCard('权限确认 · Edit')]);
+    assert.deepEqual(f.records(), []);
+  } finally {
+    f.close();
+  }
+});
+// The answers to a request that went out without a result, as the two ways to lose it say it: the machine did not answer in time, and the
+// connection broke while the answer was under way.
+const lost = {
+  late: () => Object.assign(Error('timed out'), { timedOut: true }),
+  cut: () => coded('disconnected', 'the client disconnected'),
+};
+test('a click whose answer gets no result says on the card that nobody knows whether the agent got it, and the card can be answered again; once the runtime says that it took the answer, the card shows that answer', async () => {
+  for (const [name, error] of Object.entries(lost)) {
+    const f = await requestTopic(bash);
+    try {
+      await f.openRequests();
+      const [card] = f.cards();
+      f.rt.on.answer = () => {
+        throw error();
+      };
+      f.click('om_bot_1', f.value(card, 'allow'));
+      await f.settled();
+      const again = f.updated[0][2];
+      assert.equal(f.updated.length, 1, name);
+      assert.match(again.body!.elements[0].text!.content!, /不能确定 Agent 有没有收到/);
+      assert.equal(again.header!.template, 'orange');
+      assert.notEqual(f.value(again, 'allow').render, f.value(card, 'allow').render);
+      assert.equal(f.cards().length, 1, 'the card itself stays, so that it can show the end');
+      assert.deepEqual(await listedRequests(f), ['1']);
+      // The runtime had taken the answer, and says so later.
+      f.rt.stream('a1').emit({ type: 'request.closed', request: '1', how: 'answered' });
+      await f.commit();
+      await f.settled();
+      assert.equal(lastLine(f.updated[1][2]), '已允许 · <at id=ou_user></at>', name);
+      assert.equal(f.updated.length, 2);
+      assert.deepEqual(f.records(), []);
+    } finally {
+      f.close();
+    }
+  }
+});
+test('a decision on the web page that gets no result leaves the card as it is, and the card shows the decision once the runtime says that it took it, also when that comes first', async () => {
+  const f = await requestTopic(bash, edit);
+  try {
+    await f.openRequests();
+    f.rt.on.answer = () => {
+      throw lost.late();
+    };
+    await assert.rejects(decide(f, bash, { action: 'deny' }), { code: 'runtime_unreachable', timedOut: true });
+    await f.settled();
+    assert.deepEqual(f.updated, []);
+    f.rt.stream('a1').emit({ type: 'request.closed', request: '1', how: 'answered' });
+    await f.commit();
+    await f.settled();
+    assert.deepEqual(
+      f.updated.map((u) => [u[1], lastLine(u[2])]),
+      [['om_bot_1', '已在网页上拒绝']],
+    );
+
+    // The event that the request closed is there before the call fails.
+    let fail!: () => void;
+    f.rt.on.answer = () =>
+      new Promise((_, reject) => {
+        fail = () => reject(lost.cut());
+      });
+    const decided = decide(f, edit, { action: 'allow' });
+    await later(5);
+    f.rt.stream('a1').emit({ type: 'request.closed', request: '2', how: 'answered' });
+    await f.commit();
+    assert.equal(f.updated.length, 1);
+    fail();
+    await assert.rejects(decided, { code: 'machine_offline', notSent: false });
+    await f.settled();
+    assert.deepEqual(
+      f.updated.slice(1).map((u) => [u[1], lastLine(u[2])]),
+      [['om_bot_2', '已在网页上允许']],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('the card of a request that ended after an answer without a result says that nobody knows whether the agent got it, and one that was answered without Bridge knowing with what says only that', async () => {
+  const f = await requestTopic(bash, edit, ask);
+  try {
+    await f.openRequests();
+    f.rt.on.answer = () => {
+      throw lost.late();
+    };
+    await assert.rejects(decide(f, bash, { action: 'allow' }));
+    await f.withdrawRequest(1);
+    // Two answers without a result, of which the agent got one.
+    for (const action of ['allow', 'deny']) {
+      f.rt.on.answer = () => {
+        throw lost.late();
+      };
+      await assert.rejects(decide(f, edit, { action }));
+    }
+    f.rt.stream('a1').emit({ type: 'request.closed', request: '2', how: 'answered' });
+    await f.commit();
+    // Bridge stopped while the answer was on its way.
+    await f.restart();
+    f.rt.stream('a1').emit({ type: 'request.closed', request: '3', how: 'answered' });
+    await f.commit();
+    await f.settled();
+    assert.deepEqual(
+      f.updated.map((u) => [u[1], lastLine(u[2])]),
+      [
+        ['om_bot_1', 'Agent 不再等待这个请求。之前提交的回答没有结果，不能确定 Agent 有没有收到'],
+        ['om_bot_2', '已回答'],
+        ['om_bot_3', '已回答'],
+      ],
+    );
     assert.deepEqual(f.records(), []);
   } finally {
     f.close();

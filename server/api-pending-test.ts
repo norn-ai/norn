@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ApiPending } from './api-pending.ts';
 import { ownerChannel } from '../capabilities/owner-channel.ts';
+import { machineRuntime } from '../machines/machine-runtime.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { Messages } from '../messages/messages.ts';
 import { Outbox } from '../messages/outbox.ts';
@@ -468,6 +469,50 @@ test('while a machine is disconnected everything is listed as before, and a deci
   assert.equal((await f.only('draft')).failure, failure);
   // What needs no machine goes on.
   assert.deepEqual(await f.decide((await f.only('proposal')).id, 'cancel'), done);
+});
+// The errors with which the owner ends an answer that went to the agent of machine-b, as they come out of the calls to its client, and what
+// the web page says for each.
+const lostAnswers: [string, Error, string][] = [
+  [
+    'the machine did not answer in time',
+    Object.assign(Error('请求超时：answer'), { timedOut: true }),
+    'machine-b 没有及时响应，不能确定 Agent 有没有收到回答',
+  ],
+  [
+    'the connection broke while the answer was under way',
+    coded('disconnected', '连接已断开'),
+    'machine-b 与 Bridge 断开连接，不能确定 Agent 有没有收到回答',
+  ],
+  [
+    'the client could not reach the runtime',
+    coded('runtime_unreachable', 'herdr 没有响应'),
+    'machine-b 的 Agent 运行时连不上，不能确定 Agent 有没有收到回答',
+  ],
+  ['the client was offline, so nothing was sent', coded('client_offline', '机器离线'), 'machine-b 与 Bridge 断开连接'],
+];
+test('an answer without a result says so, and that nobody knows whether the agent got it unless nothing was sent; the request stays listed and can be answered again, in a topic and in the background', async (t) => {
+  const f = await pendingFixture();
+  t.after(f.close);
+  const ask = await f.askAway();
+  const answerOnce = f.rt.on.answer;
+  for (const ref of ['a1', ask.ref]) {
+    await f.request(ref, bash);
+    const { id } = await f.only('permission');
+    for (const [name, error, words] of lostAnswers) {
+      const fails = (() => Promise.reject(error)) as Call;
+      f.rt.on.answer = () => machineRuntime(fails).of(f.m).answer('p', '1', { decision: 'allow' });
+      assert.deepEqual(await f.decide(id, 'allow'), { status: 502, body: { error: words } }, name);
+      assert.equal((await f.only('permission')).id, id, name);
+    }
+    f.rt.on.answer = () =>
+      machineRuntime((() => Promise.reject(Error('unused'))) as Call)
+        .of({ ...f.m, enabled: false })
+        .answer('p', '1', { decision: 'allow' });
+    assert.deepEqual(await f.decide(id, 'allow'), { status: 502, body: { error: '机器已停用' } });
+    f.rt.on.answer = answerOnce;
+    assert.deepEqual(await f.decide(id, 'allow'), done);
+    assert.deepEqual(await f.items(), []);
+  }
 });
 test('a session that cannot be read keeps nothing else from the list, and one that never answers holds it no longer than a few seconds', async (t) => {
   const f = await pendingFixture();

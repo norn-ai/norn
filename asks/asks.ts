@@ -3,7 +3,7 @@ import { handoffText, replyText } from '../sessions/handoff.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import { chosenConfig, chosenConfigText, startableConfigs } from '../capabilities/agent-configs.ts';
 import { withoutAttachments } from '../feishu/attachments.ts';
-import { answerRequest, waitsOf, webAnswer } from '../topics/session-requests.ts';
+import { waitingRequest, waitsOf, webAnswer } from '../topics/session-requests.ts';
 import { refused } from '../tasks/decisions.ts';
 import { askerTag, sessionRefOf } from '../topics/topics.ts';
 import { idleExitMs } from '../topics/lifecycle.ts';
@@ -93,8 +93,6 @@ const logKind = '后台调用';
 
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
 const short = (ask: Ask) => ask.id.slice(0, 8);
-// Request request of the agent of ask, as #answering names it.
-const answerKey = (ask: Ask, request: string) => `${ask.id} ${request}`;
 
 // What command, norn message or norn schedule, tells the agent of an ask: they show cards in a Feishu thread for the owner to decide on, and
 // an ask has none. What it has goes into its reply, which reaches who asked.
@@ -222,8 +220,6 @@ export class Asks {
   // In memory: the releases under way, which go outside the queue of their ask, and when a release that failed is tried again.
   #releasesUnderWay = new Set<string>();
   #retries = new Map<string, { at: number; waitMs: number }>();
-  // In memory: the requests of asks that the owner answers now, by answerKey, which nobody answers again meanwhile.
-  #answering = new Set<string>();
   // In memory: the work under way, which settled waits for.
   #pending = new Set<Promise<unknown>>();
   #stopped = false;
@@ -494,12 +490,10 @@ export class Asks {
   }
 
   // The requests that the agents of the open asks wait on, permissions and questions. An ask has no thread, so nothing of Feishu shows them:
-  // the owner answers on the web page (see decide) or in the terminal. One that is being answered now waits for nobody.
+  // the owner answers on the web page (see decide) or in the terminal.
   async waitingRequests(): Promise<RequestWait[]> {
     return this.#waitsOfOpen((ask, { requests }) =>
-      requests
-        .filter(({ request }) => !this.#answering.has(answerKey(ask, request.id)))
-        .map((wait) => ({ kind: 'request', topic: ask, session: ask.id, ...wait })),
+      requests.map((wait) => ({ kind: 'request', topic: ask, session: ask.id, ...wait })),
     );
   }
 
@@ -511,20 +505,15 @@ export class Asks {
   }
 
   // What the owner decided on the web page about the request that ref names, of the agent of the ask with id id (see ApiPending): resolves
-  // once the agent has the answer. Rejects with invalid_request for an answer that the request does not take, with settled when somebody
-  // answers it now or the ask ended, with request_not_found when the agent does not wait on it any more, and with what the session layer
-  // says when the answer does not reach the agent, whose request then waits as before.
+  // once the agent has the answer. Rejects with invalid_request for an answer that the request does not take, with settled when the ask ended,
+  // with request_answering when somebody else answers it, with request_not_found when the agent does not wait on it any more, and with what
+  // the session layer says when the answer does not get through or nobody knows whether it did (see mayHaveTakenEffect); the request then
+  // waits as before.
   async decide(id: string, ref: RequestRef, decision: WebDecision): Promise<void> {
     const ask = this.find(id);
     if (ask?.state !== 'open') throw refused('settled', '这个后台会话已经结束，请求已失效');
-    const key = answerKey(ask, ref.request);
-    if (this.#answering.has(key)) throw refused('settled', '这个请求正在处理');
-    this.#answering.add(key);
-    try {
-      await answerRequest(this.#deps.sessions, id, ref, (request) => webAnswer(request, decision));
-    } finally {
-      this.#answering.delete(key);
-    }
+    const request = await waitingRequest(this.#deps.sessions, id, ref);
+    await this.#deps.sessions.answer(id, request.id, webAnswer(request, decision));
     this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）的请求 #${ref.request} 已在网页上回答`);
   }
 

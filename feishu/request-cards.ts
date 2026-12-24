@@ -156,13 +156,16 @@ function question(q: RequestQuestion, i: number, form?: Form) {
 export const answerable = (r: AgentRequest) =>
   r.kind === 'question' ? Boolean(r.questions?.length) : Boolean(r.decisions?.some((d) => decisions[d]));
 // The card of a waiting request. Every drawing needs its own render number: the channel drops a click that repeats the card, person and
-// button value of an earlier one. form holds the choices of a submission to keep when a question card is drawn again.
-export function pending(r: AgentRequest, render: number, form?: Form) {
+// button value of an earlier one. form holds the choices of a submission to keep when a question card is drawn again, and unsure says that
+// nobody knows whether the agent got an earlier submission.
+export function pending(r: AgentRequest, render: number, form?: Form, unsure = false) {
   const value = { request: r.id, check: check(r), render };
   const template = r.kind === 'question' ? 'blue' : 'orange';
   if (!answerable(r)) return card(title(r), template, [...describe(r), plain('只能到终端里处理')]);
+  const note = unsure ? [plain('上次提交的回答没有结果，不能确定 Agent 有没有收到。可以再提交一次')] : [];
   if (r.kind === 'question')
     return card(title(r), template, [
+      ...note,
       submitForm(
         'answers',
         (r.questions ?? []).flatMap((q, i) => question(q, i, form)),
@@ -184,7 +187,11 @@ export function pending(r: AgentRequest, render: number, form?: Form) {
         },
       ],
     }));
-  return card(title(r), template, [...describe(r), { tag: 'column_set', horizontal_spacing: '8px', columns: buttons }]);
+  return card(title(r), template, [
+    ...note,
+    ...describe(r),
+    { tag: 'column_set', horizontal_spacing: '8px', columns: buttons },
+  ]);
 }
 // The answer a click gives request r: a decision, with the message that tells the agent that the person refused in Feishu for deny; or
 // the answers, a list of strings per question text. Null for a decision the request does not offer, a question left unanswered, or a request
@@ -221,3 +228,8 @@ export function settled(r: AgentRequest, a: Answer, who: Decider) {
 // Cards of records whose request is gone; only the title is kept in the record.
 export const expired = (heading: string) => card(heading, 'grey', [plain('已失效，Agent 不再等待这个请求')]);
 export const failed = (heading: string) => card(heading, 'grey', [plain('提交失败。Agent 仍在等待时会重新发送卡片')]);
+// The agent got an answer that Bridge gave, and nothing says any more which one.
+export const answeredSomehow = (heading: string) => card(heading, 'green', [plain('已回答')]);
+// The request is over after an answer of which nobody knows whether the agent got it.
+export const endedUnsure = (heading: string) =>
+  card(heading, 'grey', [plain('Agent 不再等待这个请求。之前提交的回答没有结果，不能确定 Agent 有没有收到')]);
