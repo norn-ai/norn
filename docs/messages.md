@@ -201,10 +201,10 @@ norn message withdraw <草稿 ID>
 | --- | --- |
 | `sent` | 原样发出。 |
 | `edited` | 改过后发出。 |
-| `rejected` | 所有者不发。 |
+| `rejected` | 所有者不发。之前有一次发送没有结果时，消息可能已经发出（见「发送没有结果时」），这个值不区分。 |
 | `withdrawn` | Agent 撤回。 |
 | `dropped` | 任务放弃。 |
-| `failed` | 发送失败。 |
+| `failed` | 发送失败，或者发送没有结果；所有者还可以再发。 |
 | `awaiting` | 还在等。 |
 
 **`POST /api/drafts/judge`** 的内容是 `{id, send, reason, dryRun}`，成功返回 `{state}`。
