@@ -1,6 +1,6 @@
 import { publicText } from '../store/core.ts';
 import { mayHaveTakenEffect } from '../sessions/sessions.ts';
-import { kinds } from '../capabilities/agent-configs.ts';
+import { whereItRuns } from '../capabilities/agent-configs.ts';
 import { answerable, check } from '../feishu/request-cards.ts';
 import { refused } from '../tasks/decisions.ts';
 import { newComplaints } from '../tasks/owner-waits.ts';
@@ -164,8 +164,7 @@ export class ApiPending {
       node,
       root: roots?.get(node) ?? node,
       title: topic.title,
-      machine: this.#machineOf(holder),
-      agent: this.#agentOf(holder),
+      ...this.#whereItRuns(holder),
       ...(chat !== undefined && { chat }),
       ...(since !== undefined && { since }),
     });
@@ -187,20 +186,15 @@ export class ApiPending {
 
   // The machine of the agent of session, which a topic or a background ask holds.
   #machineNameOf(session: string) {
-    return this.#machineOf(this.#deps.asks.find(session) ?? this.#store.data.topics.find((t) => t.session === session));
+    const holder = this.#deps.asks.find(session) ?? this.#store.data.topics.find((t) => t.session === session);
+    return this.#whereItRuns(holder).machine;
   }
 
-  #machineOf(holder: Topic | Ask | undefined) {
-    return this.#store.data.machines.find((m) => m.id === holder?.machineId)?.name ?? '未知机器';
-  }
-
-  // The name of the agent configuration that the agent of holder was started with; an agent that was taken over from its terminal has none, and
-  // goes by its kind.
-  #agentOf(holder: Topic | Ask | undefined) {
-    const config = this.#store.data.agentConfigs.find((c) => c.id === holder?.agentConfigId);
-    if (config) return config.name;
+  // The names of the machine and of the agent of holder, as the graph of sessions has them (see whereItRuns), and words for the owner where the
+  // record does not say.
+  #whereItRuns(holder: Topic | Ask | undefined) {
     const kind = holder && ('askers' in holder ? holder.kind : holder.adopted?.kind);
-    return kind ? (kinds[kind] ?? kind) : 'Agent';
+    return { machine: '未知机器', agent: 'Agent', ...whereItRuns(this.#store.data, { ...holder, kind }) };
   }
 }
 
