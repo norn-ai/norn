@@ -31,8 +31,8 @@ import {
   attachmentsOut,
   endedUnsent,
   failedSend,
-  label,
   nextMessage,
+  notOut,
   unansweredSend,
   wentOutBefore,
 } from './send-words.ts';
@@ -133,21 +133,32 @@ const textWentOut = '正文已经发出，不能再修改';
 type DraftOutcome = 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed';
 // What a drawing of the card of a draft shows besides the draft (see Messages.cardOf).
 type DrawOptions = { notBegun?: string; onWeb?: boolean };
+// What the owner channel says in its error e, for the owner and the agent to read among other words: without credentials, of a length that
+// leaves room for these, and without the full stop at its end, since they go on after it.
+const explained = (e: any) => clip(publicText(e?.message), 500).replace(/[\s.。]+$/, '');
+const noAnswer = '所有者通道没有响应';
+// An explanation that says only that the channel did not answer, with or without the name of the channel (see owner-channel.ts).
+const onlyNoAnswer = /^(所有者通道|[a-z][a-z0-9-]* ?)?没有响应$/;
 // The reason a send or a read failed, shared by owner-channel calls and the sink. Unknown errors retain only their short public explanation.
 function failure(owner: Machine | null, e: any) {
   if (!owner) return noChannel;
   if (e?.code === 'client_offline') return `${owner.name} 的 Bridge 客户端不在线`;
   if (e?.code === 'disconnected') return `${owner.name} 的 Bridge 客户端在回答之前断开了`;
   if (e?.code === 'channel_unconfigured') return `${owner.name} 的 Bridge 客户端没有配置所有者通道`;
-  if (e?.code === 'channel_unreachable' || e?.timedOut) return '所有者通道没有响应';
-  if (e?.code === 'channel_refused') return '所有者通道拒绝了这次发送：' + publicText(e?.message);
+  if (e?.timedOut) return noAnswer;
+  if (e?.code === 'channel_unreachable') {
+    const why = explained(e);
+    return !why || onlyNoAnswer.test(why) ? noAnswer : `所有者通道出错：${why}`;
+  }
+  if (e?.code === 'channel_refused') return '所有者通道拒绝了这次发送：' + explained(e);
   return brief(e) || '未知错误';
 }
 // Whether what an owner-channel call that failed with e was to send may have gone out all the same: the call went to the channel, and no
-// answer came back.
+// answer came back, or the channel could not tell.
 const mayHaveGoneOut = (e: any) =>
   e?.timedOut === true || e?.code === 'channel_unreachable' || e?.code === 'disconnected';
-// The errors of a delivery with which the release before wrote down a send that got no answer, always at their end, as one that failed.
+// The reasons with which the release before wrote down a send that got no answer as one that failed. They are what that release wrote, and
+// stay so whatever failure says now.
 const unansweredThen = ['所有者通道没有响应', '连接已断开'];
 // How long an image or a file may take to reach Feishu through the owner channel, in ms.
 const uploadMs = 120000;
@@ -229,7 +240,7 @@ export function ownerSink({
       const sent = progress.text;
       for (const [i, a] of attachments.entries()) {
         if (Object.hasOwn(progress.attachments, a.id)) continue;
-        const what = `${wentOutBefore(i)}，${label(a)} 没有发出去：`;
+        const what = notOut(i, a);
         const { messageId } = await attempt(a.id, what, async () => {
           const bytes = outbox.read(a.id),
             data = bytes.toString('base64'),
@@ -316,12 +327,15 @@ export class Messages {
   markUnanswered() {
     const { tasks, outbox } = this.deps;
     for (const d of tasks.deliveriesTo(sinkName, ['awaiting', 'failed'])) {
-      const reason = unansweredThen.find((words) => d.error?.endsWith(words));
-      if (d.error !== cutShort && !reason) continue;
+      if (d.error === null) continue;
       try {
         const progress = this.progress(d);
         const next = nextMessage(d, progress);
         if (!next || progress.unanswered?.id === next.id) continue;
+        // The whole error has to be the one of that release: the explanation of a refusal may end in the same words.
+        const before = next.attachment ? notOut(attachmentsOut(progress), next.attachment) : '';
+        const reason = unansweredThen.find((words) => d.error === before + words);
+        if (d.error !== cutShort && !reason) continue;
         outbox.record(d.key, { ...progress, unanswered: { id: next.id, ...(reason && { reason }) } });
       } catch (e) {
         this.store.log('消息', `${draftText(d)}的发送记录没有更新：${brief(e)}`, 'error');

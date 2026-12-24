@@ -253,8 +253,8 @@ Bridge 以所有者身份读飞书消息和聊天、并在所有者确认后发�
 
 | 错误码 | 含义 |
 | --- | --- |
-| `channel_unreachable` | 没有连上或超时，发送可能已经发出也可能没有 |
-| `channel_refused` | 通道回答了错误，错误信息是给 Agent 和所有者看的说明，不含凭据 |
+| `channel_unreachable` | 没有连上、超时，或者通道不能确定消息发没发出去：发送可能已经发出也可能没有。错误信息是具体的原因（例如登录过期），和 `channel_refused` 的一样给 Agent 和所有者看；只知道没有响应时留空，或者写「<通道名> 没有响应」 |
+| `channel_refused` | 通道回答了错误，发送肯定没有发出去；错误信息是给 Agent 和所有者看的说明，不含凭据 |
 | `invalid_params` | 传给通道方法的参数不符合 `machines/owner-channel.ts` 里对应方法的参数定义，由通道的模块自己抛出 |
 | `channel_unconfigured` | 由客户端回答，表示这台机器没有配置所有者通道 |
 

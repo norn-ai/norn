@@ -39,6 +39,8 @@ export function unansweredSend(d: Draft, progress: Progress): Unanswered | undef
 export const attachmentsOut = (progress: Progress) => Object.keys(progress.attachments).length;
 // What went out when the text and the first n attachments did, and not all.
 export const wentOutBefore = (n: number) => `正文${n ? `和前 ${n} 个附件` : ''}已发出`;
+// What goes before the reason in the error of a delivery whose attachment a did not go out, after the text and the first n attachments did.
+export const notOut = (n: number, a: Attachment) => `${wentOutBefore(n)}，${label(a)} 没有发出去：`;
 
 // Why the last send of draft d did not succeed, and what sending it again does (hint) when an earlier send may have gone out; nothing for a
 // draft that nobody sent yet.

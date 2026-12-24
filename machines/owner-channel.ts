@@ -7,9 +7,11 @@
 // The ids of messages, chats and users are the channel's own: Bridge never reads inside them.
 //
 // A call rejects with an error that has a code, and anything else is an unexpected failure that Bridge reports as it is:
-// - channel_unreachable: the channel could not be reached or did not answer within timeoutMs. A send may or may not have gone out.
-// - channel_refused: the channel answered with an error. The message is its explanation, for the agent and the owner to read, and
-//   carries no credential.
+// - channel_unreachable: the channel could not be reached or did not answer within timeoutMs, or it cannot tell whether a send went out. A
+//   send may or may not have gone out. The message is the reason, as for channel_refused, when the channel knows more than that there was
+//   no answer; else it is empty or <name of the channel> 没有响应.
+// - channel_refused: the channel answered with an error, and a send did not go out. The message is its explanation, for the agent and the
+//   owner to read, and carries no credential.
 // - invalid_params: the params are not as described here.
 // The third error of the channel, channel_unconfigured, is not the module's: the client answers it for a machine that has no module.
 

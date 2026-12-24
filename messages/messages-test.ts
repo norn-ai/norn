@@ -409,7 +409,7 @@ test('attach reports an owner-channel failure in the terms of a send failure', a
   const f = fixture();
   t.after(f.close);
   f.respond(() => {
-    throw Object.assign(Error('offline'), { code: 'channel_unreachable' });
+    throw Object.assign(Error('example-channel 没有响应'), { code: 'channel_unreachable' });
   });
   await assert.rejects(invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' }), /所有者通道没有响应/);
   assert.equal(f.tasks.get(f.store.links.idFor(f.topic.id)!).inputs.length, 0);
@@ -748,8 +748,14 @@ test('send failures name their cause on a pending card, log an error, and a retr
     ],
     [
       'channel unreachable',
-      Object.assign(Error('unreachable'), { code: 'channel_unreachable' }),
+      Object.assign(Error('example-channel 没有响应'), { code: 'channel_unreachable' }),
       '所有者通道没有响应',
+      true,
+    ],
+    [
+      'channel does not know, and says why',
+      Object.assign(Error('LOGIN_EXPIRED：登录已过期，请重新登录。'), { code: 'channel_unreachable' }),
+      '所有者通道出错：LOGIN_EXPIRED：登录已过期，请重新登录',
       true,
     ],
     ['request timeout', Object.assign(Error('timeout'), { timedOut: true }), '所有者通道没有响应', true],
@@ -1219,7 +1225,7 @@ test('an attachment that fails fails the delivery with what already went out; �
     if (method === 'ownerChat') return chat;
     if (method === 'ownerImage') return { messageId: 'img-1' };
     if (method === 'ownerFile') {
-      if (down) throw Object.assign(Error('x'), { code: 'channel_unreachable' });
+      if (down) throw Object.assign(Error('example-channel 没有响应'), { code: 'channel_unreachable' });
       return { messageId: 'file-1' };
     }
     if (method === 'ownerDocAccess') return { docs: [doc] };
@@ -2416,7 +2422,13 @@ test('a draft whose text went out says for good whether it went out behind the p
 // ---- sends without a result
 
 const lostSends: [string, Error, string][] = [
-  ['the channel does not answer', coded('channel_unreachable', 'x'), '所有者通道没有响应'],
+  ['the channel does not answer', coded('channel_unreachable', 'example-channel 没有响应'), '所有者通道没有响应'],
+  ['the channel gives no reason', coded('channel_unreachable', ''), '所有者通道没有响应'],
+  [
+    'the channel says why it does not know',
+    coded('channel_unreachable', 'LIMITED：发得太快了'),
+    '所有者通道出错：LIMITED：发得太快了',
+  ],
   ['the client does not answer in time', Object.assign(Error('x'), { timedOut: true }), '所有者通道没有响应'],
   ['the client goes', coded('disconnected', '连接已断开'), 'machine-b 的 Bridge 客户端在回答之前断开了'],
 ];
@@ -2555,6 +2567,54 @@ test('a send without a result is settled once the message goes out after all, an
   answerSends(f);
   await f.messages.decide(d.id, { action: 'send' });
   assert.equal(current(f, d).state, 'delivered');
+});
+test('an attachment whose send the channel could not tell the end of is said with the reason that it gave, also after a restart', async (t) => {
+  const f = fixture({ judge: true, forMember: true });
+  t.after(f.close);
+  const d = await withFiles(f);
+  answerSends(f, { ownerImage: coded('channel_unreachable', 'LOGIN_EXPIRED：登录已过期') });
+  const failure = `正文已发出，图片 截图.png ${noResult}：所有者通道出错：LOGIN_EXPIRED：登录已过期`;
+  assert.equal(await failSend(f, d), `${failure}。重发不会重复`);
+  assert.equal(f.held.at(-1)!.text, told(`${failure}，等所有者处理`));
+  await f.restart();
+  assert.equal(await failureOf(f, d), `${failure}。重发不会重复`);
+});
+test('what the channel says of a send that failed is shown without credentials and only so long that the rest is still read, whether it refused the send or does not know', async (t) => {
+  for (const code of ['channel_refused', 'channel_unreachable']) {
+    const f = fixture();
+    t.after(f.close);
+    const d = await draftOfSend(f);
+    const said = `UPSTREAM：https://ana:geheim1@example.com token=geheim2 ana@example.com ${'长'.repeat(20000)}`;
+    answerSends(f, { ownerSend: coded(code, said) });
+    await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed' });
+    await f.flush();
+    const failure = (await failureOf(f, d))!;
+    for (const text of [failure, json(f.updates.at(-1)!.card)]) {
+      assert.match(text, /UPSTREAM：/, code);
+      assert.doesNotMatch(text, /geheim/, code);
+    }
+    assert.ok(failure.length < 700, `${code}：${failure.length}`);
+    if (code === 'channel_unreachable') assert.ok(failure.startsWith(noResult) && failure.endsWith(again));
+    // Feishu refuses a card of a bot that holds an address.
+    assert.doesNotMatch(json(f.updates.at(-1)!.card), /ana@example\.com/, code);
+  }
+});
+test('a refusal is still one after a restart, whatever its explanation ends with', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  for (const [method, before] of [
+    ['ownerSend', ''],
+    ['ownerImage', '正文已发出，图片 截图.png 没有发出去：'],
+  ])
+    for (const words of ['所有者通道没有响应', '连接已断开']) {
+      answerSends(f);
+      const d = await withFiles(f);
+      answerSends(f, { [method]: coded('channel_refused', `REFUSED：${words}`) });
+      const failure = `发送失败：${before}所有者通道拒绝了这次发送：REFUSED：${words}`;
+      assert.equal(await failSend(f, d), failure);
+      await f.restart();
+      assert.equal(await failureOf(f, d), failure);
+    }
 });
 test('the agent hears of a send without a result also after one that surely failed', async (t) => {
   const f = fixture({ judge: true, forMember: true });
