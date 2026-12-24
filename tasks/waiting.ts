@@ -1,7 +1,8 @@
 import { answerable, clip, title } from '../feishu/request-cards.ts';
 import type { Ask } from '../asks/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
-import type { Attachment } from '../feishu/outbound-cards.ts';
+import type { Attachment, DocRole } from '../feishu/outbound-cards.ts';
+import type { Facts } from '../feishu/schedule-cards.ts';
 import type { AgentRequest } from '../sessions/session-types.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Topics } from '../topics/topics.ts';
@@ -24,24 +25,29 @@ import { upstreamBlock } from './upstream.ts';
 // (see allowCaller).
 
 // What waits on the owner, as the module that keeps its record finds it, at topic topic, with since when it waits:
-// - a draft that its agent wrote to go out in the owner's name and that waits for the owner to send it: the id of its delivery, whom it goes to
-//   (the chat, by its id in the owner channel, and its name, or that of the other person of a direct chat), its text, the message that it
-//   answers, if it answers one, its attachments, why its last send failed when it did, and whether its text can still change; since is when
-//   the agent drafted it;
+// - a draft that its agent wrote to go out in the owner's name and that waits for the owner to send it: the id of its delivery, and what its
+//   card tells (see draftCard in feishu/outbound-cards.ts): whom it goes to (the chat, by its id in the owner channel, and its name, or that
+//   of the other person of a direct chat), its text, what goes out in front of it (prefix), the message that it answers, if it answers one,
+//   and whether it goes into a thread, its attachments, the role on its docs that the chat gets, the line on what the judge made of it, and
+//   why its last send failed when it did; and whether its text can still change. since is when the agent drafted it;
 // - a permission or a question of its agent, whose session is session, that can be answered now (see topics/session-requests.ts), and whether
 //   the thread of its topic shows a card for it; without since when the session does not know when it opened;
 // - its agent, which waits in its terminal for something that only the owner can do there; without since in the same way;
-// - a schedule that its agent submitted, which waits to be confirmed: the id of the proposal, the short id of the schedule that it changes
-//   (none for a new one), the schedule's name as people read it (see schedules/names.ts), when it runs, its next runs, its task, when its
-//   card went out (since) and when it expires.
+// - a schedule that its agent submitted, which waits to be confirmed: the id of the proposal, what its card tells of it (see factsOf in
+//   feishu/schedule-cards.ts), with the task before it for a change (current, none for a new schedule), its next runs, its task, when its card
+//   went out (since) and when it expires.
 export type DraftWait = {
   kind: 'draft';
   topic: Pick<Topic, 'id' | 'bindingId' | 'title'>;
   draftId: string;
   to: { chatId: string; name: string; direct: boolean };
   text: string;
-  replyTo?: { sender: string; text: string };
+  prefix?: string;
+  replyTo?: { sender: string; text: string; at: number };
+  thread?: true;
   attachments: Omit<Attachment, 'id'>[];
+  docAccess?: DocRole;
+  judgment?: string;
   failure?: string;
   editable: boolean;
   since: number;
@@ -59,14 +65,12 @@ export type ProposalWait = {
   kind: 'proposal';
   topic: DraftWait['topic'];
   proposalId: string;
-  change?: string;
-  name: string;
-  schedule: string;
+  current?: NonNullable<Facts['current']> & { task: string };
   next: number[];
   task: string;
   since: number;
   expiresAt: number;
-};
+} & Omit<Facts, 'current'>;
 export type OnOwner = DraftWait | RequestWait | BlockedWait | ProposalWait;
 // What the owner waits on, as the module that keeps its record finds it, at topic topic:
 // - the topic, one of a direct chat of the owner whose task has not ended: what its agent is doing (see statusWords in opened-topics.ts) and
@@ -82,12 +86,12 @@ export type OwnerOn = OpenTopic | UnansweredAsk;
 // - a draft with the beginning of its text;
 // - a request by the title of its card, and with what its agent waits on (see requestWords) when no card can take the answer: that of a
 //   background ask, one whose card Feishu refused, and one that only the terminal can answer (see answerable);
-// - a proposal with the beginning of its task.
+// - a proposal with the short id of the schedule that it changes, when it changes one, and the beginning of its task.
 type Told =
   | (Omit<DraftWait, 'to' | 'replyTo' | 'attachments' | 'editable'> & { to: string; direct: boolean })
   | { kind: 'request'; topic: Topic | Ask; request: string; waitsOn?: string }
   | BlockedWait
-  | Omit<ProposalWait, 'proposalId' | 'next'>;
+  | (Pick<ProposalWait, 'kind' | 'topic' | 'name' | 'schedule' | 'task' | 'since' | 'expiresAt'> & { change?: string });
 
 // A topic or a background ask as the view names it: its id, which norn task history and ask --topic take, its title, and the name of its
 // chat, which is empty for a background ask.
@@ -207,8 +211,9 @@ function told(item: OnOwner): Told {
     case 'blocked':
       return { kind, topic };
     case 'proposal': {
-      const { change, name, schedule, task, since, expiresAt } = item;
-      return { kind, topic, ...(change && { change }), name, schedule, task: clip(task, textShown), since, expiresAt };
+      const { name, schedule, current, task, since, expiresAt } = item;
+      const change = current && { change: current.id };
+      return { kind, topic, ...change, name, schedule, task: clip(task, textShown), since, expiresAt };
     }
   }
 }

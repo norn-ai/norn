@@ -2344,7 +2344,7 @@ test('a draft that waits for the owner is listed whole: where it goes, its text 
     draftId: d.id,
     to: { chatId: 'chat-1', name: '示例小组', direct: false },
     text,
-    replyTo: { sender: '赵六', text: '原消息' },
+    replyTo: { sender: '赵六', text: '原消息', at: message.at },
     attachments: [
       { kind: 'image', name: '截图.png', size: png.length },
       { kind: 'file', name: '季度报告.pdf', size: pdf.length },
@@ -2360,6 +2360,49 @@ test('a draft that waits for the owner is listed whole: where it goes, its text 
   const failure = '正文已发出，图片 截图.png 没有发出去：所有者通道拒绝了这次发送：图片太大';
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed', message: failure });
   assert.deepEqual((await f.messages.waitingDrafts()).items, [{ ...whole, failure, editable: false }]);
+});
+test('a draft is listed with the rest of what its card tells the owner, in the words of the card: that it goes into a thread, what every message starts with, the role on the docs, and what the judge made of it', async (t) => {
+  const f = fixture({ judge: true, prefix: true });
+  t.after(f.close);
+  f.respond((method) => (method === 'ownerMessage' ? { ...message, inThread: true } : sent));
+  await invoke(f, 'attach', { messageId: 'message-1' });
+  const { delivery: d } = await invoke(f, 'reply', { messageId: 'message-1', text: linked, docAccess: 'edit' });
+  await f.messages.judge(d.id, { send: true, reason: '只是报个进度', dryRun: true });
+  const [item] = (await f.messages.waitingDrafts()).items;
+  const { thread, prefix, docAccess, judgment } = item;
+  assert.deepEqual(
+    { thread, prefix, docAccess, judgment },
+    {
+      thread: true,
+      prefix: '【Agent 消息】',
+      docAccess: 'edit',
+      judgment: '助手判断（试运行）：可以直接发 · 只是报个进度',
+    },
+  );
+  const lines = linesOf(f.sends.at(-1)!.card);
+  assert.ok(lines.includes(judgment!) && lines.includes(prefix + linked));
+});
+test('a draft whose text went out says for good whether it went out behind the prefix, on its card and in the list, also once the switch has changed', async (t) => {
+  for (const before of [true, false]) {
+    const f = fixture({ prefix: before });
+    t.after(f.close);
+    const { delivery: d } = await invoke(f, 'send', { chatId: 'chat-2', text: '正文', attachments: files });
+    const said = before ? '【Agent 消息】' : undefined;
+    const failSend = async () => {
+      await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed' });
+      await f.flush();
+      const [{ prefix }] = (await f.messages.waitingDrafts()).items;
+      assert.equal(prefix, said);
+      assert.equal(json(f.updates.at(-1)!.card).includes('【Agent 消息】'), before);
+    };
+    f.respond((method) => {
+      if (method === 'ownerSend') return sent;
+      throw Error('图片太大');
+    });
+    await failSend();
+    f.messages.deps.prefix = !before;
+    await failSend();
+  }
 });
 test('a send that Bridge stopped in the middle of says that the message may have gone out, and one that stopped among its attachments which of them nobody knows of', async (t) => {
   const f = fixture();

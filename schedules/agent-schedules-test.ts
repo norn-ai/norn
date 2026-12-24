@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Store } from '../server/storage.ts';
 import { Schedules } from './schedules.ts';
 import { AgentSchedules } from './agent-schedules.ts';
+import { scheduleName } from './names.ts';
 import type { Machine } from '../machines/contracts.ts';
 import type { Schedule } from './contracts.ts';
 import type { Click } from '../feishu/request-cards.ts';
@@ -739,12 +740,32 @@ test('a schedule that an agent submitted waits for the owner whole: its task is 
         proposalId: proposal.id,
         name: '每日提交总结',
         schedule: '每周一至周五 09:30',
+        mode: '独立运行',
+        notes: ['时区 Asia/Shanghai，cron：30 9 * * 1-5', runMeaning],
         next: nextWeekdays.map((x) => at(x.replace(/ 周. /, 'T') + ':00+08:00')),
         task: text,
         since: at('2026-11-06T10:00:00+08:00'),
         expiresAt: at('2026-11-06T10:30:00+08:00'),
       },
     ]);
+  } finally {
+    f.close();
+  }
+});
+test('a change that waits for the owner says what the schedule is before it: its short id, name, time and task', async () => {
+  const f = agentsFixture();
+  try {
+    await openTopic(f, 'om_1');
+    const s = f.schedules.add({ ...daily });
+    await f.call('update', { id: s.id, name: '早报', cron: '0 10 * * *', task: '新的任务' });
+    const [{ current, name, schedule, task }] = (await f.agents.waitingProposals()).items;
+    assert.deepEqual([name, schedule, task], ['早报', '每天 10:00', '新的任务']);
+    assert.deepEqual(current, {
+      id: s.id.slice(0, 8),
+      name: scheduleName(s),
+      schedule: f.schedules.describeSchedule(s, f.clock.now).cronPhrase,
+      task: s.task,
+    });
   } finally {
     f.close();
   }

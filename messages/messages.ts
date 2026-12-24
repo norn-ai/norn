@@ -1,5 +1,14 @@
 import { publicText, isRecord } from '../store/core.ts';
-import { sourceCard, draftCard, oversized, links, outgoingText, reasonLimit } from '../feishu/outbound-cards.ts';
+import {
+  agentPrefix,
+  sourceCard,
+  draftCard,
+  judgmentLine,
+  oversized,
+  links,
+  outgoingText,
+  reasonLimit,
+} from '../feishu/outbound-cards.ts';
 import { latestForTask } from '../topics/task-routing.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
@@ -632,9 +641,15 @@ export class Messages {
     if (next < 0) return `正文和附件已发出，开放文档权限时 Bridge 重启了`;
     return attachmentFailure(attachments, next, stopped, true);
   }
+  // Whether the text of a draft goes out behind the agent prefix, with progress for what of its send went out: a text that went out keeps the
+  // prefix that it went out with, whatever the switch says now.
+  prefixed(progress: Progress | undefined): boolean {
+    return progress?.text ? Boolean(progress.prefixed) : this.deps.prefix;
+  }
   // The drafts that wait for the decision of an owner (see notWaiting), whether or not their card reached Feishu, each with the topic that
-  // shows it (see topicOf), whom it goes to, all that it says and what it answers, why its last send failed, and since when it waits: when the
-  // agent drafted it. Its text can change until it went out, which it did when only attachments are left to send.
+  // shows it (see topicOf) and what the card tells: whom it goes to, all that it says and what it answers, what it carries, what the judge made
+  // of it, and why its last send failed; and since when it waits: when the agent drafted it. Its text can change until it went out, which it
+  // did when only attachments are left to send.
   waitingDrafts(): Promise<Found<DraftWait>> {
     const drafts = this.deps.tasks.deliveriesTo(sinkName, ['awaiting', 'failed']);
     return foundIn(drafts, draftText, (d) => {
@@ -642,18 +657,24 @@ export class Messages {
       const topic = this.topicOf(d.task, d.id);
       if (!topic || topic.going) return [];
       const { to } = d.target as { to: Address };
-      const { text, attachments = [] } = d.body as Body;
+      const { text, attachments = [], docAccess } = d.body as Body;
       const quoted = this.quoted(d.task, to.replyTo);
+      const progress = this.progress(d);
+      const judgment = judgmentLine(this.deps.judgments.get(d.id)?.judgment ?? undefined);
       const draft: DraftWait = {
         kind: 'draft',
         topic,
         draftId: d.id,
         to: { chatId: to.chatId, name: to.chatName, direct: to.chatType === 'p2p' },
         text,
-        ...(quoted && { replyTo: { sender: quoted.sender.name, text: quoted.text } }),
+        ...(this.prefixed(progress) && { prefix: agentPrefix }),
+        ...(quoted && { replyTo: { sender: quoted.sender.name, text: quoted.text, at: quoted.at } }),
+        ...(to.thread && { thread: true }),
         attachments: attachments.map(({ kind, name, size }) => ({ kind, name, size })),
+        ...(docAccess && { docAccess }),
+        ...(judgment && { judgment }),
         ...(d.state === 'failed' && { failure: this.failureOf(d) }),
-        editable: !this.progress(d)?.text,
+        editable: !progress?.text,
         since: d.createdAt,
       };
       return [draft];
@@ -827,13 +848,14 @@ export class Messages {
   cardOf(t: TopicRoute, d: Delivery, view: DraftView, options: DrawOptions = {}): object {
     const { failure = this.failureOf(d), onWeb } = options;
     const judgment = this.deps.judgments.get(d.id)?.judgment;
+    const progress = this.progress(d);
     return draftCard(d, view, {
       topic: t.title,
       render: ++this.renders,
       now: this.deps.now(),
       quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
-      prefix: this.deps.prefix,
-      progress: this.progress(d),
+      prefix: this.prefixed(progress),
+      progress,
       ...(failure && { failure }),
       ...(judgment && { judgment }),
       ...(onWeb && { onWeb }),

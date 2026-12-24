@@ -2,7 +2,7 @@ import { uuid, publicText } from '../store/core.ts';
 import { parseCron, upcoming, when, phrase } from './cron.ts';
 import { isEventSchedule, isMode, isMessageSchedule, triggerOf } from './schedules.ts';
 import { checkName, scheduleName, short } from './names.ts';
-import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
+import { factsOf, pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
 import { refused } from '../tasks/decisions.ts';
 import type { Store } from './storage.ts';
@@ -432,9 +432,9 @@ export class AgentSchedules {
     return this.schedules.update(s.id, p.fields);
   }
   // The proposals that wait for the owner to confirm them: with their card posted, and not expired yet, whether or not the timer drew them as
-  // expired (see expire). Each with its topic, the schedule that it changes (none for a new one), the schedule's name once it takes effect,
-  // when it runs, its next runs from now (none for one that something else triggers), its task, when its card went out (it lives for wait, see
-  // propose) and when it expires.
+  // expired (see expire). Each with its topic, what its card tells of the schedule (see factsOf), with the task of the schedule that it changes
+  // as it is now, its next runs from now (none for one that something else triggers), its task, when its card went out (it lives for wait,
+  // see propose) and when it expires.
   waitingProposals(): Promise<Found<ProposalWait>> {
     const now = this.now();
     const topicText = (t: Destination) => `话题「${t.title}」（ID ${t.id}）提交的定时任务`;
@@ -442,14 +442,14 @@ export class AgentSchedules {
       const p = this.store.routing.proposal(t.id);
       if (t.going || !p?.messageId || p.expiresAt <= now) return [];
       const { card, next = [] } = this.view(t, p, now);
+      const { current, ...facts } = factsOf(card);
       return [
         {
           kind: 'proposal' as const,
           topic: t,
           proposalId: p.id,
-          ...(p.kind === 'update' && { change: short({ id: p.scheduleId }) }),
-          name: card.name,
-          schedule: card.phrase,
+          ...facts,
+          ...(current && p.before && { current: { ...current, task: p.before.task } }),
           next,
           task: p.fields.task,
           since: p.expiresAt - wait,

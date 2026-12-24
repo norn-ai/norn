@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { pendingCard, settledCard, runCard, failureCard } from './schedule-cards.ts';
+import { factsOf, pendingCard, settledCard, runCard, failureCard } from './schedule-cards.ts';
 import { fits } from './message-cards.ts';
 import { assert, find } from '../testing/fixtures.ts';
 import { readScheduleCard } from '../testing/schedule-cards.ts';
@@ -66,6 +66,10 @@ const field = (name: string, value: string) => ({
   vertical_spacing: '4px',
   elements: [label(name), plain(value)],
 });
+
+// Every text in x, at any depth.
+const textsIn = (x: unknown): string[] =>
+  typeof x === 'string' ? [x] : x && typeof x === 'object' ? Object.values(x).flatMap(textsIn) : [];
 
 test('the card that asks to confirm a schedule with a long task: a header that says what it asks, which schedule by its name and when it runs, the facts as fields two to a row, the task folded in a panel as plain text, the details as grey notes, and the two buttons', () => {
   assert.deepEqual(pendingCard({ ...weekdays, task: longTask }, 'p1', '2026-11-06 周五 10:30'), {
@@ -211,6 +215,61 @@ test('the mode reads as a short label with its meaning in the notes, and a sched
   });
 });
 
+test('the facts of a schedule for the web page are those of its card in the same words, so that whoever confirms there is told no less', () => {
+  const update: View = {
+    ...weekdays,
+    kind: 'update',
+    scheduleId: 'a1b2c3d4',
+    name: '工作日提交总结',
+    formerName: '每日提交总结',
+    before: { phrase: '每天 09:00', cron: '0 9 * * *', timeZone: 'Asia/Shanghai' },
+  };
+  const event: View = {
+    ...{ kind: 'update', name: 'CI 通知', formerName: 'CI 通知', scheduleId: 'a1b2c3d4', trigger: 'event' },
+    ...{ phrase: '收到外部事件时', cooldown: 2, formerCooldown: 5, idField: 'message.id', task: '看看 CI' },
+    ...{ taskChanged: false, mode: 'into', here: true, binding: '个人助手' },
+  };
+  assert.deepEqual(factsOf(update), {
+    name: '工作日提交总结',
+    schedule: '每周一至周五 09:30',
+    mode: '独立运行',
+    notes: ['时区 Asia/Shanghai，cron：30 9 * * 1-5', '原来：时区 Asia/Shanghai，cron：0 9 * * *', runModeNote],
+    current: { id: 'a1b2c3d4', name: '每日提交总结', schedule: '每天 09:00' },
+  });
+  assert.deepEqual(factsOf(event).current, {
+    id: 'a1b2c3d4',
+    name: 'CI 通知',
+    schedule: '收到外部事件时',
+    cooldown: '5 分钟',
+  });
+  assert.equal(
+    factsOf({ ...weekdays, trigger: 'message', phrase: '群里其他机器人' }).schedule,
+    '收到消息时（群里其他机器人）',
+  );
+  // Whatever a card says besides Bridge's own labels is among the facts, or is one that the list has from elsewhere: the task, the chat, the
+  // next runs and how long the card is valid.
+  const cards = [
+    weekdays,
+    { ...weekdays, trigger: 'message' as const },
+    update,
+    event,
+    { ...event, kind: 'add' as const },
+  ];
+  for (const v of cards) {
+    const told = [...textsIn(factsOf(v)), v.task, v.binding, ...(v.next ?? []), '到期'];
+    // The heading of the panel with the task is a label.
+    const said = readScheduleCard(pendingCard(v, 'p1', '到期'))
+      .body.slice(1, -1)
+      .flatMap((row: object | string) => textsIn(typeof row === 'string' ? row : { ...row, panel: '' }));
+    for (const line of said
+      .flatMap((text: string) => text.split('\n'))
+      .map((text: string) => text.replace(/^(原来|之后|ID)：/, '')))
+      assert.ok(
+        told.some((text) => line.includes(text) || text.includes(line)),
+        line,
+      );
+  }
+});
 test('a settled card keeps what the schedule is, drops the buttons, colours its header by the outcome and ends with how it ended; the id of a schedule that exists is in the grey notes', () => {
   const confirmed = { ...weekdays, scheduleId: 'a1b2c3d4' };
   assert.deepEqual(readScheduleCard(settledCard(confirmed, { result: 'confirmed', who: { openId: 'ou_user' } })), {

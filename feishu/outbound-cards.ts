@@ -162,10 +162,10 @@ export function sourceCard(m: OwnerMessage, now: number): object {
 export type DraftView = 'pending' | 'sent' | 'dropped' | 'withdrawn' | 'editing' | 'moved' | 'direct' | 'corrected';
 // How many characters of the reason of a judgment a card shows; the card that Messages measures before it takes a draft has the longest.
 export const reasonLimit = 200;
-// The line that a confirm card has for the judgment of its draft, if any: the judge's reason when it said to ask, and both the verdict and
-// the reason of a dry run, which the owner is shown to decide whether to switch the judgment on. A judgment that sent the draft, and a
-// draft that nobody judged in time, have none.
-function judgmentLine(j?: Judgment) {
+// The line that a confirm card has for the judgment of its draft, if any, and the web page too: the judge's reason when it said to ask, and
+// both the verdict and the reason of a dry run, which the owner is shown to decide whether to switch the judgment on. A judgment that sent
+// the draft, and a draft that nobody judged in time, have none.
+export function judgmentLine(j?: Judgment) {
   if (!j) return;
   const reason = clip(j.reason, reasonLimit);
   if (j.dryRun) return `助手判断（试运行）：${j.send ? '可以直接发' : '要问你'} · ${reason}`;

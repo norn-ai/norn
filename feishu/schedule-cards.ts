@@ -221,22 +221,61 @@ function facts(v: View): Field[] {
     { label: '模式', value: modeLabel(v) },
   ];
 }
-// What a person reads only to make sure: the time zone and the expression of the time and of the time it had, the runs after the next one,
-// what the mode means, and the short id of a schedule that exists, which an agent or the console may ask for.
-function details(v: View) {
-  const lines: string[] = [];
-  if (v.trigger === 'event') lines.push(v.idField ? `事件 ID：取 JSON 里的 ${v.idField}` : '事件 ID：请求体的 SHA-256');
-  else if (v.trigger !== 'message') {
-    lines.push(`时区 ${v.timeZone}，cron：${v.cron}`);
-    if (v.before) lines.push(`原来：时区 ${v.before.timeZone}，cron：${v.before.cron}`);
-  }
-  if (v.next && v.next.length > 1) lines.push('之后：' + v.next.slice(1).join('、'));
-  lines.push(modeMeaning(v));
+// Where the time of schedule v comes from, or the id of its events: the time zone and the expression of the time and of the time it had.
+function sourceNotes(v: View): string[] {
+  if (v.trigger === 'event') return [v.idField ? `事件 ID：取 JSON 里的 ${v.idField}` : '事件 ID：请求体的 SHA-256'];
+  if (v.trigger === 'message') return [];
+  return [
+    `时区 ${v.timeZone}，cron：${v.cron}`,
+    ...(v.before ? [`原来：时区 ${v.before.timeZone}，cron：${v.before.cron}`] : []),
+  ];
+}
+// What the mode of schedule v means, and what its confirmation brings about besides.
+function meaningNotes(v: View): string[] {
   // The secret goes to the agent once the schedule is added, never onto a card, which the people of the chat may read.
-  if (v.trigger === 'event' && v.kind === 'add')
-    lines.push('确认之后，Bridge 把接收地址和密钥交给这个话题里的 Agent，只给这一次；卡片上不显示密钥。');
-  if (v.scheduleId) lines.push('ID：' + v.scheduleId);
+  const secret = '确认之后，Bridge 把接收地址和密钥交给这个话题里的 Agent，只给这一次；卡片上不显示密钥。';
+  return [modeMeaning(v), ...(v.trigger === 'event' && v.kind === 'add' ? [secret] : [])];
+}
+// What a person reads only to make sure: its notes, the runs after the next one, and the short id of a schedule that exists, which an agent
+// or the console may ask for.
+function details(v: View) {
+  const lines = [
+    ...sourceNotes(v),
+    ...(v.next && v.next.length > 1 ? ['之后：' + v.next.slice(1).join('、')] : []),
+    ...meaningNotes(v),
+    ...(v.scheduleId ? ['ID：' + v.scheduleId] : []),
+  ];
   return grey(lines.join('\n'));
+}
+// What the card that asks to confirm schedule v tells of it, in the same words, for the web page on which the owner can confirm it too (see
+// AgentSchedules.waitingProposals), which has its task, its chat and its next runs from elsewhere: its name, when it runs, how, its
+// cooldown when it has one, the notes that a person reads to make sure, and for a change what the schedule is before it.
+export type Facts = {
+  name: string;
+  schedule: string;
+  mode: string;
+  cooldown?: string;
+  notes: string[];
+  current?: { id: string; name: string; schedule: string; cooldown?: string };
+};
+export function factsOf(v: View): Facts {
+  const cooldown = (minutes: number | undefined) =>
+    v.trigger === 'event' ? { cooldown: cooldownWords(minutes) } : undefined;
+  return {
+    name: v.name,
+    schedule: triggerWords(v.trigger, v.phrase),
+    mode: modeLabel(v),
+    ...cooldown(v.cooldown),
+    notes: [...sourceNotes(v), ...meaningNotes(v)],
+    ...(v.scheduleId && {
+      current: {
+        id: v.scheduleId,
+        name: v.formerName ?? v.name,
+        schedule: triggerWords(v.trigger, v.before?.phrase ?? v.phrase),
+        ...cooldown(v.formerCooldown ?? v.cooldown),
+      },
+    }),
+  };
 }
 // What every confirmation card says of schedule v, whatever its outcome. A schedule of mode none has no task to show.
 const about = (v: View) => [

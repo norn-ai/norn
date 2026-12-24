@@ -395,7 +395,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 这两个接口给一个网页用：所有者在上面一次看到所有在等自己处理的事，并直接处理。`GET /api/pending` 列出它们，`POST /api/pending/decide` 处理其中一件。`norn task waiting` 列的是同样的来源（见 [任务](tasks.md) 的「什么在等所有者，所有者在等什么」），但那是给 Agent 看的，文字和条数都截短，也不列对群成员开放的群里的事；网页只给所有者本人看，所以这里全部列出。
 
-在网页上处理和在飞书卡片上点击，由保存这条记录的模块用同一个方法完成。两边同时处理同一件事时只有先到的一个生效，另一个得到「已处理」：草稿不会发两次，请求不会回答两次。
+在网页上处理和在飞书卡片上点击，由保存这条记录的模块用同一个方法完成。两边同时处理同一件事时只有先到的一个生效，另一个得到「已处理」：草稿不会发两次，请求不会回答两次。卡片上告诉所有者的内容，条目里都有，说法也一样。
 
 两个接口都只接受访问密钥（`Authorization: Bearer <访问密钥>`），管理台的登录会话得到 401「这个接口只接受访问密钥」：处理会以所有者的身份发消息，也会让 Agent 继续执行操作。
 
@@ -417,10 +417,10 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 | `kind` | 是什么 | 其他字段 |
 | --- | --- | --- |
-| `draft` | 等所有者确认的草稿，见 [消息](messages.md) 的「待确认卡片」 | `to: {chatId, name, direct}`（`chatId` 是所有者通道的聊天 ID）、`text`、`replyTo?: {sender, text}`、`attachments: {kind, name, size}[]`、`failure?`（上次发送失败的原因）、`editable`（正文已经发出、只差附件时是 false） |
+| `draft` | 等所有者确认的草稿，见 [消息](messages.md) 的「待确认卡片」 | `to: {chatId, name, direct}`（`chatId` 是所有者通道的聊天 ID）、`text`、`prefix?`（发出时加在正文前面的字，例如「【Agent 消息】」，不在 `text` 里）、`replyTo?: {sender, text, at}`（`at` 是原消息的时间，毫秒）、`thread?`（`true` 表示发在飞书话题里）、`attachments: {kind, name, size}[]`、`docAccess?`（`view` 或 `edit`：发出后给这个聊天开放正文里的文档的什么权限）、`judgment?`（助手的判断，和卡片上的那一行一样）、`failure?`（上次发送没有成功的原因）、`editable`（正文已经发出、只差附件时是 false） |
 | `permission` | Agent 的权限请求，见 [话题](topics.md) 的「审批与提问」 | `toolName`、`description?`、`preview`、`decisions`（可以选的操作：`allow`、`allow_always`、`deny`） |
 | `question` | Agent 的提问 | `description?`、`questions: {question, header?, options: {label, description?}[], multiple}[]` |
-| `proposal` | 等所有者确认的定时任务，见 [自动化任务](automation.md) 的「确认卡片」 | `change`（`add` 或 `update`）、`name`、`schedule`（时间的文字描述）、`next`（接下来几次运行，毫秒；不按时间触发的是空的）、`task`、`expiresAt` |
+| `proposal` | 等所有者确认的定时任务，见 [自动化任务](automation.md) 的「确认卡片」 | `change`（`add` 或 `update`）、`current?: {id, name, schedule, cooldown?, task}`（修改时，修改前的样子，`id` 是 ID 的前 8 位）、`name`、`schedule`（时间的文字描述）、`mode`（怎么运行，例如「独立运行」）、`cooldown?`（收到外部事件时触发的任务的冷却时间）、`notes`（卡片上的灰色说明，一行一项：时区和 cron、每次运行在哪里、结果发到哪里等）、`next`（接下来几次运行，毫秒；不按时间触发的是空的）、`task`、`expiresAt` |
 | `blocked` | 停在终端里、只能到终端里处理的 Agent | `waitsOn?` |
 
 - 权限请求和提问包括话题的和后台会话（`norn task ask`、`norn task delegate`）的。话题的请求不管卡片发没发到飞书都列出。没有给出任何可选操作的权限请求、没有问题的提问只能在终端里回答，列成 `blocked`，`waitsOn` 写它在等什么；处理它得到 400。

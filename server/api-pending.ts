@@ -20,8 +20,9 @@ import type { RequestRef } from '../topics/session-requests.ts';
 
 // What waits on the owner, for a web page on which they decide it: GET /api/pending lists it and POST /api/pending/decide decides one item. It
 // reads the same sources as norn task waiting (see Waiting) and leaves nothing out: the page is for the owner alone, so it also has the topics of
-// groups open to their members, every item and every text whole. It decides nothing itself: a decision goes to the module that keeps the
-// record, which applies it as it applies a click on the card in Feishu, so that of the two only the one that comes first takes effect.
+// groups open to their members, every item and every text whole, and all that the card of an item in Feishu tells the owner. It decides nothing
+// itself: a decision goes to the module that keeps the record, which applies it as it applies a click on the card in Feishu, so that of the
+// two only the one that comes first takes effect.
 
 // An item of the list. title is that of its topic or its background ask, machine and agent name the machine and the agent configuration
 // that its agent runs on and as, chat is the chat of its topic, and since is when it began to wait, in ms.
@@ -39,7 +40,7 @@ export type PendingItem = Item &
     | OfWait<DraftWait, 'draftId'>
     | { kind: 'permission'; toolName: string; description?: string; preview: string; decisions: Decision[] }
     | { kind: 'question'; description?: string; questions: NonNullable<AgentRequest['questions']> }
-    | ({ change: 'add' | 'update' } & OfWait<ProposalWait, 'proposalId' | 'change'>)
+    | ({ change: 'add' | 'update' } & OfWait<ProposalWait, 'proposalId'>)
     | { kind: 'blocked'; waitsOn?: string }
   );
 // missing: the kinds of items of which some could not be read, when there are any.
@@ -149,7 +150,7 @@ export class ApiPending {
         return { ...item(requestId(wait)), ...asked(wait.request) };
       case 'proposal': {
         const { proposalId, topic: _, since: __, ...told } = wait;
-        return { ...item(`proposal.${proposalId}`), ...told, change: told.change ? 'update' : 'add' };
+        return { ...item(`proposal.${proposalId}`), ...told, change: told.current ? 'update' : 'add' };
       }
       case 'blocked':
         return { ...item(`blocked.${topic.id}`), kind: wait.kind };

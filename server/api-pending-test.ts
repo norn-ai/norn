@@ -149,6 +149,7 @@ async function pendingFixture() {
         timeZone: 'Asia/Shanghai',
         task,
       }),
+    proposeChange: (change: object) => commands.run(f.m, 'schedules', 'update', { agent: refOf(f, f.t), ...change }),
     // The agent at ref binds itself to a new topic in chat, as norn task bind does.
     async bind(ref: string, chat: string, title: string) {
       await tasks.run(f.m, 'bind', { agent: ref, chat, title });
@@ -264,6 +265,11 @@ test('GET /api/pending lists everything that waits on the owner, the newest firs
       change: 'add',
       name: '每日提交总结',
       schedule: '每天 09:30',
+      mode: '独立运行',
+      notes: [
+        '时区 Asia/Shanghai，cron：30 9 * * *',
+        '每次运行由新的 Agent 在后台执行，不开飞书话题；有需要通知的内容时以机器人发消息，最终回复记为运行结论。',
+      ],
       next,
       task: task.trim(),
       expiresAt: f.now() + 30 * 60000,
@@ -457,6 +463,24 @@ test('a request that offers no decision or no question can only be answered in t
     await f.commit();
   }
   assert.deepEqual(f.answers(), []);
+});
+test('a change of a schedule is listed with what the schedule is before it', async (t) => {
+  const f = await pendingFixture();
+  t.after(f.close);
+  await f.propose('总结昨天的提交');
+  assert.deepEqual(await f.decide((await f.only('proposal')).id, 'confirm'), done);
+  const [{ id }] = f.store.data.schedules;
+  await f.proposeChange({ id, cron: '0 10 * * *', task: '总结上周的提交' });
+  const { change, current, schedule, task } = await f.only('proposal');
+  assert.deepEqual(
+    { change, current, schedule, task },
+    {
+      change: 'update',
+      current: { id: id.slice(0, 8), name: '每日提交总结', schedule: '每天 09:30', task: '总结昨天的提交' },
+      schedule: '每天 10:00',
+      task: '总结上周的提交',
+    },
+  );
 });
 test('while a machine is disconnected everything is listed as before, and a decision that needs it is answered 502 with the name of the machine and leaves the item waiting', async (t) => {
   const f = await pendingFixture();
