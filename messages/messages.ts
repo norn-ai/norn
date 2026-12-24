@@ -1055,15 +1055,16 @@ export class Messages {
       throw e;
     }
   }
-  // The body of draft d with text as its text, and without those mentions whose @name the new text no longer has. The core gives a body that
-  // differs a new key, so the body itself keeps that a send of the text before got no answer. Throws invalid_request for a text that cannot
-  // go out, for one whose card would not fit, as when an agent drafts it (see draft), and once the text of d went out.
+  // The body of draft d with text as its text, and without those mentions whose @name the new text no longer has. The text that d has is no
+  // change, whatever went out: a page may send back what it shows. The core gives a body that differs a new key, so the body itself keeps
+  // that a send of the text before got no answer. Throws invalid_request for a text that cannot go out, for one whose card would not fit,
+  // as when an agent drafts it (see draft), and once the text of d went out.
   rewritten(d: Delivery, text: unknown): Body {
+    const body = d.body as Body;
+    if (text === body.text) return body;
     const progress = this.progress(d);
     if (progress.text) throw refused('invalid_request', textWentOut);
     if (typeof text !== 'string' || !text.trim()) throw refused('invalid_request', '正文不能为空');
-    const body = d.body as Body;
-    if (text === body.text) return body;
     const { to } = d.target as { to: Address };
     const changed: Body = {
       ...body,

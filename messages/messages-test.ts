@@ -2877,9 +2877,8 @@ test('of a click and a decision on the web page about the same draft, whichever 
   for (const r of ended) if (r.status === 'rejected') assert.equal(r.reason.code, 'settled');
   assert.ok(linesOf(f.updates.at(-1)!.card).some((line) => line.includes('发送给 产品讨论')));
 });
-test('a text cannot change once it went out and only an attachment is left, neither on the web page nor from a form that the card still shows; 发送 sends the rest', async (t) => {
-  const f = fixture();
-  t.after(f.close);
+// The draft of a text and two attachments, of which the text went out and the first attachment did not; from here on everything goes out.
+async function textOut(f: ReturnType<typeof fixture>) {
   let down = true;
   f.respond((method) => {
     if (method === 'ownerChat') return chat;
@@ -2890,19 +2889,35 @@ test('a text cannot change once it went out and only an attachment is left, neit
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed' });
   down = false;
   f.calls.length = 0;
-  for (const text of ['改过的正文', '正文'])
-    await assert.rejects(f.messages.decide(d.id, { action: 'send', text }), {
-      code: 'invalid_request',
-      message: '正文已经发出，不能再修改',
-    });
+  return d;
+}
+test('a text cannot change once it went out and only an attachment is left, neither on the web page nor from a form that the card still shows', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const d = await textOut(f);
+  await assert.rejects(f.messages.decide(d.id, { action: 'send', text: '改过的正文' }), {
+    code: 'invalid_request',
+    message: '正文已经发出，不能再修改',
+  });
   f.messages.click(app, click(d, 'send', '改过的正文'));
   await f.flush();
   assert.deepEqual([current(f, d).state, f.calls], ['failed', []]);
-  await f.messages.decide(d.id, { action: 'send' });
-  assert.deepEqual(
-    f.calls.map((c) => c.method),
-    ['ownerImage', 'ownerFile'],
-  );
+});
+test('发送 sends the rest once the text went out, without a text and with the one that went out, from the web page and from the form', async (t) => {
+  const ways: Record<string, (f: ReturnType<typeof fixture>, d: Delivery) => unknown> = {
+    'web, no text': (f, d) => f.messages.decide(d.id, { action: 'send' }),
+    'web, the same text': (f, d) => f.messages.decide(d.id, { action: 'send', text: '正文' }),
+    'form, the same text': (f, d) => f.messages.click(app, click(d, 'send', '正文')),
+  };
+  for (const [name, send] of Object.entries(ways)) {
+    const f = fixture();
+    t.after(f.close);
+    const d = await textOut(f);
+    await send(f, d);
+    await f.flush();
+    const methods = f.calls.map((c) => c.method);
+    assert.deepEqual([current(f, d).state, methods], ['delivered', ['ownerImage', 'ownerFile']], name);
+  }
 });
 test('a draft that the judgment still holds is neither listed nor decided on the web page, also before its record was seen; once its time is up it is both', async (t) => {
   const f = fixture({ judge: true });
