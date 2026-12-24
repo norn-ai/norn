@@ -2057,3 +2057,73 @@ test('the console reads the root sessions and the tree under one with the access
     removeDir(dir);
   }
 });
+
+test('a web page reads the detail of a schedule and where each node of the graph runs with the access key, and nothing without a login or the key', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
+    state = path.join(dir, 'state'),
+    port = await freePort();
+  fs.mkdirSync(state);
+  const app = { name: '助手', appSecret: 's', domain: 'feishu', allowedUsers: ['ou_1'], verifiedAt: null };
+  const binding = { appId: 'x', chatType: 'group', requireMention: true, enabled: true, defaultProjectId: 'p' };
+  const run = { due: 5, at: 5, endedAt: 9, outcome: 'failed', n: 1, reason: 'Agent 没有说明结果就结束了' };
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({
+      machines: [{ id: 'm', name: 'machine-a', enabled: true }],
+      projects: [{ id: 'p', name: '示例', description: '', repos: [], skills: [], workMode: 'isolated' }],
+      agentConfigs: [{ id: 'c', name: '日常', machineId: 'm', kind: 'claude' }],
+      // The app is not connected: a test never reaches Feishu.
+      apps: [{ ...app, id: 'x', appId: 'cli_x', enabled: false }],
+      bindings: [{ ...binding, id: 'b', name: '研发群', chatId: 'oc_1' }],
+      topics: [
+        {
+          ...{ id: 't', bindingId: 'b', appId: 'x', chatId: 'oc_1', rootId: 'om_t', title: '修登录', state: 'closed' },
+          ...{ error: '', messageIds: [], reactions: [], cards: [], createdAt: 6, machineId: 'm', agentConfigId: 'c' },
+          openedBy: { schedule: 's', run: 1 },
+        },
+      ],
+      schedules: [
+        {
+          ...{ id: 's', bindingId: 'b', mode: 'run', cron: '0 9 * * *', timeZone: 'Asia/Shanghai', task: '看看告警' },
+          ...{ paused: true, createdBy: { api: true }, createdAt: 1, handledUntil: 1, count: 1, runs: [run] },
+        },
+      ],
+    }),
+  );
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const get = async (query: string, token = key): Promise<Answer> => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/${query}`, {
+        headers: { ...(token && { authorization: 'Bearer ' + token }) },
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    assert.deepEqual(await get('schedules/detail?id=s', ''), { status: 401, body: { error: '请先登录' } });
+
+    const { status, body } = await get('schedules/detail?id=s');
+    assert.equal(status, 200);
+    const { id, name, trigger, phrase, timeZone, next, task, paused, active, runs } = body;
+    assert.deepEqual(
+      { id, name, trigger, phrase, timeZone, next, task, paused, active, runs },
+      {
+        ...{ id: 's', name: '看看告警', trigger: 'cron', phrase: '每天 09:00', timeZone: 'Asia/Shanghai', next: null },
+        ...{ task: '看看告警', paused: true, active: false, runs: [{ ...run, topics: ['topic:t'] }] },
+      },
+    );
+    const missing = { status: 404, body: { error: '没有这个自动化任务' } };
+    for (const query of ['schedules/detail', 'schedules/detail?id=gone']) assert.deepEqual(await get(query), missing);
+
+    const { nodes } = (await get('graph/tree?node=schedule:s')).body;
+    assert.deepEqual(
+      nodes.map(({ key, chat, machine, agent }: Json) => ({ key, chat, machine, agent })),
+      [
+        { key: 'schedule:s', chat: '研发群', machine: undefined, agent: undefined },
+        { key: 'topic:t', chat: '研发群', machine: 'machine-a', agent: '日常' },
+      ],
+    );
+  } finally {
+    await server.stop();
+    removeDir(dir);
+  }
+});

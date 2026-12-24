@@ -178,6 +178,7 @@ function setup(name: string) {
     });
     const topics = {
       find: (id: string) => (id === topic.id ? topic : undefined),
+      openedByRuns: () => [],
       sessionOf: async () => undefined,
       takesInput: () => true,
       promptRun: async (...args: unknown[]) => {

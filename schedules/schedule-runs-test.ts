@@ -1838,3 +1838,86 @@ test('a schedule retries a failed forget on restart even after handing over to a
     }
   }
 });
+
+test('the detail of a schedule is what the console lists of it, with a name also when it was given none, and names with each run the topics that the run opened, bound itself to or went into, while they are there', async () => {
+  const f = scheduleFixture();
+  withProjects(f, webapp);
+  f.b.defaultProjectId = 'g';
+  try {
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    let roots = 0;
+    const api = agentTasksOf(f, async () => `om_root_${++roots}`);
+    const inChat = { agent: 'a1', chat: '个人助手' };
+    const opened = await api.run(f.m, 'open', { ...inChat, title: '修复登录告警', prompt: '查一下登录告警' });
+    const second = await api.run(f.m, 'open', { ...inChat, title: '修复支付告警', prompt: '查一下支付告警' });
+    // The run of the same number of another schedule opened this one.
+    const [t] = f.store.data.topics;
+    f.store.data.topics.push({ ...t, id: 'elsewhere', state: 'closed', openedBy: { schedule: 'other', run: 1 } });
+    const running = f.schedules.consoleDetail(s.id)!;
+    assert.deepEqual([running.active, running.runs.map((run) => run.outcome)], [true, ['running']]);
+    assert.deepEqual(running.runs[0].topics, [`topic:${opened.topicId}`, `topic:${second.topicId}`]);
+    const bound = await api.run(f.m, 'bind', { ...inChat, title: '持续跟进告警' });
+    await f.settle();
+    // The next run fails: its reason is the one that the owners are told.
+    f.at('2026-11-07T09:00:00+08:00');
+    await f.tick();
+    f.rt.stream(f.rt.agents.at(-1)!.ref).exit();
+    await f.commit();
+
+    const listed = f.schedules.consoleList().find((x) => x.id === s.id)!;
+    const { name, runs, ...detail } = f.schedules.consoleDetail(s.id)!;
+    const { runs: listedRuns, ...rest } = listed;
+    assert.equal('name' in rest, false);
+    assert.equal(name, '总结昨天的提交');
+    assert.deepEqual(detail, rest);
+    assert.deepEqual([detail.phrase, detail.task, detail.paused], ['每天 09:00', '总结昨天的提交', false]);
+    assert.deepEqual(
+      runs.map(({ topics, ...run }) => run),
+      listedRuns,
+    );
+    assert.deepEqual(
+      runs.map(({ n, outcome, topics }) => [n, outcome, topics]),
+      [
+        [1, 'done', [opened, second, bound].map(({ topicId }) => `topic:${topicId}`)],
+        [2, 'failed', []],
+      ],
+    );
+    const [, , notice] = f.posted.at(-1) as [string, string, { card: object }];
+    const { reason } = runs[1];
+    assert.ok(reason && JSON.stringify(notice.card).includes(reason));
+
+    // A topic that is gone, or whose binding is being removed, is no longer named, though the record of the run still names the bound one.
+    f.store.data.topics = f.store.data.topics.filter((t) => t.id !== opened.topicId);
+    f.store.data.topics.find((t) => t.id === bound.topicId)!.going = true;
+    assert.deepEqual(f.schedules.consoleDetail(s.id)!.runs[0].topics, [`topic:${second.topicId}`]);
+
+    f.schedules.remove(s.id);
+    await f.settle();
+    for (const id of [s.id, 'no-such-schedule', '', null]) assert.equal(f.schedules.consoleDetail(id), undefined);
+  } finally {
+    f.close();
+  }
+});
+
+test('the detail of a schedule that goes into a topic names that topic with each run that went into it', async () => {
+  const f = scheduleFixture();
+  try {
+    await f.send({ messageId: 'om_1', content: '盯一下构建' });
+    await f.settle();
+    const [t] = f.store.data.topics;
+    f.at('2026-11-06T08:30:00+08:00');
+    const s = f.schedules.add({ ...daily, name: '每日总结', mode: 'into', topicId: t.id });
+    f.at('2026-11-06T09:00:00+08:00');
+    await f.tick();
+    const { name, runs } = f.schedules.consoleDetail(s.id)!;
+    assert.equal(name, '每日总结');
+    assert.deepEqual(
+      runs.map(({ outcome, topics }) => [outcome, topics]),
+      [['started', [`topic:${t.id}`]]],
+    );
+  } finally {
+    f.close();
+  }
+});

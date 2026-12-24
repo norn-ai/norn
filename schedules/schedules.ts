@@ -44,6 +44,7 @@ import type {
 } from './contracts.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
+import type { GraphNodeKey } from '../tasks/graph-types.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { Routed } from '../capabilities/task-routing.ts';
 import type { TakeOver, Topics } from '../topics/topics.ts';
@@ -302,6 +303,13 @@ export type ConsoleSchedule = Omit<Schedule, Inner> & {
   topicTitle?: string | null;
   address?: string;
 };
+// The detail of a schedule (see consoleDetail): what the console lists of it, always with a name, and with each of its runs the keys of the
+// topics that it led to, as the graph of sessions names them, the oldest first: those that its agent opened or bound itself to, and the one
+// that a run of mode into went into. A topic that is gone is left out.
+export type ConsoleScheduleDetail = Omit<ConsoleSchedule, 'name' | 'runs'> & {
+  name: string;
+  runs: (Run & { topics: GraphNodeKey[] })[];
+};
 // A run of a schedule, by the id of the schedule and the number of the run, as the labels of its session name it (see runOf).
 export type ScheduleRun = { scheduleId: string; run: number };
 // A schedule as list returns it: without its runs, recent events or inner fields, with the time of its next run, and for an event schedule
@@ -330,7 +338,7 @@ type Asked = {
 };
 
 type Deps = {
-  topics: Pick<Topics, 'find' | 'sessionOf' | 'takesInput' | 'promptRun' | 'notify' | 'post'>;
+  topics: Pick<Topics, 'find' | 'openedByRuns' | 'sessionOf' | 'takesInput' | 'promptRun' | 'notify' | 'post'>;
   sessions: Pick<
     Sessions,
     'answer' | 'finalReply' | 'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'settled'
@@ -775,25 +783,39 @@ export class Schedules {
   // messages or events wait, topic title and the address of an event schedule, without their inner fields (see Inner).
   consoleList(): ConsoleSchedule[] {
     const now = this.now();
-    return this.store.data.schedules
-      .filter((s) => !s.going)
-      .map((s) => {
-        const { going, ...rest } = outer(s);
-        const { cronPhrase, nextRun } = this.describeSchedule(s, now);
-        const waiting = isEventSchedule(s) ? waitingEventIds(s).size : (s.pendingMessages?.length ?? 0);
-        return {
-          ...structuredClone({ ...rest, runs: s.runs, ...(s.recentEvents && { recentEvents: s.recentEvents }) }),
-          trigger: triggerOf(s),
-          phrase: cronPhrase,
-          next: nextRun,
-          active: Boolean(s.active),
-          ...(waiting ? { pendingCount: waiting } : {}),
-          ...(s.mode === 'into' && {
-            topicTitle: (s.topicId && this.topics.find(s.topicId)?.title) ?? null,
-          }),
-          ...(isEventSchedule(s) && { address: this.address(s) }),
-        };
-      });
+    return this.store.data.schedules.filter((s) => !s.going).map((s) => this.#consoleView(s, now));
+  }
+
+  // The detail of schedule id (see ConsoleScheduleDetail), or nothing when there is none.
+  consoleDetail(id: string | null): ConsoleScheduleDetail | undefined {
+    const s = this.store.data.schedules.find((x) => x.id === id && !x.going);
+    if (!s) return undefined;
+    const view = this.#consoleView(s, this.now());
+    const opened = this.topics.openedByRuns(s.id);
+    const topicsOf = (run: Run): GraphNodeKey[] => {
+      const ids = opened.filter((topic) => topic.run === run.n).map((topic) => topic.topicId);
+      if (run.topicId && !ids.includes(run.topicId) && this.topics.find(run.topicId)) ids.push(run.topicId);
+      return ids.map((topic): GraphNodeKey => `topic:${topic}`);
+    };
+    return { ...view, name: scheduleName(s), runs: view.runs.map((run) => ({ ...run, topics: topicsOf(run) })) };
+  }
+
+  #consoleView(s: Schedule, now: number): ConsoleSchedule {
+    const { going, ...rest } = outer(s);
+    const { cronPhrase, nextRun } = this.describeSchedule(s, now);
+    const waiting = isEventSchedule(s) ? waitingEventIds(s).size : (s.pendingMessages?.length ?? 0);
+    return {
+      ...structuredClone({ ...rest, runs: s.runs, ...(s.recentEvents && { recentEvents: s.recentEvents }) }),
+      trigger: triggerOf(s),
+      phrase: cronPhrase,
+      next: nextRun,
+      active: Boolean(s.active),
+      ...(waiting ? { pendingCount: waiting } : {}),
+      ...(s.mode === 'into' && {
+        topicTitle: (s.topicId && this.topics.find(s.topicId)?.title) ?? null,
+      }),
+      ...(isEventSchedule(s) && { address: this.address(s) }),
+    };
   }
 
   runs(id: string) {

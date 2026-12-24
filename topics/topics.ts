@@ -979,6 +979,15 @@ export class Topics {
     return t;
   }
 
+  // The topics that the runs of schedule schedule opened or bound themselves to (see Topic.openedBy), while their bindings are there, the oldest
+  // first, each by its id with the number of its run.
+  openedByRuns(schedule: string): { topicId: string; run: number }[] {
+    return this.store.data.topics.flatMap((t) => {
+      const by = t.openedBy;
+      return !t.going && by && 'schedule' in by && by.schedule === schedule ? [{ topicId: t.id, run: by.run }] : [];
+    });
+  }
+
   // The topic with id id, while its binding is there.
   find(id: string) {
     return this.store.data.topics.find((t) => t.id === id && !t.going);

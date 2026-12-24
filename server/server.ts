@@ -853,6 +853,11 @@ const server = http.createServer(async (req, res) => {
       const { status, body: answer } = await sessionGraph.tree(url.searchParams.get('node'));
       return json(res, status, answer);
     }
+    // The detail of a schedule, with the topics that its runs led to.
+    if (p === '/api/schedules/detail' && req.method === 'GET') {
+      const detail = schedules.consoleDetail(url.searchParams.get('id'));
+      return detail ? json(res, 200, detail) : json(res, 404, { error: '没有这个自动化任务' });
+    }
     // Full detail of a background ask for the console: what the list shows of it, its session, and, once that is gone, the latest of its
     // conversation.
     if (p === '/api/asks/detail' && req.method === 'GET') {

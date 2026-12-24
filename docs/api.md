@@ -1,6 +1,6 @@
 # HTTP 接口
 
-这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
+这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，网页客户端读会话关系图和自动化任务详情的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
 
 外部系统给「收到外部事件时」触发的自动化任务交事件的接收地址 `POST /hooks/<任务 ID>` 不在 `/api/` 下，只认那个任务自己的密钥，见下面「外部事件的接收地址」。
 
@@ -61,6 +61,13 @@
 `name` 去掉首尾空白后不能为空，最多 20 个字，只能一行；没有名称的任务在卡片和通知里用任务文字的第一行代替（见 [自动化任务](automation.md) 的「名称」）。
 
 `GET /api/state` 里的 `schedules` 带 `name`（有名称时）、`trigger`、`senderIds`、`phrase`、`next`、`active` 和 `pendingCount`（有攒下的消息或排着的事件时），`bindings` 带 `seenBots`。收到外部事件时触发的任务另带 `address`（接收地址）、`idField`、`cooldown` 和 `recentEvents`（最近 50 个事件：时间、事件 ID、链接和结果，见 [自动化任务](automation.md) 的「最近的事件」）。`/api/state` 和别的接口都不带密钥、密钥的集合 `scheduleSecrets` 和任务挂的链接 `taskRefs`。
+
+`GET /api/schedules/detail?id=<任务 ID>` 要求登录或访问密钥，只读，回答 200 和一个自动化任务的详情。字段和 `/api/state` 里 `schedules` 的一项一样，多两样：
+
+- `name` 总有值：没有名称的任务取任务文字第一行的开头，和卡片上的叫法一样。
+- `runs` 是最近 20 次运行，旧的在前，每条除了运行记录的字段（`due`、`at`、`endedAt`、`outcome`、`n`、`conclusion`、`reason` 等，`reason` 和失败通知里写的是同一句）还有 `topics`：这次运行的 Agent 开出的和把自己绑定成的话题，`into` 模式是发进去的那个话题，每个是关系图里的 `key`（`topic:<ID>`），最早建的在前。只列还在的话题，没有时是空列表。
+
+没有 `id`、没有这个任务或者它正在删除时回答 404 和 `{error: '没有这个自动化任务'}`。
 
 管理台的「自动化任务」页对收到外部事件时触发的任务显示触发方式「收到外部事件时」、接收地址、冷却时间、排着的事件数和最近的事件，可以改名称和任务文字（模式 `none` 的没有任务文字，不显示这一栏），没有「立即运行」，也不提供新建和重置密钥。
 
@@ -637,6 +644,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `POST /api/runs`、`GET /api/runs…` | `topics/api-runs.ts` 的 `ApiRuns`，记录存取是 `topics/api-run-records.ts`。启动参数和临时工作目录由 `capabilities/agent-spec.ts` 的 `AgentSpecs` 准备，起 Agent、交提示、跟随一轮由会话层的 `sessions/sessions.ts`（`Sessions`）做，会话层通过 `machines/machine-runtime.ts` 的代理按游标读取机器事件流（见 [会话层](sessions.md)）。 |
 | `GET /api/state` 的 `asks`、`GET /api/asks/detail` | `asks/asks.ts` 的 `Asks.view` 和 `Asks.transcriptOf`，`server/server.ts` 的 `askDetail`（`sessions` 用 `Sessions.get` 看会话还在不在）；会话不在了才读对话，用 `topics/topic-detail.ts` 的 `TopicDetail.readTranscript`，字段的类型是 `server/console-state.ts` 的 `ConsoleAsk` 和 `ConsoleAskDetail`。 |
 | `GET /api/topics/detail` | `topics/topic-detail.ts` 的 `TopicDetail`，`sessions` 用 `Sessions.list` 按话题的标签找，找不到时才用 `TopicDetail.readTranscript` 读 `transcript`；根消息只读一次，链接、`rootPosition` 和 `rootAt` 都从它来；字段的类型是同一个文件的 `ConsoleTopicDetail`。 |
+| `GET /api/schedules/detail` | `schedules/schedules.ts` 的 `Schedules.consoleDetail`，和 `/api/state` 的列表用同一份视图；运行开出的话题用 `Topics.openedByRuns` 找；字段的类型是同一个文件的 `ConsoleScheduleDetail`。 |
 | `GET /api/graph/roots`、`GET /api/graph/tree` | `tasks/session-graph.ts` 的 `SessionGraph` 向话题、后台会话和自动化任务取事实，`tasks/graph.ts` 的 `graphRoots` 和 `graphTree` 推出上游、根和树；字段的类型是 `tasks/graph-types.ts`。 |
 | `GET /api/sessions/events` | `server/server.ts` 的 `sessionEvents`：检查会话 ID 的个数和 `limit`，按 2,000,000 个字符的上限裁剪；读事件和其余参数的检查在 `sessions/sessions.ts` 的 `Sessions.events`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），交给会话用 `ResidentSessions.notice`（`topics/resident-sessions.ts`）。 |
