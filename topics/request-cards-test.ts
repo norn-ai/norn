@@ -721,6 +721,7 @@ test('a request that waits is listed whole, with its topic, its session and sinc
         topic: f.t,
         session: f.t.session,
         request: JSON.parse(JSON.stringify(inSession(r))),
+        card: true,
       })),
     );
     for (const { since } of waits) assert.ok(since! >= before && since! <= Date.now());

@@ -15,8 +15,8 @@ export function waitingLines(view: WaitingView, now: number) {
       case 'blocked':
         return `${topic}的 Agent 正在终端里等待操作，要所有者到终端里处理。`;
       case 'request':
-        // A background ask has no card.
-        if (item.waitsOn) return `${topic}的 Agent ${item.waitsOn}，要所有者在网页上或者到终端里处理。`;
+        // No card can take the answer.
+        if (item.waitsOn) return `${topic}的 Agent ${item.waitsOn}，要所有者到终端里处理。`;
         return `${topic}有一张「${item.request}」卡片在等所有者点。`;
       case 'draft': {
         const to = item.direct ? `发给${item.to}的私聊` : `发到「${item.to}」`;

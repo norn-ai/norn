@@ -1,4 +1,4 @@
-import { clip, title } from '../feishu/request-cards.ts';
+import { answerable, clip, title } from '../feishu/request-cards.ts';
 import type { Ask } from '../asks/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { Attachment } from '../feishu/outbound-cards.ts';
@@ -28,8 +28,8 @@ import { upstreamBlock } from './upstream.ts';
 //   (the chat, by its id in the owner channel, and its name, or that of the other person of a direct chat), its text, the message that it
 //   answers, if it answers one, its attachments, why its last send failed when it did, and whether its text can still change; since is when
 //   the agent drafted it;
-// - a permission or a question of its agent, whose session is session, that can be answered now (see topics/session-requests.ts); without
-//   since when the session does not know when it opened;
+// - a permission or a question of its agent, whose session is session, that can be answered now (see topics/session-requests.ts), and whether
+//   the thread of its topic shows a card for it; without since when the session does not know when it opened;
 // - its agent, which waits in its terminal for something that only the owner can do there; without since in the same way;
 // - a schedule that its agent submitted, which waits to be confirmed: the id of the proposal, the short id of the schedule that it changes
 //   (none for a new one), the schedule's name as people read it (see schedules/names.ts), when it runs, its next runs, its task, when its
@@ -51,6 +51,7 @@ export type RequestWait = {
   topic: Topic | Ask;
   session: string;
   request: AgentRequest;
+  card?: true;
   since?: number;
 };
 export type BlockedWait = { kind: 'blocked'; topic: Topic | Ask; since?: number };
@@ -79,8 +80,8 @@ export type OwnerOn = OpenTopic | UnansweredAsk;
 
 // What waits on the owner as the view tells it to an agent, which needs to know that it waits and not all that it says:
 // - a draft with the beginning of its text;
-// - a request of the agent of a topic by the title of its card, and one of a background ask, which has no card, by what its agent waits on
-//   (see requestWords);
+// - a request by the title of its card, and with what its agent waits on (see requestWords) when no card can take the answer: that of a
+//   background ask, one whose card Feishu refused, and one that only the terminal can answer (see answerable);
 // - a proposal with the beginning of its task.
 type Told =
   | (Omit<DraftWait, 'to' | 'replyTo' | 'attachments' | 'editable'> & { to: string; direct: boolean })
@@ -199,8 +200,9 @@ function told(item: OnOwner): Told {
       return { kind, topic, draftId, to: to.name, direct: to.direct, text: clip(text, textShown), ...failed, since };
     }
     case 'request': {
-      const request = title(item.request);
-      return { kind, topic, request, ...('askers' in topic && { waitsOn: requestWords(item.request) }) };
+      const { request, card } = item;
+      const onCard = card && answerable(request);
+      return { kind, topic, request: title(request), ...(!onCard && { waitsOn: requestWords(request) }) };
     }
     case 'blocked':
       return { kind, topic };

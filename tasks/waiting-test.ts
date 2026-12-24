@@ -255,6 +255,28 @@ test('a permission or question card that nobody answered is listed with its titl
   }
 });
 
+test('a request whose card Feishu refused is not told as a card that waits for a click: the owner answers it in the terminal until its card is there', async () => {
+  const f = await waitingFixture();
+  try {
+    const t = await f.start(f.dm, 'om_1', '修登录');
+    const reply = f.topics.deps.reply;
+    f.topics.deps.reply = async () => {
+      throw Error('飞书未连接');
+    };
+    f.rt.requests[f.ref(t)] = [bash];
+    await f.report(t, 'request');
+    const topic = `- 话题「修登录」（在「私聊」，话题 ID ${t.id}）`;
+    const told = async () => (await f.told(f.ref(t)))[1];
+    assert.equal(await told(), `${topic}的 Agent 在等一个权限请求的回答（Bash），要所有者到终端里处理。`);
+    f.topics.deps.reply = reply;
+    await f.topics.tick();
+    await f.settle();
+    assert.equal(await told(), `${topic}有一张「权限确认 · Bash」卡片在等所有者点。`);
+  } finally {
+    f.close();
+  }
+});
+
 test('an agent that waits in its terminal is listed once the notice of that wait was given, and no longer once it goes on', async () => {
   const f = await waitingFixture();
   try {
