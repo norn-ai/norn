@@ -12,9 +12,17 @@ import type { Binding } from '../feishu/contracts.ts';
 export type ChatEntry = { name: string; chatType: Binding['chatType']; enabled: boolean };
 
 // A chat in which a message of the owner gets an agent to work, as GET /api/chats lists it for a web page on which the owner hands out work:
-// the ID that Feishu gives the chat and its app, by which the page finds them in Feishu, whether it is a direct chat with the bot, and
-// whether a resident agent takes the messages there.
-export type WorkChat = { chatId: string; name: string; direct: boolean; appId: string; resident?: true };
+// the ID that Feishu gives the chat and its app, by which the page finds them in Feishu, whether it is a direct chat with the bot, the name
+// of the bot, and whether a resident agent takes the messages there. The name of a chat alone does not say who gets the message: every
+// direct chat may be named 私聊, and a group may be bound to several apps.
+export type WorkChat = {
+  chatId: string;
+  name: string;
+  direct: boolean;
+  bot: string;
+  appId: string;
+  resident?: true;
+};
 
 export class Chats {
   #store: Store;
@@ -41,6 +49,7 @@ export class Chats {
           chatId: b.chatId,
           name: b.name,
           direct,
+          bot: app.name,
           appId: app.appId,
           ...(hasResident(b) && { resident: true as const }),
         },
