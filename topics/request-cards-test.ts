@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { check } from '../feishu/request-cards.ts';
+import { check } from '../sessions/requests.ts';
 import { agentNameOf } from './agent-name.ts';
 import type { AgentRequest as RuntimeRequest } from '../runtimes/herdr/terminal.ts';
 import type { AgentRequest } from '../sessions/session-types.ts';

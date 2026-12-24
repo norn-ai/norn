@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { check } from '../feishu/request-cards.ts';
+import { check } from '../sessions/requests.ts';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {

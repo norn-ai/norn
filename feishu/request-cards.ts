@@ -1,5 +1,5 @@
-import crypto from 'node:crypto';
 import type { CardActionEvent } from '@larksuite/channel';
+import { answerable, check } from '../sessions/requests.ts';
 import { hideAddressesInPlainText } from './card-text.ts';
 import type { AgentRequest, Answer, Decision, RequestQuestion } from '../sessions/session-types.ts';
 // Feishu cards (JSON 2.0) for the requests an agent waits on (see AgentRequest in agent-runtime.ts), and the answers read back from their clicks
@@ -36,15 +36,6 @@ const decisions = {
 };
 const refused = '用户在飞书中拒绝了这次操作';
 export const title = (r: AgentRequest) => (r.kind === 'question' ? 'Agent 提问' : '权限确认 · ' + r.toolName);
-// What a card shows. A runtime may count request ids from 1 again after a restart, as herdr does, so an id alone can name another request.
-// The fields go in the order and the places that they had before the runtime interface, so that the cards of permissions posted then keep
-// their check; those of questions, whose questions changed shape, are drawn again once they are clicked (see #applyClick in
-// topics/request-cards.ts).
-export function check(r: AgentRequest) {
-  const choices = r.kind === 'question' ? [undefined, r.questions] : [r.decisions, undefined];
-  const shown = [r.kind, r.toolName, r.description, r.inputPreview, ...choices];
-  return crypto.createHash('sha256').update(JSON.stringify(shown)).digest('hex').slice(0, 16);
-}
 // Building blocks shared with the adoption cards and the cards without a header (see adoption.ts and message-cards.ts).
 // Every plain text element of a card goes through here, so that no address reaches Feishu's content audit (see card-text.ts).
 export const plain = (content: string) => ({
@@ -151,10 +142,6 @@ function question(q: RequestQuestion, i: number, form?: Form) {
     },
   ];
 }
-// Whether request r can be answered anywhere but in the terminal: a permission says what it takes, and a question what it asks. A runtime
-// that could not read the whole of a request reports it without that, and an answer would be an empty one.
-export const answerable = (r: AgentRequest) =>
-  r.kind === 'question' ? Boolean(r.questions?.length) : Boolean(r.decisions?.some((d) => decisions[d]));
 // The card of a waiting request. Every drawing needs its own render number: the channel drops a click that repeats the card, person and
 // button value of an earlier one. form holds the choices of a submission to keep when a question card is drawn again, and unsure says that
 // nobody knows whether the agent got an earlier submission.

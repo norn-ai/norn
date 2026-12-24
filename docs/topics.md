@@ -1228,7 +1228,7 @@ Claude Code 粘贴文字时，会把以图片扩展名结尾、指向已有文�
 
 ### 审批与提问卡片
 
-话题侧的请求卡片同步、点击处理在 `topics/request-cards.ts`（`RequestCards`）。Agent 在等的请求由会话层从运行时报上来（`request.opened`、`request.closed`，见 [会话层](sessions.md)），话题不再自己轮询请求。Claude 和 Codex 的 `PermissionRequest` hook 总是把请求交给 Herdr。Bridge 启动的 Codex 不用沙箱、不要求批准，实际不会走到这里；接管的 Codex 会话仍按它自己的启动参数审批。
+话题侧的请求卡片同步、点击处理在 `topics/request-cards.ts`（`RequestCards`）。Agent 在等的请求由会话层从运行时报上来（`request.opened`、`request.closed`，见 [会话层](sessions.md)），话题不再自己轮询请求。一个请求能不能在终端以外回答、是不是同一个请求，规则在 `sessions/requests.ts`，卡片、网页的接口和 `norn task waiting` 都用它。Claude 和 Codex 的 `PermissionRequest` hook 总是把请求交给 Herdr。Bridge 启动的 Codex 不用沙箱、不要求批准，实际不会走到这里；接管的 Codex 会话仍按它自己的启动参数审批。
 
 pane 当前的 Agent 打开了外部回答设置时，Herdr 让 hook 等待答案，否则立即结束请求，终端照常弹出确认框。
 

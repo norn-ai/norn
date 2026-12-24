@@ -1,5 +1,5 @@
 import { isRecord } from '../store/core.ts';
-import { answerable, check } from '../feishu/request-cards.ts';
+import { answerable, check } from '../sessions/requests.ts';
 import { refused } from '../tasks/decisions.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { AgentRequest, Answer, SessionState } from '../sessions/session-types.ts';

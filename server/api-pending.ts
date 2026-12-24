@@ -1,7 +1,7 @@
 import { publicText } from '../store/core.ts';
+import { answerable, check } from '../sessions/requests.ts';
 import { mayHaveTakenEffect } from '../sessions/sessions.ts';
 import { whereItRuns } from '../capabilities/agent-configs.ts';
-import { answerable, check } from '../feishu/request-cards.ts';
 import { refused } from '../tasks/decisions.ts';
 import { newComplaints } from '../tasks/owner-waits.ts';
 import { requestWords } from '../tasks/waiting.ts';

@@ -1,6 +1,5 @@
 import {
   title,
-  check,
   answered,
   answeredSomehow,
   pending,
@@ -10,6 +9,7 @@ import {
   expired,
   failed,
 } from '../feishu/request-cards.ts';
+import { check } from '../sessions/requests.ts';
 import { mayHaveTakenEffect } from '../sessions/sessions.ts';
 import { refused } from '../tasks/decisions.ts';
 import { agentNameOf } from './agent-name.ts';

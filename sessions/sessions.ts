@@ -43,8 +43,8 @@ import type {
 // their way to the agent carry the id of the runtime input that carries them, which the runtime delivers at most once, so after a restart
 // they are delivered again under the same id and never typed twice.
 //
-// What it knows nothing of: agent configurations, roles and skills, Feishu, schedules, HTTP. The labels of a session and the names of the
-// consumers come from the layers above, which this keeps and filters on without reading them.
+// What it knows nothing of: agent configurations, roles and skills, chat platforms, schedules, HTTP. The labels of a session and the names of
+// the consumers come from the layers above, which this keeps and filters on without reading them.
 
 // How long the sessions that ended, with their events, are kept.
 export const retentionMs = 7 * 24 * 3600000;
@@ -573,7 +573,7 @@ export class Sessions {
   }
 
   // Answers request request of the agent of session id; the request closes as answered once the runtime says so. Who may answer is for the
-  // layers above, which may have several people answer at once, in Feishu and on a web page: of their answers only one goes to the runtime.
+  // layers above, which may have several people answer at once: of their answers only one goes to the runtime.
   // While it is on its way every other one rejects with request_answering, and once the runtime took it with request_not_found, as for a
   // request that the agent no longer waits on, also one of an agent that exited. The request is then no longer among those that the session
   // waits on (see SessionState), although its request.closed event comes later. When the answer does not get through, the request waits as
