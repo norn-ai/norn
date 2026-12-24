@@ -385,7 +385,7 @@ test('the detail says where the root message of the topic is in its chat and whe
   }
 });
 
-test('the detail of the topic of a resident agent, which is the whole chat and has no root message, reads none', async () => {
+test('the detail of the topic of a resident agent, which is the whole chat and has no root message, says so and reads none', async () => {
   const f = setup('resident-root');
   try {
     f.addTopic({ rootId: 'bridge:1' });
@@ -402,7 +402,7 @@ test('the detail of the topic of a resident agent, which is the whole chat and h
       readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
     });
     const body = (await detail.get('t1')).body as ConsoleTopicDetail;
-    assert.deepEqual([body.chatId, body.feishuUrlKind], ['oc_chat1', 'chat']);
+    assert.deepEqual([body.chatId, body.feishuUrlKind, body.resident], ['oc_chat1', 'chat', true]);
     assert.deepEqual(['rootPosition' in body, 'rootAt' in body, reads], [false, false, 0]);
   } finally {
     f.close();
@@ -439,6 +439,8 @@ test('topic detail keeps the task optional and independent of the open session a
     assert.equal('task' in answer.body, 'task' in detail);
     assert.deepEqual(answer.body.sessions, detail.sessions);
     assert.equal(store.residents.has(topic.id), Boolean(topic.resident));
+    // As the list and the graph of sessions mark it: true on the topic of a resident agent, and left out of every other.
+    assert.deepEqual(['resident' in answer.body, answer.body.resident], ['resident' in detail, topic.resident]);
   }
   assert.equal(store.links.idFor('absent'), undefined);
 });

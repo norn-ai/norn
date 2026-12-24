@@ -42,6 +42,8 @@ export type ConsoleTopicDetail = {
   createdAt: number;
   endedAt?: number;
   chatId: string;
+  // True on the topic of a resident agent, which is the whole direct chat, and absent on every other.
+  resident?: true;
   // Where the root message of the topic stands in its chat, and when it was sent, in ms, as Feishu says it: a client that knows the chat but
   // not the ids that Feishu gives an app finds the thread by them. Absent when the message cannot be read or does not say, and on the topic
   // of a resident agent, which has no root message.
@@ -175,6 +177,7 @@ export class TopicDetail {
         createdAt: topic.createdAt,
         ...(topic.endedAt !== undefined && { endedAt: topic.endedAt }),
         chatId: topic.chatId,
+        ...(this.store.residents.has(topic.id) && { resident: true as const }),
         ...(rootPosition !== undefined && { rootPosition }),
         ...(rootAt !== undefined && { rootAt }),
         chatName: binding?.name ?? '',

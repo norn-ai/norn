@@ -11,6 +11,7 @@ function example(id: string, title: string, task?: TopicTaskInfo, resident = fal
     state: 'ready' as const,
     chatId: 'oc_chat1',
     agentName: 'feishu-' + id.slice(0, 8),
+    ...(resident && { resident: true as const }),
   };
   const topic: ConsoleTopic = {
     ...common,
@@ -19,7 +20,6 @@ function example(id: string, title: string, task?: TopicTaskInfo, resident = fal
     rootId: 'om_' + id,
     session: id,
     status: 'idle',
-    ...(resident && { resident: true as const }),
   };
   const detail: ConsoleTopicDetail = {
     ...common,

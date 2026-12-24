@@ -1516,7 +1516,7 @@ test('sessions page renders all topic examples without plugin-private fields', a
       expect(key in detail).toBe(false);
     }
     expect(topic.resident === undefined || topic.resident === true).toBe(true);
-    expect('resident' in detail).toBe(false);
+    expect(detail.resident).toBe(topic.resident);
   }
 
   const state = sampleState();
