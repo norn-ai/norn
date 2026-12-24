@@ -20,6 +20,7 @@ import {
   commandsOf,
   agentFixture,
   assert,
+  bash,
   channel,
   coded,
   cotPath,
@@ -427,40 +428,36 @@ test('a resident agent that cannot start is tried again at once by the next mess
   }
 });
 test('the opening of a new context says what waits on the owner and what the owner waits on, in the direct chats', async () => {
-  const f = residentFixture();
+  const f = residentFixture({});
   try {
+    // A work topic of the chat, of before the resident was on, whose agent waits on a request that nobody answered.
+    await f.send({ messageId: 'om_work', content: '修登录' });
+    await f.settle();
+    const [work] = f.store.data.topics;
+    f.rt.requests[refOf(f, work)] = [bash];
+    f.rt.stream(refOf(f, work)).open(1);
+    await f.commit();
+    f.b.resident = residentSetting;
     await talk(f, 'om_1', '开个话题修登录页', '好');
-    const [resident] = f.store.data.topics;
-    // A work topic of the chat whose agent waits on a card that nobody answered, and one whose agent exited.
-    f.store.data.topics.push(
-      {
-        ...resident,
-        id: 't-login',
-        rootId: 'om_root_login',
-        title: '修登录',
-        session: undefined,
-
-        cards: [{ request: '1', messageId: 'om_card', title: '权限确认 · Bash' }],
-      },
-      {
-        ...resident,
-        id: 't-gone',
-        rootId: 'om_root_gone',
-        title: '整理周报',
-        session: undefined,
-        state: 'closed',
-      },
-    );
-    f.store.links.link('t-login', f.tasks.create('修登录').id);
+    const resident = residentOf(f);
+    // Another one, whose agent exited.
+    f.store.data.topics.push({
+      ...resident,
+      id: 't-gone',
+      rootId: 'om_root_gone',
+      title: '整理周报',
+      session: undefined,
+      state: 'closed',
+    });
     f.store.links.link('t-gone', f.tasks.create('整理周报').id);
     await askForHandoff(f);
     await finishTurn(f, refOf(f, resident), '没有要交接的事。');
-    const [first] = promptsTo(f, refOf(f, resident));
-    assert.ok(first.includes('在等所有者处理的事：\n- 话题「修登录」'));
-    assert.ok(first.includes('有一张「权限确认 · Bash」卡片在等所有者点。'));
-    assert.ok(first.includes('所有者在等的事：\n'));
-    assert.ok(first.includes('- 话题「整理周报」（在「个人助手」，话题 ID t-gone）：Agent 已退出'));
-    assert.ok(!first.includes('话题「常驻 Agent」'), 'the resident is not a topic that the owner waits on');
+    const told = promptsTo(f, refOf(f, resident)).join('\n');
+    assert.ok(told.includes(`在等所有者处理的事：\n- 话题「${work.title}」`));
+    assert.ok(told.includes('有一张「权限确认 · Bash」卡片在等所有者点。'));
+    assert.ok(told.includes('所有者在等的事：\n'));
+    assert.ok(told.includes('- 话题「整理周报」（在「个人助手」，话题 ID t-gone）：Agent 已退出'));
+    assert.ok(!told.includes('话题「常驻 Agent」'), 'the resident is not a topic that the owner waits on');
   } finally {
     f.close();
   }

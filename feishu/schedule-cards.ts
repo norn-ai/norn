@@ -1,7 +1,7 @@
-import { card, plain, grey, by, clip } from './request-cards.ts';
+import { card, plain, grey, decidedBy, clip } from './request-cards.ts';
 import { summaryOf } from './message-cards.ts';
 import { hideAddressesInPlainText } from './card-text.ts';
-import type { ButtonValue } from './request-cards.ts';
+import type { ButtonValue, Decider } from './request-cards.ts';
 import type { Mode, TriggerKind } from '../schedules/contracts.ts';
 // Feishu cards (JSON 2.0) about schedules: the card that asks a person to confirm a schedule that the agent of a topic submitted, or a change
 // to one (see AgentSchedules), and what it shows once clicked or expired, without buttons; the card of a run that goes into a topic; and the
@@ -47,8 +47,9 @@ export type View = {
   idField?: string;
   resident?: boolean;
 };
-// How a card ends (see settledCard): confirmed or cancelled by the person openId, expired, or failed for reason.
-export type Outcome = { result: 'confirmed' | 'cancelled' | 'expired' | 'failed'; openId?: string; reason?: string };
+// How a card ends (see settledCard): confirmed or cancelled by who, expired, or failed for reason.
+export type Outcome =
+  { result: 'confirmed' | 'cancelled'; who: Decider } | { result: 'expired' } | { result: 'failed'; reason: string };
 type Result = 'pending' | Outcome['result'];
 const headings: Record<View['kind'], Record<Result, string>> = {
   add: {
@@ -275,16 +276,22 @@ export function pendingCard(v: View, id: string, expires: string) {
     },
   ]);
 }
-// The card once settled: result confirmed or cancelled by the person openId, expired, or failed for reason.
-export function settledCard(v: View, { result, openId, reason }: Outcome) {
-  // A click that confirmed or cancelled has the person who clicked.
-  const end = {
-    confirmed: () => by('已确认', openId!),
-    cancelled: () => by('已取消', openId!),
-    expired: () => plain('过期前没有确认，没有生效'),
-    failed: () => plain('没有生效：' + reason),
-  }[result]();
-  return headed(header(v, result), [...about(v), end]);
+// The card once settled as outcome.
+export function settledCard(v: View, outcome: Outcome) {
+  return headed(header(v, outcome.result), [...about(v), endLine(outcome)]);
+}
+// The line of a settled card that says how it ended.
+function endLine(outcome: Outcome) {
+  switch (outcome.result) {
+    case 'confirmed':
+      return decidedBy('确认', outcome.who);
+    case 'cancelled':
+      return decidedBy('取消', outcome.who);
+    case 'expired':
+      return plain('过期前没有确认，没有生效');
+    case 'failed':
+      return plain('没有生效：' + outcome.reason);
+  }
 }
 
 // A run of a schedule that goes into a topic: the schedule's name, the run's number, the schedule's time in words, the wall time that the

@@ -1,6 +1,7 @@
 import { consoleState } from './console-topics.ts';
 import { sessionRefOf } from './topics.ts';
 import { sessionWords, statusWords, taskWords } from './opened-topics.ts';
+import { waitsOf } from './session-requests.ts';
 import type { Store } from './storage.ts';
 import type { Ask } from '../asks/contracts.ts';
 import type { OpenedBy, SessionRef, Topic } from './contracts.ts';
@@ -45,15 +46,14 @@ export class TopicViews {
     return state ? sessionWords(state) : statusWords[t.state];
   }
 
-  // The open topics whose agent waits in its terminal for something that only the owner can do there; Bridge does not record when the agent
-  // began to wait.
+  // The open topics whose agent waits in its terminal for something that only the owner can do there, each with since when.
   async stuckAgents(): Promise<BlockedWait[]> {
-    const stuck: BlockedWait[] = [];
-    for (const t of this.#store.data.topics) {
-      const state = await this.#sessionOf(t);
-      if (state?.status === 'stuck' && state.stuck === 'terminal') stuck.push({ kind: 'blocked', topic: t });
-    }
-    return stuck;
+    const open = this.#store.data.topics.filter((t) => t.state === 'open' && t.session && !t.going);
+    const stuck = open.map(async (topic): Promise<BlockedWait[]> => {
+      const { terminal } = await waitsOf(this.#topics.sessions, topic.session!);
+      return terminal ? [{ kind: 'blocked', topic, ...terminal }] : [];
+    });
+    return (await Promise.all(stuck)).flat();
   }
 
   // The topics of the owner's direct chats whose task has not ended, whoever opened them, which the owner waits on: what each agent is doing,

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { check } from '../feishu/request-cards.ts';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -1010,7 +1011,7 @@ test('norn task waiting lists the agent of a background ask that waits in its te
     f.rt.stream(agent.ref).open(1);
     await f.commit();
     assert.deepEqual(await onOwner(f), [
-      `- 后台会话「评审 MR」（ID ${id}）的 Agent 在等一个权限请求的回答（Bash），要所有者到终端里处理。`,
+      `- 后台会话「评审 MR」（ID ${id}）的 Agent 在等一个权限请求的回答（Bash），要所有者在网页上或者到终端里处理。`,
     ]);
     f.rt.requests.a2 = [];
     f.rt.stream(agent.ref).withdraw(1);
@@ -1020,6 +1021,46 @@ test('norn task waiting lists the agent of a background ask that waits in its te
   } finally {
     f.close();
   }
+});
+
+test('the requests of the agents of background asks and delegations wait for the owner, who answers each once: a second decision while the first is on its way, or after it, answers nobody', async (t) => {
+  const f = await askFixture();
+  t.after(f.close);
+  const asked = await askAway(f);
+  const { topicId: delegated } = await f.api.run(f.m, 'delegate', { agent: 'a1', title: '修登录', text: '修好登录页' });
+  await f.settle();
+  const refs = f.rt.agents.slice(-2).map((a) => a.ref);
+  for (const ref of refs) {
+    f.rt.requests[ref] = [bash];
+    f.rt.stream(ref).open(1);
+  }
+  await f.commit();
+  const waits = await f.asks.waitingRequests();
+  assert.deepEqual(
+    waits.map((wait) => [wait.topic.id, wait.session, wait.request.toolName, typeof wait.since]),
+    [asked, delegated].map((id) => [id, id, 'Bash', 'number']),
+  );
+  assert.deepEqual(await f.asks.stuckAgents(), []);
+  const answers = () => f.rt.calls.filter((c) => c[0] === 'answer').map((c) => [c[1].agent, c[1].answer.decision]);
+  const [first, second] = waits.map(({ session, request }) => ({
+    decide: (action: string) => f.asks.decide(session, { request: request.id, check: check(request) }, { action }),
+  }));
+  const settled = { code: 'settled' };
+  const onItsWay = first.decide('allow');
+  await assert.rejects(first.decide('deny'), settled);
+  await onItsWay;
+  await assert.rejects(first.decide('deny'), { code: 'request_not_found' });
+  await assert.rejects(second.decide('send'), { code: 'invalid_request' });
+  assert.deepEqual(answers(), [[refs[0], 'allow']]);
+  assert.deepEqual(
+    (await f.asks.waitingRequests()).map((wait) => wait.session),
+    [delegated],
+  );
+  await f.sessions.close(delegated);
+  await f.settle();
+  await assert.rejects(second.decide('allow'), settled);
+  assert.deepEqual(await f.asks.waitingRequests(), []);
+  assert.deepEqual(answers(), [[refs[0], 'allow']]);
 });
 
 test('a background completion reaches its asker once and never reopens a closed asker', async (t) => {

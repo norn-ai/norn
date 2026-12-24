@@ -128,8 +128,9 @@ export type Schedule = {
   senderIds?: string[];
   task: string;
   paused: boolean;
-  // Who confirmed the schedule on the card of which topic, or api when created via API or console.
-  createdBy: { topicId?: string; openId?: string; api?: true };
+  // Who confirmed the schedule on the card of which topic, or web when the owner confirmed it on the web page; or api when created via API or
+  // console.
+  createdBy: { topicId?: string; openId?: string; api?: true; web?: true };
   createdAt: number;
   handledUntil: number;
   count: number;

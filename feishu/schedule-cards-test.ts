@@ -213,7 +213,7 @@ test('the mode reads as a short label with its meaning in the notes, and a sched
 
 test('a settled card keeps what the schedule is, drops the buttons, colours its header by the outcome and ends with how it ended; the id of a schedule that exists is in the grey notes', () => {
   const confirmed = { ...weekdays, scheduleId: 'a1b2c3d4' };
-  assert.deepEqual(readScheduleCard(settledCard(confirmed, { result: 'confirmed', openId: 'ou_user' })), {
+  assert.deepEqual(readScheduleCard(settledCard(confirmed, { result: 'confirmed', who: { openId: 'ou_user' } })), {
     title: '定时任务已生效',
     subtitle: '每日提交总结 · 每周一至周五 09:30',
     template: 'green',
@@ -232,7 +232,7 @@ test('a settled card keeps what the schedule is, drops the buttons, colours its 
   const unscheduled = { ...weekdays, next: undefined };
   for (const [outcome, title, template, end] of [
     [
-      { result: 'cancelled', openId: 'ou_other' },
+      { result: 'cancelled', who: { openId: 'ou_other' } },
       '定时任务已取消',
       'grey',
       { tag: 'markdown', content: '已取消 · <at id=ou_other></at>' },
@@ -255,8 +255,8 @@ test('a settled card keeps what the schedule is, drops the buttons, colours its 
   const update = { ...unscheduled, kind: 'update' as const, scheduleId: 'a1b2c3d4' };
   assert.deepEqual(
     [
-      settledCard(update, { result: 'confirmed', openId: 'ou_user' }),
-      settledCard(update, { result: 'cancelled', openId: 'ou_user' }),
+      settledCard(update, { result: 'confirmed', who: { openId: 'ou_user' } }),
+      settledCard(update, { result: 'cancelled', who: { openId: 'ou_user' } }),
       settledCard(update, { result: 'expired' }),
       settledCard(update, { result: 'failed', reason: '定时任务不存在' }),
     ].map((c) => [c.header.title.content, c.header.subtitle?.content]),
@@ -401,7 +401,7 @@ test('a schedule triggered by external events is an 自动化任务 on its cards
   const changed = readScheduleCard(
     settledCard(
       { ...event, kind: 'update', formerName: 'CI 通知', scheduleId: 'a1b2c3d4', formerCooldown: 5 },
-      { result: 'confirmed', openId: 'ou_user' },
+      { result: 'confirmed', who: { openId: 'ou_user' } },
     ),
   );
   assert.equal(changed.title, '自动化任务已修改');

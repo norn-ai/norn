@@ -176,7 +176,7 @@ function judgmentLine(j?: Judgment) {
 // 发送失败：<failure> above the text when the last attempt failed (failure, else the delivery's error). progress is what of its send went out
 // (see Outbox): once the text did, 修改 is gone, and dropped says what went out. editing: a form whose input, named text, holds the text,
 // with 发送, which submits it, and 取消; it holds the body without the agent prefix, which prefix shows on the other views while it is on. sent, dropped and withdrawn keep the text but have no buttons; sent says what became of the doc access. Every button carries {draft:<its action>,deliveryId:d.id,render}: every drawing of a card that can be clicked needs its own render
-// number (see pending in request-cards.ts).
+// number (see pending in request-cards.ts). onWeb says that the owner decided on the web page, which sent and dropped then tell.
 export function draftCard(
   d: Delivery,
   view: DraftView,
@@ -189,6 +189,7 @@ export function draftCard(
     progress,
     prefix = false,
     judgment,
+    onWeb = false,
   }: {
     topic: string;
     render: number;
@@ -198,6 +199,7 @@ export function draftCard(
     progress?: Progress;
     prefix?: boolean;
     judgment?: Judgment;
+    onWeb?: boolean;
   },
 ): object {
   const to = (d.target as { to: Address }).to,
@@ -269,11 +271,15 @@ export function draftCard(
     });
   if (view === 'sent') {
     const receipt = d.receipt as Receipt;
-    elements.push(plain(`已发送给 ${to.chatName} · ${wallTime(receipt.at, now)}`));
+    elements.push(plain(`${onWeb ? '已在网页上' : '已'}发送给 ${to.chatName} · ${wallTime(receipt.at, now)}`));
     if (body.docAccess) elements.push(plain(opened(body.docAccess, receipt)));
   }
-  if (view === 'dropped')
-    elements.push(plain(went === undefined ? '未发送' : `已发出正文${went ? `和 ${went} 个附件` : ''}，其余未发送`));
+  if (view === 'dropped') {
+    const cancelled = onWeb ? '已在网页上取消发送' : '未发送';
+    elements.push(
+      plain(went === undefined ? cancelled : `已发出正文${went ? `和 ${went} 个附件` : ''}，其余${cancelled}`),
+    );
+  }
   if (view === 'withdrawn') elements.push(plain('Agent 已撤回'));
   return untitled(title, elements, { update_multi: true });
 }

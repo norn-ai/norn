@@ -1,5 +1,5 @@
 import { wallTime } from '../feishu/outbound-cards.ts';
-import type { OnOwner, OwnerOn, Place, Shown, WaitingView } from './waiting.ts';
+import type { OwnerOn, Place, Shown, WaitingView } from './waiting.ts';
 
 // The words of what waits on the owner and what the owner waits on (see waiting.ts), as norn task waiting prints them and as the first
 // prompt of each session of the resident agent carries them (see sessionPreamble in topics/resident.ts). norn task loads this on the machine
@@ -9,12 +9,14 @@ import type { OnOwner, OwnerOn, Place, Shown, WaitingView } from './waiting.ts';
 // waits on, each line naming the topic by its title, its chat and its id.
 export function waitingLines(view: WaitingView, now: number) {
   const time = (at: number) => wallTime(at, now);
-  const onOwner = (item: Shown<OnOwner>) => {
+  const onOwner = (item: WaitingView['onOwner']['items'][number]) => {
     const topic = placeText(item.topic);
     switch (item.kind) {
       case 'blocked':
-        return `${topic}的 Agent ${item.waitsOn ?? '正在终端里等待操作'}，要所有者到终端里处理。`;
+        return `${topic}的 Agent 正在终端里等待操作，要所有者到终端里处理。`;
       case 'request':
+        // A background ask has no card.
+        if (item.waitsOn) return `${topic}的 Agent ${item.waitsOn}，要所有者在网页上或者到终端里处理。`;
         return `${topic}有一张「${item.request}」卡片在等所有者点。`;
       case 'draft': {
         const to = item.direct ? `发给${item.to}的私聊` : `发到「${item.to}」`;

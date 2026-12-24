@@ -238,7 +238,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 
 **结果怎么到提请求的一方。** 提请求的一方（`asker`）是第一条输入的 `replyTo`，不是交办时也是会话的默认消费方。提请求的是另一个后台会话（它的 Agent 不写 `--chat` 又提了请求）时，会话层把结果作为一条输入写进那个会话的收件箱，和事件在同一个事务里落盘，那个会话的 Agent 空闲时收到（见 [会话层](sessions.md) 的「输入的结果交给谁」）；那个会话已经结束或者不在了，就不交，记一条日志。提请求的是话题时，`replyTo` 是话题本身（`topic:<话题 ID>`），会话层把结果交给这个外部消费方，话题转交给它当时的会话：话题换了会话照样交到，会话结束了而话题能重新开始时重新打开再交（见 [话题](topics.md) 的「交给话题的东西」）。话题的线程里不说转交了什么，所有者看到的是话题的 Agent 读了以后写的回复；话题的 Agent 空闲退出了，结果照样在它的会话的收件箱里等，会话层重新启动它再交；常驻 Agent 提的请求，结果同样交给它的会话（见 [常驻 Agent](resident.md)）。`Asks` 自己的外部消费方 `ask-<ID>` 只读它自己需要的几类事件（`turn.ended`、`failed`、`closed`），用来知道还有哪些输入在等结果、会话什么时候结束，不交给任何人。
 
-**请求和卡住。** 后台会话没有卡片，会话层现在也不回答权限请求和提问，所以 Agent 在等请求或者停在终端里时，提请求的一方被告知一次（见上面的表），要有人到终端里处理：运行时里它在「后台调用」分组下。
+**请求和卡住。** 后台会话没有卡片。Agent 在等权限请求或提问的回答时，所有者可以在网页上回答（`Asks.decide`，见 [HTTP 接口](api.md) 的「等所有者处理的事」），也可以到终端里处理；停在终端里的确认上时只能到终端里处理。这两种情况提请求的一方都被告知一次（见上面的表）。在终端里处理时，它在运行时的「后台调用」分组下。
 
 **期限和工作目录。**
 
@@ -459,14 +459,14 @@ SQLite 的读取是同步的，读的时候控制面不处理别的事，所以�
 
 `norn task waiting` 列出两组：在等所有者处理的事，和所有者在等的事。所有者问有什么要处理的、自己在等什么，或者 Agent 要提醒所有者之前用；什么值得提醒、什么时候提醒，由读它的 Agent 判断，Bridge 不定提醒的规则和期限。它每次调用时从现有的记录现推，不另外存任何东西，也不产生新的事件，所以不会和记录对不上。
 
-在等所有者处理的事有四种：
+在等所有者处理的事有四种，网页上的列表（`GET /api/pending`，见 [HTTP 接口](api.md) 的「等所有者处理的事」）用的是同样的来源：
 
-- **卡在终端里的 Agent**：话题的 Agent 在终端里等一件飞书回答不了的事（话题的会话是 `stuck`，原因是终端，`TopicViews.stuckAgents`，见 [话题](topics.md) 的「飞书回答不了的交互」）。会话层依据运行时的阻塞事件判断，Agent 继续处理后就不再列。后台会话的 Agent 停在终端里的确认上、或者在等一个权限请求或提问的回答时也在这一组（`Asks.stuckAgents`，从会话层的 `stuck` 和 `requests` 看）：后台会话没有卡片，这些都要所有者到终端里处理，所以和话题卡在终端里的 Agent 一样列出，写后台会话的标题和 ID，以及它在等什么（「正在终端里等待操作」，或者「在等一个权限请求的回答（<工具名>）」「在等一个提问的回答（<第一个问题>）」）；Agent 往下走了就不再列。机器不在线的不列，它等的是机器，不是所有者。
-- **没人回答的审批和提问卡片**：打开着的话题的记录上还有的请求卡片。请求被回答、失效或者 Agent 不再等它时记录会去掉，正在由飞书的点击回答的不算。写卡片的标题（例如「权限确认 · Bash」「Agent 提问」）。
+- **卡在终端里的 Agent**：话题的 Agent 在终端里等一件飞书回答不了的事（话题的会话是 `stuck`，原因是终端，`TopicViews.stuckAgents`，见 [话题](topics.md) 的「飞书回答不了的交互」）。会话层依据运行时的阻塞事件判断，Agent 继续处理后就不再列。后台会话的 Agent 停在终端里的确认上时也在这一组（`Asks.stuckAgents`）。机器不在线的不列，它等的是机器，不是所有者。
+- **没人回答的权限请求和提问**：打开着的话题和后台会话的 Agent 在等的请求，以会话层的 `requests` 为准，不看卡片：飞书拒收了卡片的请求也在等所有者。正在处理的（卡片上点了，或者网页上回答了，还没有结果）不算。话题的写卡片的标题（例如「权限确认 · Bash」「Agent 提问」）；后台会话没有卡片，写它的标题和 ID，以及它在等什么（「在等一个权限请求的回答（<工具名>）」或「在等一个提问的回答（<第一个问题>）」），要所有者在网页上或者到终端里处理。
 - **等所有者确认的草稿**：任务还开着、要以所有者身份发出、在等确认（awaiting）或者发送失败等着重发（failed）的交付。助手判断还扣着、判断的时间没到的草稿在等助手，不在等所有者，所以不算，时间到了才算；任务结束以后草稿不能再发，也不算。写发给谁（私聊写人名，群写群名）、正文的开头（最多 80 个字）、起草的时间，失败过的写上次失败的原因。
 - **等所有者点确认的定时任务卡片**：`scheduleProposals` 中已经发出、还没过期的确认卡片（见 [自动化任务](automation.md) 的「确认卡片」）。写新建还是修改哪个定时任务（新建的写名称，修改的写名称和 ID 的前 8 位，例如「修改定时任务「每日站会提醒」（a1b2c3d4）」）、什么时候运行、任务文字的开头（最多 80 个字）、卡片发出的时间和过期的时间。发出的时间是过期时间减去卡片的有效期 30 分钟。
 
-卡住的 Agent 和卡片没有时间：Bridge 没有记下 Agent 从什么时候开始等，卡片也只记了请求 ID、消息 ID 和标题，没有发出的时间。为了不另存状态，这两种只写现在的样子。
+卡住的 Agent 和请求不写时间，只写现在的样子：它们正挡着一个 Agent，不按等了多久排。
 
 所有者在等的事有三种：
 
@@ -474,7 +474,7 @@ SQLite 的读取是同步的，读的时候控制面不处理别的事，所以�
 - **还没有结果的后台请求**：后台会话还在启动，或者已经开好、而有输入还没有结果（`askers` 里还有，也就是这条输入所在的一轮还没结束、也没有失败），而交这些输入的一方还在：它是话题时，话题的会话还是它现在打开着的那个；是后台会话时，后台会话还在启动或开着。写谁请的、Agent 现在的状态（启动中、运行中、等待操作、空闲；会话已经结束时是「Agent 已退出」）和最近一次交给它输入的时间（`lastInputAt`）。Agent 停在终端里或者在等请求时，这条输入还没有结果，所以照样列出，状态是「等待操作」。
 - **写了 `--chat` 的 `norn task ask` 还没有回复的请求**：被问的话题的会话里，有输入指定了另一个会话（提请求的话题或后台会话）做消费方、还没有结果（正在这一轮里，或者还排着，`Sessions.get` 的 `replyTo`），或者话题还在启动、存着这样的消息（`pending` 里带着 `replyTo`）。写谁请的、被问的 Agent 的状态，以及最近一次交给它消息的时间（它任务最后一条输入的时间，没有时取话题创建的时间）。这条输入有了结果（这一轮结束，或者失败）就不再列：结果是会话层按输入记的，所以不用像以前那样比较任务日志里输入和输出的先后，也不会在回复已经交回、话题还没转发完的几秒里显示成还没有回复。所有者在被问的话题里发的消息没有指定别的会话做消费方，不算在内。
 
-每一项都写话题的标题、所在的聊天和话题 ID；后台会话没有聊天，写成「后台会话「<标题>」（ID <后台会话 ID>）」，提请求的一方是后台会话时也这样写（`--json` 里它的 `chat` 是空的）。Agent 可以用这个 ID 去 `history`，或者告诉所有者是哪个话题、哪个后台会话。每组按时间从新到旧排，没有时间的（卡住的 Agent 和卡片）排在最前，因为它们是现在正挡着一个 Agent 的事；每组最多列 20 项，更多的写「另外还有 N 项没有列出。」，一组什么都没有时写「没有。」。`--json` 输出 Bridge 的回答。
+每一项都写话题的标题、所在的聊天和话题 ID；后台会话没有聊天，写成「后台会话「<标题>」（ID <后台会话 ID>）」，提请求的一方是后台会话时也这样写（`--json` 里它的 `chat` 是空的）。Agent 可以用这个 ID 去 `history`，或者告诉所有者是哪个话题、哪个后台会话。每组按时间从新到旧排，卡住的 Agent 和请求排在最前，因为它们是现在正挡着一个 Agent 的事；每组最多列 20 项，更多的写「另外还有 N 项没有列出。」，一组什么都没有时写「没有。」。`--json` 输出 Bridge 的回答。
 
 没有放进来的：同事发给所有者的消息（在另一个部署自己的列表里）、所有者在等同事回复的事、管理台的页面和推送提醒。
 
@@ -490,7 +490,7 @@ SQLite 的读取是同步的，读的时候控制面不处理别的事，所以�
 
 ### 实现
 
-`tasks/waiting.ts` 的 `Waiting` 把各模块的回答放在一起，不引用它们的类，由组合根（`server/server.ts`）把来源按顺序交给它：在等所有者的是 `TopicViews.stuckAgents`（`topics/topic-views.ts`）、`RequestCards.waitingCards`（`topics/request-cards.ts`）、`Messages.waitingDrafts`（`messages/messages.ts`）、`AgentSchedules.waitingProposals`（`schedules/agent-schedules.ts`）和 `Asks.stuckAgents`；所有者在等的是 `TopicViews.openInDirectChats` 和 `TopicViews.unansweredAsks`，以及 `Asks.unanswered`（`asks/asks.ts`）。每个模块只回答自己的记录；话题和后台会话的状态要问会话层，所以这些回答是异步的，`Waiting.view` 也是。`Waiting.counts` 判断一个话题或后台会话算不算来源（`Chats.ownersOnly`，挂在任务上的链接用同一个判断），`Waiting.allowCaller` 判断调用方（依次问 `Schedules.runOf`、`ApiRuns.holds`、`Asks.holds` 和 `Topics.topicOf`：调用方的话题要打开着；再用 `upstreamBlock` 沿跟随回复的一方往上查，经 `Topics.replyFollowers`、`Topics.topicOfConsumer` 和 `Asks.find`）。Agent 读到的文字是 `tasks/waiting-lines.ts` 的 `waitingLines`，单独成一个文件，是因为 `norn task` 在 Agent 的机器上运行，只要文字，不要控制面上的视图和调用方检查。
+`tasks/waiting.ts` 的 `Waiting` 把各模块的回答放在一起，不引用它们的类，由组合根（`server/server.ts`）把来源按顺序交给它：在等所有者的是 `TopicViews.stuckAgents`（`topics/topic-views.ts`）、`RequestCards.waitingRequests`（`topics/request-cards.ts`）、`Messages.waitingDrafts`（`messages/messages.ts`）、`AgentSchedules.waitingProposals`（`schedules/agent-schedules.ts`）、`Asks.stuckAgents` 和 `Asks.waitingRequests`。这些来源给出每件事的全部内容，网页的接口（`server/api-pending.ts` 的 `ApiPending`）用的是同一组；`Waiting` 只把其中一部分写给 Agent，正文和任务文字截到 80 个字；所有者在等的是 `TopicViews.openInDirectChats` 和 `TopicViews.unansweredAsks`，以及 `Asks.unanswered`（`asks/asks.ts`）。每个模块只回答自己的记录；话题和后台会话的状态要问会话层，所以这些回答是异步的，`Waiting.view` 也是。`Waiting.counts` 判断一个话题或后台会话算不算来源（`Chats.ownersOnly`，挂在任务上的链接用同一个判断），`Waiting.allowCaller` 判断调用方（依次问 `Schedules.runOf`、`ApiRuns.holds`、`Asks.holds` 和 `Topics.topicOf`：调用方的话题要打开着；再用 `upstreamBlock` 沿跟随回复的一方往上查，经 `Topics.replyFollowers`、`Topics.topicOfConsumer` 和 `Asks.find`）。Agent 读到的文字是 `tasks/waiting-lines.ts` 的 `waitingLines`，单独成一个文件，是因为 `norn task` 在 Agent 的机器上运行，只要文字，不要控制面上的视图和调用方检查。
 
 常驻 Agent 每个新会话的第一条消息带着同一份视图（见 [常驻 Agent](resident.md) 的「新会话的第一条消息」），由 `Topics` 的依赖 `waiting` 取 `Waiting.view`，不经过调用方检查：那是 Bridge 自己交给常驻会话的。
 

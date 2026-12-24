@@ -84,7 +84,7 @@ async function waitingFixture({ judge = false } = {}) {
   const waiting = new Waiting({
     onOwner: [
       () => views.stuckAgents(),
-      () => f.topics.requestCards.waitingCards(),
+      () => f.topics.requestCards.waitingRequests(),
       () => messages.waitingDrafts(),
       () => f.agents.waitingProposals(),
     ],
@@ -474,9 +474,10 @@ test('each group lists the newest first, what has no time before the rest, at mo
       kind: 'draft',
       topic: record('d' + i),
       draftId: 'draft-' + i,
-      to: '王五',
-      direct: true,
+      to: { chatId: 'oc_w', name: '王五', direct: true },
       text: '第 ' + i + ' 条',
+      attachments: [],
+      editable: true,
       since: at(9, i),
     }));
     const stuck: OnOwner = { kind: 'blocked', topic: record('s') };

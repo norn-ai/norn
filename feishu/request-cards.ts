@@ -30,15 +30,15 @@ export type Click = {
   action: { value?: ButtonValue; formValue?: Form; option?: string };
 };
 const decisions = {
-  allow: { label: '允许', type: 'primary', done: '已允许', template: 'green' },
-  allow_always: { label: '总是允许', type: 'default', done: '已总是允许', template: 'green' },
-  deny: { label: '拒绝', type: 'danger', done: '已拒绝', template: 'red' },
+  allow: { label: '允许', type: 'primary', template: 'green' },
+  allow_always: { label: '总是允许', type: 'default', template: 'green' },
+  deny: { label: '拒绝', type: 'danger', template: 'red' },
 };
 const refused = '用户在飞书中拒绝了这次操作';
 export const title = (r: AgentRequest) => (r.kind === 'question' ? 'Agent 提问' : '权限确认 · ' + r.toolName);
 // What a card shows. A runtime may count request ids from 1 again after a restart, as herdr does, so an id alone can name another request.
 // The fields go in the order and the places that they had before the runtime interface, so that the cards of permissions posted then keep
-// their check; those of questions, whose questions changed shape, are drawn again once they are clicked (see #settle in
+// their check; those of questions, whose questions changed shape, are drawn again once they are clicked (see #applyClick in
 // topics/request-cards.ts).
 export function check(r: AgentRequest) {
   const choices = r.kind === 'question' ? [undefined, r.questions] : [r.decisions, undefined];
@@ -66,6 +66,11 @@ export const card = (heading: string, template: string, elements: object[]) => (
 });
 // open_id comes from the app's allowlist, which only holds ou_ ids.
 export const by = (text: string, openId: string) => ({ tag: 'markdown', content: `${text} · <at id=${openId}></at>` });
+// Who decided what a card asks: the person openId, who clicked it, or the owner on the web page (see tasks/decisions.ts).
+export type Decider = { openId: string } | 'web';
+// The line of a settled card that says what was decided, such as 允许, and by whom.
+export const decidedBy = (what: string, who: Decider) =>
+  who === 'web' ? plain(`已在网页上${what}`) : by('已' + what, who.openId);
 // An option of a select: the text shown and the value that a submission carries.
 export const option = (content: string, value: string) => ({ text: { tag: 'plain_text', content }, value });
 // A select of one option in a form, showing the option whose value is initial when given.
@@ -193,17 +198,17 @@ export function answerOf(r: AgentRequest, { value, formValue }: Click['action'])
   }
   return { answers };
 }
-// The card once someone answered from Feishu: the answer and who gave it, without buttons.
-export function settled(r: AgentRequest, a: Answer, openId: string) {
+// The card once someone answered from Feishu or on the web page: the answer and who gave it, without buttons.
+export function settled(r: AgentRequest, a: Answer, who: Decider) {
   if ('decision' in a) {
     const d = decisions[a.decision];
-    return card(title(r), d.template, [...describe(r), by(d.done, openId)]);
+    return card(title(r), d.template, [...describe(r), decidedBy(d.label, who)]);
   }
   // Answers come only for a question (see answerOf).
   const questions = r.kind === 'question' ? (r.questions ?? []) : [];
   return card(title(r), 'green', [
     ...questions.map((q) => plain(`${q.question}\n回答：${a.answers[q.question].join('、')}`)),
-    by('已回答', openId),
+    decidedBy('回答', who),
   ]);
 }
 // Cards of records whose request is gone; only the title is kept in the record.

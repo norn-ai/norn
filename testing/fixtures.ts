@@ -1182,8 +1182,9 @@ export function waitingOf(f: { store: Store; topics: Topics; asks?: Asks; schedu
   return new Waiting({
     onOwner: [
       () => views.stuckAgents(),
-      () => f.topics.requestCards.waitingCards(),
+      () => f.topics.requestCards.waitingRequests(),
       async () => (await f.asks?.stuckAgents()) ?? [],
+      async () => (await f.asks?.waitingRequests()) ?? [],
     ],
     ownerOn: [
       () => views.openInDirectChats(),

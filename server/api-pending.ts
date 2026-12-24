@@ -1,0 +1,201 @@
+import { publicText } from '../store/core.ts';
+import { kinds } from '../capabilities/agent-configs.ts';
+import { check } from '../feishu/request-cards.ts';
+import { refused } from '../tasks/decisions.ts';
+import { requestWords } from '../tasks/waiting.ts';
+import type { Store } from './storage.ts';
+import type { Ask } from '../asks/contracts.ts';
+import type { Asks } from '../asks/asks.ts';
+import type { Messages } from '../messages/messages.ts';
+import type { AgentSchedules } from '../schedules/agent-schedules.ts';
+import type { AgentRequest, Decision } from '../sessions/session-types.ts';
+import type { WebDecision } from '../tasks/decisions.ts';
+import type { DraftWait, OnOwner, ProposalWait, RequestWait, Source } from '../tasks/waiting.ts';
+import type { Chats } from '../topics/chats.ts';
+import type { Topic } from '../topics/contracts.ts';
+import type { RequestCards } from '../topics/request-cards.ts';
+import type { RequestRef } from '../topics/session-requests.ts';
+
+// What waits on the owner, for a web page on which they decide it: GET /api/pending lists it and POST /api/pending/decide decides one item. It
+// reads the same sources as norn task waiting (see Waiting) and leaves nothing out: the page is for the owner alone, so it also has the topics of
+// groups open to their members, every item and every text whole. It decides nothing itself: a decision goes to the module that keeps the
+// record, which applies it as it applies a click on the card in Feishu, so that of the two only the one that comes first takes effect.
+
+// An item of the list. title is that of its topic or its background ask, machine and agent name the machine and the agent configuration
+// that its agent runs on and as, chat is the chat of its topic, and since is when it began to wait, in ms.
+type Item = { id: string; title: string; machine: string; agent: string; chat?: string; since?: number };
+export type PendingItem = Item &
+  (
+    | ({ kind: 'draft' } & Pick<DraftWait, 'to' | 'text' | 'replyTo' | 'attachments' | 'failure' | 'editable'>)
+    | { kind: 'permission'; toolName: string; description?: string; preview: string; decisions: Decision[] }
+    | { kind: 'question'; description?: string; questions: NonNullable<AgentRequest['questions']> }
+    | ({ kind: 'proposal'; change: 'add' | 'update' } & Pick<
+        ProposalWait,
+        'name' | 'schedule' | 'next' | 'task' | 'expiresAt'
+      >)
+    | { kind: 'blocked'; waitsOn?: string }
+  );
+
+type Deps = {
+  onOwner: Source<OnOwner>[];
+  chats: Pick<Chats, 'of'>;
+  messages: Pick<Messages, 'decide'>;
+  requestCards: Pick<RequestCards, 'decide'>;
+  agentSchedules: Pick<AgentSchedules, 'decide'>;
+  asks: Pick<Asks, 'decide' | 'find'>;
+};
+type Answer = { status: number; body: { ok: true } | { error: string } };
+
+// The statuses of the decisions that did not take effect, by the code of their error: what was sent is no decision on the item, or nothing is
+// left to decide. Every other failure is one of the work that the decision asked for, 502.
+const statuses: Record<string, number> = {
+  invalid_request: 400,
+  settled: 409,
+  request_not_found: 409,
+  process_not_found: 409,
+  session_not_found: 409,
+  closed: 409,
+};
+// What the owner is told when the answer to a request did not reach the agent on machine, by the code of the error.
+const notAnswered: Record<string, (machine: string) => string> = {
+  request_not_found: () => gone,
+  process_not_found: () => gone,
+  session_not_found: () => gone,
+  closed: () => gone,
+  machine_offline: (machine) => `${machine} 与 Bridge 断开连接`,
+  runtime_unreachable: (machine) => `${machine} 的 Agent 运行时连不上`,
+  timed_out: (machine) => `${machine} 没有及时响应，不能确定 Agent 有没有收到`,
+};
+const gone = 'Agent 不再等待这个请求';
+
+export class ApiPending {
+  #store: Pick<Store, 'data'>;
+  #deps: Deps;
+
+  constructor(store: Pick<Store, 'data'>, deps: Deps) {
+    this.#store = store;
+    this.#deps = deps;
+  }
+
+  // GET /api/pending: every item, the newest first and those without a time last.
+  async list(): Promise<{ items: PendingItem[] }> {
+    const waits = await Promise.all(this.#deps.onOwner.map((source) => source()));
+    const items = waits.flat().map((wait) => this.#item(wait));
+    return { items: items.sort((a, b) => (b.since ?? -Infinity) - (a.since ?? -Infinity) || 0) };
+  }
+
+  // POST /api/pending/decide {id, action, text?, answers?}: 200 once the decision took effect, for a draft once it went out.
+  async decide({ id, action, text, answers }: Record<string, unknown>): Promise<Answer> {
+    const decision = { action, ...(text !== undefined && { text }), ...(answers !== undefined && { answers }) };
+    const item = parsed(id);
+    if (!item) return { status: 400, body: { error: 'ID 无效' } };
+    try {
+      await this.#apply(item, decision);
+      return { status: 200, body: { ok: true } };
+    } catch (e) {
+      const words = item.kind === 'request' && notAnswered[e.code]?.(this.#machineNameOf(item.session));
+      const error = words || publicText(e.message);
+      return { status: statuses[e.code] ?? 502, body: { error: error || '处理没有成功' } };
+    }
+  }
+
+  // Hands decision to the module that keeps the record of item.
+  #apply(item: ItemRef, decision: WebDecision): Promise<void> {
+    const { messages, agentSchedules, asks, requestCards } = this.#deps;
+    switch (item.kind) {
+      case 'draft':
+        return messages.decide(item.id, decision);
+      case 'proposal':
+        return agentSchedules.decide(item.id, decision);
+      case 'request':
+        return (asks.find(item.session) ? asks : requestCards).decide(item.session, item.ref, decision);
+      case 'blocked':
+        throw refused('invalid_request', 'Agent 停在终端里，只能到终端里处理');
+    }
+  }
+
+  // What waits, as an item of the list.
+  #item(wait: OnOwner): PendingItem {
+    const { topic, since } = wait;
+    const holder = 'askers' in topic ? topic : this.#store.data.topics.find((t) => t.id === topic.id);
+    const chat = 'askers' in topic ? undefined : this.#deps.chats.of(topic)?.name;
+    const item = (id: string): Item => ({
+      id,
+      title: topic.title,
+      machine: this.#machineOf(holder),
+      agent: this.#agentOf(holder),
+      ...(chat !== undefined && { chat }),
+      ...(since !== undefined && { since }),
+    });
+    switch (wait.kind) {
+      case 'draft': {
+        const { kind, draftId, to, text, replyTo, attachments, failure, editable } = wait;
+        const optional = { ...(replyTo && { replyTo }), ...(failure !== undefined && { failure }) };
+        return { ...item(`draft.${draftId}`), kind, to, text, attachments, editable, ...optional };
+      }
+      case 'request':
+        return { ...item(requestId(wait)), ...asked(wait.request) };
+      case 'proposal': {
+        const { kind, proposalId, name, schedule, next, task, expiresAt } = wait;
+        const change = wait.change === undefined ? 'add' : 'update';
+        return { ...item(`proposal.${proposalId}`), kind, change, name, schedule, next, task, expiresAt };
+      }
+      case 'blocked':
+        return { ...item(`blocked.${topic.id}`), kind: wait.kind };
+    }
+  }
+
+  // The machine of the agent of session, which a topic or a background ask holds.
+  #machineNameOf(session: string) {
+    return this.#machineOf(this.#deps.asks.find(session) ?? this.#store.data.topics.find((t) => t.session === session));
+  }
+
+  #machineOf(holder: Topic | Ask | undefined) {
+    return this.#store.data.machines.find((m) => m.id === holder?.machineId)?.name ?? '未知机器';
+  }
+
+  // The name of the agent configuration that the agent of holder was started with; an agent that was taken over from its terminal has none, and
+  // goes by its kind.
+  #agentOf(holder: Topic | Ask | undefined) {
+    const config = this.#store.data.agentConfigs.find((c) => c.id === holder?.agentConfigId);
+    if (config) return config.name;
+    const kind = holder && ('askers' in holder ? holder.kind : holder.adopted?.kind);
+    return kind ? (kinds[kind] ?? kind) : 'Agent';
+  }
+}
+
+// What the agent asks with request: the decisions that it offers, or its questions. One that offers nothing to answer with can only be answered
+// in the terminal.
+function asked(request: AgentRequest) {
+  const description = request.description ? { description: request.description } : {};
+  if (request.kind === 'permission' && request.decisions?.length) {
+    const { kind, toolName, inputPreview: preview, decisions } = request;
+    return { kind, toolName, ...description, preview, decisions };
+  }
+  if (request.kind === 'question' && request.questions?.length)
+    return { kind: request.kind, ...description, questions: request.questions };
+  return { kind: 'blocked' as const, waitsOn: requestWords(request) };
+}
+
+// An item by its id, which says which record it is and stays the same while the item waits: draft.<delivery>, proposal.<proposal>,
+// blocked.<topic or background ask>, and request.<session>.<request>.<check>, whose session and request are in base64url, since a runtime
+// names its requests as it likes. A runtime can give a number to another request later, which the check of what was asked tells apart.
+type ItemRef =
+  { kind: 'draft' | 'proposal' | 'blocked'; id: string } | { kind: 'request'; session: string; ref: RequestRef };
+
+const requestId = ({ session, request }: RequestWait) =>
+  ['request', encoded(session), encoded(request.id), check(request)].join('.');
+const encoded = (text: string) => Buffer.from(text).toString('base64url');
+const decoded = (text: string) => Buffer.from(text, 'base64url').toString();
+
+// The item that id names, or nothing for what is no id of an item.
+function parsed(id: unknown): ItemRef | undefined {
+  if (typeof id !== 'string') return undefined;
+  const [kind, ...parts] = id.split('.');
+  if (!parts.every(Boolean)) return undefined;
+  if (kind === 'request' && parts.length === 3)
+    return { kind, session: decoded(parts[0]), ref: { request: decoded(parts[1]), check: parts[2] } };
+  if ((kind === 'draft' || kind === 'proposal' || kind === 'blocked') && parts.length === 1)
+    return { kind, id: parts[0] };
+  return undefined;
+}

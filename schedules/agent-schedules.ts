@@ -4,7 +4,7 @@ import { isEventSchedule, isMode, isMessageSchedule, triggerOf } from './schedul
 import { checkName, scheduleName, short } from './names.ts';
 import { pendingCard, settledCard } from '../feishu/schedule-cards.ts';
 import { fits } from '../feishu/message-cards.ts';
-import { clip } from '../feishu/request-cards.ts';
+import { refused } from '../tasks/decisions.ts';
 import type { Store } from './storage.ts';
 import type { App } from '../feishu/contracts.ts';
 type Destination = Pick<Topic, 'id' | 'title' | 'bindingId' | 'appId'>;
@@ -13,24 +13,23 @@ import type { EventRecord, Proposal, Submission, Schedule, Run, TriggerKind } fr
 import type { Topics } from '../topics/topics.ts';
 import type { Schedules, Listed } from './schedules.ts';
 import type { Platforms } from '../feishu/platform.ts';
-import type { Click } from '../feishu/request-cards.ts';
+import type { Click, Decider } from '../feishu/request-cards.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { View, Outcome } from '../feishu/schedule-cards.ts';
+import type { WebDecision } from '../tasks/decisions.ts';
 import type { ProposalWait } from '../tasks/waiting.ts';
 // Schedules as the agent of a topic manages them with norn schedule (see schedule-command.ts). The agent is known by its machine, the one
 // whose client passed its request on (see Clients), and its pane, which resolve to the open topic whose session holds that agent (see
 // Topics.topicOf), and it reaches only the schedules of that topic's binding. Listing, the runs, pausing, resuming and removing act at once:
 // they can only make schedules run less. Adding one or changing its time or task posts a card into the topic's thread, and takes effect
-// only when a person on the app's allowlist clicks 确认 on it (see Platforms): the agent may have misread the time, or have been talked
-// into it by what it read, and a click reaches Bridge from Feishu, past the agent. The token of the client proves the machine, but no
-// secret proves the pane: an agent that claims another pane of its machine reaches that topic's schedules, which it can then read, pause
-// or remove, and its cards go to that topic, where they still need the click.
+// only when a person on the app's allowlist clicks 确认 on it (see Platforms), or the owner confirms it on the web page (see decide): the
+// agent may have misread the time, or have been talked into it by what it read, and neither way goes through the agent. The token of the
+// client proves the machine, but no secret proves the pane: an agent that claims another pane of its machine reaches that topic's
+// schedules, which it can then read, pause or remove, and its cards go to that topic, where they still need the owner's decision.
 // How long a card waits for its click: enough to read it and to come back from a short interruption, short enough that the runs it lists
 // still lie ahead, that a card left alone soon stops blocking the next submission of its topic, and that a card the agent was talked into
 // does not stay clickable for long.
 const wait = 30 * 60000;
-// How many characters of the task of a proposal the view of what waits on the owner shows (see waitingProposals).
-const taskShown = 80;
 // The runs a card lists.
 const shown = 5;
 const toast = (type: string, content: string) => ({ toast: { type, content } });
@@ -374,56 +373,82 @@ export class AgentSchedules {
   click(a: App, evt: Click) {
     const v = evt.action?.value || {},
       t = this.store.routes().find((x) => x.appId === a.id && this.store.routing.proposal(x.id)?.id === v.proposal),
-      p = t && this.store.routing.proposal(t.id),
-      openId = evt.operator?.openId;
+      p = t && this.store.routing.proposal(t.id);
     if (!t || !p || !['confirm', 'cancel'].includes(v.schedule)) return toast('info', '这张卡片已失效');
     // A click can come before the post of the card has resolved to its id.
     p.messageId ||= evt.messageId;
-    if (p.expiresAt <= this.now()) {
-      this.close(t, p, { result: 'expired' });
-      return toast('info', `这张卡片已过期，${kindOf(p)}没有生效`);
+    const outcome = this.settle(t, p, v.schedule === 'confirm', evt.operator);
+    switch (outcome.result) {
+      case 'expired':
+        return toast('info', `这张卡片已过期，${kindOf(p)}没有生效`);
+      case 'cancelled':
+        return toast('info', '已取消');
+      case 'failed':
+        return toast('error', '没有生效：' + outcome.reason);
+      case 'confirmed':
+        return toast('success', p.kind === 'add' ? kindOf(p) + '已生效' : kindOf(p) + '已修改');
     }
-    if (v.schedule === 'cancel') {
-      this.close(t, p, { result: 'cancelled', openId });
-      return toast('info', '已取消');
-    }
-    let s: Schedule;
-    try {
-      s = this.apply(t, p, openId);
-    } catch (e) {
-      const reason = brief(e);
-      this.close(t, p, { result: 'failed', reason });
-      return toast('error', '没有生效：' + reason);
-    }
-    this.close(t, p, { result: 'confirmed', openId }, s);
-    return toast('success', p.kind === 'add' ? kindOf(p) + '已生效' : kindOf(p) + '已修改');
   }
-  // Adds the schedule of proposal p of topic t for the person openId, or changes it, and returns its copy; throws when it cannot: its
+  // What the owner decided on the web page about the proposal with id id (see ApiPending): confirm or cancel, which takes effect at once and
+  // which the card then shows. Rejects with invalid_request for anything else, with settled when the proposal does not wait any more: it was
+  // decided or replaced, or it expired; and with failed and the reason when it could not take effect, which ends the proposal too.
+  async decide(id: string, { action }: WebDecision): Promise<void> {
+    if (action !== 'confirm' && action !== 'cancel') throw refused('invalid_request', '定时任务只能确认或者取消');
+    const t = this.store.routes().find((x) => this.store.routing.proposal(x.id)?.id === id);
+    const p = t && this.store.routing.proposal(t.id);
+    if (!t || !p?.messageId) throw refused('settled', '这个定时任务已经处理过，或者已过期');
+    const outcome = this.settle(t, p, action === 'confirm', 'web');
+    if (outcome.result === 'expired') throw refused('settled', `已过期，${kindOf(p)}没有生效`);
+    if (outcome.result === 'failed') throw refused('failed', '没有生效：' + outcome.reason);
+  }
+  // Settles proposal p of topic t as who decided, for a click as for the web page: confirm adds or changes the schedule as the card shows it,
+  // unless the proposal expired or what it needs is gone. Whatever comes of it, the proposal is over, and its card shows the outcome, which
+  // this returns.
+  settle(t: Destination, p: Proposal, confirm: boolean, who: Decider): Outcome {
+    let outcome: Outcome = { result: 'expired' };
+    let s: Schedule | undefined;
+    if (p.expiresAt > this.now()) {
+      outcome = { result: confirm ? 'confirmed' : 'cancelled', who };
+      try {
+        if (confirm) s = this.apply(t, p, who);
+      } catch (e) {
+        outcome = { result: 'failed', reason: brief(e) };
+      }
+    }
+    void this.close(t, p, outcome, s);
+    return outcome;
+  }
+  // Adds the schedule of proposal p of topic t for who confirmed it, or changes it, and returns its copy; throws when it cannot: its
   // binding is gone, the schedule it changes is gone, a mode into schedule's topic has ended, or its time no longer runs.
-  apply(t: Destination, p: Proposal, openId: string) {
+  apply(t: Destination, p: Proposal, who: Decider) {
     if (p.kind === 'add') {
-      return this.schedules.add({ bindingId: t.bindingId, ...p.fields, createdBy: { topicId: t.id, openId } });
+      const createdBy = { topicId: t.id, ...(who === 'web' ? { web: true } : { openId: who.openId }) };
+      return this.schedules.add({ bindingId: t.bindingId, ...p.fields, createdBy });
     }
     const s = this.store.data.schedules.find((x) => x.id === p.scheduleId);
     if (s?.bindingId !== t.bindingId) throw Error('定时任务不存在');
     return this.schedules.update(s.id, p.fields);
   }
-  // The proposals whose card waits for an owner's click: posted, and not expired yet, whether or not the timer drew them as expired (see
-  // expire). Each with its topic, the schedule that it changes (none for a new one), the schedule's name once it takes effect, when it runs,
-  // its task, when its card went out (it lives for wait, see propose) and when it expires.
+  // The proposals that wait for the owner to confirm them: with their card posted, and not expired yet, whether or not the timer drew them as
+  // expired (see expire). Each with its topic, the schedule that it changes (none for a new one), the schedule's name once it takes effect,
+  // when it runs, its next runs from now (none for one that something else triggers), its task, when its card went out (it lives for wait, see
+  // propose) and when it expires.
   waitingProposals(): ProposalWait[] {
     const now = this.now();
     return this.store.routes().flatMap((t) => {
       const p = this.store.routing.proposal(t.id);
-      if (!p?.messageId || p.expiresAt <= now) return [];
+      if (t.going || !p?.messageId || p.expiresAt <= now) return [];
+      const { card, next = [] } = this.view(t, p, now);
       return [
         {
           kind: 'proposal' as const,
           topic: t,
+          proposalId: p.id,
           ...(p.kind === 'update' && { change: short({ id: p.scheduleId }) }),
-          name: scheduleName(p.fields),
-          schedule: this.view(t, p).card.phrase,
-          task: clip(p.fields.task, taskShown),
+          name: card.name,
+          schedule: card.phrase,
+          next,
+          task: p.fields.task,
           since: p.expiresAt - wait,
           expiresAt: p.expiresAt,
         },

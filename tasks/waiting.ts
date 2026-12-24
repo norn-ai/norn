@@ -1,5 +1,8 @@
+import { clip, title } from '../feishu/request-cards.ts';
 import type { Ask } from '../asks/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
+import type { Attachment } from '../feishu/outbound-cards.ts';
+import type { AgentRequest } from '../sessions/session-types.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { ApiRuns } from '../topics/api-runs.ts';
@@ -7,47 +10,58 @@ import type { Schedules } from '../schedules/schedules.ts';
 import type { Asks } from '../asks/asks.ts';
 import { upstreamBlock } from './upstream.ts';
 
-// What waits on the owner, and what the owner waits on: what norn task waiting tells an agent. Each kind of item is found by the module that
-// keeps its records, which answers for those records alone: the drafts by Messages, the request cards by RequestCards, the schedules that
-// wait for a click by AgentSchedules, the agents of topics stuck in their terminal, the open topics of the owner's direct chats and the
-// requests of norn task ask to topics by TopicViews, and the requests of norn task ask in the background and their stuck agents by Asks. The
-// composition root hands their answers to Waiting (see server.ts), which puts them together. Nothing here
-// is stored: the view comes from the records on every call, so it can never disagree with them, and it holds no rule of when to remind the
-// owner of anything: the agent that reads it judges that. What the agent reads of it are the lines of waiting-lines.ts, which the command
-// line loads without this module.
+// What waits on the owner, and what the owner waits on. Each kind of item is found by the module that keeps its records, which answers for
+// those records alone: the drafts by Messages, the requests of the agents of topics by RequestCards and those of background asks by Asks, the
+// schedules that wait to be confirmed by AgentSchedules, the agents of topics stuck in their terminal, the open topics of the owner's direct
+// chats and the requests of norn task ask to topics by TopicViews, and the requests of norn task ask in the background and their stuck agents
+// by Asks. The composition root (see server.ts) hands their answers to the two readers: Waiting, for norn task waiting, which an agent reads,
+// and ApiPending, for the web page on which the owner decides (see server/api-pending.ts). Nothing here is stored: a view comes from the
+// records on every call, so it can never disagree with them, and it holds no rule of when to remind the owner of anything: the agent that
+// reads it judges that. What the agent reads of it are the lines of waiting-lines.ts, which the command line loads without this module.
 //
-// What the view holds is the owner's: the text of messages drafted in the owner's name and the names of colleagues. A topic of a group where
-// every member may @ the bot (see openToMembers) is no source of it, and an agent whose output such people read may not read it (see
-// allowCaller).
+// What the view of an agent holds is the owner's: the text of messages drafted in the owner's name and the names of colleagues. A topic of a
+// group where every member may @ the bot (see openToMembers) is no source of it, and an agent whose output such people read may not read it
+// (see allowCaller).
 
-// What waits on the owner, as the module that keeps its record finds it, at topic topic:
-// - a draft that its agent wrote to go out in the owner's name and that waits for an owner to click 发送 on its card: the id of its delivery,
-//   whom it goes to (to, the name of a chat, or of the other person of a direct chat when direct), the beginning of its text, why its last
-//   send failed when it did, and since when it waits: when the agent drafted it;
-// - a permission or question card of its agent that nobody answered yet, by its title; Bridge does not record when the card went out;
-// - its agent, which waits in its terminal for something that only the owner can do there, since a notice in the topic said so; Bridge
-//   does not record when the agent began to wait;
-// - a schedule that its agent submitted, whose card waits for a click: the id of the schedule that it changes (none for a new one), the
-//   schedule's name as people read it (see schedules/names.ts), when it runs, its task, when its card went out (since) and when the card
-//   expires.
+// What waits on the owner, as the module that keeps its record finds it, at topic topic, with since when it waits:
+// - a draft that its agent wrote to go out in the owner's name and that waits for the owner to send it: the id of its delivery, whom it goes to
+//   (the chat, by its id in the owner channel, and its name, or that of the other person of a direct chat), its text, the message that it
+//   answers, if it answers one, its attachments, why its last send failed when it did, and whether its text can still change; since is when
+//   the agent drafted it;
+// - a permission or a question of its agent, whose session is session, that nobody answered yet (see topics/session-requests.ts); without
+//   since when its events do not say when it opened;
+// - its agent, which waits in its terminal for something that only the owner can do there; without since in the same way;
+// - a schedule that its agent submitted, which waits to be confirmed: the id of the proposal, the short id of the schedule that it changes
+//   (none for a new one), the schedule's name as people read it (see schedules/names.ts), when it runs, its next runs, its task, when its
+//   card went out (since) and when it expires.
 export type DraftWait = {
   kind: 'draft';
   topic: Pick<Topic, 'id' | 'bindingId' | 'title'>;
   draftId: string;
-  to: string;
-  direct: boolean;
+  to: { chatId: string; name: string; direct: boolean };
   text: string;
+  replyTo?: { sender: string; text: string };
+  attachments: Omit<Attachment, 'id'>[];
   failure?: string;
+  editable: boolean;
   since: number;
 };
-export type RequestWait = { kind: 'request'; topic: Topic; request: string };
-export type BlockedWait = { kind: 'blocked'; topic: Topic | Ask; waitsOn?: string };
+export type RequestWait = {
+  kind: 'request';
+  topic: Topic | Ask;
+  session: string;
+  request: AgentRequest;
+  since?: number;
+};
+export type BlockedWait = { kind: 'blocked'; topic: Topic | Ask; since?: number };
 export type ProposalWait = {
   kind: 'proposal';
   topic: DraftWait['topic'];
+  proposalId: string;
   change?: string;
   name: string;
   schedule: string;
+  next: number[];
   task: string;
   since: number;
   expiresAt: number;
@@ -63,6 +77,17 @@ export type OpenTopic = { kind: 'topic'; topic: Topic; status: string; activeAt:
 export type UnansweredAsk = { kind: 'ask'; topic: Topic | Ask; askers: (Topic | Ask)[]; status: string; since: number };
 export type OwnerOn = OpenTopic | UnansweredAsk;
 
+// What waits on the owner as the view tells it to an agent, which needs to know that it waits and not all that it says:
+// - a draft with the beginning of its text;
+// - a request of the agent of a topic by the title of its card, and one of a background ask, which has no card, by what its agent waits on
+//   (see requestWords);
+// - a proposal with the beginning of its task.
+type Told =
+  | (Omit<DraftWait, 'to' | 'replyTo' | 'attachments' | 'editable'> & { to: string; direct: boolean })
+  | { kind: 'request'; topic: Topic | Ask; request: string; waitsOn?: string }
+  | BlockedWait
+  | Omit<ProposalWait, 'proposalId' | 'next'>;
+
 // A topic or a background ask as the view names it: its id, which norn task history and ask --topic take, its title, and the name of its
 // chat, which is empty for a background ask.
 export type Place = { topicId: string; title: string; chat: string };
@@ -71,16 +96,18 @@ export type Shown<T> = T extends unknown
   ? Omit<T, 'topic' | 'askers'> & { topic: Place } & (T extends { askers: unknown[] } ? { askers: Place[] } : unknown)
   : never;
 // One group of the view: at most maxListed items, and how many more there are.
-export type Listed<T> = { items: Shown<T>[]; more: number };
+export type Listed<T> = { items: T[]; more: number };
 // What norn task waiting answers.
-export type WaitingView = { onOwner: Listed<OnOwner>; ownerOn: Listed<OwnerOn> };
+export type WaitingView = { onOwner: Listed<Shown<Told>>; ownerOn: Listed<Shown<OwnerOn>> };
 
 // How many items of each group the view lists, so that what an agent reads of it stays short.
 const maxListed = 20;
+// How many characters of the text of a draft and of the task of a proposal it shows: enough to tell them apart.
+const textShown = 80;
 
 // The sources of each group, asked in their order (see server.ts), each of which may answer at once or later; and the plugins whose
 // sessions hold agents, which say whether a session of theirs holds the caller.
-type Source<T> = () => T[] | Promise<T[]>;
+export type Source<T> = () => T[] | Promise<T[]>;
 type Deps = {
   onOwner: Source<OnOwner>[];
   ownerOn: Source<OwnerOn>[];
@@ -99,7 +126,8 @@ export class Waiting {
 
   // The view: the items of the sources whose topics all count (see counts), each group newest first.
   async view(): Promise<WaitingView> {
-    return { onOwner: await this.listed(this.deps.onOwner), ownerOn: await this.listed(this.deps.ownerOn) };
+    const onOwner = await this.listed(this.deps.onOwner, (item) => this.shown(told(item)));
+    return { onOwner, ownerOn: await this.listed(this.deps.ownerOn, (item) => this.shown(item)) };
   }
 
   // Registers norn task waiting, for the agents of sessions.
@@ -134,20 +162,19 @@ export class Waiting {
     return this.deps.topics.chats.ownersOnly(t);
   }
 
-  // The items of sources whose topics all count, the newest first and those without a time before the rest (what holds an agent now), at
-  // most maxListed of them.
-  async listed<T extends OnOwner | OwnerOn>(sources: Source<T>[]): Promise<Listed<T>> {
+  // The items of sources whose topics all count, as show shows them: what holds an agent now first, then the newest first, at most maxListed
+  // of them.
+  async listed<T extends OnOwner | OwnerOn, S>(sources: Source<T>[], show: (item: T) => S): Promise<Listed<S>> {
     const answers = await Promise.all(sources.map((source) => source()));
     const items = answers
       .flat()
       .filter((item) => topicsOf(item).every((t) => this.counts(t)))
       .sort(newestFirst);
-    const shown = items.slice(0, maxListed).map((item) => this.shown(item));
-    return { items: shown, more: items.length - shown.length };
+    return { items: items.slice(0, maxListed).map(show), more: Math.max(0, items.length - maxListed) };
   }
 
   // Item as the view shows it, its topics named by their places.
-  shown<T extends OnOwner | OwnerOn>(item: T): Shown<T> {
+  shown<T extends Told | OwnerOn>(item: T): Shown<T> {
     const { topic, ...fields } = item;
     const askers = 'askers' in item ? { askers: item.askers.map((t) => this.place(t)) } : {};
     return { ...fields, topic: this.place(topic), ...askers } as Shown<T>;
@@ -161,13 +188,40 @@ export class Waiting {
 
 // The topics that an item names.
 const topicsOf = (item: OnOwner | OwnerOn) => [item.topic, ...('askers' in item ? item.askers : [])];
-// When an item began to wait, or last did something; an item without a time is what holds an agent now, which comes first.
-function timeOf(item: OnOwner | OwnerOn) {
-  if ('since' in item) return item.since;
-  if ('activeAt' in item) return item.activeAt;
-  return Infinity;
+// Item as the view tells it to an agent (see Told).
+function told(item: OnOwner): Told {
+  const { kind, topic } = item;
+  switch (kind) {
+    case 'draft': {
+      const { draftId, to, text, failure, since } = item;
+      const failed = failure === undefined ? {} : { failure };
+      return { kind, topic, draftId, to: to.name, direct: to.direct, text: clip(text, textShown), ...failed, since };
+    }
+    case 'request': {
+      const request = title(item.request);
+      return { kind, topic, request, ...('askers' in topic && { waitsOn: requestWords(item.request) }) };
+    }
+    case 'blocked':
+      return { kind, topic };
+    case 'proposal': {
+      const { proposalId: _, next: __, task, ...rest } = item;
+      return { ...rest, task: clip(task, textShown) };
+    }
+  }
 }
-// The order of the items of a group: the later time first; two items without a time keep the order of their sources.
+// What an agent that waits on request waits on, where nothing shows the request itself.
+export function requestWords(request: AgentRequest) {
+  if (request.kind === 'question') return `在等一个提问的回答（${request.questions?.[0]?.question ?? ''}）`;
+  return `在等一个权限请求的回答（${request.toolName}）`;
+}
+
+// The place of an item in its group: when it began to wait, or last did something; a request and an agent stuck in its terminal, which hold an
+// agent now, come first.
+function timeOf(item: OnOwner | OwnerOn) {
+  if (item.kind === 'request' || item.kind === 'blocked') return Infinity;
+  return item.kind === 'topic' ? item.activeAt : item.since;
+}
+// The order of the items of a group: the later time first; two items that hold an agent keep the order of their sources.
 function newestFirst(x: OnOwner | OwnerOn, y: OnOwner | OwnerOn) {
   if (timeOf(x) === timeOf(y)) return 0;
   return timeOf(x) > timeOf(y) ? -1 : 1;

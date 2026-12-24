@@ -21,6 +21,7 @@ import {
   refOf,
   route,
   scheduleLogs,
+  until,
 } from '../testing/fixtures.ts';
 import { readScheduleCard } from '../testing/schedule-cards.ts';
 // The agent schedules over a schedule fixture, as server.ts has them. f.deps is the deps of the agent schedules, whose updateCard is given
@@ -722,6 +723,109 @@ test('a card waiting for its click survives a restart of Bridge: the click is an
     f.close();
   }
 });
+// ---- decided on the web page
+
+test('a schedule that an agent submitted waits for the owner whole: its task is not cut, and its next runs are those of now', async () => {
+  const f = agentsFixture();
+  try {
+    const t = await openTopic(f, 'om_1');
+    f.at('2026-11-06T10:00:00+08:00');
+    const text = '总结昨天的提交，'.repeat(30);
+    const { proposal } = await f.call('add', { ...weekdays930, task: text });
+    assert.deepEqual(f.agents.waitingProposals(), [
+      {
+        kind: 'proposal',
+        topic: f.store.schedules.routes().find((x) => x.id === t.id),
+        proposalId: proposal.id,
+        name: '每日提交总结',
+        schedule: '每周一至周五 09:30',
+        next: nextWeekdays.map((x) => at(x.replace(/ 周. /, 'T') + ':00+08:00')),
+        task: text,
+        since: at('2026-11-06T10:00:00+08:00'),
+        expiresAt: at('2026-11-06T10:30:00+08:00'),
+      },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('确认 and 取消 on the web page act as on the card, which says that they were decided on the web page; a proposal is decided once, whichever way comes first', async () => {
+  const f = agentsFixture();
+  try {
+    const t = await openTopic(f, 'om_1');
+    const lastLine = () => readScheduleCard(f.updated.at(-1)![2]).body.at(-1);
+    const { proposal: added } = await f.call('add', weekdays930);
+    await f.agents.decide(added.id, { action: 'confirm' });
+    await f.drawn();
+    const [s] = f.store.data.schedules;
+    assert.deepEqual([s.name, s.createdBy], ['每日提交总结', { topicId: t.id, web: true }]);
+    assert.deepEqual(new Store(f.dir).data.schedules[0].createdBy, { topicId: t.id, web: true });
+    assert.equal(lastLine(), '已在网页上确认');
+    assert.deepEqual(f.click(added.id, 'confirm'), { toast: { type: 'info', content: '这张卡片已失效' } });
+    await assert.rejects(f.agents.decide(added.id, { action: 'cancel' }), { code: 'settled' });
+
+    const { proposal: dropped } = await f.call('update', { id: s.id, cron: '0 10 * * *' });
+    await f.agents.decide(dropped.id, { action: 'cancel' });
+    await f.drawn();
+    assert.equal(lastLine(), '已在网页上取消');
+    assert.equal(f.store.data.schedules[0].cron, weekdays930.cron);
+
+    const { proposal: clicked } = await f.call('add', { ...weekdays930, name: '另一个' });
+    f.click(clicked.id, 'confirm');
+    await assert.rejects(f.agents.decide(clicked.id, { action: 'confirm' }), { code: 'settled' });
+    assert.equal(f.store.data.schedules.length, 2);
+    for (const action of ['allow', undefined, 1])
+      await assert.rejects(f.agents.decide(clicked.id, { action }), { code: 'invalid_request' });
+  } finally {
+    f.close();
+  }
+});
+test('a proposal that expired is not listed and is refused on the web page as expired; one whose card is still being posted is not listed yet', async () => {
+  const f = agentsFixture();
+  try {
+    await openTopic(f, 'om_1');
+    const reply = f.topics.deps.reply;
+    let post!: () => void;
+    f.topics.deps.reply = (...args) =>
+      new Promise((r) => {
+        post = () => r(reply(...args));
+      });
+    const adding = f.call('add', weekdays930);
+    await until(() => post !== undefined, 'the card is on its way');
+    assert.deepEqual(f.agents.waitingProposals(), []);
+    post();
+    const { proposal } = await adding;
+    assert.equal(f.agents.waitingProposals().length, 1);
+    f.clock.now = proposal.expiresAt;
+    assert.deepEqual(f.agents.waitingProposals(), []);
+    await assert.rejects(f.agents.decide(proposal.id, { action: 'confirm' }), { code: 'settled', message: /已过期/ });
+    await f.drawn();
+    assert.deepEqual(f.store.data.schedules, []);
+    assert.equal(readScheduleCard(f.updated.at(-1)![2]).title, '定时任务的确认已过期');
+  } finally {
+    f.close();
+  }
+});
+test('a proposal confirmed on the web page that cannot take effect fails with the reason, which its card shows too', async () => {
+  const f = agentsFixture();
+  try {
+    await openTopic(f, 'om_1');
+    const s = f.schedules.add({ ...daily });
+    const { proposal } = await f.call('update', { id: s.id, cron: '0 10 * * *' });
+    f.schedules.remove(s.id);
+    await assert.rejects(f.agents.decide(proposal.id, { action: 'confirm' }), {
+      code: 'failed',
+      message: '没有生效：定时任务不存在',
+    });
+    await f.drawn();
+    assert.equal(readScheduleCard(f.updated.at(-1)![2]).body.at(-1), '没有生效：定时任务不存在');
+    assert.deepEqual(f.agents.waitingProposals(), []);
+    await assert.rejects(f.agents.decide(proposal.id, { action: 'confirm' }), { code: 'settled' });
+  } finally {
+    f.close();
+  }
+});
+
 test('the timer of the agent schedules checks for expired cards every interval from start until stop; starting twice keeps one timer', (t) => {
   // The clock is mocked: a real 5 ms interval ticks unevenly on a busy machine, which made the count of checks flaky.
   t.mock.timers.enable({ apis: ['setInterval'] });

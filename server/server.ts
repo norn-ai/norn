@@ -54,6 +54,8 @@ import { AgentRefs } from '../tasks/agent-refs.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { SessionGraph } from '../tasks/session-graph.ts';
 import { Waiting } from '../tasks/waiting.ts';
+import { ApiPending } from './api-pending.ts';
+import type { OnOwner, Source } from '../tasks/waiting.ts';
 import { ServiceCalls } from '../capabilities/service-calls.ts';
 import { staticFile, sendStatic } from './web-assets.ts';
 import { Clients } from '../machines/clients.ts';
@@ -430,18 +432,21 @@ const agentHistory = new AgentHistory(store.tasks, {
   online: (m) => clients.online(m.id),
   readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
-// What waits on the owner and what the owner waits on (see tasks/waiting.ts), from the records of the modules that keep them: the agents
-// of topics and of background asks that wait in their terminal, the unanswered request cards of the topics, the drafts that wait for the
-// owner's confirmation, the schedules whose card waits for a click; the open topics of the owner's direct chats and the requests of norn task
-// ask, in a chat or in the background, whose answer has not come back.
+// What waits on the owner (see tasks/waiting.ts), from the records of the modules that keep them: the agents of topics and of background asks
+// that wait in their terminal, the requests of both that nobody answered, the drafts that wait for the owner's confirmation, and the schedules
+// that wait to be confirmed.
+const onOwner: Source<OnOwner>[] = [
+  () => topicViews.stuckAgents(),
+  () => topics.requestCards.waitingRequests(),
+  () => messages.waitingDrafts(),
+  () => agentSchedules.waitingProposals(),
+  () => asks.stuckAgents(),
+  () => asks.waitingRequests(),
+];
+// The same with what the owner waits on, for the agents that may read it: the open topics of the owner's direct chats and the requests of norn
+// task ask, in a chat or in the background, whose answer has not come back.
 const waiting = new Waiting({
-  onOwner: [
-    () => topicViews.stuckAgents(),
-    () => topics.requestCards.waitingCards(),
-    () => messages.waitingDrafts(),
-    () => agentSchedules.waitingProposals(),
-    () => asks.stuckAgents(),
-  ],
+  onOwner,
   ownerOn: [() => topicViews.openInDirectChats(), () => topicViews.unansweredAsks(), () => asks.unanswered()],
   topics,
   runs: schedules,
@@ -466,6 +471,14 @@ const agentSchedules = new AgentSchedules(store.schedules, {
   schedules,
   app: (id) => platforms.app(id),
   updateCard: (...args) => platforms.updateCard(...args),
+});
+const apiPending = new ApiPending(store, {
+  onOwner,
+  chats: topics.chats,
+  messages,
+  requestCards: topics.requestCards,
+  agentSchedules,
+  asks,
 });
 async function state(): Promise<ConsoleState> {
   return {
@@ -722,6 +735,18 @@ const server = http.createServer(async (req, res) => {
     // check of cross-site requests and the login: a sender is no browser, and has neither an Origin of this site nor a session of the
     // console.
     if (p.startsWith(hookPrefix)) return await answerHook(req, res, p);
+    // What waits on the owner, for the web page on which they decide it, and their decisions (see ApiPending), with the access key only: a
+    // decision sends messages in the owner's name and lets agents go on. It comes before the check of cross-site requests, so that a request
+    // without the key hears that the key is what it lacks, whatever else it is.
+    if (p === '/api/pending' || p === '/api/pending/decide') {
+      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
+      if (p === '/api/pending' && req.method === 'GET') return json(res, 200, await apiPending.list());
+      if (p === '/api/pending/decide' && req.method === 'POST') {
+        const { status, body: answer } = await apiPending.decide(await body(req));
+        return json(res, status, answer);
+      }
+      return json(res, 404, { error: '接口不存在' });
+    }
     if (
       req.method === 'POST' &&
       !req.headers.authorization &&

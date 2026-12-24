@@ -662,6 +662,312 @@ test('a click on a card without a record gets a toast that the request has ended
     f.close();
   }
 });
+// ---- decided on the web page
+
+type RequestFixture = Awaited<ReturnType<typeof requestTopic>>;
+// What the owner decides on the web page about a request that the list gave (see ApiPending).
+const decide = (f: RequestFixture, listed: RuntimeRequest, decision: { action: unknown; answers?: unknown }) =>
+  f.topics.requestCards.decide(f.t.session!, { request: String(listed.id), check: check(inSession(listed)) }, decision);
+const listedRequests = async (f: RequestFixture) =>
+  (await f.topics.requestCards.waitingRequests()).map((wait) => wait.request.id);
+// The text of the last line of a card, which says how it ended.
+const lastLine = (card: Card) => {
+  const last = card.body!.elements.at(-1)!;
+  return last.text?.content ?? last.content;
+};
+const settledCode = { code: 'settled' };
+
+test('a request that waits is listed whole, with its topic, its session and since when it waits, and no longer once it was decided on the web page', async () => {
+  const f = await requestTopic(bash, ask);
+  try {
+    const before = Date.now();
+    await f.openRequests();
+    const waits = await f.topics.requestCards.waitingRequests();
+    assert.deepEqual(
+      waits.map(({ since, ...wait }) => wait),
+      [bash, ask].map((r) => ({
+        kind: 'request',
+        topic: f.t,
+        session: f.t.session,
+        request: JSON.parse(JSON.stringify(inSession(r))),
+      })),
+    );
+    for (const { since } of waits) assert.ok(since! >= before && since! <= Date.now());
+    // The runtime took the answer, and its event that the request closed is still on its way.
+    f.rt.closesLate = true;
+    await decide(f, bash, { action: 'allow' });
+    assert.deepEqual(await listedRequests(f), ['3']);
+  } finally {
+    f.close();
+  }
+});
+test('a decision on the web page reaches the agent as a click does, and the card says what was decided on the web page, never 已失效', async () => {
+  const f = await requestTopic(bash, { ...bash, id: 4 }, { ...bash, id: 5 }, ask);
+  try {
+    await f.openRequests();
+    await decide(f, bash, { action: 'allow' });
+    await decide(f, { ...bash, id: 4 }, { action: 'allow_always' });
+    await decide(f, { ...bash, id: 5 }, { action: 'deny' });
+    await decide(f, ask, {
+      action: 'answer',
+      answers: { '用哪种数据库？': [' MySQL '], '需要哪些功能？': ['登录', '导出'] },
+    });
+    await f.commit();
+    await f.settled();
+    assert.deepEqual(
+      answersOf(f).map((c) => [c[1].request, c[1].answer]),
+      [
+        [1, { decision: 'allow' }],
+        [4, { decision: 'allow_always' }],
+        [5, { decision: 'deny', message: '用户在网页上拒绝了这次操作' }],
+        [3, { answers: { '用哪种数据库？': ['MySQL'], '需要哪些功能？': ['登录', '导出'] } }],
+      ],
+    );
+    assert.deepEqual(
+      f.updated.map((u) => [u[1], u[2].header!.template, lastLine(u[2])]),
+      [
+        ['om_bot_1', 'green', '已在网页上允许'],
+        ['om_bot_2', 'green', '已在网页上总是允许'],
+        ['om_bot_3', 'red', '已在网页上拒绝'],
+        ['om_bot_4', 'green', '已在网页上回答'],
+      ],
+    );
+    assert.deepEqual(f.records(), []);
+    assert.deepEqual(await listedRequests(f), []);
+  } finally {
+    f.close();
+  }
+});
+test('of a click and a decision on the web page about the same request, whichever comes first is the one answer, and the other is told that it was decided', async () => {
+  const f = await requestTopic(bash, { ...bash, id: 4 });
+  try {
+    await f.openRequests();
+    const [one, two] = f.cards();
+    // Holds the next answer on its way to the agent until the returned function is called.
+    const hold = () => {
+      let release!: () => void;
+      f.rt.on.answer = (params, run) =>
+        new Promise((r) => {
+          release = () => r(run(params));
+        });
+      return () => release();
+    };
+    let release = hold();
+    f.click('om_bot_1', f.value(one, 'allow'));
+    await later(5);
+    assert.deepEqual(await listedRequests(f), ['4']);
+    await assert.rejects(decide(f, bash, { action: 'deny' }), settledCode);
+    release();
+    await f.settled();
+    await assert.rejects(decide(f, bash, { action: 'deny' }), { code: 'request_not_found' });
+
+    release = hold();
+    const decided = decide(f, { ...bash, id: 4 }, { action: 'deny' });
+    await later(5);
+    assert.deepEqual(f.click('om_bot_2', f.value(two, 'allow')), {
+      toast: { type: 'info', content: '正在提交，请稍候' },
+    });
+    await assert.rejects(decide(f, { ...bash, id: 4 }, { action: 'allow' }), settledCode);
+    release();
+    await decided;
+    assert.deepEqual(f.click('om_bot_2', f.value(two, 'allow')), {
+      toast: { type: 'info', content: '这个请求已失效' },
+    });
+    await f.settled();
+    assert.deepEqual(
+      answersOf(f).map((c) => [c[1].request, c[1].answer.decision]),
+      [
+        [1, 'allow'],
+        [4, 'deny'],
+      ],
+    );
+    assert.deepEqual(
+      f.updated.map((u) => [u[1], lastLine(u[2])]),
+      [
+        ['om_bot_1', '已允许 · <at id=ou_user></at>'],
+        ['om_bot_2', '已在网页上拒绝'],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a decision on a request whose number stands for another request by now answers nothing and leaves the card of the new one', async () => {
+  const f = await requestTopic(bash);
+  try {
+    await f.openRequests();
+    await f.withdrawRequest(1);
+    const reused: RuntimeRequest = { ...bash, inputPreview: 'rm -rf build' };
+    f.rt.requests['a1'] = [reused];
+    await f.openRequests();
+    await assert.rejects(decide(f, bash, { action: 'allow' }), { code: 'request_not_found' });
+    assert.deepEqual(answersOf(f), []);
+    assert.deepEqual(
+      f.records().map((c) => c.messageId),
+      ['om_bot_2'],
+    );
+    await decide(f, reused, { action: 'deny' });
+    assert.equal(answersOf(f).length, 1);
+    assert.deepEqual(
+      f.updated.map((u) => [u[1], lastLine(u[2])]),
+      [
+        ['om_bot_1', '已失效，Agent 不再等待这个请求'],
+        ['om_bot_2', '已在网页上拒绝'],
+      ],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('a request whose card Feishu refused is listed and can be decided on the web page, and no card is posted for it afterwards, also not after a restart', async () => {
+  const f = await requestTopic(bash);
+  try {
+    const reply = f.topics.deps.reply;
+    let refuse = true;
+    f.topics.deps.reply = async (...args) => {
+      if (refuse) throw Error('飞书未连接');
+      return reply(...args);
+    };
+    await f.openRequests();
+    assert.deepEqual(await listedRequests(f), ['1']);
+    // The event that the request closed is still on its way when Feishu accepts again.
+    f.rt.closesLate = true;
+    await decide(f, bash, { action: 'allow' });
+    refuse = false;
+    await f.tick();
+    await f.tick();
+    await f.restart();
+    assert.deepEqual(f.cards(), []);
+    assert.deepEqual(f.records(), []);
+  } finally {
+    f.close();
+  }
+});
+test('a request that was decided on the web page before its topic read that it opened gets no card', async () => {
+  const f = await requestTopic(bash);
+  try {
+    // The topic still works on something else when the request opens.
+    let goOn!: () => void;
+    void f.topics.queue(f.t, () => new Promise<void>((r) => (goOn = r)));
+    f.rt.closesLate = true;
+    const opening = f.openRequests();
+    await later(5);
+    assert.deepEqual(await listedRequests(f), ['1']);
+    await decide(f, bash, { action: 'allow' });
+    goOn();
+    await opening;
+    await f.settled();
+    assert.deepEqual(f.cards(), []);
+    assert.deepEqual(f.records(), []);
+  } finally {
+    f.close();
+  }
+});
+test('a card that is on its way to Feishu while its request is decided on the web page shows the decision once it is there', async () => {
+  const f = await requestTopic(bash);
+  try {
+    const reply = f.topics.deps.reply;
+    let release!: () => void;
+    f.topics.deps.reply = (...args) =>
+      new Promise((r) => {
+        release = () => r(reply(...args));
+      });
+    const opening = f.openRequests();
+    await later(5);
+    assert.deepEqual(await listedRequests(f), ['1']);
+    await decide(f, bash, { action: 'allow' });
+    release();
+    await opening;
+    await f.settled();
+    assert.deepEqual(
+      f.updated.map((u) => [u[1], lastLine(u[2])]),
+      [['om_bot_1', '已在网页上允许']],
+    );
+    assert.deepEqual(f.records(), []);
+  } finally {
+    f.close();
+  }
+});
+test('a decision on the web page that does not reach the agent leaves the request waiting with its card, which shows 已失效 only when the request ended meanwhile', async () => {
+  const f = await requestTopic(bash, edit);
+  try {
+    await f.openRequests();
+    f.rt.down = coded('client_offline', '机器 machine-b 离线');
+    await assert.rejects(decide(f, bash, { action: 'allow' }), { code: 'machine_offline' });
+    f.rt.down = undefined;
+    assert.deepEqual(await listedRequests(f), ['1', '2']);
+    assert.deepEqual(f.updated, []);
+    f.click('om_bot_1', f.value(f.cards()[0], 'allow'));
+    await f.settled();
+    assert.deepEqual(lastLine(f.updated[0][2]), '已允许 · <at id=ou_user></at>');
+
+    // The person answers in the terminal while the decision is on its way.
+    let fail!: () => void;
+    f.rt.on.answer = () =>
+      new Promise((_, reject) => {
+        fail = () => reject(coded('client_offline', '机器 machine-b 离线'));
+      });
+    const decided = decide(f, edit, { action: 'deny' });
+    await later(5);
+    f.rt.requests['a1'] = [];
+    await f.withdrawRequest(2);
+    fail();
+    await assert.rejects(decided, { code: 'machine_offline' });
+    await f.settled();
+    assert.deepEqual(f.updated[1], ['a', 'om_bot_2', expiredCard('权限确认 · Edit')]);
+    assert.deepEqual(f.records(), []);
+  } finally {
+    f.close();
+  }
+});
+test('a decision that the request does not offer, and answers that do not answer each question, are refused and reach nobody', async () => {
+  const f = await requestTopic(edit, ask);
+  try {
+    await f.openRequests();
+    const invalid = { code: 'invalid_request' };
+    for (const action of ['allow_always', 'answer', 'send', undefined, 'constructor'])
+      await assert.rejects(decide(f, edit, { action }), invalid, String(action));
+    const both = { '用哪种数据库？': ['SQLite'], '需要哪些功能？': ['登录'] };
+    for (const answers of [
+      undefined,
+      [],
+      {},
+      { '用哪种数据库？': ['SQLite'] },
+      { ...both, '需要哪些功能？': [] },
+      { ...both, '需要哪些功能？': ['  '] },
+      { ...both, '需要哪些功能？': [1] },
+      { ...both, '需要哪些功能？': '登录' },
+      { ...both, '用哪种数据库？': ['SQLite', 'PostgreSQL'] },
+      { ...both, '没有问过的问题？': ['是'] },
+    ])
+      await assert.rejects(decide(f, ask, { action: 'answer', answers }), invalid, JSON.stringify(answers));
+    await assert.rejects(decide(f, ask, { action: 'allow' }), invalid);
+    assert.deepEqual(answersOf(f), []);
+    assert.deepEqual(await listedRequests(f), ['2', '3']);
+    assert.deepEqual(f.updated, []);
+  } finally {
+    f.close();
+  }
+});
+test('the requests of a topic that ended, or whose binding was removed, are not listed, and a decision on them answers nothing', async () => {
+  const f = await requestTopic(bash);
+  try {
+    await f.openRequests();
+    f.t.going = true;
+    assert.deepEqual(await listedRequests(f), []);
+    await assert.rejects(decide(f, bash, { action: 'allow' }), settledCode);
+    delete f.t.going;
+    assert.deepEqual(await listedRequests(f), ['1']);
+    await f.sessions.close(f.t.session!);
+    await f.settle();
+    assert.deepEqual(await listedRequests(f), []);
+    await assert.rejects(decide(f, bash, { action: 'allow' }), settledCode);
+    assert.deepEqual(answersOf(f), []);
+  } finally {
+    f.close();
+  }
+});
+
 test('an agent blocked in its terminal without requests for two polls in a row gets one notice for that blocked episode', async () => {
   const f = await requestTopic(bash);
   try {

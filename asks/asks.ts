@@ -3,6 +3,8 @@ import { handoffText, replyText } from '../sessions/handoff.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import { chosenConfig, chosenConfigText, startableConfigs } from '../capabilities/agent-configs.ts';
 import { withoutAttachments } from '../feishu/attachments.ts';
+import { answerRequest, waitsOf, webAnswer } from '../topics/session-requests.ts';
+import { refused } from '../tasks/decisions.ts';
 import { askerTag, sessionRefOf } from '../topics/topics.ts';
 import { idleExitMs } from '../topics/lifecycle.ts';
 import { sessionWords, statusWords, taskWords } from '../topics/opened-topics.ts';
@@ -13,7 +15,6 @@ import type { Machine } from '../capabilities/contracts.ts';
 import type { SessionRef, Topic } from '../topics/contracts.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type {
-  AgentRequest,
   Consumer,
   FailureReason,
   Input,
@@ -28,7 +29,9 @@ import type { Workspaces } from '../capabilities/workspaces.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { AskModel } from '../capabilities/model.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
-import type { BlockedWait, UnansweredAsk } from '../tasks/waiting.ts';
+import type { RequestRef, SessionWaits } from '../topics/session-requests.ts';
+import type { WebDecision } from '../tasks/decisions.ts';
+import type { BlockedWait, RequestWait, UnansweredAsk } from '../tasks/waiting.ts';
 
 // Background asks: the requests that an agent makes of another with norn task ask without naming a chat, such as a review or a diagnosis,
 // which nothing of Feishu shows. Each is a session of its own (see sessions/sessions.ts) under the id of the ask, whose agent the capability
@@ -90,6 +93,8 @@ const logKind = '后台调用';
 
 const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
 const short = (ask: Ask) => ask.id.slice(0, 8);
+// Request request of the agent of ask, as #answering names it.
+const answerKey = (ask: Ask, request: string) => `${ask.id} ${request}`;
 
 // What command, norn message or norn schedule, tells the agent of an ask: they show cards in a Feishu thread for the owner to decide on, and
 // an ask has none. What it has goes into its reply, which reaches who asked.
@@ -154,12 +159,6 @@ function takeReport(d: Delegation, source: Named, reply?: string) {
   return text;
 }
 
-// What a request that the agent of an ask waits on asks of the owner, for the view of what waits on the owner.
-function requestWords(request: AgentRequest) {
-  if (request.kind === 'question') return `在等一个提问的回答（${request.questions?.[0]?.question ?? ''}）`;
-  return `在等一个权限请求的回答（${request.toolName}）`;
-}
-
 // The start of the agent of the session of an ask, which always starts its agent rather than taking one over.
 function startOf(session: SessionState | undefined) {
   const agent = session?.spec.agent;
@@ -191,7 +190,18 @@ export type AskPlace = { ask: string; title: string; project?: string };
 type Deps = {
   sessions: Pick<
     Sessions,
-    'open' | 'configure' | 'send' | 'subscribe' | 'consume' | 'forget' | 'get' | 'close' | 'settled' | 'finalReply'
+    | 'open'
+    | 'configure'
+    | 'send'
+    | 'subscribe'
+    | 'consume'
+    | 'forget'
+    | 'get'
+    | 'events'
+    | 'answer'
+    | 'close'
+    | 'settled'
+    | 'finalReply'
   >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   // The record of the workspaces of the capability layer, where routing reserves the branch of an ask.
@@ -213,6 +223,8 @@ export class Asks {
   // In memory: the releases under way, which go outside the queue of their ask, and when a release that failed is tried again.
   #releasesUnderWay = new Set<string>();
   #retries = new Map<string, { at: number; waitMs: number }>();
+  // In memory: the requests of asks that the owner answers now, by answerKey, which nobody answers again meanwhile.
+  #answering = new Set<string>();
   // In memory: the work under way, which settled waits for.
   #pending = new Set<Promise<unknown>>();
   #stopped = false;
@@ -476,19 +488,45 @@ export class Asks {
     };
   }
 
-  // The agents of the open asks that wait on the owner in their terminal, for the view of what waits on the owner (see tasks/waiting.ts):
-  // stuck on a confirmation, or on requests that nobody answers from Feishu, since an ask has no cards; each says what it waits on. An ask
-  // whose machine is offline waits on the machine, not on the owner.
+  // The agents of the open asks that wait in their terminal for something that only the owner can do there, for the view of what waits on the
+  // owner (see tasks/waiting.ts). An ask whose machine is offline waits on the machine, not on the owner.
   async stuckAgents(): Promise<BlockedWait[]> {
-    const waits: BlockedWait[] = [];
-    for (const ask of this.#store.data.asks) {
-      if (ask.state !== 'open') continue;
-      const session = await this.#sessionState(ask.id);
-      if (session?.stuck === 'terminal') waits.push({ kind: 'blocked', topic: ask });
-      else if (session?.requests.length)
-        waits.push({ kind: 'blocked', topic: ask, waitsOn: session.requests.map(requestWords).join('，') });
+    return this.#waitsOfOpen((ask, { terminal }) => (terminal ? [{ kind: 'blocked', topic: ask, ...terminal }] : []));
+  }
+
+  // The requests that the agents of the open asks wait on, permissions and questions. An ask has no thread, so nothing of Feishu shows them:
+  // the owner answers on the web page (see decide) or in the terminal. One that is being answered now waits for nobody.
+  async waitingRequests(): Promise<RequestWait[]> {
+    return this.#waitsOfOpen((ask, { requests }) =>
+      requests
+        .filter(({ request }) => !this.#answering.has(answerKey(ask, request.id)))
+        .map((wait) => ({ kind: 'request', topic: ask, session: ask.id, ...wait })),
+    );
+  }
+
+  // What waitsIn finds in what the session of each open ask waits on, together.
+  async #waitsOfOpen<T>(waitsIn: (ask: Ask, waits: SessionWaits) => T[]): Promise<T[]> {
+    const open = this.#store.data.asks.filter((ask) => ask.state === 'open');
+    const found = await Promise.all(open.map(async (ask) => waitsIn(ask, await waitsOf(this.#deps.sessions, ask.id))));
+    return found.flat();
+  }
+
+  // What the owner decided on the web page about the request that ref names, of the agent of the ask with id id (see ApiPending): resolves
+  // once the agent has the answer. Rejects with invalid_request for an answer that the request does not take, with settled when somebody
+  // answers it now or the ask ended, with request_not_found when the agent does not wait on it any more, and with what the session layer
+  // says when the answer does not reach the agent, whose request then waits as before.
+  async decide(id: string, ref: RequestRef, decision: WebDecision): Promise<void> {
+    const ask = this.find(id);
+    if (ask?.state !== 'open') throw refused('settled', '这个后台会话已经结束，请求已失效');
+    const key = answerKey(ask, ref.request);
+    if (this.#answering.has(key)) throw refused('settled', '这个请求正在处理');
+    this.#answering.add(key);
+    try {
+      await answerRequest(this.#deps.sessions, id, ref, (request) => webAnswer(request, decision));
+    } finally {
+      this.#answering.delete(key);
     }
-    return waits;
+    this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）的请求 #${ref.request} 已在网页上回答`);
   }
 
   // The asks as the console shows them: the title, who asked and whether it delegated, how it stands, and the status and the latest report of

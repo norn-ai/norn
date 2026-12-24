@@ -116,10 +116,11 @@ async function world() {
   const waiting = new Waiting({
     onOwner: [
       () => topicViews.stuckAgents(),
-      () => f.topics.requestCards.waitingCards(),
+      () => f.topics.requestCards.waitingRequests(),
       () => messages.waitingDrafts(),
       () => agentSchedules.waitingProposals(),
       () => f.asks.stuckAgents(),
+      () => f.asks.waitingRequests(),
     ],
     ownerOn: [() => topicViews.openInDirectChats(), () => topicViews.unansweredAsks(), () => f.asks.unanswered()],
     topics: f.topics,

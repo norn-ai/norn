@@ -53,6 +53,7 @@ export function fakeRuntimeConfig() {
 //   release drops the claim.
 // - an attach of an agent that has no session is refused before the claim, as the client of a machine refuses it (see DurableRuntime.attach).
 // - on[operation] replaces the next call of that operation: it gets the params and run, which does what the runtime does otherwise.
+// - with closesLate set, a runtime that took an answer does not say yet that the request closed: a test says it with stream(ref).emit.
 // - a runtime with down rejects every operation with that message, or with down itself when it is an Error, such as the error of a client
 //   that is offline.
 export type FakeHost = {
@@ -107,6 +108,7 @@ export function fakeRuntimes() {
     machines: [] as string[],
     started: 0,
     on: {} as Partial<Record<Operation, FakeHook>>,
+    closesLate: false,
     // The link methods of the runtime of machine machineId, as its client answers them.
     launch: async (_id: string, _params: LaunchOptions): Promise<{ args: string[]; resumed: boolean }> => ({
       args: [],
@@ -344,6 +346,7 @@ export function fakeRuntimes() {
       },
       answer: async (agent, request, answer) => {
         await current().answer({ agent, request: Number(request), answer });
+        if (fake.closesLate) return;
         if (tracked.get(agent)?.requests.delete(Number(request)))
           log.emit(agent, { type: 'request.closed', request, how: 'answered' });
       },

@@ -1,6 +1,6 @@
 # HTTP 接口
 
-这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
+这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
 
 外部系统给「收到外部事件时」触发的自动化任务交事件的接收地址 `POST /hooks/<任务 ID>` 不在 `/api/` 下，只认那个任务自己的密钥，见下面「外部事件的接收地址」。
 
@@ -391,6 +391,73 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 通知进了会话以后是什么样子、怎样交给常驻 Agent，见 [常驻 Agent](resident.md)。
 
+## 等所有者处理的事
+
+这两个接口给一个网页用：所有者在上面一次看到所有在等自己处理的事，并直接处理。`GET /api/pending` 列出它们，`POST /api/pending/decide` 处理其中一件。`norn task waiting` 列的是同样的来源（见 [任务](tasks.md) 的「什么在等所有者，所有者在等什么」），但那是给 Agent 看的，文字和条数都截短，也不列对群成员开放的群里的事；网页只给所有者本人看，所以这里全部列出。
+
+在网页上处理和在飞书卡片上点击，由保存这条记录的模块用同一个方法完成。两边同时处理同一件事时只有先到的一个生效，另一个得到「已处理」：草稿不会发两次，请求不会回答两次。
+
+两个接口都只接受访问密钥（`Authorization: Bearer <访问密钥>`），管理台的登录会话得到 401「这个接口只接受访问密钥」：处理会以所有者的身份发消息，也会让 Agent 继续执行操作。
+
+### `GET /api/pending`
+
+回答 `{items}`，新的在前，没有 `since` 的排在最后。不截断条数，文字给全文。每条都有：
+
+| 字段 | 内容 |
+| --- | --- |
+| `id` | 处理时用的 ID，只含 `A–Z a–z 0–9 . _ ~ -`，在这件事等待期间不变。调用方不解释它的内容。 |
+| `kind` | `draft`、`permission`、`question`、`proposal` 或 `blocked`。 |
+| `title` | 话题或后台会话的标题。 |
+| `machine` | Agent 所在机器的名字。 |
+| `agent` | Agent 配置的名称；接管来的 Agent 没有配置，写它的种类，例如「Claude」。 |
+| `chat` | 话题所在的聊天，后台会话没有。 |
+| `since` | 从什么时候开始等，毫秒：草稿是起草的时间，定时任务是卡片发出的时间，请求和停在终端里的 Agent 是会话层报出它的时间（会话层的事件里已经找不到时没有这一项）。 |
+
+各种事的其他字段：
+
+| `kind` | 是什么 | 其他字段 |
+| --- | --- | --- |
+| `draft` | 等所有者确认的草稿，见 [消息](messages.md) 的「待确认卡片」 | `to: {chatId, name, direct}`（`chatId` 是所有者通道的聊天 ID）、`text`、`replyTo?: {sender, text}`、`attachments: {kind, name, size}[]`、`failure?`（上次发送失败的原因）、`editable`（正文已经发出、只差附件时是 false） |
+| `permission` | Agent 的权限请求，见 [话题](topics.md) 的「审批与提问」 | `toolName`、`description?`、`preview`、`decisions`（可以选的操作：`allow`、`allow_always`、`deny`） |
+| `question` | Agent 的提问 | `description?`、`questions: {question, header?, options: {label, description?}[], multiple}[]` |
+| `proposal` | 等所有者确认的定时任务，见 [自动化任务](automation.md) 的「确认卡片」 | `change`（`add` 或 `update`）、`name`、`schedule`（时间的文字描述）、`next`（接下来几次运行，毫秒；不按时间触发的是空的）、`task`、`expiresAt` |
+| `blocked` | 停在终端里、只能到终端里处理的 Agent | `waitsOn?` |
+
+- 权限请求和提问包括话题的和后台会话（`norn task ask`、`norn task delegate`）的。话题的请求不管卡片发没发到飞书都列出。没有给出任何可选操作的请求只能在终端里回答，列成 `blocked`，`waitsOn` 写它在等什么。
+- 不列出：助手还在判断的草稿、任务已经结束的草稿、已过期的定时任务、正在处理的事，以及自动化任务的独立运行和接口运行里的请求（它们有自己的无人值守规则，见 [自动化任务](automation.md) 的「独立运行」）。
+- 草稿、请求和定时任务都从控制面自己的记录读，不问机器，所以机器断开连接时照样列出。停在终端里的 Agent 例外：机器断开连接持续一段时间后，会话层报它在等机器，就不再列。一个会话读不出来，或者 3 秒没有读完，就只少它的几条，其他条目照常返回。
+
+### `POST /api/pending/decide`
+
+请求体是 `{id, action, text?, answers?}`：
+
+| `kind` | `action` |
+| --- | --- |
+| `draft` | `send` 发送，带 `text` 时先把正文改成它；`drop` 不发 |
+| `permission` | `decisions` 里的一个 |
+| `question` | `answer`，带 `answers: {<问题文字>: [<选项或填写的文字>]}`。每个问题都要回答；不是多选的只能有一个。 |
+| `proposal` | `confirm` 或 `cancel` |
+
+处理有结果以后才回答：发送草稿等到消息发出去或者发送失败，回答请求等到 Agent 的运行时收下。草稿带附件时要等附件逐个上传，每个最多 2 分钟，调用方的超时要留够。改正文时去掉新正文里已经没有的 @，和卡片上的「修改」一样。
+
+| 状态 | 回答 | 什么时候 |
+| --- | --- | --- |
+| 200 | `{ok: true}` | 已经生效。 |
+| 400 | `{error}` | 内容不合格：`id` 不是列表里的格式，这件事没有这个操作，正文是空的或者已经发出、不能再改，有问题没有回答。什么都没有改变。 |
+| 401 | `{error}` | 没有访问密钥。 |
+| 409 | `{error}` | 已经处理过或者正在处理、已过期、话题已经结束，或者 Agent 不再等待。 |
+| 502 | `{error}` | 处理没有成功：消息没有发出，机器与 Bridge 断开连接，定时任务没有生效。 |
+
+`error` 是给所有者看的中文。得到 502 以后：
+
+- 草稿仍在列表里，带 `failure`，可以再发一次，已经发出的部分不会重复发。
+- 请求在 Agent 仍在等待时仍在列表里。机器没有及时响应时不能确定 Agent 有没有收到，`error` 会写明。
+- 定时任务不能生效时（例如要修改的任务已被删除）这次提交就结束了，和卡片上点「确认」一样，不再列出。
+
+处理之后，飞书里的卡片显示结果，写明是在网页上处理的，例如「已在网页上允许」「已在网页上发送给 <名字> · <时间>」「已在网页上取消」。卡片还在发往飞书的路上时，发到以后马上改成结果；飞书拒收、还在等重发的卡片不再发出。
+
+`id` 认得出是不是同一个请求：运行时重启以后请求编号会重新数，同一个编号可能换成另一个请求，所以请求的 `id` 里带着请求内容的摘要。摘要对不上时得到 409，回答不会交给另一个请求。
+
 ## 接口运行
 
 接口运行（实现是 `topics/api-runs.ts` 的 `ApiRuns`）让持有访问密钥的服务提交「Agent 配置 + 提示」，Bridge 新起一个 Agent 跑完这一轮，把最终回复交还给服务，然后关掉 Agent、删掉临时工作目录。一次运行接受一条提示，没有续问；需要多轮的服务再提交一次运行。新起的 Agent 不属于任何飞书话题，用临时的空工作目录（没有项目）；配置由调用方指定、不走路由，也不发飞书消息。
@@ -565,10 +632,11 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `GET /api/graph/roots`、`GET /api/graph/tree` | `tasks/session-graph.ts` 的 `SessionGraph` 向话题、后台会话和自动化任务取事实，`tasks/graph.ts` 的 `graphRoots` 和 `graphTree` 推出上游、根和树；字段的类型是 `tasks/graph-types.ts`。 |
 | `GET /api/sessions/events` | `server/server.ts` 的 `sessionEvents`：检查会话 ID 的个数和 `limit`，按 2,000,000 个字符的上限裁剪；读事件和其余参数的检查在 `sessions/sessions.ts` 的 `Sessions.events`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），交给会话用 `ResidentSessions.notice`（`topics/resident-sessions.ts`）。 |
+| `GET /api/pending`、`POST /api/pending/decide` | `server/api-pending.ts` 的 `ApiPending`。列表的来源是 `server/server.ts` 的 `onOwner`，和 `norn task waiting` 共用（`tasks/waiting.ts` 的 `OnOwner`）；处理按 ID 的种类交给 `Messages.decide`、`RequestCards.decide`、`Asks.decide` 或 `AgentSchedules.decide`，拒绝的种类是 `tasks/decisions.ts` 的 `Refusal`。请求的读取和回答在 `topics/session-requests.ts`，话题和后台会话共用。路由在跨站检查之前，没有密钥的请求一律得到 401。 |
 
 设计上的几个选择，原因已经写在各节里：
 
-- 访问密钥专用的接口不给管理台会话用，因为它们要么不经所有者确认就生效（`/api/schedules/add`），要么给出能往任务里交事件的密钥（`/api/schedules/secret`），要么返回或写入所有者聊天里的内容（助手转交、常驻通知）。
+- 访问密钥专用的接口不给管理台会话用，因为它们要么不经所有者确认就生效（`/api/schedules/add`），要么给出能往任务里交事件的密钥（`/api/schedules/secret`），要么返回或写入所有者聊天里的内容（助手转交、常驻通知），要么以所有者的身份处理事情（`/api/pending/decide`）。
 - `/api/topics/open` 以发根消息的结果为准，而不事先查机器人能否发消息，并且在发根消息之前不写任何东西，所以失败后重试是安全的。
 - 助手转交的摘要先落进话题记录再交付，Bridge 重启后不丢，并且至多交一次。
 

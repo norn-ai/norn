@@ -2289,3 +2289,320 @@ test('a draft that the owner decides while the card before it moves keeps its ca
   assert.equal(f.store.messages.cards.primary(f.topic.id, first.id), 'om_dm_3');
   assert.equal(f.store.messages.cards.primary(f.topic.id, second.id), 'om_card_2');
 });
+
+// ---- decided on the web page
+
+// The texts of a card, one line each.
+const linesOf = (card: object): string[] => {
+  const found: string[] = [];
+  const walk = (x: any) => {
+    if (!x || typeof x !== 'object') return;
+    if (typeof x.content === 'string') found.push(x.content);
+    for (const v of Object.values(x)) walk(v);
+  };
+  walk(card);
+  return found;
+};
+const sendsOf = (f: ReturnType<typeof fixture>) =>
+  f.calls.filter((c) => c.method === 'ownerSend' || c.method === 'ownerReply');
+const listed = (f: ReturnType<typeof fixture>) => f.messages.waitingDrafts().map((x) => x.draftId);
+const settledCode = { code: 'settled' };
+// Holds the next send in the owner channel until the returned function lets it end.
+function holdSend(f: ReturnType<typeof fixture>) {
+  let end!: () => void;
+  f.respond((method) => (method === 'ownerSend' ? new Promise<Sent>((r) => (end = () => r(sent))) : chat));
+  return () => end();
+}
+
+test('a draft that waits for the owner is listed whole: where it goes, its text uncut, the message it answers, its attachments, why it failed and whether its text can still change', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  await invoke(f, 'attach', { messageId: 'message-1' });
+  const text = '正文'.repeat(100);
+  const { delivery: d } = await invoke(f, 'reply', { messageId: 'message-1', text, mentions: [], attachments: files });
+  const whole = {
+    kind: 'draft',
+    topic: f.store.messages.routes()[0],
+    draftId: d.id,
+    to: { chatId: 'chat-1', name: '示例小组', direct: false },
+    text,
+    replyTo: { sender: '赵六', text: '原消息' },
+    attachments: [
+      { kind: 'image', name: '截图.png', size: png.length },
+      { kind: 'file', name: '季度报告.pdf', size: pdf.length },
+    ],
+    editable: true,
+    since: now,
+  };
+  assert.deepEqual(f.messages.waitingDrafts(), [whole]);
+  f.respond((method) => {
+    if (method === 'ownerReply') return sent;
+    throw Object.assign(Error('图片太大'), { code: 'channel_refused' });
+  });
+  const failure = '正文已发出，图片 截图.png 没有发出去：所有者通道拒绝了这次发送：图片太大';
+  await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed', message: failure });
+  assert.deepEqual(f.messages.waitingDrafts(), [{ ...whole, failure, editable: false }]);
+});
+test('发送 on the web page resolves once the message went out, and the card says that it was sent on the web page; a draft without a judgment is told to the agent as a click tells it', async (t) => {
+  const f = fixture({ judge: true, forMember: true });
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  const end = holdSend(f);
+  let done = false;
+  const deciding = f.messages.decide(d.id, { action: 'send' }).then(() => (done = true));
+  await new Promise<void>((r) => setImmediate(r));
+  assert.equal(done, false);
+  assert.deepEqual(listed(f), []);
+  end();
+  await deciding;
+  assert.equal(current(f, d).state, 'delivered');
+  await f.flush();
+  assert.ok(linesOf(f.updates.at(-1)!.card).some((line) => line.startsWith('已在网页上发送给 产品讨论 · ')));
+  assert.deepEqual(
+    f.held.map((h) => h.text),
+    ['[Bridge] 你起草发到「产品讨论」的消息：所有者确认后发出了'],
+  );
+});
+test('a text changed on the web page goes out as one changed on the card: under a new key, without the mentions whose name is gone, and never empty', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const mentions = [
+    { id: 'u1', name: '赵六' },
+    { id: 'u2', name: '孙七' },
+  ];
+  const text = '@赵六 @孙七 看一下';
+  const { delivery: d } = await invoke(f, 'send', { chatId: 'chat-2', text, mentions });
+  for (const bad of ['', ' \n ', 7, null, ['x']])
+    await assert.rejects(f.messages.decide(d.id, { action: 'send', text: bad }), { code: 'invalid_request' });
+  for (const action of ['edit', 'constructor', undefined])
+    await assert.rejects(f.messages.decide(d.id, { action }), { code: 'invalid_request' });
+  assert.deepEqual([listed(f), sendsOf(f), f.updates], [[d.id], [], []]);
+  await f.messages.decide(d.id, { action: 'send', text: '@孙七 看一下新的' });
+  const { params } = sendsOf(f)[0];
+  assert.deepEqual([params.text, params.mentions], ['@孙七 看一下新的', [mentions[1]]]);
+  assert.notEqual(params.clientId, d.key);
+});
+test('不发 on the web page ends the draft, and its card says that it was cancelled on the web page, with what already went out', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  await f.messages.decide(d.id, { action: 'drop' });
+  await f.flush();
+  assert.equal(current(f, d).state, 'rejected');
+  assert.ok(linesOf(f.updates.at(-1)!.card).includes('已在网页上取消发送'));
+  await assert.rejects(f.messages.decide(d.id, { action: 'send' }), settledCode);
+  assert.deepEqual(sendsOf(f), []);
+
+  const { delivery: partly } = await invoke(f, 'send', { chatId: 'chat-2', text: '正文', attachments: files });
+  f.respond((method) => {
+    if (method === 'ownerSend') return sent;
+    throw Error('坏了');
+  });
+  await assert.rejects(f.messages.decide(partly.id, { action: 'send' }), { code: 'failed' });
+  await f.messages.decide(partly.id, { action: 'drop' });
+  await f.flush();
+  assert.ok(linesOf(f.updates.at(-1)!.card).includes('已发出正文，其余已在网页上取消发送'));
+});
+test('a send on the web page that fails leaves the draft listed with the reason and its card ready to be sent again, and the next one goes out under the same key', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  f.respond(() => {
+    throw Object.assign(Error('x'), { code: 'client_offline' });
+  });
+  const failure = 'machine-b 的 Bridge 客户端不在线';
+  await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed', message: failure });
+  await f.flush();
+  assert.deepEqual(
+    f.messages.waitingDrafts().map((x) => [x.draftId, x.failure]),
+    [[d.id, failure]],
+  );
+  assert.deepEqual(
+    f.updates.at(-1)!.card,
+    draftCard(current(f, d), 'pending', { topic: '话题', render: 2, now, failure }),
+  );
+  f.respond(() => sent);
+  await f.messages.decide(d.id, { action: 'send' });
+  assert.deepEqual(
+    sendsOf(f).map((c) => c.params.clientId),
+    [d.key, d.key],
+  );
+  assert.deepEqual(listed(f), []);
+});
+test('of a click and a decision on the web page about the same draft, whichever comes first is the one that counts, also when the draft failed before: it is sent once', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const clicked = await draftOfSend(f);
+  let end = holdSend(f);
+  f.messages.click(app, click(clicked, 'send'));
+  await assert.rejects(f.messages.decide(clicked.id, { action: 'send', text: '别的' }), settledCode);
+  await assert.rejects(f.messages.decide(clicked.id, { action: 'drop' }), settledCode);
+  end();
+  await f.flush();
+  await assert.rejects(f.messages.decide(clicked.id, { action: 'send' }), settledCode);
+
+  f.respond(() => chat);
+  const decided = await draftOfSend(f);
+  end = holdSend(f);
+  const deciding = f.messages.decide(decided.id, { action: 'send' });
+  assert.deepEqual(f.messages.click(app, click(decided, 'send')), toast('正在发送，请稍候'));
+  end();
+  await deciding;
+  assert.deepEqual(f.messages.click(app, click(decided, 'drop')), toast('这条消息已经发送'));
+  assert.equal(sendsOf(f).length, 2);
+
+  f.respond((method) => {
+    if (method === 'ownerChat') return chat;
+    throw Error('坏了');
+  });
+  const failed = await draftOfSend(f);
+  await assert.rejects(f.messages.decide(failed.id, { action: 'send' }), { code: 'failed' });
+  f.respond(() => sent);
+  f.calls.length = 0;
+  // Both are asked for before either is under way, and a failed draft is put back to waiting before it is decided.
+  const both = [f.messages.decide(failed.id, { action: 'send' }), f.messages.decide(failed.id, { action: 'send' })];
+  f.messages.click(app, click(failed, 'send'));
+  const ended = await Promise.allSettled(both);
+  await f.flush();
+  assert.equal(sendsOf(f).length, 1);
+  assert.equal(current(f, failed).state, 'delivered');
+  for (const r of ended) if (r.status === 'rejected') assert.equal(r.reason.code, 'settled');
+  assert.ok(linesOf(f.updates.at(-1)!.card).some((line) => line.includes('发送给 产品讨论')));
+});
+test('a text cannot change once it went out and only an attachment is left, neither on the web page nor from a form that the card still shows; 发送 sends the rest', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  let down = true;
+  f.respond((method) => {
+    if (method === 'ownerChat') return chat;
+    if (method === 'ownerImage' && down) throw Error('坏了');
+    return method === 'ownerImage' || method === 'ownerFile' ? { messageId: 'x-1' } : sent;
+  });
+  const { delivery: d } = await invoke(f, 'send', { chatId: 'chat-2', text: '正文', attachments: files });
+  await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed' });
+  down = false;
+  f.calls.length = 0;
+  for (const text of ['改过的正文', '正文'])
+    await assert.rejects(f.messages.decide(d.id, { action: 'send', text }), {
+      code: 'invalid_request',
+      message: '正文已经发出，不能再修改',
+    });
+  f.messages.click(app, click(d, 'send', '改过的正文'));
+  await f.flush();
+  assert.deepEqual([current(f, d).state, f.calls], ['failed', []]);
+  await f.messages.decide(d.id, { action: 'send' });
+  assert.deepEqual(
+    f.calls.map((c) => c.method),
+    ['ownerImage', 'ownerFile'],
+  );
+});
+test('a draft that the judgment still holds is neither listed nor decided on the web page, also before its record was seen; once its time is up it is both', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  assert.deepEqual(listed(f), []);
+  for (const action of ['send', 'drop'])
+    await assert.rejects(f.messages.decide(d.id, { action }), { code: 'settled', message: /助手还在判断/ });
+  // A draft whose record the observer has not seen has no row of the judgment yet, only the mark that it was made with.
+  const unseen = f.tasks.create('另一件事');
+  f.store.data.topics.push({ ...f.topic, id: 'other' });
+  f.store.links.link('other', unseen.id);
+  const output = f.tasks.addOutput(unseen.id, { text: '正文', mentions: [] });
+  const to = { chatId: 'chat-2', chatName: '产品讨论', chatType: 'group', judging: true };
+  const delivering = f.tasks.deliver(output.id, { sink: 'as-owner', to });
+  const [early] = f.tasks.deliveriesTo('as-owner', ['awaiting']).filter((x) => x.task === unseen.id);
+  assert.deepEqual(listed(f), []);
+  await assert.rejects(f.messages.decide(early.id, { action: 'send' }), settledCode);
+  await delivering;
+  await f.flush();
+  assert.equal(sendsOf(f).length, 0);
+
+  f.advance(300000);
+  assert.deepEqual(listed(f).sort(), [d.id, early.id].sort());
+  await f.messages.decide(d.id, { action: 'send' });
+  await f.messages.sweep();
+  await f.flush();
+  assert.equal(sendsOf(f).length, 1);
+  // Only the other one is left to ask the owner about.
+  assert.equal(f.sends.length, 1);
+});
+test('a draft of a task that ended, or of a topic whose binding was removed, is not listed, and the web page is told that there is nothing left to decide', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  f.respond(() => {
+    throw Error('坏了');
+  });
+  await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed' });
+  f.topic.going = true;
+  assert.deepEqual(listed(f), []);
+  delete f.topic.going;
+  assert.deepEqual(listed(f), [d.id]);
+  f.tasks.end(d.task, 'dropped', '不做了');
+  assert.deepEqual(listed(f), []);
+  for (const action of ['send', 'drop']) await assert.rejects(f.messages.decide(d.id, { action }), settledCode);
+  await assert.rejects(f.messages.decide('00000000-0000-4000-8000-000000000000', { action: 'send' }), settledCode);
+});
+test('a draft sent on the web page while its card is on its way to Feishu: a card that arrives shows that it was sent, and one that Feishu refuses neither ends the draft nor tells the agent to draft it again', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const release = f.holdSends();
+  const drafting = draftOfSend(f);
+  await new Promise<void>((r) => setImmediate(r));
+  const [arriving] = f.deliveries();
+  await f.messages.decide(arriving.id, { action: 'send' });
+  release();
+  await drafting;
+  await f.flush();
+  assert.ok(linesOf(f.updates.at(-1)!.card).some((line) => line.startsWith('已在网页上发送给')));
+
+  let refuse!: () => void;
+  f.deps.send = () => new Promise((_, reject) => (refuse = () => reject(Error('飞书未连接'))));
+  Object.assign(f.messages.deps, { send: f.deps.send });
+  const refused = draftOfSend(f);
+  await new Promise<void>((r) => setImmediate(r));
+  const second = f.deliveries().at(-1)!;
+  await f.messages.decide(second.id, { action: 'send' });
+  refuse();
+  assert.equal((await refused).state, 'delivered');
+  assert.equal(sendsOf(f).length, 2);
+});
+test('a draft without a card whose send on the web page failed is still the owner’s to decide there, while Feishu goes on refusing cards', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  let refuse!: () => void;
+  Object.assign(f.messages.deps, {
+    send: () => new Promise((_, reject) => (refuse = () => reject(Error('飞书未连接')))),
+  });
+  const drafting = draftOfSend(f);
+  await new Promise<void>((r) => setImmediate(r));
+  const [{ id }] = f.deliveries();
+  f.respond(() => {
+    throw Error('坏了');
+  });
+  await assert.rejects(f.messages.decide(id, { action: 'send' }), { code: 'failed' });
+  refuse();
+  await drafting;
+  assert.deepEqual(listed(f), [id]);
+  Object.assign(f.messages.deps, { send: () => Promise.reject(Error('飞书未连接')) });
+  f.respond(() => sent);
+  await f.messages.decide(id, { action: 'send' });
+  await f.flush();
+  assert.equal(f.tasks.delivery(id)!.state, 'delivered');
+});
+test('a draft decided on the web page while a sweep posts its card gets that card drawn as decided', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  f.advance(300000);
+  const release = f.holdSends();
+  const sweeping = f.messages.sweep();
+  await new Promise<void>((r) => setImmediate(r));
+  await f.messages.decide(d.id, { action: 'drop' });
+  await f.flush();
+  release();
+  await sweeping;
+  await f.flush();
+  assert.equal(f.sends.length, 1);
+  assert.ok(linesOf(f.updates.at(-1)!.card).includes('已在网页上取消发送'));
+});

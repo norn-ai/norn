@@ -472,6 +472,7 @@ export class Schedules {
       ...(typeof createdBy?.topicId === 'string' && { topicId: createdBy.topicId }),
       ...(typeof createdBy?.openId === 'string' && { openId: createdBy.openId }),
       ...(createdBy?.api === true && { api: true as const }),
+      ...(createdBy?.web === true && { web: true as const }),
     };
     if (resolvedTrigger === 'event') return this.#addEvent(b, mode, author, asked);
     if (mode === 'none') throw Error('模式 none 只用于收到外部事件时触发的任务');
