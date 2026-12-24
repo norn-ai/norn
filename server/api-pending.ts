@@ -1,5 +1,5 @@
 import { publicText } from '../store/core.ts';
-import { answerable, noticeOn, refTo } from '../sessions/requests.ts';
+import { answerable, noticeOn, offered, refTo } from '../sessions/requests.ts';
 import { mayHaveTakenEffect } from '../sessions/sessions.ts';
 import { whereItRuns } from '../capabilities/agent-configs.ts';
 import { refused } from '../tasks/decisions.ts';
@@ -209,12 +209,12 @@ export class ApiPending {
 // answered there.
 function asked(request: WaitingRequest) {
   if (!answerable(request)) return { kind: 'blocked' as const, waitsOn: requestWords(request) };
-  const { kind, toolName, inputPreview: preview, decisions = [], questions = [] } = request;
+  const { kind, toolName, inputPreview: preview, questions = [] } = request;
   const description = request.description ? { description: request.description } : {};
   const said = noticeOn(request);
   const notice = said ? { notice: said } : {};
   return kind === 'permission'
-    ? { kind, toolName, ...description, preview, decisions, ...notice }
+    ? { kind, toolName, ...description, preview, decisions: offered(request), ...notice }
     : { kind, ...description, questions, ...notice };
 }
 

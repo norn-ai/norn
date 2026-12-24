@@ -620,6 +620,17 @@ test('an item whose answer got no result says so while it waits, a permission as
   assert.equal((await f.decide((await f.only('permission')).id, 'allow')).status, 502);
   assert.deepEqual(await notices(), [unansweredBefore, unansweredBefore]);
 });
+test('a permission offers and takes on the web page the decisions that its card has buttons for, and no other that a runtime names', async (t) => {
+  const f = await pendingFixture();
+  t.after(f.close);
+  const unknown = 'allow_for_an_hour' as 'allow';
+  await f.request('a1', { ...permission, decisions: ['allow', unknown, 'deny'] });
+  const listed = await f.only('permission');
+  assert.deepEqual(listed.decisions, ['allow', 'deny']);
+  assert.equal((await f.decide(listed.id, unknown)).status, 400);
+  assert.deepEqual(f.answers(), []);
+  assert.deepEqual(await f.decide(listed.id, 'deny'), done);
+});
 test('what cannot be read keeps nothing else from the list, whose missing names what it is short of for as long as that stays so', async (t) => {
   const f = await pendingFixture();
   t.after(f.close);

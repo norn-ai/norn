@@ -1,5 +1,5 @@
 import { isRecord } from '../store/core.ts';
-import { answerable, isNamedBy, sameRequest } from '../sessions/requests.ts';
+import { answerable, isNamedBy, offered, sameRequest } from '../sessions/requests.ts';
 import { refused } from '../tasks/decisions.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { RequestRef } from '../sessions/requests.ts';
@@ -57,7 +57,7 @@ export async function waitingRequest(
 export function webAnswer(request: AgentRequest, { action, answers }: WebDecision): Answer {
   if (!answerable(request)) throw refused('invalid_request', '这个请求没有可以在这里提交的内容，只能到终端里处理');
   if (request.kind === 'permission') {
-    const decision = request.decisions?.find((offered) => offered === action);
+    const decision = offered(request).find((d) => d === action);
     if (!decision) throw refused('invalid_request', '这个权限请求不接受这个操作');
     return decision === 'deny' ? { decision, message: '用户在网页上拒绝了这次操作' } : { decision };
   }

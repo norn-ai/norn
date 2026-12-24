@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { local } from '../../machines/machine-tools.ts';
 import { isRecord } from '../../store/core.ts';
-import { conversationRequired, conversationUnreadable } from '../../machines/agent-runtime.ts';
+import { conversationRequired, conversationUnreadable, decisions } from '../../machines/agent-runtime.ts';
 import { agentKinds } from '../../machines/contracts.ts';
 import type { Kind } from '../../machines/contracts.ts';
 import type {
@@ -1741,7 +1741,7 @@ export class DurableRuntime implements AgentRuntime {
           ? 'decision' in answer ||
             !isRecord(answer.answers) ||
             !Object.values(answer.answers).every((v) => Array.isArray(v) && v.every((x) => typeof x === 'string'))
-          : !['allow', 'allow_always', 'deny'].includes(answer.decision) ||
+          : !decisions.includes(answer.decision) ||
             (answer.message !== undefined && typeof answer.message !== 'string'))
       )
         throw failure('invalid_params', 'invalid answer');

@@ -42,7 +42,9 @@ export type Input = { id: string; text: string };
 export type DeliverResult =
   { delivered: true } | { delivered: false; reason: 'busy' | 'waiting' | 'gone' | 'uncertain' };
 
-export type Decision = 'allow' | 'allow_always' | 'deny';
+// What a request for a permission can be answered with, as far as Bridge knows.
+export const decisions = ['allow', 'allow_always', 'deny'] as const;
+export type Decision = (typeof decisions)[number];
 // A question of a request: its text, the short header that a card shows above it, the options to choose from with what each means, and
 // whether more than one may be chosen.
 export type RequestQuestion = {

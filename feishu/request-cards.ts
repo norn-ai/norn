@@ -1,5 +1,5 @@
 import type { CardActionEvent } from '@larksuite/channel';
-import { answerable, check, noticeOn } from '../sessions/requests.ts';
+import { answerable, check, noticeOn, offered } from '../sessions/requests.ts';
 import { hideAddressesInPlainText } from './card-text.ts';
 import type { AgentRequest, Answer, Decision, RequestQuestion, WaitingRequest } from '../sessions/session-types.ts';
 // Feishu cards (JSON 2.0) for the requests an agent waits on (see AgentRequest in agent-runtime.ts), and the answers read back from their clicks
@@ -29,7 +29,8 @@ export type Click = {
   operator: { openId: string };
   action: { value?: ButtonValue; formValue?: Form; option?: string };
 };
-const decisions = {
+// How a card shows each decision.
+const looks: Record<Decision, { label: string; type: string; template: string }> = {
   allow: { label: '允许', type: 'primary', template: 'green' },
   allow_always: { label: '总是允许', type: 'default', template: 'green' },
   deny: { label: '拒绝', type: 'danger', template: 'red' },
@@ -160,20 +161,18 @@ export function pending(r: WaitingRequest, render: number, form?: Form) {
         { ...value, questions: r.questions?.length ?? 0 },
       ),
     ]);
-  const buttons = (r.decisions ?? [])
-    .filter((d) => decisions[d])
-    .map((d) => ({
-      tag: 'column',
-      width: 'auto',
-      elements: [
-        {
-          tag: 'button',
-          text: { tag: 'plain_text', content: decisions[d].label },
-          type: decisions[d].type,
-          behaviors: [{ type: 'callback', value: { ...value, decision: d } }],
-        },
-      ],
-    }));
+  const buttons = offered(r).map((d) => ({
+    tag: 'column',
+    width: 'auto',
+    elements: [
+      {
+        tag: 'button',
+        text: { tag: 'plain_text', content: looks[d].label },
+        type: looks[d].type,
+        behaviors: [{ type: 'callback', value: { ...value, decision: d } }],
+      },
+    ],
+  }));
   return card(title(r), template, [
     ...note,
     ...describe(r),
@@ -186,8 +185,8 @@ export function pending(r: WaitingRequest, render: number, form?: Form) {
 export function answerOf(r: AgentRequest, { value, formValue }: Click['action']): Answer | null {
   if (!answerable(r)) return null;
   if (r.kind !== 'question') {
-    const d = value?.decision;
-    if (!d || !r.decisions?.includes(d) || !decisions[d]) return null;
+    const d = offered(r).find((x) => x === value?.decision);
+    if (!d) return null;
     return d === 'deny' ? { decision: d, message: refused } : { decision: d };
   }
   const answers: Record<string, string[]> = {};
@@ -202,8 +201,8 @@ export function answerOf(r: AgentRequest, { value, formValue }: Click['action'])
 // The card once someone answered from Feishu or on the web page: the answer and who gave it, without buttons.
 export function settled(r: AgentRequest, a: Answer, who: Decider) {
   if ('decision' in a) {
-    const d = decisions[a.decision];
-    return card(title(r), d.template, [...describe(r), decidedBy(d.label, who)]);
+    const { label, template } = looks[a.decision];
+    return card(title(r), template, [...describe(r), decidedBy(label, who)]);
   }
   // Answers come only for a question (see answerOf).
   const questions = r.kind === 'question' ? (r.questions ?? []) : [];

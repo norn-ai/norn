@@ -1,14 +1,17 @@
 import crypto from 'node:crypto';
-import type { AgentRequest, Decision, RequestIdentity, WaitingRequest } from './session-types.ts';
+import { decisions } from '../machines/agent-runtime.ts';
+import type { AgentRequest, RequestIdentity, WaitingRequest } from './session-types.ts';
 
 // The rules on the requests of agents (see AgentRequest) that everyone who shows them or answers them goes by, whatever they show them on.
 
-const decisions: Decision[] = ['allow', 'allow_always', 'deny'];
+// The decisions that permission r offers, in its order, without those that a runtime names and Bridge does not know: nobody could say what
+// they do.
+export const offered = (r: AgentRequest) => (r.decisions ?? []).filter((d) => decisions.includes(d));
 
 // Whether request r can be answered anywhere but in the terminal: a permission says what it takes, and a question what it asks. A runtime
 // that could not read the whole of a request reports it without that, and an answer would be an empty one.
 export const answerable = (r: AgentRequest) =>
-  r.kind === 'question' ? Boolean(r.questions?.length) : Boolean(r.decisions?.some((d) => decisions.includes(d)));
+  r.kind === 'question' ? Boolean(r.questions?.length) : offered(r).length > 0;
 
 // Whether x and y are the same request of a session (see RequestIdentity).
 export const sameRequest = (x: RequestIdentity, y: RequestIdentity) => x.id === y.id && x.openedAt === y.openedAt;
