@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { AgentRequest, Decision } from './session-types.ts';
+import type { AgentRequest, Decision, RequestIdentity, WaitingRequest } from './session-types.ts';
 
 // The rules on the requests of agents (see AgentRequest) that everyone who shows them or answers them goes by, whatever they show them on.
 
@@ -10,9 +10,17 @@ const decisions: Decision[] = ['allow', 'allow_always', 'deny'];
 export const answerable = (r: AgentRequest) =>
   r.kind === 'question' ? Boolean(r.questions?.length) : Boolean(r.decisions?.some((d) => decisions.includes(d)));
 
-// What request r asks, in short. A runtime may count the ids of its requests from 1 again after a restart, as herdr does, so an id alone can
-// name another request by the time that somebody answers. The fields go in the order and the places that they had before the runtime
-// interface, so that the permissions shown then keep their check.
+// Whether x and y are the same request of a session (see RequestIdentity).
+export const sameRequest = (x: RequestIdentity, y: RequestIdentity) => x.id === y.id && x.openedAt === y.openedAt;
+
+// How whoever showed a request names it when somebody answers it later: by its identity, and by the check of what it asked, so that nobody
+// answers what they did not see.
+export type RequestRef = RequestIdentity & { check: string | undefined };
+export const refTo = (r: WaitingRequest): RequestRef => ({ id: r.id, openedAt: r.openedAt, check: check(r) });
+export const isNamedBy = (r: WaitingRequest, ref: RequestRef) => sameRequest(r, ref) && check(r) === ref.check;
+
+// What request r asks, in short. The fields go in the order and the places that they had before the runtime interface, so that the
+// permissions shown then keep their check.
 export function check(r: AgentRequest) {
   const choices = r.kind === 'question' ? [undefined, r.questions] : [r.decisions, undefined];
   const asked = [r.kind, r.toolName, r.description, r.inputPreview, ...choices];

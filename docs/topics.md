@@ -1228,7 +1228,7 @@ Claude Code 粘贴文字时，会把以图片扩展名结尾、指向已有文�
 
 ### 审批与提问卡片
 
-话题侧的请求卡片同步、点击处理在 `topics/request-cards.ts`（`RequestCards`）。Agent 在等的请求由会话层从运行时报上来（`request.opened`、`request.closed`，见 [会话层](sessions.md)），话题不再自己轮询请求。一个请求能不能在终端以外回答、是不是同一个请求，规则在 `sessions/requests.ts`，卡片、网页的接口和 `norn task waiting` 都用它。Claude 和 Codex 的 `PermissionRequest` hook 总是把请求交给 Herdr。Bridge 启动的 Codex 不用沙箱、不要求批准，实际不会走到这里；接管的 Codex 会话仍按它自己的启动参数审批。
+话题侧的请求卡片同步、点击处理在 `topics/request-cards.ts`（`RequestCards`）。Agent 在等的请求由会话层从运行时报上来（`request.opened`、`request.closed`，见 [会话层](sessions.md)），话题不再自己轮询请求。一个请求能不能在终端以外回答、是不是同一个请求（ID、打开的时间和内容都一样才是），规则在 `sessions/requests.ts`，卡片、网页的接口和 `norn task waiting` 都用它。Claude 和 Codex 的 `PermissionRequest` hook 总是把请求交给 Herdr。Bridge 启动的 Codex 不用沙箱、不要求批准，实际不会走到这里；接管的 Codex 会话仍按它自己的启动参数审批。
 
 pane 当前的 Agent 打开了外部回答设置时，Herdr 让 hook 等待答案，否则立即结束请求，终端照常弹出确认框。
 
@@ -1237,12 +1237,12 @@ pane 当前的 Agent 打开了外部回答设置时，Herdr 让 hook 等待答�
 - Antigravity 没有能等待答案的审批 hook，这个设置对它不起作用。它的命令审批和 `ask_question` 由 Herdr 的屏幕检测报为 `blocked`，话题里只出现阻塞提示（见下）。
 - 需要支持 `agent requests` 的 Herdr（本仓库的 fork 版本）并重装集成；旧版 Herdr 的 Agent 没有 `request_ids`，Bridge 不发卡片。
 
-**发现。** 会话报 `request.opened` 时，话题在话题队列里给这个请求发一张卡片（JSON 2.0 卡片），成功后记下请求 ID（字符串）、卡片消息 ID 和卡片标题。同一个请求已经有卡片时不发第二张，所以重启后同一个事件再来也不会重复；发之前先看会话还在不在等这个请求，已经在网页上回答了的不发。卡片发不出去时记一条错误日志，之后每 10 秒（`Topics.tick`）在话题队列里再发一次，直到发出去，或者请求结束（`request.closed`）、话题不再是 open 为止；同一个请求的卡片一直发不出去时日志只记第一次，不是每 10 秒一条。重试只记在内存里。点击回答失败后 Agent 仍在等时也会补发（见下）。会话报 `request.closed` 时，卡片改为「已失效」并删除记录，由飞书回答的除外。控制面启动时，话题把会话已经不在等的请求的卡片改为「已失效」（`RequestCards.expireStale`），会话还在等、却没有卡片的请求补发一张：重启前飞书拒绝了的卡片，内存里的重试随重启丢了，`request.opened` 也已经处理过、不会再来，不补发的话 Agent 会一直等下去。
+**发现。** 会话报 `request.opened` 时，话题在话题队列里给这个请求发一张卡片（JSON 2.0 卡片），成功后记下请求 ID（字符串）、请求打开的时间、卡片消息 ID 和卡片标题。一张卡片只属于一个请求：前一个请求撤销、同一个编号又开了一个内容相同的请求时，后一个有自己的卡片，点前一张卡片不会回答它，前一个结束也不会让它的卡片失效。同一个请求已经有卡片时不发第二张，所以重启后同一个事件再来也不会重复；发之前先看会话还在不在等这个请求，已经在网页上回答了的不发。卡片发不出去时记一条错误日志，之后每 10 秒（`Topics.tick`）在话题队列里再发一次，直到发出去，或者请求结束（`request.closed`）、话题不再是 open 为止；同一个请求的卡片一直发不出去时日志只记第一次，不是每 10 秒一条。重试只记在内存里。点击回答失败后 Agent 仍在等时也会补发（见下）。会话报 `request.closed` 时，卡片改为「已失效」并删除记录，由飞书回答的除外。控制面启动时，话题把会话已经不在等的请求的卡片改为「已失效」（`RequestCards.expireStale`），会话还在等、却没有卡片的请求补发一张：重启前飞书拒绝了的卡片，内存里的重试随重启丢了，`request.opened` 也已经处理过、不会再来，不补发的话 Agent 会一直等下去。
 
 **点击。** 卡片点击走 Channel 独立的卡片队列（`chatQueue.cardActions: 'separate'`），也不排在话题队列里，所以不会被同一聊天、同一话题里的消息处理挡住。
 
 - 不在应用允许名单里的人点击时只收到提示。
-- 允许的点击立即以提示回应飞书（飞书只等几秒），然后在后台从会话读出请求，确认它还在、内容与卡片一致（`topics/session-requests.ts` 的 `waitingRequest`），再调用 `Sessions.answer`（允许、总是允许、拒绝，拒绝时带「用户在飞书中拒绝了这次操作」；提问带每个问题选中的答案），完成后把卡片改为结果。
+- 允许的点击立即以提示回应飞书（飞书只等几秒），然后在后台从会话读出请求，确认它还在，而且就是这张卡片的那个请求：编号、打开的时间和内容都一致（`topics/session-requests.ts` 的 `waitingRequest`），再调用 `Sessions.answer`（允许、总是允许、拒绝，拒绝时带「用户在飞书中拒绝了这次操作」；提问带每个问题选中的答案），完成后把卡片改为结果。
 - 请求已不在，或会话层报 `request_not_found` 时卡片改为「已失效」。回答没有结果时（会话层的 `mayHaveTakenEffect`）卡片留在原处，重画成可以再提交的样子，送出去的回答记在 `RequestCards` 的 `#unsure` 里。其他失败时卡片改为「提交失败」并删除记录，Agent 仍在等待时重新发一张新卡片。
 - 会话报 `request.closed` 时，卡片等正在进行的回答结束再定结果：回答成功的显示结果；以 `answered` 结束、`#unsure` 里又只有一次没有结果的回答的，显示那次回答的结果；是哪一次、是谁回答的说不出来时写「已回答」；没有经 Bridge 回答就结束的（`withdrawn`）写「已失效」，有过没有结果的回答时另外写明不能确定 Agent 有没有收到。卡片只记标题，所以这时的卡片只显示标题。
 

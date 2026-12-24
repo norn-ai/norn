@@ -1607,25 +1607,26 @@ test('an answer and an interrupt reach the agent of the session; an answer to a 
   const f = sessionFixture();
   try {
     const session = await opened(f);
+    const q1 = { id: 'q1', openedAt: f.clock.now };
     await f.sessions().send(session, { id: 'i1', text: '跑一下测试' });
     await f.settle();
     f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
     await f.settle();
-    await f.sessions().answer(session, 'q1', { decision: 'allow', message: '可以跑' });
+    await f.sessions().answer(session, q1, { decision: 'allow', message: '可以跑' });
     await f.settle();
     assert.deepEqual(f.runtime.answers, [['p1', 'q1', { decision: 'allow', message: '可以跑' }]]);
     assert.deepEqual((await f.events('run')).filter((e) => e.type === 'request.closed').map(body), [
-      { type: 'request.closed', request: 'q1', how: 'answered' },
+      { type: 'request.closed', request: 'q1', openedAt: q1.openedAt, how: 'answered' },
     ]);
     const answered = await f.sessions().get(session);
     assert.deepEqual([answered.status, answered.requests], ['working', []]);
-    await assert.rejects(f.sessions().answer(session, 'q1', { decision: 'allow' }), { code: 'request_not_found' });
+    await assert.rejects(f.sessions().answer(session, q1, { decision: 'allow' }), { code: 'request_not_found' });
     await f.sessions().interrupt(session);
     assert.deepEqual(f.runtime.interrupts, ['p1']);
 
     f.runtime.exit('p1');
     await f.settle();
-    await assert.rejects(f.sessions().answer(session, 'q1', { decision: 'allow' }), { code: 'request_not_found' });
+    await assert.rejects(f.sessions().answer(session, q1, { decision: 'allow' }), { code: 'request_not_found' });
     await f.sessions().interrupt(session);
     assert.deepEqual(f.runtime.interrupts, ['p1']);
     await f.sessions().close(session);
@@ -1639,6 +1640,7 @@ test('a request whose answer the runtime took waits for nobody from then on, als
   const f = sessionFixture();
   try {
     const session = await opened(f);
+    const q1 = { id: 'q1', openedAt: f.clock.now };
     await f.sessions().send(session, { id: 'i1', text: '跑一下测试' });
     await f.settle();
     f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
@@ -1647,20 +1649,20 @@ test('a request whose answer the runtime took waits for nobody from then on, als
     // The runtime takes the answer, and its event that the request closed is still on its way.
     const took: string[] = [];
     f.runtime.answer = async (_process, request) => void took.push(request);
-    await f.sessions().answer(session, 'q1', { decision: 'allow' });
+    await f.sessions().answer(session, q1, { decision: 'allow' });
     const waiting = async () => (await f.sessions().get(session)).requests.map((r) => r.id);
     assert.deepEqual(await waiting(), ['q2']);
-    await assert.rejects(f.sessions().answer(session, 'q1', { decision: 'deny' }), { code: 'request_not_found' });
+    await assert.rejects(f.sessions().answer(session, q1, { decision: 'deny' }), { code: 'request_not_found' });
     await f.restart();
     assert.deepEqual(await waiting(), ['q2']);
-    await assert.rejects(f.sessions().answer(session, 'q1', { decision: 'deny' }), { code: 'request_not_found' });
+    await assert.rejects(f.sessions().answer(session, q1, { decision: 'deny' }), { code: 'request_not_found' });
     assert.deepEqual(took, ['q1']);
 
     f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'answered' });
     f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
     await f.settle();
     assert.deepEqual(await waiting(), ['q2', 'q1']);
-    await f.sessions().answer(session, 'q1', { decision: 'deny' });
+    await f.sessions().answer(session, q1, { decision: 'deny' });
     assert.deepEqual(took, ['q1', 'q1']);
   } finally {
     f.close();
@@ -1671,13 +1673,14 @@ test('of two answers to a request only the first reaches the agent: one that com
   const f = sessionFixture();
   try {
     const session = await opened(f);
+    const q1 = { id: 'q1', openedAt: f.clock.now };
     await f.sessions().send(session, { id: 'i1', text: '跑一下测试' });
     await f.settle();
     f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
     await f.settle();
     const standing = async () => {
       const { requests, answering } = await f.sessions().get(session);
-      return { waits: requests.map((r) => r.id), answering };
+      return { waits: requests.map((r) => r.id), answering: answering?.map((r) => r.id) };
     };
     assert.deepEqual(await standing(), { waits: ['q1'], answering: undefined });
     // The runtime takes its time, and ends each answer as the test says.
@@ -1686,7 +1689,8 @@ test('of two answers to a request only the first reaches the agent: one that com
       under.push(Promise.withResolvers<void>());
       return under.at(-1)!.promise;
     };
-    const allow = () => f.sessions().answer(session, 'q1', { decision: 'allow' });
+    let waiting = q1;
+    const allow = () => f.sessions().answer(session, waiting, { decision: 'allow' });
 
     const lost = allow();
     assert.deepEqual(await standing(), { waits: [], answering: ['q1'] });
@@ -1703,7 +1707,9 @@ test('of two answers to a request only the first reaches the agent: one that com
     under[1].resolve();
     await taken;
     assert.deepEqual(await standing(), { waits: ['q1'], answering: undefined }, 'nobody answered the new request');
+    await assert.rejects(allow(), { code: 'request_not_found' }, 'the answer names the request that closed');
 
+    waiting = { id: 'q1', openedAt: q1.openedAt + 1000 };
     const last = allow();
     under[2].resolve();
     await last;
@@ -1738,7 +1744,11 @@ test('the state says since when each request waits, and since when the agent wai
       { ...question, openedAt: since + 1000 },
     ]);
     const told = (await f.events('run')).filter((e) => e.type === 'request.opened').map((e) => e.request);
-    assert.deepEqual(told, [openRequest, question], 'the event names the request as the runtime does');
+    assert.deepEqual(
+      told,
+      (await f.sessions().get(session)).requests,
+      'the event names the request as the session does',
+    );
 
     f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'withdrawn' });
     f.runtime.emit('p1', { type: 'request.closed', request: 'q2', how: 'withdrawn' });
@@ -1808,6 +1818,7 @@ test('a write that rolled back changes nothing of which sessions wait, and a ses
 test('the requests that an agent waits on close as withdrawn before anything else when its process goes: it exits, the session closes, or an adopted agent exits', async () => {
   const f = sessionFixture();
   try {
+    const openedAt = f.clock.now;
     // From the request on, what the consumer of a session read.
     const fromRequest = async (consumer: string) => {
       const events = (await f.events(consumer)).map(body);
@@ -1821,7 +1832,7 @@ test('the requests that an agent waits on close as withdrawn before anything els
     f.runtime.exit('p1');
     await f.settle();
     assert.deepEqual(await fromRequest('exits'), [
-      { type: 'request.closed', request: 'q1', how: 'withdrawn' },
+      { type: 'request.closed', request: 'q1', openedAt, how: 'withdrawn' },
       { type: 'failed', inputs: ['i1'], reason: 'exited' },
     ]);
     assert.deepEqual((await f.sessions().get(exits)).requests, []);
@@ -1834,7 +1845,7 @@ test('the requests that an agent waits on close as withdrawn before anything els
     await f.sessions().close(closes);
     await f.settle();
     assert.deepEqual(await fromRequest('closes'), [
-      { type: 'request.closed', request: 'q2', how: 'withdrawn' },
+      { type: 'request.closed', request: 'q2', openedAt, how: 'withdrawn' },
       { type: 'failed', inputs: ['i2'], reason: 'closed' },
       { type: 'closed', reason: 'close' },
     ]);
@@ -1846,7 +1857,7 @@ test('the requests that an agent waits on close as withdrawn before anything els
     f.runtime.exit('p3');
     await f.settle();
     assert.deepEqual(await fromRequest('adopted'), [
-      { type: 'request.closed', request: 'q1', how: 'withdrawn' },
+      { type: 'request.closed', request: 'q1', openedAt, how: 'withdrawn' },
       { type: 'closed', reason: 'exited' },
     ]);
   } finally {

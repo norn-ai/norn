@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { check } from '../sessions/requests.ts';
+import { refTo } from '../sessions/requests.ts';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -1044,7 +1044,7 @@ test('the requests of the agents of background asks and delegations wait for the
   assert.equal((await f.asks.waitingAgents()).items.length, waits.length);
   const answers = () => f.rt.calls.filter((c) => c[0] === 'answer').map((c) => [c[1].agent, c[1].answer.decision]);
   const [first, second] = waits.map(({ session, request }) => ({
-    decide: (action: string) => f.asks.decide(session, { request: request.id, check: check(request) }, { action }),
+    decide: (action: string) => f.asks.decide(session, refTo(request), { action }),
   }));
   const settled = { code: 'settled' };
   const onItsWay = first.decide('allow');

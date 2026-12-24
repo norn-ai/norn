@@ -32,7 +32,7 @@ import type { Workspaces } from '../capabilities/workspaces.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { AskModel } from '../capabilities/model.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
-import type { RequestRef } from '../topics/session-requests.ts';
+import type { RequestRef } from '../sessions/requests.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
 import type { Found } from '../tasks/owner-waits.ts';
 import type { AskFacts, AskLinks } from '../tasks/graph.ts';
@@ -514,8 +514,8 @@ export class Asks {
     const ask = this.find(id);
     if (ask?.state !== 'open') throw refused('settled', '这个后台会话已经结束，请求已失效');
     const request = await waitingRequest(this.#deps.sessions, id, ref);
-    await this.#deps.sessions.answer(id, request.id, webAnswer(request, decision));
-    this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）的请求 #${ref.request} 已在网页上回答`);
+    await this.#deps.sessions.answer(id, request, webAnswer(request, decision));
+    this.#store.log(logKind, `后台会话「${ask.title}」（${short(ask)}）的请求 #${ref.id} 已在网页上回答`);
   }
 
   // The asks as the console shows them: the title, who asked and whether it delegated, how it stands, and the status and the latest report of

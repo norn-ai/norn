@@ -2,6 +2,7 @@ import { position } from '../machines/agent-runtime.ts';
 import { enqueue, uuid } from '../store/core.ts';
 import { SessionStore } from './session-store.ts';
 import { handoffText, renewedText } from './handoff.ts';
+import { sameRequest } from './requests.ts';
 import type { AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
 import type { InputRecord, InputState, SessionOutline, SessionRecord } from './session-store.ts';
 import type {
@@ -29,6 +30,8 @@ import type {
   MachineWait,
   MachineWaitReason,
   PauseReason,
+  RequestIdentity,
+  WaitingRequest,
 } from './session-types.ts';
 
 // The session layer of the layered design (section 二): lasting agent sessions on top of the runtime layer (see machines/agent-runtime.ts),
@@ -153,7 +156,7 @@ function statusOf(s: SessionOutline, delivered: boolean): SessionStatus {
 const unanswered = (s: SessionRecord) => s.requests.filter((r) => !s.answered?.includes(r.id));
 
 // Request request of session session, as #answering names it.
-const answerKey = (session: string, request: string) => `${session} ${request}`;
+const answerKey = (session: string, request: RequestIdentity) => `${session} ${request.openedAt} ${request.id}`;
 
 // Request request of session s is over, or another one opens under its id, which a runtime may count from 1 again.
 function requestGone(s: SessionRecord, request: string) {
@@ -161,6 +164,14 @@ function requestGone(s: SessionRecord, request: string) {
   s.answered = s.answered?.filter((id) => id !== request);
   if (!s.answered?.length) delete s.answered;
 }
+
+// The event that request closed, how it did.
+const closedRequest = ({ id, openedAt }: RequestIdentity, how: 'answered' | 'withdrawn'): SessionEventBody => ({
+  type: 'request.closed',
+  request: id,
+  ...(openedAt !== undefined && { openedAt }),
+  how,
+});
 
 // The inputs that go together in the next turn: those of queued in order while their texts stay within maxTurnChars, and at least one.
 // Whether input is a command for the agent: text that starts with /, which an agent takes as a command only at the start of a prompt of its
@@ -572,28 +583,27 @@ export class Sessions {
     return reply && { text: reply.text, ...(reply.truncated && { truncated: true as const }) };
   }
 
-  // Answers request request of the agent of session id; the request closes as answered once the runtime says so. Who may answer is for the
-  // layers above, which may have several people answer at once: of their answers only one goes to the runtime.
-  // While it is on its way every other one rejects with request_answering, and once the runtime took it with request_not_found, as for a
-  // request that the agent no longer waits on, also one of an agent that exited. The request is then no longer among those that the session
-  // waits on (see SessionState), although its request.closed event comes later. When the answer does not get through, the request waits as
-  // before. A session that ended rejects with closed.
-  async answer(id: SessionId, request: string, answer: Answer) {
+  // Answers request request of the agent of session id, which another one under the same id is not (see RequestIdentity); the request closes
+  // as answered once the runtime says so. Who may answer is for the layers above, which may have several people answer at once: of their
+  // answers only one goes to the runtime. While it is on its way every other one rejects with request_answering, and once the runtime took it
+  // with request_not_found, as for a request that the agent no longer waits on, also one of an agent that exited. The request is then no
+  // longer among those that the session waits on (see SessionState), although its request.closed event comes later. When the answer does not
+  // get through, the request waits as before. A session that ended rejects with closed.
+  async answer(id: SessionId, request: RequestIdentity, answer: Answer) {
     const s = this.#session(id);
     if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
-    const asked = unanswered(s).find((r) => r.id === request);
-    if (!s.process || !asked) throw coded('request_not_found', `Agent 没有在等这个请求：${request}`);
+    if (!s.process || !unanswered(s).some((r) => sameRequest(r, request)))
+      throw coded('request_not_found', `Agent 没有在等这个请求：${request.id}`);
     const key = answerKey(id, request);
     if (this.#answering.has(key)) throw coded('request_answering', '这个请求正在处理');
     this.#answering.add(key);
     try {
-      await this.#deps.runtime(s.spec.agent.machine).answer(s.process, request, answer);
+      await this.#deps.runtime(s.spec.agent.machine).answer(s.process, request.id, answer);
       this.#change(() => {
         const current = this.#session(id);
         // The event that it closed may have come before the call returned, and another request that opened under the same id after it.
-        const waits = current.requests.some((r) => r.id === request && r.openedAt === asked.openedAt);
-        if (current.process !== s.process || !waits) return;
-        current.answered = [...(current.answered ?? []), request];
+        if (current.process !== s.process || !current.requests.some((r) => sameRequest(r, request))) return;
+        current.answered = [...(current.answered ?? []), request.id];
         this.#store.saveSession(current);
       });
     } finally {
@@ -1261,8 +1271,8 @@ export class Sessions {
       if (input.replyTo) replyTo[input.id] = input.replyTo;
     }
     const answering = s.requests
-      .map((r) => r.id)
-      .filter((id) => s.answered?.includes(id) || this.#answering.has(answerKey(s.id, id)));
+      .filter((r) => s.answered?.includes(r.id) || this.#answering.has(answerKey(s.id, r)))
+      .map(({ id, openedAt }) => ({ id, ...(openedAt !== undefined && { openedAt }) }));
     return {
       session: s.id,
       ...(s.repliesIncomplete && { repliesIncomplete: true as const }),
@@ -1273,7 +1283,7 @@ export class Sessions {
       queued: queued.map((input) => input.id),
       ...(s.inTurn && { turn: { ...(s.parent && { continues: s.parent }) } }),
       replyTo,
-      requests: unanswered(s).filter((r) => !this.#answering.has(answerKey(s.id, r.id))),
+      requests: unanswered(s).filter((r) => !this.#answering.has(answerKey(s.id, r))),
       ...(answering.length && { answering }),
       ...(s.stuck === 'terminal' && s.stuckSince !== undefined && { terminalSince: s.stuckSince }),
       ...((s.outage?.notified || s.stuck || s.journal) &&
@@ -1704,15 +1714,20 @@ export class Sessions {
         this.#emit(s, tool);
         break;
       }
-      case 'request.opened':
-        requestGone(s, event.request.id);
-        s.requests = [...s.requests, { ...event.request, openedAt: this.#now() }];
+      case 'request.opened': {
+        const request: WaitingRequest = { ...event.request, openedAt: this.#now() };
+        requestGone(s, request.id);
+        s.requests = [...s.requests, request];
         if (s.stuck === 'terminal') delete s.stuck;
-        this.#emit(s, { type: 'request.opened', request: event.request });
+        this.#emit(s, { type: 'request.opened', request });
         break;
+      }
       case 'request.closed':
+        this.#emit(
+          s,
+          closedRequest(s.requests.find((r) => r.id === event.request) ?? { id: event.request }, event.how),
+        );
         requestGone(s, event.request);
-        this.#emit(s, { type: 'request.closed', request: event.request, how: event.how });
         mayBeFree = true;
         break;
       case 'stuck':
@@ -1821,7 +1836,7 @@ export class Sessions {
   // The process of session s goes, within a change: every request that its agent waited on closes as withdrawn, before anything else of the
   // change, since nobody can answer it any more and whoever shows it as waiting must hear that it ended.
   #withdrawRequests(s: SessionRecord) {
-    for (const request of s.requests) this.#emit(s, { type: 'request.closed', request: request.id, how: 'withdrawn' });
+    for (const request of s.requests) this.#emit(s, closedRequest(request, 'withdrawn'));
     s.requests = [];
     delete s.answered;
   }

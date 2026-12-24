@@ -85,8 +85,8 @@ export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_fa
 // - reply.confirmed: the end of the turn named a segment that was told as progress the final reply. Only the readers of the session's own
 //   events get it, as they read the segment as progress when it came.
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call.
-// - request.opened / request.closed: a request that the agent waits on, and its end. A request closes as withdrawn when the process of the
-//   agent goes, before anything else that its going brings.
+// - request.opened / request.closed: a request that the agent waits on, and its end, each with when the request opened (see
+//   RequestIdentity). A request closes as withdrawn when the process of the agent goes, before anything else that its going brings.
 // - journal.rebound: the machine reads the records of the agent through a new stream, after the old one broke for reason; some of them may be
 //   missing. unreadable: the new stream met the same fault, so nothing that the agent says arrives until its records are readable again.
 //   Then what it said meanwhile comes too.
@@ -117,8 +117,8 @@ export type SessionEventBody =
     }
   | { type: 'reply.confirmed'; progress: number; continuesTurnId?: string }
   | ToolEvent
-  | { type: 'request.opened'; request: AgentRequest }
-  | { type: 'request.closed'; request: string; how: 'answered' | 'withdrawn' }
+  | { type: 'request.opened'; request: WaitingRequest }
+  | { type: 'request.closed'; request: string; openedAt?: number; how: 'answered' | 'withdrawn' }
   | { type: 'journal.rebound'; reason: string; unreadable?: true }
   | { type: 'stuck'; reason: AgentWaitReason; journalReason?: string }
   | {
@@ -154,6 +154,10 @@ export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck
 
 // A request that the agent of a session waits on, and when it opened; without a time one that opened before the session layer kept it.
 export type WaitingRequest = AgentRequest & { openedAt?: number };
+// What tells a request from every other one of its session: the id that the runtime gave it, and when it opened. A runtime may count its ids
+// from 1 again after a restart, as herdr does, so by the time that somebody answers a request its id alone can name another one, which may
+// ask the same. One without a time is never the same as one with a time.
+export type RequestIdentity = Pick<WaitingRequest, 'id' | 'openedAt'>;
 
 // A session as it is now, for showing and looking up; what happens in it is told by its events.
 // - current: the inputs of the turn under way; queued: those that wait to be given; replyTo: the consumers that the inputs among them name,
@@ -161,7 +165,7 @@ export type WaitingRequest = AgentRequest & { openedAt?: number };
 // - turn: while a turn of the agent is under way, as far as the session layer has heard of it; continues is the id of the earlier turn that
 //   it goes on with, when the agent started it on its own once background work of that turn was done (see the turn.started event).
 // - requests: the requests that the agent waits on and that can be answered now, with when each opened.
-// - answering: the ids of the other requests of the agent, those that an answer is on its way to and those whose answer the runtime took and
+// - answering: the other requests of the agent, those that an answer is on its way to and those whose answer the runtime took and
 //   whose request.closed event is still to come: nobody can answer them (see Sessions.answer), but they are not over yet either.
 // - stuck: while status is stuck, what it waits on (see StuckReason); terminalSince: since when, for an agent that waits in its terminal.
 // - report: the latest report of the session (see Sessions.end).
@@ -177,7 +181,7 @@ export type SessionState = {
   turn?: { continues?: string };
   replyTo: Record<string, Consumer>;
   requests: WaitingRequest[];
-  answering?: string[];
+  answering?: RequestIdentity[];
   stuck?: StuckReason;
   terminalSince?: number;
   journalReason?: string;

@@ -639,6 +639,36 @@ test('what cannot be read keeps nothing else from the list: missing names what t
   for (const { node, root } of await f.items()) assert.equal(root, node);
   assert.equal(f.logged.length, 4);
 });
+test('a request that asks the same as an earlier one under its number is another one: the id of the earlier one answers nobody, and an id without the time that a request opened names only a request without one', async (t) => {
+  const f = await pendingFixture();
+  t.after(f.close);
+  const ask = await f.askAway();
+  // The preview is cut, so two calls that differ only after the cut ask the same as far as Bridge can tell.
+  for (const ref of ['a1', ask.ref]) {
+    await f.request(ref, bash);
+    const { id } = await f.only('permission');
+    f.later(1000);
+    f.rt.requests[ref] = [];
+    f.rt.stream(ref).withdraw(1);
+    await f.request(ref, bash);
+    const reused = await f.only('permission');
+    assert.notEqual(reused.id, id);
+    const untimed = reused.id.split('.').slice(0, 4).join('.');
+    for (const other of [id, untimed]) assert.deepEqual(await f.decide(other, 'allow'), gone);
+    assert.deepEqual(f.answers(), []);
+    // Nor is the earlier one being answered while the other is.
+    let take: undefined | (() => void);
+    f.rt.on.answer = (params, run) => new Promise((resolve) => (take = () => resolve(run(params))));
+    const onItsWay = f.decide(reused.id, 'allow');
+    await until(() => take, 'the answer is on its way');
+    assert.deepEqual(await f.decide(id, 'allow'), gone);
+    take!();
+    assert.deepEqual(await onItsWay, done);
+    delete f.rt.on.answer;
+    assert.deepEqual(f.answers(), [[ref, 1, { decision: 'allow' }]]);
+    f.rt.calls.length = 0;
+  }
+});
 test('an agent that an owner is about to adopt is not listed; once it is bound to a topic, whether from its terminal or from the run of an automation task, its requests are listed under the topic and can be decided', async (t) => {
   const f = await pendingFixture();
   t.after(f.close);

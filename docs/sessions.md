@@ -226,7 +226,7 @@ Claude、Antigravity 这类 Agent 把说的每段话先当作进展报上来，�
 | `reply` | Agent 说的话，`phase` 是进展（带轮内编号 `progress`）或最终回复；运行时把太长的回复截掉了时带 `truncated: true`，让上层告诉读的人后面的部分在终端里。只给订阅了它的消费方读，不是一条输入的结果（见「一轮一条结果」）。 |
 | `reply.confirmed` | 轮末指明已经报过的一段进展是最终回复，`progress` 是它的编号。只给订阅了它的消费方读。 |
 | `tool` | 一次工具调用开始（`phase` 是 `start`）或结束（`end`），带调用的 ID `call`、工具名 `name`，运行时有说明时带 `title`，结束时失败了带 `failed`。开始和结束靠 `call` 配对。Codex 的命令在 Herdr 的日志里只有结束记录，运行时用这一条记录先发开始、再发结束。 |
-| `request.opened`、`request.closed` | Agent 在等的权限请求或提问（提问带每个问题的标题和每个选项的说明），和它的结束：`answered` 是经 `Sessions.answer` 回答的，`withdrawn` 是没经 norn 回答就结束了，包括 Agent 的进程退出、会话结束时它还在等的请求（这时先于这次变化的别的事件报）。一轮结束不会让请求结束：后台子 Agent 的请求可以在这一轮结束以后继续等，这期间会话是 `waiting`，请求仍然可以回答，新的输入排队。没有经 norn 回答的请求，在 herdr 确认没有谁再等它时结束：中断这一轮时马上结束，在终端里回答的到 Agent 下一次空闲时才结束。 |
+| `request.opened`、`request.closed` | Agent 在等的权限请求或提问（提问带每个问题的标题和每个选项的说明），和它的结束，都带请求打开的时间（`openedAt`，请求的身份见 `Sessions.answer`）：`answered` 是经 `Sessions.answer` 回答的，`withdrawn` 是没经 norn 回答就结束了，包括 Agent 的进程退出、会话结束时它还在等的请求（这时先于这次变化的别的事件报）。一轮结束不会让请求结束：后台子 Agent 的请求可以在这一轮结束以后继续等，这期间会话是 `waiting`，请求仍然可以回答，新的输入排队。没有经 norn 回答的请求，在 herdr 确认没有谁再等它时结束：中断这一轮时马上结束，在终端里回答的到 Agent 下一次空闲时才结束。 |
 | `stuck` | 输入在等会话自己的 Agent：终端确认（`terminal`）、重新启动（`start_failed`），或者终端拒绝输入（`journal_paused`，带 `journalReason: agent_busy`）。等机器的不报这个事件，见「机器和运行时不可用」。 |
 | `journal.rebound` | 机器读 Agent 记录的流因 `reason` 中断，换了一条新的，中间的记录可能有缺口。带 `unreadable: true` 时，新的流遇到同样的故障，Agent 说的话在记录恢复可读之前都到不了；每次故障报一次。 |
 | `turn.ended` | 这一轮结束，带着最终回复的事件序号（`final`），`Sessions.finalReply` 给出它的内容。 |
@@ -250,7 +250,7 @@ Claude、Antigravity 这类 Agent 把说的每段话先当作进展报上来，�
 
 ## 回答请求和打断
 
-`Sessions.answer(会话, 请求 ID, 回答)` 回答 Agent 在等的权限请求或提问，回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。运行时收下回答以后，不等这个事件，会话的 `requests` 里就不再有这个请求，再回答一次报 `request_not_found`；前一次回答还在路上时，再回答报 `request_answering`。所以不论从哪里来，同一个请求不会回答两次。前一次没有送到时请求照旧在等，可以再回答。机器没有及时响应、途中断开连接或者运行时连不上时，不知道 Agent 收到没有（`mayHaveTakenEffect`），调用方要把这一点告诉所有者。回答途中请求结束、同一个 ID 又开了另一个请求时，这次回答不算在新的请求上。Agent 已经不在等这个请求，或者进程已经退出时也报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样；会话没有进程时什么都不做。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：飞书话题的请求从审批卡片或者网页（`POST /api/pending/decide`，见 [HTTP 接口](api.md) 的「等所有者处理的事」）回答、用 `/stop` 打断；自动化任务的独立运行和接口运行只拒绝权限请求（见 [自动化任务](automation.md) 的「独立运行」）；后台会话没有卡片，请求由所有者在网页上回答，或者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
+`Sessions.answer(会话, 请求, 回答)` 回答 Agent 在等的权限请求或提问。请求由运行时给的 ID 和它打开的时间（`openedAt`）一起认：运行时重启以后会从 1 重新编号，同一个 ID 可能换成另一个请求，问的内容也可能一样，只看 ID 和内容会把回答交给所有者没有看过的请求。打开时间由会话层收到请求时记下，跟着会话保存；没有时间的（会话层开始记时间之前打开的）请求照样能回答，但不和有时间的当成同一个。回答的格式是 `{ decision, message? }` 或 `{ answers: { 问题: [选中的选项] } }`；请求随后报 `request.closed`（`answered`）。运行时收下回答以后，不等这个事件，会话的 `requests` 里就不再有这个请求，再回答一次报 `request_not_found`；前一次回答还在路上时，再回答报 `request_answering`。所以不论从哪里来，同一个请求不会回答两次。前一次没有送到时请求照旧在等，可以再回答。机器没有及时响应、途中断开连接或者运行时连不上时，不知道 Agent 收到没有（`mayHaveTakenEffect`），调用方要把这一点告诉所有者。回答途中请求结束、同一个 ID 又开了另一个请求时，这次回答不算在新的请求上。Agent 已经不在等这个请求，或者进程已经退出时也报 `request_not_found`。`Sessions.interrupt(会话)` 打断 Agent 正在处理的一轮，和在终端里按 Esc 一样；会话没有进程时什么都不做。两者都只找到当前的进程交给运行时，会话层不管谁来回答、谁来打断：飞书话题的请求从审批卡片或者网页（`POST /api/pending/decide`，见 [HTTP 接口](api.md) 的「等所有者处理的事」）回答、用 `/stop` 打断；自动化任务的独立运行和接口运行只拒绝权限请求（见 [自动化任务](automation.md) 的「独立运行」）；后台会话没有卡片，请求由所有者在网页上回答，或者到终端里处理。已经结束的会话报 `closed`。没有人回答的权限请求一直开着，会话停在 `waiting`。
 
 ## 换新的上下文
 

@@ -1,8 +1,10 @@
 import { consoleState } from './console-topics.ts';
 import { whereItRuns } from '../capabilities/agent-configs.ts';
+import { requestOf } from './request-cards.ts';
 import { sessionRefOf } from './topics.ts';
 import { sessionWords, statusWords, taskWords } from './opened-topics.ts';
 import { stateOf, waitsOf } from './session-requests.ts';
+import { sameRequest } from '../sessions/requests.ts';
 import { foundIn } from '../tasks/owner-waits.ts';
 import type { Store } from './storage.ts';
 import type { Ask } from '../asks/contracts.ts';
@@ -60,7 +62,7 @@ export class TopicViews {
       const { requests, terminal } = await waitsOf(this.#topics.sessions, topic.session!);
       return [
         ...requests.map((wait): RequestWait => {
-          const card = topic.cards.some((c) => c.request === wait.request.id);
+          const card = topic.cards.some((c) => sameRequest(requestOf(c), wait.request));
           return { kind: 'request', topic, session: topic.session!, ...wait, ...(card && { card }) };
         }),
         ...(terminal ? [{ kind: 'blocked' as const, topic, ...terminal }] : []),

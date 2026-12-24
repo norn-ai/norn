@@ -1,18 +1,16 @@
 import { isRecord } from '../store/core.ts';
-import { answerable, check } from '../sessions/requests.ts';
+import { answerable, isNamedBy, sameRequest } from '../sessions/requests.ts';
 import { refused } from '../tasks/decisions.ts';
 import type { Sessions } from '../sessions/sessions.ts';
-import type { AgentRequest, Answer, SessionState } from '../sessions/session-types.ts';
+import type { RequestRef } from '../sessions/requests.ts';
+import type { AgentRequest, Answer, SessionState, WaitingRequest } from '../sessions/session-types.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
 
 // What the agent of a session waits on that only the owner can give, for the plugins whose sessions show it to the owner: the topics, whose
-// requests have cards (see RequestCards), and the background asks, whose requests have none (see Asks). A runtime counts its requests, and
-// herdr counts from 1 again after a restart, so a request is named by its id and the check of what it asks (see check).
-export type RequestRef = { request: string; check: string | undefined };
-
+// requests have cards (see RequestCards), and the background asks, whose requests have none (see Asks).
 // - requests: the requests that can be answered now, with when each opened.
 // - terminal: the agent waits in its terminal for something that no request stands for, and since when.
-export type SessionWaits = { requests: { request: AgentRequest; since?: number }[]; terminal?: { since?: number } };
+export type SessionWaits = { requests: { request: WaitingRequest; since?: number }[]; terminal?: { since?: number } };
 
 // The state of session session, or nothing once the session is gone; one that cannot be read rejects.
 export async function stateOf(sessions: Pick<Sessions, 'get'>, session: string): Promise<SessionState | undefined> {
@@ -31,7 +29,7 @@ export async function waitsOf(sessions: Pick<Sessions, 'get'>, session: string):
   if (!state) return { requests: [] };
   const { status, stuck, terminalSince, requests } = state;
   return {
-    requests: requests.map(({ openedAt, ...request }) => ({ request, ...sinceOf(openedAt) })),
+    requests: requests.map((request) => ({ request, ...sinceOf(request.openedAt) })),
     ...(status === 'stuck' && stuck === 'terminal' && { terminal: sinceOf(terminalSince) }),
   };
 }
@@ -39,18 +37,18 @@ export async function waitsOf(sessions: Pick<Sessions, 'get'>, session: string):
 const sinceOf = (at: number | undefined) => (at === undefined ? {} : { since: at });
 
 // The request of session session that ref names, for whoever answers it: it has to be the one that whoever decided saw. A request that the
-// agent no longer waits on, or whose id names another request by now, rejects with request_not_found, as Sessions.answer does, and one that
+// agent no longer waits on, also when its id names another one by now, rejects with request_not_found, as Sessions.answer does, and one that
 // another answer is on its way to, or that the runtime took an answer for, with request_answering.
 export async function waitingRequest(
   sessions: Pick<Sessions, 'get'>,
   session: string,
   ref: RequestRef,
-): Promise<AgentRequest> {
+): Promise<WaitingRequest> {
   const { requests, answering } = await sessions.get(session);
-  if (answering?.includes(ref.request)) throw Object.assign(Error('这个请求正在处理'), { code: 'request_answering' });
-  const request = requests.find((r) => r.id === ref.request);
-  if (!request || check(request) !== ref.check)
-    throw Object.assign(Error('Agent 不再等待这个请求'), { code: 'request_not_found' });
+  if (answering?.some((r) => sameRequest(r, ref)))
+    throw Object.assign(Error('这个请求正在处理'), { code: 'request_answering' });
+  const request = requests.find((r) => isNamedBy(r, ref));
+  if (!request) throw Object.assign(Error('Agent 不再等待这个请求'), { code: 'request_not_found' });
   return request;
 }
 

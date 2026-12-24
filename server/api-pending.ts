@@ -1,5 +1,5 @@
 import { publicText } from '../store/core.ts';
-import { answerable, check } from '../sessions/requests.ts';
+import { answerable, refTo } from '../sessions/requests.ts';
 import { mayHaveTakenEffect } from '../sessions/sessions.ts';
 import { whereItRuns } from '../capabilities/agent-configs.ts';
 import { refused } from '../tasks/decisions.ts';
@@ -19,7 +19,7 @@ import type { DraftWait, OnOwner, ProposalWait, RequestWait } from '../tasks/wai
 import type { Chats } from '../topics/chats.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { RequestCards } from '../topics/request-cards.ts';
-import type { RequestRef } from '../topics/session-requests.ts';
+import type { RequestRef } from '../sessions/requests.ts';
 
 // What waits on the owner, for a web page on which they decide it: GET /api/pending lists it and POST /api/pending/decide decides one item. It
 // reads the same sources as norn task waiting (see Waiting) and leaves nothing out: the page is for the owner alone, so it also has the topics of
@@ -210,13 +210,16 @@ function asked(request: AgentRequest) {
 }
 
 // An item by its id, which says which record it is and stays the same while the item waits: draft.<delivery>, proposal.<proposal>,
-// blocked.<topic or background ask>, and request.<session>.<request>.<check>, whose session and request are in base64url, since a runtime
-// names its requests as it likes. A runtime can give a number to another request later, which the check of what was asked tells apart.
+// blocked.<topic or background ask>, and request.<session>.<request>.<check>.<opened>, whose session and request are in base64url, since a
+// runtime names its requests as it likes. A runtime can give a number to another request later, which may even ask the same: when it opened,
+// in ms, tells the two apart (see RequestRef). A request from before the session layer kept that has an id without it.
 type ItemRef =
   { kind: 'draft' | 'proposal' | 'blocked'; id: string } | { kind: 'request'; session: string; ref: RequestRef };
 
-const requestId = ({ session, request }: RequestWait) =>
-  ['request', encoded(session), encoded(request.id), check(request)].join('.');
+function requestId({ session, request }: RequestWait) {
+  const { id, check, openedAt } = refTo(request);
+  return ['request', encoded(session), encoded(id), check, ...(openedAt === undefined ? [] : [openedAt])].join('.');
+}
 const encoded = (text: string) => Buffer.from(text).toString('base64url');
 const decoded = (text: string) => Buffer.from(text, 'base64url').toString();
 
@@ -225,8 +228,11 @@ function parsed(id: unknown): ItemRef | undefined {
   if (typeof id !== 'string') return undefined;
   const [kind, ...parts] = id.split('.');
   if (!parts.every(Boolean)) return undefined;
-  if (kind === 'request' && parts.length === 3)
-    return { kind, session: decoded(parts[0]), ref: { request: decoded(parts[1]), check: parts[2] } };
+  if (kind === 'request' && (parts.length === 3 || (parts.length === 4 && /^\d+$/.test(parts[3])))) {
+    const [session, request, check, opened] = parts;
+    const openedAt = opened === undefined ? undefined : Number(opened);
+    return { kind, session: decoded(session), ref: { id: decoded(request), check, openedAt } };
+  }
   if ((kind === 'draft' || kind === 'proposal' || kind === 'blocked') && parts.length === 1)
     return { kind, id: parts[0] };
   return undefined;

@@ -74,7 +74,7 @@ export class TopicEvents {
         await topics.requestCards.opened(t, event.request);
         return topics.cot.waiting(t, true);
       case 'request.closed':
-        await topics.requestCards.closed(t, event.request, event.how);
+        await topics.requestCards.closed(t, { id: event.request, openedAt: event.openedAt }, event.how);
         return topics.cot.waiting(t, t.cards.length > 0);
       case 'stuck':
         return this.#stuck(t, event);

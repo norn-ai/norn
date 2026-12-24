@@ -106,7 +106,7 @@ async function denied(
     save();
   }
   try {
-    await sessions.answer(session, request.id, { decision: 'deny', message: denialMessage });
+    await sessions.answer(session, request, { decision: 'deny', message: denialMessage });
   } catch (e) {
     // The event comes again, after a wait that doubles up to a minute (see Sessions.consume), until the machine and its herdr are back or
     // the time of the run is over. A denial whose answer was lost on the way may have been given; the next try then finds the request gone.

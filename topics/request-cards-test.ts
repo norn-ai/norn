@@ -1,8 +1,9 @@
 import test from 'node:test';
-import { check } from '../sessions/requests.ts';
+import { check, refTo } from '../sessions/requests.ts';
 import { agentNameOf } from './agent-name.ts';
 import type { AgentRequest as RuntimeRequest } from '../runtimes/herdr/terminal.ts';
 import type { AgentRequest } from '../sessions/session-types.ts';
+import type { RequestCard } from './contracts.ts';
 import {
   assert,
   bash,
@@ -66,6 +67,8 @@ function inSession(listed: RuntimeRequest): AgentRequest {
 const expiredCard = (title: string) => cardOf(title, 'grey', [plainText('已失效，Agent 不再等待这个请求')]);
 const inTerminal = '只能到终端里处理';
 const blockedNotice = (name: string) => notice(`Agent ${name} 正在终端里等待操作，请到终端里打开它处理`);
+// The records without when their requests opened, which is the time of the test's run.
+const untimed = (records: RequestCard[]) => records.map(({ openedAt, ...card }) => card);
 const answersOf = (f: { rt: { calls: [string, any][] } }) => f.rt.calls.filter((c) => c[0] === 'answer');
 
 test('each new request gets a card in the topic thread, recorded with its request id, card message and title only after Feishu took it', async () => {
@@ -74,7 +77,7 @@ test('each new request gets a card in the topic thread, recorded with its reques
     const reply = f.topics.deps.reply;
     const onDiskAtSend: unknown[] = [];
     f.topics.deps.reply = async (...args) => {
-      onDiskAtSend.push(f.records());
+      onDiskAtSend.push(untimed(f.records()));
       return reply(...args);
     };
     await f.openRequests();
@@ -117,7 +120,7 @@ test('each new request gets a card in the topic thread, recorded with its reques
       ]),
     ]);
     assert.deepEqual(onDiskAtSend, [[], [{ request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' }]]);
-    assert.deepEqual(f.records(), [
+    assert.deepEqual(untimed(f.records()), [
       { request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' },
       { request: '2', messageId: 'om_bot_2', title: '权限确认 · Edit' },
     ]);
@@ -180,7 +183,7 @@ test('a question card lists each question in a form with a single or multi selec
         },
       ]),
     ]);
-    assert.deepEqual(f.records(), [{ request: '3', messageId: 'om_bot_1', title: 'Agent 提问' }]);
+    assert.deepEqual(untimed(f.records()), [{ request: '3', messageId: 'om_bot_1', title: 'Agent 提问' }]);
   } finally {
     f.close();
   }
@@ -256,7 +259,7 @@ test('a card Feishu refuses is left unrecorded, so a request that comes again ge
     await f.openRequests();
     await f.commit();
     assert.equal(f.cards().length, 1);
-    assert.deepEqual(f.records(), [{ request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' }]);
+    assert.deepEqual(untimed(f.records()), [{ request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' }]);
   } finally {
     f.close();
   }
@@ -278,7 +281,7 @@ test('a card that Feishu refused is posted once Feishu accepts again, and only o
     refuse = false;
     await f.tick();
     assert.equal(f.cards().length, 1);
-    assert.deepEqual(f.records(), [{ request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' }]);
+    assert.deepEqual(untimed(f.records()), [{ request: '1', messageId: 'om_bot_1', title: '权限确认 · Bash' }]);
     await f.tick();
     await f.tick();
     assert.equal(f.cards().length, 1);
@@ -547,7 +550,7 @@ test('a click whose answer fails for another reason marks the card failed and dr
       ['a', 'om_bot_1', cardOf('权限确认 · Bash', 'grey', [plainText('提交失败。Agent 仍在等待时会重新发送卡片')])],
     ]);
     assert.equal(f.cards().length, 2);
-    assert.deepEqual(f.records(), [{ request: '1', messageId: 'om_bot_2', title: '权限确认 · Bash' }]);
+    assert.deepEqual(untimed(f.records()), [{ request: '1', messageId: 'om_bot_2', title: '权限确认 · Bash' }]);
     assert.notEqual(f.value(f.cards()[1], 'allow').render, f.value(card, 'allow').render);
   } finally {
     f.close();
@@ -691,9 +694,14 @@ test('a click on a card without a record gets a toast that the request has ended
 // ---- decided on the web page
 
 type RequestFixture = Awaited<ReturnType<typeof requestTopic>>;
-// What the owner decides on the web page about a request that the list gave (see ApiPending).
-const decide = (f: RequestFixture, listed: RuntimeRequest, decision: { action: unknown; answers?: unknown }) =>
-  f.topics.requestCards.decide(f.t.session!, { request: String(listed.id), check: check(inSession(listed)) }, decision);
+// What the owner decides on the web page about a request that the list gave (see ApiPending): the latest one with the number and the
+// content of listed.
+async function decide(f: RequestFixture, listed: RuntimeRequest, decision: { action: unknown; answers?: unknown }) {
+  const { events } = await f.sessions.events([f.t.session!], { types: ['request.opened'], limit: 100 });
+  const opened = events.flatMap((e) => (e.type === 'request.opened' ? [refTo(e.request)] : []));
+  const ref = opened.findLast((r) => r.id === String(listed.id) && r.check === check(inSession(listed)))!;
+  return f.topics.requestCards.decide(f.t.session!, ref, decision);
+}
 const waitingAgents = async (f: RequestFixture) => {
   const { items, unread } = await topicViewsOf(f).waitingAgents();
   assert.deepEqual(unread, []);
@@ -716,11 +724,11 @@ test('a request that waits is listed whole, with its topic, its session and sinc
     const waits = await waitingAgents(f);
     assert.deepEqual(
       waits.map(({ since, ...wait }) => wait),
-      [bash, ask].map((r) => ({
+      [bash, ask].map((r, i) => ({
         kind: 'request',
         topic: f.t,
         session: f.t.session,
-        request: JSON.parse(JSON.stringify(inSession(r))),
+        request: { ...JSON.parse(JSON.stringify(inSession(r))), openedAt: waits[i].since },
         card: true,
       })),
     );
@@ -916,6 +924,61 @@ test('a card that is on its way to Feishu while its request is decided on the we
       [['om_bot_1', '已在网页上允许']],
     );
     assert.deepEqual(f.records(), []);
+  } finally {
+    f.close();
+  }
+});
+test('a card answers only the request that it was posted for: neither a click on it nor the end of that request touches one that asks the same under its number, which has a card of its own', async () => {
+  const f = await requestTopic(bash);
+  try {
+    await f.openRequests();
+    const [first] = f.cards();
+    // The session has the second request before the topic, which still works on something else, reads that the first one ended.
+    let goOn!: () => void;
+    void f.topics.queue(f.t, () => new Promise<void>((r) => (goOn = r)));
+    await later(5);
+    f.rt.stream('a1').withdraw(1);
+    const reopening = f.openRequests();
+    await later(5);
+    f.click('om_bot_1', f.value(first, 'allow'));
+    await f.topics.requestCards.settled();
+    assert.deepEqual(answersOf(f), []);
+    goOn();
+    await reopening;
+    await f.settled();
+    const [record] = f.records();
+    assert.deepEqual([f.records().length, record.messageId], [1, 'om_bot_2']);
+    assert.deepEqual(f.updated, [['a', 'om_bot_1', expiredCard('权限确认 · Bash')]]);
+    f.click('om_bot_2', f.value(f.cards()[1], 'allow'));
+    await f.settled();
+    assert.equal(answersOf(f).length, 1);
+    assert.equal(lastLine(f.updated[1][2]), '已允许 · <at id=ou_user></at>');
+  } finally {
+    f.close();
+  }
+});
+test('a request that opens under the number of one whose answer is still on its way gets a card of its own, which stays when the answer ends', async () => {
+  const f = await requestTopic(bash);
+  try {
+    await f.openRequests();
+    const [first] = f.cards();
+    let fail!: () => void;
+    f.rt.on.answer = () =>
+      new Promise((_, reject) => {
+        fail = () => reject(coded('client_offline', '机器 machine-b 离线'));
+      });
+    f.click('om_bot_1', f.value(first, 'allow'));
+    await later(5);
+    f.rt.stream('a1').withdraw(1);
+    await f.openRequests();
+    assert.equal(f.cards().length, 2);
+    fail();
+    await f.settled();
+    assert.deepEqual(
+      f.records().map((c) => c.messageId),
+      ['om_bot_2'],
+    );
+    assert.deepEqual(await listedRequests(f), ['1']);
   } finally {
     f.close();
   }
