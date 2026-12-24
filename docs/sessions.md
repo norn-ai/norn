@@ -20,7 +20,7 @@
 
 `open(参数, { consumers })` 让 `consumers` 里的每个消费方（`{ consumer, types }`，和 `subscribe` 的参数一样）在记下会话的同一个事务里订阅它，所以它们从会话的第一个事件起都收得到，包括开会话时就报的 `resume.failed`；`open` 返回之后再 `subscribe` 会错过这些事件。消费方会话不在或者已经结束时，和 `subscribe` 一样报 `session_not_found` 或 `closed`，不启动 Agent；Agent 启动期间消费方会话结束了的，不订阅它，会话照常打开。
 
-会话的状态（`Sessions.get` 和 `Sessions.list` 返回，只给显示和查询用）：
+会话的状态（`Sessions.get`、`Sessions.list` 和 `Sessions.standings` 返回，只给显示和查询用）：
 
 | 状态 | 意思 |
 | --- | --- |
@@ -31,6 +31,8 @@
 | `stuck` | 输入等待终端确认（`terminal`）、客户端连接（`machine_offline`）、运行时（`runtime_unreachable`）、集成能力（`kind_unavailable`）、重新启动（`start_failed`）或日志恢复（`journal_paused`、`journal_gap`）。 |
 | `suspended` | Agent 的进程退出了（意外退出，或者空闲太久被会话关掉），下一条输入会重新启动它。 |
 | `closed` | 会话结束了。 |
+
+`Sessions.standings(会话 ID 列表)` 给一次要显示几百个会话的页面用：每个会话只给状态、最近一次报告和最近活动的时间，和 `get` 说的一样；已经删掉的会话和记录读不出来的会话不在结果里，一条读不出来的记录不影响别的。它用两条查询读完全部会话，也不读启动参数（里面的说明占了会话记录的大部分）；逐个调 `get` 时，每个会话要五条查询，还要把这些都解析一遍，几百个会话就会占住控制面的主线程几十毫秒。
 
 ## 输入和结果
 

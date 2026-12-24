@@ -160,21 +160,19 @@ export class TopicViews {
   // What the graph needs of each topic.
   async graphFacts(): Promise<TopicFacts[]> {
     const tasks = this.#taskFacts();
-    const facts: TopicFacts[] = [];
-    for (const t of this.#inGraph()) {
-      facts.push({
-        ...this.#linksOf(t, tasks.taskOf(t)),
-        title: t.title,
-        bindingId: t.bindingId,
-        state: consoleState(t.state),
-        status: await this.#topics.statusOf(t),
-        taskState: tasks.stateOf(t),
-        activeAt: tasks.activeAt(t),
-        adopted: t.adopted !== undefined,
-        viaApi: t.openKey !== undefined,
-      });
-    }
-    return facts;
+    const topics = this.#inGraph();
+    const statuses = await this.#topics.statusesOf(topics);
+    return topics.map((t) => ({
+      ...this.#linksOf(t, tasks.taskOf(t)),
+      title: t.title,
+      bindingId: t.bindingId,
+      state: consoleState(t.state),
+      status: statuses.get(t.id),
+      taskState: tasks.stateOf(t),
+      activeAt: tasks.activeAt(t),
+      adopted: t.adopted !== undefined,
+      viaApi: t.openKey !== undefined,
+    }));
   }
 
   // The topics that opener, a topic or a background ask, opened with norn task open, as norn task list shows them: those whose task is open,

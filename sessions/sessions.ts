@@ -3,7 +3,7 @@ import { enqueue, uuid } from '../store/core.ts';
 import { SessionStore } from './session-store.ts';
 import { handoffText, renewedText } from './handoff.ts';
 import type { AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
-import type { InputRecord, InputState, SessionRecord } from './session-store.ts';
+import type { InputRecord, InputState, SessionOutline, SessionRecord } from './session-store.ts';
 import type {
   Answer,
   CloseHow,
@@ -20,6 +20,7 @@ import type {
   SessionId,
   SessionReport,
   SessionSpec,
+  SessionStanding,
   SessionState,
   SessionStatus,
   StartSpec,
@@ -135,9 +136,11 @@ export function waitsOnAgent(state: Pick<SessionState, 'status' | 'stuck' | 'jou
 export const mayHaveTakenEffect = (e: Error & { code?: string; timedOut?: boolean; notSent?: boolean }) =>
   e.timedOut === true || e.code === 'runtime_unreachable' || (e.code === 'machine_offline' && e.notSent === false);
 
-// The status of session s, for showing; what happens in it is told by its events.
-function statusOf(s: SessionRecord, delivered: boolean): SessionStatus {
+// The status of session s, for showing; what happens in it is told by its events. delivered says whether an input of it is in the turn under
+// way (state current).
+function statusOf(s: SessionOutline, delivered: boolean): SessionStatus {
   if (s.closedAt !== undefined) return 'closed';
+  if (s.outage?.notified) return 'stuck';
   if (s.starting) return 'starting';
   if (s.stuck || s.journal) return 'stuck';
   if (!s.process) return 'suspended';
@@ -852,6 +855,23 @@ export class Sessions {
     return new Set(this.#store.waiting());
   }
 
+  // How each of the sessions ids stands, by its id, for a view that shows hundreds of them and is read every few seconds; one that is gone or
+  // whose record cannot be read is left out. It says what get says of each, but reads them all in two statements and nothing of them that it does not say, since the event
+  // loop does nothing else meanwhile.
+  async standings(ids: SessionId[]): Promise<Map<SessionId, SessionStanding>> {
+    const delivered = this.#store.withCurrentInput(ids);
+    return new Map(
+      this.#store.outlines(ids).map((s) => [
+        s.id,
+        {
+          status: statusOf(s, delivered.has(s.id)),
+          ...(s.report && { report: s.report }),
+          lastActiveAt: s.lastActiveAt,
+        },
+      ]),
+    );
+  }
+
   // The sessions, the oldest first: those with every label of labels, and open or closed ones only when open says so.
   async list(filter: { labels?: Record<string, string>; open?: boolean } = {}): Promise<SessionState[]> {
     const wanted = Object.entries(filter.labels ?? {});
@@ -1248,7 +1268,7 @@ export class Sessions {
       ...(s.repliesIncomplete && { repliesIncomplete: true as const }),
       spec: s.spec,
       ...(s.journalReason && { journalReason: s.journalReason }),
-      status: s.outage?.notified && s.closedAt === undefined ? 'stuck' : statusOf(s, current.length > 0),
+      status: statusOf(s, current.length > 0),
       current: current.map((input) => input.id),
       queued: queued.map((input) => input.id),
       ...(s.inTurn && { turn: { ...(s.parent && { continues: s.parent }) } }),

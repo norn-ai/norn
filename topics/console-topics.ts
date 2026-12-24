@@ -41,11 +41,11 @@ export const consoleState = (state: Topic['state']): ConsoleTopicState => (state
 // The topics as the console lists them (see ConsoleTopic): what the console shows of each record, with the status of its session while it
 // is open and the name of its agent. Topics of removed bindings, which wait for their cleanup, are left out.
 export async function consoleTopics(topics: Topics): Promise<ConsoleTopic[]> {
-  const listed: ConsoleTopic[] = [];
-  for (const t of topics.store.data.topics) {
-    if (t.going) continue;
-    const status = await topics.statusOf(t);
-    listed.push({
+  const shown = topics.store.data.topics.filter((t) => !t.going);
+  const statuses = await topics.statusesOf(shown);
+  return shown.map((t) => {
+    const status = statuses.get(t.id);
+    return {
       id: t.id,
       bindingId: t.bindingId,
       appId: t.appId,
@@ -70,7 +70,6 @@ export async function consoleTopics(topics: Topics): Promise<ConsoleTopic[]> {
       ...(t.routed && { routed: t.routed }),
       ...(topics.store.residents.has(t.id) && { resident: true as const }),
       ...(t.openKey && { openKey: t.openKey }),
-    });
-  }
-  return listed;
+    };
+  });
 }

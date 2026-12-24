@@ -187,3 +187,6 @@ export type SessionState = {
   createdAt: number;
   lastActiveAt: number;
 };
+
+// How a session stands (see SessionState), which is all that a view of many sessions shows of each (see Sessions.standings).
+export type SessionStanding = Pick<SessionState, 'status' | 'report' | 'lastActiveAt'>;

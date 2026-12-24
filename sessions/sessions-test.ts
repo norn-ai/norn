@@ -3937,3 +3937,79 @@ test('the events of sessions are read a page at a time, oldest first and merged 
     f.close();
   }
 });
+
+test('how many sessions stand, read at once, is what the state of each says of its status, its report and its last activity, and a session that is gone or whose record cannot be read is left out', async () => {
+  const f = sessionFixture();
+  try {
+    const open = async (title: string) => (await f.sessions().open({ ...spec, title })).session;
+    const give = async (session: string) => {
+      await f.sessions().send(session, { id: 'i-' + session, text: '看一下' });
+      await f.settle();
+    };
+    const suspended = await open('suspended');
+    const closed = await open('closed');
+    const waiting = await open('waiting');
+    const stuck = await open('stuck');
+    const working = await open('working');
+    const idle = await open('idle');
+    // The agent has an input whose turn did not begin yet: it works on it all the same.
+    const delivered = await open('delivered');
+    f.runtime.deliverAnswers.push({ delivered: true });
+    await give(delivered);
+    f.clock.now += 60000;
+    f.runtime.exit('p1');
+    await f.sessions().end(closed, { achieved: true, summary: '查完了' });
+    await f.sessions().close(closed);
+    for (const session of [waiting, stuck, working, idle]) await give(session);
+    endTurn(f, 'p6', '看完了');
+    f.runtime.emit('p3', { type: 'request.opened', request: openRequest });
+    f.runtime.emit('p4', { type: 'stuck' });
+    await f.settle();
+
+    const all = { suspended, closed, waiting, stuck, working, idle, delivered };
+    const ids = [...Object.values(all), 'no-such-session'];
+    const compare = async () => {
+      const standings = await f.sessions().standings(ids);
+      assert.equal(standings.size, Object.keys(all).length);
+      for (const [name, id] of Object.entries(all)) {
+        const { status, report, lastActiveAt } = await f.sessions().get(id);
+        assert.deepEqual(standings.get(id), { status, ...(report && { report }), lastActiveAt }, name);
+      }
+      return Object.fromEntries(Object.entries(all).map(([name, id]) => [name, standings.get(id)!.status]));
+    };
+    assert.deepEqual(await compare(), {
+      suspended: 'suspended',
+      closed: 'closed',
+      waiting: 'waiting',
+      stuck: 'stuck',
+      working: 'working',
+      idle: 'idle',
+      delivered: 'working',
+    });
+    assert.deepEqual((await f.sessions().standings([closed])).get(closed)!.report, {
+      achieved: true,
+      summary: '查完了',
+    });
+    assert.equal((await f.sessions().standings([])).size, 0);
+
+    // The machine is away for longer than the grace: the sessions with work on it are stuck.
+    f.sessions().unavailable('m', 'machine_offline', '机器 m 的客户端不在线');
+    f.clock.now += 31000;
+    await f.sessions().tick();
+    await f.settle();
+    const { working: away, idle: still } = await compare();
+    assert.deepEqual([away, still], ['stuck', 'idle']);
+
+    // A record that cannot be read costs the others nothing.
+    const db = new DatabaseSync(f.database);
+    try {
+      db.prepare("update sessions set data = '{' where id = ?").run(idle);
+    } finally {
+      db.close();
+    }
+    const left = await f.sessions().standings([idle, working]);
+    assert.deepEqual([...left.keys()], [working]);
+  } finally {
+    f.close();
+  }
+});

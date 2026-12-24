@@ -51,6 +51,11 @@ test('the graph reads how a topic stands and when it last did something from the
     const ended = await factsOf(f, f.t.id);
     assert.deepEqual([ended.taskState, ended.activeAt], ['achieved', f.tasks.journal(task).at(-1)!.at]);
     assert.ok(ended.activeAt >= before.activeAt + hour);
+    // The session layer still keeps the session of a topic that ended, whose status is no longer that of the topic.
+    await f.sessions.close(f.t.session!);
+    await f.settle();
+    const closed = await factsOf(f, f.t.id);
+    assert.deepEqual([closed.state, closed.status], ['closed', undefined]);
   } finally {
     f.close();
   }

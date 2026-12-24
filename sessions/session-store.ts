@@ -89,6 +89,9 @@ export type SessionRecord = {
   defaultConsumer?: Consumer;
 };
 
+// A session without its spec, for what looks at many sessions and needs nothing of their specs (see SessionStore.outlines).
+export type SessionOutline = Omit<SessionRecord, 'spec'>;
+
 // An input of a session: queued while it waits, delivering while it is on its way to the agent in runtime input delivery, current in the
 // turn under way, and done or failed once it has its outcome. Its text is kept only until then; replyTo is the consumer that gets its
 // outcomes (see Sessions.send). ahead marks an input that goes before those that wait without the mark: the handoff of a renew, and what
@@ -364,6 +367,22 @@ export class SessionStore {
 
   session(id: string): SessionRecord | undefined {
     return this.#all('select * from sessions where id = ?', id).map(sessionOf)[0];
+  }
+
+  // Those of the sessions ids that are there, read in one statement for a view of many. They come without their specs: the instructions of the
+  // agent are most of a record, and a view of hundreds of sessions would spend most of its time on reading them. A record that cannot be read
+  // is left out, since it would fail the statement for all of them.
+  outlines(ids: string[]): SessionOutline[] {
+    const sql = `select id, process, closing, created_at, closed_at, json_remove(data, '$.spec') as data from sessions
+       where id in (select value from json_each(?)) and json_valid(data)`;
+    return this.#all(sql, JSON.stringify(ids)).map(sessionOf);
+  }
+
+  // Those of the sessions ids that have an input in the turn under way (state current), read in one statement as in outlines.
+  withCurrentInput(ids: string[]): Set<string> {
+    const sql = `select distinct session from session_inputs
+       where state = 'current' and session in (select value from json_each(?))`;
+    return new Set(this.#all(sql, JSON.stringify(ids)).map((row) => row.session));
   }
 
   // The session whose agent runs as process, open or closing.

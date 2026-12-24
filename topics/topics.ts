@@ -143,6 +143,9 @@ export const allEventTypes: SessionEventType[] = [
   'closed',
 ];
 
+// The id of the session of topic t while the topic is open; one that ended keeps the id of its last session.
+const openSession = (t: Topic) => (t.state === 'open' ? t.session : undefined);
+
 // What topics ask of the session layer.
 export type TopicSessions = Pick<
   Sessions,
@@ -156,6 +159,7 @@ export type TopicSessions = Pick<
   | 'interrupt'
   | 'answer'
   | 'get'
+  | 'standings'
   | 'waiting'
   | 'list'
   | 'caller'
@@ -1134,9 +1138,10 @@ export class Topics {
 
   // The state of the session of topic t, or nothing for a topic without an open session.
   async sessionOf(t: Topic): Promise<SessionState | undefined> {
-    if (!t.session || t.state !== 'open') return undefined;
+    const session = openSession(t);
+    if (!session) return undefined;
     try {
-      return await this.deps.sessions.get(t.session);
+      return await this.deps.sessions.get(session);
     } catch {
       return undefined;
     }
@@ -1145,6 +1150,18 @@ export class Topics {
   // The status of the session of topic t, as the views show it, or nothing for a topic without an open session.
   async statusOf(t: Topic): Promise<SessionStatus | undefined> {
     return (await this.sessionOf(t))?.status;
+  }
+
+  // The statuses of topics, by the ids of the topics, as statusOf gives that of each, read at once for a view that shows every topic.
+  async statusesOf(topics: readonly Topic[]): Promise<Map<string, SessionStatus>> {
+    const standings = await this.deps.sessions.standings(topics.flatMap((t) => openSession(t) ?? []));
+    const statuses = new Map<string, SessionStatus>();
+    for (const t of topics) {
+      const session = openSession(t);
+      const standing = session && standings.get(session);
+      if (standing) statuses.set(t.id, standing.status);
+    }
+    return statuses;
   }
 
   // The conversation of the agent of topic t, which a later session resumes and the transcript is read from: that of its session while the
