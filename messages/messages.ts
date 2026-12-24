@@ -103,6 +103,10 @@ const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].sl
 // An error with a code, which the route of the judgment answers with.
 const coded = (code: string, message: string) => Object.assign(Error(message), { code });
 const toast = (type: string, content: string) => ({ toast: { type, content } });
+// Why a draft is refused whose card Feishu would not take (see Messages.cardFits).
+const cardTooLong = '正文太长，确认卡片放不下，请缩短';
+// An id of the length of those that a card shows, for measuring one.
+const anyId = '0'.repeat(36);
 // Why the text of a draft cannot change when only its attachments are left to send.
 const textWentOut = '正文已经发出，不能再修改';
 // What a drawing of the card of a draft shows besides the draft (see Messages.cardOf).
@@ -399,38 +403,10 @@ export class Messages {
     quoted?: OwnerMessage,
   ): Promise<Delivery> {
     const to: DraftAddress = { ...address, ...(judging && { judging: true }) };
-    const now = this.deps.now(),
-      target = { sink: sinkName, to },
+    const target = { sink: sinkName, to },
       sized = files.map((f) => ({ kind: f.kind, name: f.name, size: f.bytes.length }));
-    // The ids that the card shows are UUIDs, so a probe of that length measures the real card.
-    const probe: Delivery = {
-      id: '0'.repeat(36),
-      task,
-      output: '',
-      target,
-      body: { ...body, ...(files.length && { attachments: sized.map((a) => ({ ...a, id: '0'.repeat(36) })) }) },
-      key: '',
-      state: 'awaiting',
-      receipt: null,
-      error: null,
-      createdAt: now,
-    };
-    if (
-      !fits(
-        draftCard(probe, 'pending', {
-          topic,
-          render: this.renders + 1,
-          now,
-          quoted,
-          prefix: this.deps.prefix,
-          // The card that a judgment to ask or a dry run gives has one more line; measure the longest.
-          ...(this.deps.judge && {
-            judgment: { send: false, reason: '字'.repeat(reasonLimit), dryRun: true, at: now },
-          }),
-        }),
-      )
-    )
-      throw Error('正文太长，确认卡片放不下，请缩短后重新提交');
+    const whole = { ...body, ...(files.length && { attachments: sized.map((a) => ({ ...a, id: anyId })) }) };
+    if (!this.cardFits(to, whole, topic, quoted)) throw Error(`${cardTooLong}后重新提交`);
     const attachments: Attachment[] = sized.map((a, i) => ({ ...a, id: this.deps.outbox.put(files[i].bytes) }));
     const { tasks } = this.deps;
     let delivery;
@@ -452,6 +428,34 @@ export class Messages {
       throw Error(`确认卡片没有发出去：${reason}，请稍后重试`);
     }
     return tasks.delivery(delivery.id)!;
+  }
+  // Whether the card of a draft to address that says body, of the topic with the title topic, fits into a Feishu message, which every draft
+  // has to: on it the owner sees what goes out and decides.
+  cardFits(address: Address, body: Body, topic: string, quoted?: OwnerMessage): boolean {
+    const now = this.deps.now();
+    // The ids that the card shows are UUIDs, so a probe with one of that length measures the real card.
+    const probe: Delivery = {
+      id: anyId,
+      task: '',
+      output: '',
+      target: { sink: sinkName, to: address },
+      body,
+      key: '',
+      state: 'awaiting',
+      receipt: null,
+      error: null,
+      createdAt: now,
+    };
+    const card = draftCard(probe, 'pending', {
+      topic,
+      render: this.renders + 1,
+      now,
+      quoted,
+      prefix: this.deps.prefix,
+      // The card that a judgment to ask or a dry run gives has one more line; measure the longest.
+      ...(this.deps.judge && { judgment: { send: false, reason: '字'.repeat(reasonLimit), dryRun: true, at: now } }),
+    });
+    return fits(card);
   }
   // The observer thread-cards: draws one record of a task of a topic in the topic's thread, then lets go of the attachments that it settles
   // (see clean), after the card that may still show what of them went out. A record that cannot be drawn is logged and skipped, never thrown,
@@ -950,13 +954,18 @@ export class Messages {
     }
   }
   // The body of draft d with text as its text, and without those mentions whose @name the new text no longer has. The core gives a body that
-  // differs a new key. Throws invalid_request for a text that cannot go out, or once the text of d did.
+  // differs a new key. Throws invalid_request for a text that cannot go out, for one whose card would not fit, as when an agent drafts it
+  // (see draft), and once the text of d went out.
   rewritten(d: Delivery, text: unknown): Body {
     if (this.progress(d)?.text) throw refused('invalid_request', textWentOut);
     if (typeof text !== 'string' || !text.trim()) throw refused('invalid_request', '正文不能为空');
     const body = d.body as Body;
     if (text === body.text) return body;
-    return { ...body, text, mentions: body.mentions.filter((m) => text.includes('@' + m.name)) };
+    const { to } = d.target as { to: Address };
+    const changed = { ...body, text, mentions: body.mentions.filter((m) => text.includes('@' + m.name)) };
+    if (!this.cardFits(to, changed, this.topicOf(d.task, d.id)?.title ?? '', this.quoted(d.task, to.replyTo)))
+      throw refused('invalid_request', cardTooLong);
+    return changed;
   }
   // The text and mentions of a new draft, its images and files with their bytes, and its doc access. Whitespace-only text is empty, every
   // mention must be visible as @<name> in the text, every image must be one that Feishu shows as a picture, and a doc access needs a link.

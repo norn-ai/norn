@@ -2376,6 +2376,26 @@ test('a send that Bridge stopped in the middle of says that the message may have
     '正文已发出，不能确定图片 截图.png 有没有发出：发送时 Bridge 重启了。重发不会重复',
   );
 });
+test('a text changed by the owner that does not fit the card is refused as a draft that does not fit, on the web page and from the form of the card, and changes nothing: a draft that failed still waits to be sent again under its key', async (t) => {
+  const f = fixture();
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  const text = '长'.repeat(60000);
+  const tooLong = { code: 'invalid_request', message: '正文太长，确认卡片放不下，请缩短' };
+  await assert.rejects(f.messages.decide(d.id, { action: 'send', text }), tooLong);
+  assert.deepEqual(current(f, d), d);
+  f.respond(() => {
+    throw Error('坏了');
+  });
+  await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed' });
+  const failed = current(f, d);
+  await assert.rejects(f.messages.decide(d.id, { action: 'send', text }), tooLong);
+  f.messages.click(app, click(d, 'send', text));
+  await f.flush();
+  assert.deepEqual(current(f, d), failed);
+  assert.equal(sendsOf(f).length, 1);
+  assert.ok(linesOf(f.updates.at(-1)!.card).includes('发送失败：' + tooLong.message));
+});
 test('发送 on the web page resolves once the message went out, and the card says that it was sent on the web page; a draft without a judgment is told to the agent as a click tells it', async (t) => {
   const f = fixture({ judge: true, forMember: true });
   t.after(f.close);

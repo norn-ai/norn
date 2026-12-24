@@ -400,6 +400,8 @@ test('what is no decision on the item is refused with 400 and changes nothing; a
     ['draft', 'allow'],
     ['draft', 'send', { text: ' ' }],
     ['draft', 'send', { text: null }],
+    // More than the card of the draft holds, on which the owner could no longer see what goes out.
+    ['draft', 'send', { text: '长'.repeat(60000) }],
     ['permission', 'allow_always'],
     ['permission', undefined],
     ['question', 'allow'],
