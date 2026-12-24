@@ -198,6 +198,11 @@ function withoutOldFields(
   return data;
 }
 
+// Whether session s is open and its agent waits on something that it cannot give itself: a request, or a confirmation in its terminal.
+function waitsOnAnswer(s: SessionRecord) {
+  return s.closedAt === undefined && (s.requests.length > 0 || s.stuck === 'terminal');
+}
+
 // The fields of a session that have no column of their own.
 function dataOf(s: SessionRecord) {
   const { id, process, closing, createdAt, closedAt, ...data } = s;
@@ -239,6 +244,9 @@ export class SessionStore {
   // subscribed, which is what can give an external consumer something new to read (see consumerEvents).
   #eventsAddedTo = new Set<string>();
   #consumersTouched = new Set<string>();
+  // In memory, once waiting was called: the sessions that it names. Nothing after a transaction rolled back, whose writes it may have, so that
+  // the next call reads the records again.
+  #waiting?: Set<string>;
 
   // Opens the database at path, the one of the state directory (a file of a temporary directory for tests).
   constructor(path: string) {
@@ -318,6 +326,7 @@ export class SessionStore {
       return result;
     } catch (e) {
       this.#db.exec('rollback');
+      this.#waiting = undefined;
       throw e;
     }
   }
@@ -349,6 +358,8 @@ export class SessionStore {
       s.closedAt ?? null,
       dataOf(s),
     );
+    if (waitsOnAnswer(s)) this.#waiting?.add(s.id);
+    else this.#waiting?.delete(s.id);
   }
 
   session(id: string): SessionRecord | undefined {
@@ -372,6 +383,24 @@ export class SessionStore {
     return this.#all(sql, machine).map(sessionOf);
   }
 
+  // The open sessions whose agent waits on a request or in its terminal. A page asks for them every few seconds, and nearly every session waits
+  // on nothing, so the records are read once and from then on the set follows their writes. A session whose record cannot be read is among
+  // them, so that whoever goes on to read it finds out.
+  waiting(): ReadonlySet<string> {
+    this.#waiting ??= new Set(
+      this.#all('select * from sessions where closed_at is null')
+        .filter((row) => {
+          try {
+            return waitsOnAnswer(sessionOf(row));
+          } catch {
+            return true;
+          }
+        })
+        .map((row) => row.id),
+    );
+    return this.#waiting;
+  }
+
   // The machines whose runtime has something for the sessions: an open session, or a process that is still to be closed.
   machinesInUse(): string[] {
     const rows = this.#all('select distinct machine from sessions where closed_at is null or closing = 1');
@@ -393,6 +422,7 @@ export class SessionStore {
     this.#run('delete from session_subscriptions where session = ?', id);
     this.dropSubscriberSessions(id);
     this.#run('delete from sessions where id = ?', id);
+    this.#waiting?.delete(id);
   }
 
   input(session: string, id: string): InputRecord | undefined {

@@ -347,6 +347,22 @@ test('every item is listed, however many there are, also those of a group open t
   assert.equal(items.filter((item) => item.kind === 'permission').length, 1);
   assert.match(waitingLines(await waitingOf(f).view(), f.now()), /^在等所有者处理的事：没有。/);
 });
+test('the list reads the sessions that wait on the owner and no other, since a page reads it every few seconds next to hundreds of sessions', async (t) => {
+  const f = await pendingFixture();
+  t.after(f.close);
+  const asking = await f.askAway();
+  await f.askAway('查日志');
+  await f.request(asking.ref, bash);
+  await f.draft('正文');
+  const read: string[] = [];
+  const get = f.sessions.get.bind(f.sessions);
+  f.sessions.get = (id) => {
+    read.push(id);
+    return get(id);
+  };
+  assert.equal((await f.items()).length, 2);
+  assert.deepEqual(read, [asking.id]);
+});
 test('the runs of automation tasks and those through the interface are not listed: their requests follow the rule of a run that nobody attends', async (t) => {
   const f = await pendingFixture();
   t.after(f.close);

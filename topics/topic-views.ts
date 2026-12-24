@@ -51,7 +51,10 @@ export class TopicViews {
   // What the agents of the open topics wait on that only the owner can give, each with since when: the requests that can be answered now, each
   // with whether the thread shows a card for it, which Feishu may have refused, and the waits in a terminal.
   async waitingAgents(): Promise<Found<RequestWait | BlockedWait>> {
-    const open = this.#store.data.topics.filter((t) => t.state === 'open' && t.session && !t.going);
+    const waiting = await this.#topics.sessions.waiting();
+    const open = this.#store.data.topics.filter(
+      (t) => t.state === 'open' && t.session && waiting.has(t.session) && !t.going,
+    );
     return foundIn(open, topicText, async (topic) => {
       const { requests, terminal } = await waitsOf(this.#topics.sessions, topic.session!);
       return [

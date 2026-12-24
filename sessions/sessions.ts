@@ -846,6 +846,12 @@ export class Sessions {
     return this.#stateOf(this.#session(id));
   }
 
+  // The open sessions whose agent waits on a request or in its terminal, for whoever looks for them again and again among many (see
+  // SessionStore.waiting); get tells what each waits on. The set is the one of this moment.
+  async waiting(): Promise<Set<SessionId>> {
+    return new Set(this.#store.waiting());
+  }
+
   // The sessions, the oldest first: those with every label of labels, and open or closed ones only when open says so.
   async list(filter: { labels?: Record<string, string>; open?: boolean } = {}): Promise<SessionState[]> {
     const wanted = Object.entries(filter.labels ?? {});

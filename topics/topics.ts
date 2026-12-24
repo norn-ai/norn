@@ -156,6 +156,7 @@ export type TopicSessions = Pick<
   | 'interrupt'
   | 'answer'
   | 'get'
+  | 'waiting'
   | 'list'
   | 'caller'
   | 'renew'

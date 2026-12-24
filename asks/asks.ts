@@ -200,6 +200,7 @@ type Deps = {
     | 'consume'
     | 'forget'
     | 'get'
+    | 'waiting'
     | 'answer'
     | 'close'
     | 'settled'
@@ -490,7 +491,8 @@ export class Asks {
   // the waits in a terminal. An ask has no thread, so nothing of Feishu shows its requests: the owner answers on the web page (see decide) or
   // in the terminal. An ask whose machine is offline waits on the machine, not on the owner.
   async waitingAgents(): Promise<Found<RequestWait | BlockedWait>> {
-    const open = this.#store.data.asks.filter((ask) => ask.state === 'open');
+    const waiting = await this.#deps.sessions.waiting();
+    const open = this.#store.data.asks.filter((ask) => ask.state === 'open' && waiting.has(ask.id));
     return foundIn(open, askText, async (ask) => {
       const { requests, terminal } = await waitsOf(this.#deps.sessions, ask.id);
       return [

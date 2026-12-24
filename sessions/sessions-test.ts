@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Sessions } from './sessions.ts';
+import { SessionStore } from './session-store.ts';
 import { FakeAgentRuntime } from '../testing/fake-agent-runtime.ts';
 import { assert, coded } from '../testing/fixtures.ts';
 import { DatabaseSync } from 'node:sqlite';
@@ -1750,6 +1751,55 @@ test('the state says since when each request waits, and since when the agent wai
     await f.restart();
     const { stuck, terminalSince } = await f.sessions().get(session);
     assert.deepEqual({ stuck, terminalSince }, { stuck: 'terminal', terminalSince: stuckAt });
+  } finally {
+    f.close();
+  }
+});
+
+test('waiting names the open sessions whose agent waits on a request or in its terminal, from when it does until it no longer does, also after a restart', async () => {
+  const f = sessionFixture();
+  try {
+    const asking = await opened(f);
+    const stuck = await opened(f);
+    await opened(f);
+    const waiting = async () => [...(await f.sessions().waiting())].sort();
+    assert.deepEqual(await waiting(), []);
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    f.runtime.emit('p2', { type: 'stuck' });
+    await f.settle();
+    assert.deepEqual(await waiting(), [asking, stuck].sort());
+    await f.restart();
+    assert.deepEqual(await waiting(), [asking, stuck].sort());
+    f.runtime.emit('p1', { type: 'request.closed', request: 'q1', how: 'answered' });
+    await f.settle();
+    assert.deepEqual(await waiting(), [stuck]);
+    await f.sessions().close(stuck);
+    assert.deepEqual(await waiting(), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('a write that rolled back changes nothing of which sessions wait, and a session whose record cannot be read counts as one that does, so that whoever reads it finds out', async () => {
+  const f = sessionFixture();
+  const store = new SessionStore(f.database);
+  try {
+    const session = await opened(f);
+    const s = store.session(session)!;
+    store.saveSession({ ...s, requests: [openRequest] });
+    assert.deepEqual([...store.waiting()], [session]);
+    const lost = () => {
+      store.saveSession({ ...s, requests: [] });
+      throw Error('disk full');
+    };
+    assert.throws(() => store.tx(lost), /disk full/);
+    assert.deepEqual([...store.waiting()], [session]);
+    store.saveSession({ ...s, requests: [] });
+    assert.deepEqual([...store.waiting()], []);
+    const db = new DatabaseSync(f.database);
+    db.prepare('update sessions set data = ? where id = ?').run('{', session);
+    db.close();
+    assert.deepEqual([...new SessionStore(f.database).waiting()], [session]);
   } finally {
     f.close();
   }
