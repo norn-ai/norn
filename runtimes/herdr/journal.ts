@@ -381,7 +381,9 @@ function apply(
             .get(p.log!, JSON.stringify(final), turnId),
         'unknown_final',
       );
-    for (const request of p.requests) withdraw(store, p, request, 'withdrawn', times);
+    // The requests of the agent stay open, as that of a background subagent waits on after the turn. herdr records a request_withdraw for
+    // each one that nobody answered through it: when the hook that asked is gone, as after an interrupt, or gave up, and at the latest
+    // when the agent is idle, as after an answer in the terminal.
     // The first turn that ends in the stream of a takeover is the one that ran then, unless the agent was free.
     let conclusion: SourceId | null = final;
     if (p.takeover) {

@@ -5044,6 +5044,50 @@ test('journal peer wakes on initial sampling, handoff verification and hook life
     ['request.opened', 'request.closed'],
   );
 });
+// A subagent that Claude runs in the background asks for a permission, and the main turn ends while it still waits: herdr ends that turn
+// when the notice of other background work starts the next one.
+async function askedInBackground(t: test.TestContext) {
+  const f = await setup(t);
+  const { process } = await f.runtime.start({ ...f.spec, kind: 'claude' }, 'op');
+  await f.runtime.deliver(process, input);
+  f.state.report(log, {
+    kind: 'permission',
+    id: 4,
+    tool_name: 'Bash',
+    input_preview: 'ls',
+    decisions: ['allow', 'deny'],
+  });
+  const asked = f.state.pages.get(log)!;
+  f.state.pages.set(log, [...asked, statusEnd('claude', asked.length + 1, 'one', 'completed', 'next_input', true)]);
+  await f.runtime.collect();
+  const events = () =>
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'turn.ended' || e.type === 'request.closed')
+      .map((e) => (e.type === 'request.closed' ? [e.request, e.how] : e.type));
+  assert.deepEqual(events(), ['turn.ended']);
+  return { f, process, events };
+}
+test('a request that still waits when a turn ends can be answered afterwards, also across a restart', async (t) => {
+  const { f, process, events } = await askedInBackground(t);
+  await f.restart();
+  await f.runtime.answer(process, '4', { decision: 'deny' });
+  await f.runtime.collect();
+  assert.deepEqual(f.state.requests, []);
+  assert.deepEqual(events(), ['turn.ended', ['4', 'answered']]);
+  assert.deepEqual(await f.runtime.deliver(process, { id: 'two', text: 'next' }), { delivered: true });
+});
+test('a request that outlives a turn closes once nothing waits on it any more', async (t) => {
+  const { f, process, events } = await askedInBackground(t);
+  assert.deepEqual(await f.runtime.deliver(process, { id: 'two', text: 'next' }), {
+    delivered: false,
+    reason: 'waiting',
+  });
+  f.state.withdraw(4);
+  await f.runtime.collect();
+  assert.deepEqual(events(), ['turn.ended', ['4', 'withdrawn']]);
+  assert.deepEqual(await f.runtime.deliver(process, { id: 'two', text: 'next' }), { delivered: true });
+});
 test('journal peer rejects a reservation and settles the open turn at close', async (t) => {
   const f = await setup(t);
   const { process } = await f.runtime.start(f.spec, 'op');

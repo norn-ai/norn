@@ -373,6 +373,35 @@ test('the card of a request that ended outside Feishu shows 已失效 with its t
     f.close();
   }
 });
+test('the card of a request that still waits after a turn ended can be answered, and one that nobody answers shows 已失效 once the agent waits on it no longer, which lets a message through', async () => {
+  const f = await requestTopic(bash, edit);
+  try {
+    const status = async () => (await f.sessions.get(f.t.session!)).status;
+    await f.openRequests();
+    f.endTurn('a1', '后台的子任务还在跑');
+    await f.commit();
+    assert.deepEqual(
+      f.records().map((c) => c.request),
+      ['1', '2'],
+    );
+    assert.equal(await status(), 'waiting');
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '再看一眼测试' });
+    await f.settle();
+    f.click(f.records()[0].messageId, f.value(f.cards()[0], 'deny'));
+    await f.settled();
+    assert.equal(answersOf(f).length, 1);
+    assert.deepEqual(f.prompts('a1'), []);
+    f.rt.requests['a1'] = [];
+    await f.withdrawRequest(2);
+    assert.deepEqual(f.records(), []);
+    assert.deepEqual(f.updated.at(-1)![2], expiredCard('权限确认 · Edit'));
+    await f.settle();
+    assert.equal(f.prompts('a1').length, 1);
+    assert.equal(await status(), 'working');
+  } finally {
+    f.close();
+  }
+});
 test('a topic whose session closed marks its cards 已失效', async () => {
   const f = await requestTopic(bash);
   try {

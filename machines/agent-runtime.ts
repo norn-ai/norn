@@ -146,7 +146,7 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   records a cut made for display. Keeping both lets a reader tell whether a longer rendering could recover the text.
 // - tool: a tool call of the agent starts or ends; call pairs the two events of one call, which is how a view of the progress matches them.
 // - request.opened / request.closed: a request that the agent waits on, and its end: answered, or withdrawn when the agent went on
-//   without an answer from norn.
+//   without an answer from norn. The end of a turn does not close a request: that of a background subagent can wait on after it.
 // - stuck: the agent waits on a confirmation in its terminal that no request stands for, such as the trust of a directory. The runtime
 //   confirmed it; it is not a flicker of the state.
 // - journal: a pause prevents further delivery until the reader can verify continuity. A resumed reader continues

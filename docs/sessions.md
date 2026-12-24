@@ -220,7 +220,7 @@ Claude、Antigravity 这类 Agent 把说的每段话先当作进展报上来，�
 | `reply` | Agent 说的话，`phase` 是进展（带轮内编号 `progress`）或最终回复；运行时把太长的回复截掉了时带 `truncated: true`，让上层告诉读的人后面的部分在终端里。只给订阅了它的消费方读，不是一条输入的结果（见「一轮一条结果」）。 |
 | `reply.confirmed` | 轮末指明已经报过的一段进展是最终回复，`progress` 是它的编号。只给订阅了它的消费方读。 |
 | `tool` | 一次工具调用开始（`phase` 是 `start`）或结束（`end`），带调用的 ID `call`、工具名 `name`，运行时有说明时带 `title`，结束时失败了带 `failed`。开始和结束靠 `call` 配对。Codex 的命令在 Herdr 的日志里只有结束记录，运行时用这一条记录先发开始、再发结束。 |
-| `request.opened`、`request.closed` | Agent 在等的权限请求或提问（提问带每个问题的标题和每个选项的说明），和它的结束：`answered` 是经 `Sessions.answer` 回答的，`withdrawn` 是没经 norn 回答就结束了，包括 Agent 的进程退出、会话结束时它还在等的请求（这时先于这次变化的别的事件报）。 |
+| `request.opened`、`request.closed` | Agent 在等的权限请求或提问（提问带每个问题的标题和每个选项的说明），和它的结束：`answered` 是经 `Sessions.answer` 回答的，`withdrawn` 是没经 norn 回答就结束了，包括 Agent 的进程退出、会话结束时它还在等的请求（这时先于这次变化的别的事件报）。一轮结束不会让请求结束：后台子 Agent 的请求可以在这一轮结束以后继续等，这期间会话是 `waiting`，请求仍然可以回答，新的输入排队。没有经 norn 回答的请求，在 herdr 确认没有谁再等它时结束：中断这一轮时马上结束，在终端里回答的到 Agent 下一次空闲时才结束。 |
 | `stuck` | 输入在等会话自己的 Agent：终端确认（`terminal`）、重新启动（`start_failed`），或者终端拒绝输入（`journal_paused`，带 `journalReason: agent_busy`）。等机器的不报这个事件，见「机器和运行时不可用」。 |
 | `journal.rebound` | 机器读 Agent 记录的流因 `reason` 中断，换了一条新的，中间的记录可能有缺口。带 `unreadable: true` 时，新的流遇到同样的故障，Agent 说的话在记录恢复可读之前都到不了；每次故障报一次。 |
 | `turn.ended` | 这一轮结束，带着最终回复的事件序号（`final`），`Sessions.finalReply` 给出它的内容。 |
