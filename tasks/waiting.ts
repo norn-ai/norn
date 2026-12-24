@@ -85,11 +85,12 @@ export type OwnerOn = OpenTopic | UnansweredAsk;
 // What waits on the owner as the view tells it to an agent, which needs to know that it waits and not all that it says:
 // - a draft with the beginning of its text;
 // - a request by the title of its card, and with what its agent waits on (see requestWords) when no card can take the answer: that of a
-//   background ask, one whose card Feishu refused, and one that only the terminal can answer (see answerable);
+//   background ask and one whose card Feishu refused, which the web page can still take (onWeb, see ApiPending), and one that only the
+//   terminal can answer (see answerable);
 // - a proposal with the short id of the schedule that it changes, when it changes one, and the beginning of its task.
 type Told =
   | (Omit<DraftWait, 'to' | 'replyTo' | 'attachments' | 'editable'> & { to: string; direct: boolean })
-  | { kind: 'request'; topic: Topic | Ask; request: string; waitsOn?: string }
+  | { kind: 'request'; topic: Topic | Ask; request: string; waitsOn?: string; onWeb?: true }
   | BlockedWait
   | (Pick<ProposalWait, 'kind' | 'topic' | 'name' | 'schedule' | 'task' | 'since' | 'expiresAt'> & { change?: string });
 
@@ -205,8 +206,9 @@ function told(item: OnOwner): Told {
     }
     case 'request': {
       const { request, card } = item;
-      const onCard = card && answerable(request);
-      return { kind, topic, request: title(request), ...(!onCard && { waitsOn: requestWords(request) }) };
+      const onWeb = answerable(request) && { onWeb: true as const };
+      const onCard = card && onWeb;
+      return { kind, topic, request: title(request), ...(!onCard && { waitsOn: requestWords(request), ...onWeb }) };
     }
     case 'blocked':
       return { kind, topic };

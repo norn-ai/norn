@@ -1011,7 +1011,7 @@ test('norn task waiting lists the agent of a background ask that waits in its te
     f.rt.stream(agent.ref).open(1);
     await f.commit();
     assert.deepEqual(await onOwner(f), [
-      `- 后台会话「评审 MR」（ID ${id}）的 Agent 在等一个权限请求的回答（Bash），要所有者到终端里处理。`,
+      `- 后台会话「评审 MR」（ID ${id}）的 Agent 在等一个权限请求的回答（Bash），要所有者到终端里处理，或者在列出待处理事项的网页上回答（有这个网页时）。`,
     ]);
     f.rt.requests.a2 = [];
     f.rt.stream(agent.ref).withdraw(1);

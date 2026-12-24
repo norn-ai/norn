@@ -255,7 +255,7 @@ test('a permission or question card that nobody answered is listed with its titl
   }
 });
 
-test('a request whose card Feishu refused is not told as a card that waits for a click: the owner answers it in the terminal until its card is there', async () => {
+test('a request whose card Feishu refused is not told as a card that waits for a click: until its card is there the owner answers it in the terminal or on the web page, and one without anything to choose in the terminal alone', async () => {
   const f = await waitingFixture();
   try {
     const t = await f.start(f.dm, 'om_1', '修登录');
@@ -267,11 +267,16 @@ test('a request whose card Feishu refused is not told as a card that waits for a
     await f.report(t, 'request');
     const topic = `- 话题「修登录」（在「私聊」，话题 ID ${t.id}）`;
     const told = async () => (await f.told(f.ref(t)))[1];
-    assert.equal(await told(), `${topic}的 Agent 在等一个权限请求的回答（Bash），要所有者到终端里处理。`);
+    const waits = `${topic}的 Agent 在等一个权限请求的回答（Bash），`;
+    assert.equal(await told(), `${waits}要所有者到终端里处理，或者在列出待处理事项的网页上回答（有这个网页时）。`);
     f.topics.deps.reply = reply;
     await f.topics.tick();
     await f.settle();
     assert.equal(await told(), `${topic}有一张「权限确认 · Bash」卡片在等所有者点。`);
+    await f.report(t, 'withdraw');
+    f.rt.requests[f.ref(t)] = [{ id: 1, kind: 'permission', toolName: 'Bash', inputPreview: 'ls -la', decisions: [] }];
+    await f.report(t, 'request');
+    assert.equal(await told(), `${waits}要所有者到终端里处理。`);
   } finally {
     f.close();
   }

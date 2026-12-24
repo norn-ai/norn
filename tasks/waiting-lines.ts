@@ -15,8 +15,11 @@ export function waitingLines(view: WaitingView, now: number) {
       case 'blocked':
         return `${topic}的 Agent 正在终端里等待操作，要所有者到终端里处理。`;
       case 'request':
-        // No card can take the answer.
-        if (item.waitsOn) return `${topic}的 Agent ${item.waitsOn}，要所有者到终端里处理。`;
+        // No card can take the answer. Not every deployment has the web page.
+        if (item.waitsOn) {
+          const onPage = item.onWeb ? '，或者在列出待处理事项的网页上回答（有这个网页时）' : '';
+          return `${topic}的 Agent ${item.waitsOn}，要所有者到终端里处理${onPage}。`;
+        }
         return `${topic}有一张「${item.request}」卡片在等所有者点。`;
       case 'draft': {
         const to = item.direct ? `发给${item.to}的私聊` : `发到「${item.to}」`;
