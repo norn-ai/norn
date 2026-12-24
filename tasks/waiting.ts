@@ -211,7 +211,10 @@ function told(item: OnOwner): Told {
 }
 // What an agent that waits on request waits on, where nothing shows the request itself.
 export function requestWords(request: AgentRequest) {
-  if (request.kind === 'question') return `在等一个提问的回答（${request.questions?.[0]?.question ?? ''}）`;
+  if (request.kind === 'question') {
+    const asked = request.questions?.[0]?.question;
+    return '在等一个提问的回答' + (asked ? `（${asked}）` : '');
+  }
   return `在等一个权限请求的回答（${request.toolName}）`;
 }
 

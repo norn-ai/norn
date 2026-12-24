@@ -98,7 +98,7 @@ export const submitForm = (name: string, elements: object[], label: string, valu
     },
   ],
 });
-const describe = (r: AgentRequest) => [...(r.description ? [plain(r.description)] : []), plain(r.inputPreview)];
+const describe = (r: AgentRequest) => [r.description, r.inputPreview].flatMap((x) => (x ? [plain(x)] : []));
 // What a submitted form holds for question i: the 其他 text, which takes precedence, and the indexes of the chosen options.
 function choice(form: Form | undefined, i: number) {
   const typed = form?.['other' + i],
@@ -111,9 +111,11 @@ function choice(form: Form | undefined, i: number) {
       .map(Number),
   };
 }
-// Whether a form answers all n questions. Checked when the click arrives, before the request is read from the runtime.
+// Whether a form answers all n questions. Checked when the click arrives, before the request is read from the runtime. A card
+// that an earlier release drew for a question without content has a form for none (see answerable), which answers nothing.
 export const answered = (n: unknown, form: Form | undefined) =>
-  Array.from({ length: Number(n) || 0 }, (_, i) => choice(form, i)).every((c) => c.other || c.picked.length);
+  Number(n) > 0 &&
+  Array.from({ length: Number(n) }, (_, i) => choice(form, i)).every((c) => c.other || c.picked.length);
 // A question without options has only the 其他 input.
 function question(q: RequestQuestion, i: number, form?: Form) {
   const c = choice(form, i),
@@ -149,12 +151,18 @@ function question(q: RequestQuestion, i: number, form?: Form) {
     },
   ];
 }
+// Whether request r can be answered anywhere but in the terminal: a permission says what it takes, and a question what it asks. A runtime
+// that could not read the whole of a request reports it without that, and an answer would be an empty one.
+export const answerable = (r: AgentRequest) =>
+  r.kind === 'question' ? Boolean(r.questions?.length) : Boolean(r.decisions?.some((d) => decisions[d]));
 // The card of a waiting request. Every drawing needs its own render number: the channel drops a click that repeats the card, person and
 // button value of an earlier one. form holds the choices of a submission to keep when a question card is drawn again.
 export function pending(r: AgentRequest, render: number, form?: Form) {
   const value = { request: r.id, check: check(r), render };
+  const template = r.kind === 'question' ? 'blue' : 'orange';
+  if (!answerable(r)) return card(title(r), template, [...describe(r), plain('只能到终端里处理')]);
   if (r.kind === 'question')
-    return card(title(r), 'blue', [
+    return card(title(r), template, [
       submitForm(
         'answers',
         (r.questions ?? []).flatMap((q, i) => question(q, i, form)),
@@ -176,14 +184,13 @@ export function pending(r: AgentRequest, render: number, form?: Form) {
         },
       ],
     }));
-  return card(title(r), 'orange', [
-    ...describe(r),
-    ...(buttons.length ? [{ tag: 'column_set', horizontal_spacing: '8px', columns: buttons }] : []),
-  ]);
+  return card(title(r), template, [...describe(r), { tag: 'column_set', horizontal_spacing: '8px', columns: buttons }]);
 }
 // The answer a click gives request r: a decision, with the message that tells the agent that the person refused in Feishu for deny; or
-// the answers, a list of strings per question text. Null for a decision the request does not offer or a question left unanswered.
+// the answers, a list of strings per question text. Null for a decision the request does not offer, a question left unanswered, or a request
+// that only the terminal can answer.
 export function answerOf(r: AgentRequest, { value, formValue }: Click['action']): Answer | null {
+  if (!answerable(r)) return null;
   if (r.kind !== 'question') {
     const d = value?.decision;
     if (!d || !r.decisions?.includes(d) || !decisions[d]) return null;

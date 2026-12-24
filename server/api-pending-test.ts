@@ -423,13 +423,22 @@ test('what is no decision on the item is refused with 400 and changes nothing; a
     assert.equal((await f.decide(id, action)).status, 409, id);
   }
 });
-test('a request that offers no decision or no question can only be answered in the terminal, so it is listed as such', async (t) => {
+test('a request that offers no decision or no question can only be answered in the terminal: it is listed as such and takes no decision', async (t) => {
   const f = await pendingFixture();
   t.after(f.close);
-  await f.request('a1', { ...permission, decisions: [] });
-  const blocked = await f.only('blocked');
-  assert.equal(blocked.waitsOn, '在等一个权限请求的回答（Bash）');
-  assert.equal((await f.decide(blocked.id, 'allow')).status, 400);
+  for (const [request, waitsOn, action, more] of [
+    [{ ...permission, decisions: [] }, '在等一个权限请求的回答（Bash）', 'allow'],
+    [{ ...question, questions: [] }, '在等一个提问的回答', 'answer', { answers: {} }],
+  ] as [AgentRequest, string, string, object?][]) {
+    await f.request('a1', request);
+    const blocked = await f.only('blocked');
+    assert.equal(blocked.waitsOn, waitsOn);
+    assert.equal((await f.decide(blocked.id, action, more)).status, 400);
+    assert.equal((await f.only('blocked')).id, blocked.id);
+    f.rt.requests.a1 = [];
+    f.rt.stream('a1').withdraw(request.id);
+    await f.commit();
+  }
   assert.deepEqual(f.answers(), []);
 });
 test('while a machine is disconnected everything is listed as before, and a decision that needs it is answered 502 with the name of the machine and leaves the item waiting', async (t) => {

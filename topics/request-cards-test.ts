@@ -63,6 +63,7 @@ function inSession(listed: RuntimeRequest): AgentRequest {
   return request;
 }
 const expiredCard = (title: string) => cardOf(title, 'grey', [plainText('已失效，Agent 不再等待这个请求')]);
+const inTerminal = '只能到终端里处理';
 const blockedNotice = (name: string) => notice(`Agent ${name} 正在终端里等待操作，请到终端里打开它处理`);
 const answersOf = (f: { rt: { calls: [string, any][] } }) => f.rt.calls.filter((c) => c[0] === 'answer');
 
@@ -183,7 +184,7 @@ test('a question card lists each question in a form with a single or multi selec
     f.close();
   }
 });
-test('a question without options has only the 其他 input and is answered by it; a permission without decisions has no buttons', async () => {
+test('a question without options has only the 其他 input and is answered by it; a permission without decisions has no buttons and says that the terminal is where to handle it', async () => {
   const open: RuntimeRequest = {
     id: 6,
     kind: 'question',
@@ -200,7 +201,7 @@ test('a question without options has only the 其他 input and is answered by it
       find(card, 'form')[0].elements.map((e: Card) => e.tag),
       ['div', 'input', 'button'],
     );
-    assert.deepEqual(plainCard, cardOf('权限确认 · Bash', 'orange', [plainText('ls')]));
+    assert.deepEqual(plainCard, cardOf('权限确认 · Bash', 'orange', [plainText('ls'), plainText(inTerminal)]));
     assert.deepEqual(f.click('om_bot_1', f.value(card), {}), { toast: { type: 'warning', content: '请回答所有问题' } });
     await f.settled();
     f.click('om_bot_1', f.value(f.updated[0][2]), { other0: 'norn' });
@@ -208,6 +209,30 @@ test('a question without options has only the 其他 input and is answered by it
     assert.deepEqual(answersOf(f), [
       ['answer', { agent: 'a1', request: 6, answer: { answers: { '项目叫什么？': ['norn'] } } }],
     ]);
+  } finally {
+    f.close();
+  }
+});
+test('a question that the runtime reports without its content has no form, and neither a click on a card with one from before nor a decision on the web page gives the agent an empty answer', async () => {
+  const empty: RuntimeRequest = {
+    id: 6,
+    kind: 'question',
+    toolName: 'AskUserQuestion',
+    inputPreview: '{"questions":',
+    questions: [],
+  };
+  const f = await requestTopic(empty);
+  try {
+    await f.openRequests();
+    const drawn = cardOf('Agent 提问', 'blue', [plainText('{"questions":'), plainText(inTerminal)]);
+    assert.deepEqual(f.cards(), [drawn]);
+    const before = { request: '6', check: check(inSession(empty)), render: 1, questions: 0 };
+    assert.equal(f.click('om_bot_1', before, {}).toast.type, 'warning');
+    await f.settled();
+    await assert.rejects(decide(f, empty, { action: 'answer', answers: {} }), { code: 'invalid_request' });
+    assert.deepEqual(answersOf(f), []);
+    assert.deepEqual(f.updated, [['a', 'om_bot_1', drawn]]);
+    assert.deepEqual(await listedRequests(f), ['6']);
   } finally {
     f.close();
   }

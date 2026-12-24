@@ -1,6 +1,6 @@
 import { publicText } from '../store/core.ts';
 import { kinds } from '../capabilities/agent-configs.ts';
-import { check } from '../feishu/request-cards.ts';
+import { answerable, check } from '../feishu/request-cards.ts';
 import { refused } from '../tasks/decisions.ts';
 import { requestWords } from '../tasks/waiting.ts';
 import type { Store } from './storage.ts';
@@ -164,17 +164,15 @@ export class ApiPending {
   }
 }
 
-// What the agent asks with request: the decisions that it offers, or its questions. One that offers nothing to answer with can only be answered
-// in the terminal.
+// What the agent asks with request: the decisions that it offers, or its questions; or what it waits on in its terminal, when it can only be
+// answered there.
 function asked(request: AgentRequest) {
+  if (!answerable(request)) return { kind: 'blocked' as const, waitsOn: requestWords(request) };
+  const { kind, toolName, inputPreview: preview, decisions = [], questions = [] } = request;
   const description = request.description ? { description: request.description } : {};
-  if (request.kind === 'permission' && request.decisions?.length) {
-    const { kind, toolName, inputPreview: preview, decisions } = request;
-    return { kind, toolName, ...description, preview, decisions };
-  }
-  if (request.kind === 'question' && request.questions?.length)
-    return { kind: request.kind, ...description, questions: request.questions };
-  return { kind: 'blocked' as const, waitsOn: requestWords(request) };
+  return kind === 'permission'
+    ? { kind, toolName, ...description, preview, decisions }
+    : { kind, ...description, questions };
 }
 
 // An item by its id, which says which record it is and stays the same while the item waits: draft.<delivery>, proposal.<proposal>,

@@ -1,5 +1,5 @@
 import { isRecord } from '../store/core.ts';
-import { check } from '../feishu/request-cards.ts';
+import { answerable, check } from '../feishu/request-cards.ts';
 import { refused } from '../tasks/decisions.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { AgentRequest, Answer } from '../sessions/session-types.ts';
@@ -72,6 +72,7 @@ export async function answerRequest(
 // The answer that the owner gave request on the web page: one of the decisions that it offers, or for each of its questions the options
 // chosen or the text written, one of them unless the question takes several. Throws invalid_request for anything else.
 export function webAnswer(request: AgentRequest, { action, answers }: WebDecision): Answer {
+  if (!answerable(request)) throw refused('invalid_request', '这个请求没有可以在这里提交的内容，只能到终端里处理');
   if (request.kind === 'permission') {
     const decision = request.decisions?.find((offered) => offered === action);
     if (!decision) throw refused('invalid_request', '这个权限请求不接受这个操作');
