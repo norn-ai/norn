@@ -330,6 +330,8 @@ export type TopicOptions = {
   machines?: Machine[];
   cot?: boolean;
   now?: () => number;
+  // The waits of the session layer before it tries again (see Sessions); real ones without it.
+  sleep?: ConstructorParameters<typeof Sessions>[0]['sleep'];
   // The knowledge bases that the starts of agents show, as the server has them (see KnowledgeStore.launchBases); none without it.
   knowledge?: Pick<KnowledgeStore, 'launchBases'>;
 };
@@ -395,6 +397,7 @@ export function topicFixture({
   machines = [],
   cot = true,
   now,
+  sleep,
   knowledge,
 }: TopicOptions = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-topics-')),
@@ -690,7 +693,7 @@ export function topicFixture({
   };
   const build = (store: Store) => {
     const runtimes = rt;
-    const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now: clock });
+    const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now: clock, sleep });
     limitSends(sessions);
     // A database without the record of the workspaces gets it filled from what the plugins hold, as server.ts fills it: a test that takes
     // the record away before a restart starts on the records of a release before it.

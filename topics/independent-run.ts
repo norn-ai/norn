@@ -20,7 +20,6 @@ export const restartFailedReason = 'Agent 退出后没能再启动';
 
 // How many permission requests of one run are denied before the next one stops it.
 const denialLimit = 3;
-const describedLimit = 100;
 // What the agent is told with the denial. Claude Code shows its agent a text of its own instead, which says to stop and wait for the user,
 // so the input after the interrupted turn says it again.
 const denialMessage =
@@ -79,7 +78,7 @@ function blocked(run: FollowedRun): RunEnd {
 
 // Denies the request of event, since nobody is there to allow it. It is never allowed instead: also an agent that skips permissions asks
 // before what it takes for dangerous. Returns whether the run goes on; it does not when the request cannot be denied, when the run denied as
-// many as it may, or when the denial did not reach the agent.
+// many as it may, or when the runtime refuses the denial.
 async function denied(
   run: FollowedRun,
   { cursor, session, request }: Extract<SessionEvent, { type: 'request.opened' }>,
@@ -98,8 +97,9 @@ async function denied(
   try {
     await sessions.answer(session, request.id, { decision: 'deny', message: denialMessage });
   } catch (e) {
-    // The event comes again until the machine is back or the time of the run is over.
-    if (e.code === 'machine_offline') throw e;
+    // The event comes again, after a wait that doubles up to a minute (see Sessions.consume), until the machine and its herdr are back or
+    // the time of the run is over. A denial whose answer was lost on the way may have been given; the next try then finds the request gone.
+    if (['machine_offline', 'runtime_unreachable'].includes(e.code)) throw e;
     if (!notWaitedOn.includes(e.code)) {
       log(`没能拒绝权限请求，${publicText(e.message).split('\n')[0].slice(0, 200)}`, 'error');
       return false;
@@ -111,11 +111,8 @@ async function denied(
       return true;
     }
   }
-  const described = clip(request.description?.trim().split('\n')[0] ?? '', describedLimit);
-  log(
-    `拒绝了 Agent 的一条权限请求（${request.toolName}${described && `：${described}`}），这次运行没有人能批准`,
-    'info',
-  );
+  // Only the tool: for a tool that files a ticket or sends a message, the description of the request is the text itself.
+  log(`拒绝了 Agent 的一条权限请求（${request.toolName}），这次运行没有人能批准`, 'info');
   return true;
 }
 // The codes of an answer to a request that the agent no longer waits on (see Sessions.answer).

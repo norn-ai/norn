@@ -216,7 +216,7 @@ export class FakeAgentRuntime implements AgentRuntime {
   // what it reports.
   emit(process: ProcessId, event: RuntimeEventBody) {
     const turn = this.#turns.get(process);
-    const deliveries = turn ? [...(turn.input ? [turn.input] : []), ...turn.joined] : [];
+    const deliveries = this.turnInputs(process);
     if (event.type === 'turn.started') event = { turnId: 'turn-' + this.log.length, ...event };
     if (event.type === 'reply') {
       const sourceId: SourceId = [
@@ -252,13 +252,20 @@ export class FakeAgentRuntime implements AgentRuntime {
   }
 
   // The agent of process ends its turn of runtime input input, with reply text when it is given. The inputs that joined the turn end with it.
-  endTurn(process: ProcessId, input: string | undefined, text?: string) {
+  // more has what else the runtime says of the end.
+  endTurn(
+    process: ProcessId,
+    input: string | undefined,
+    text?: string,
+    more: { reason?: 'cancelled'; backgroundPending?: boolean } = {},
+  ) {
     if (text !== undefined) this.emit(process, { type: 'reply', text });
     const joined = this.#turns.get(process)?.joined ?? [];
     this.emit(process, {
       type: 'turn.ended',
       ...(input !== undefined && { input }),
       ...(joined.length > 0 && { joined }),
+      ...more,
     });
   }
 
@@ -279,6 +286,11 @@ export class FakeAgentRuntime implements AgentRuntime {
   }
   turnInput(process: ProcessId) {
     return this.#turns.get(process)?.input;
+  }
+  // Every runtime input of the turn under way of process, also those that joined it.
+  turnInputs(process: ProcessId) {
+    const turn = this.#turns.get(process);
+    return turn ? [...(turn.input ? [turn.input] : []), ...turn.joined] : [];
   }
 
   #follow(process: ProcessId, event: RuntimeEventBody) {
