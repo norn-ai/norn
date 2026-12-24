@@ -14,8 +14,7 @@ type Finds = Found<OnOwner> | (() => never);
 const find = (source: Finds) => async () => (typeof source === 'function' ? source() : source) as Found<any>;
 
 function reading(sources: { topics: Finds; asks: Finds; drafts: Finds }) {
-  const logged: string[] = [];
-  const waits = new OwnerWaits({
+  return new OwnerWaits({
     topicViews: {
       waitingAgents: () => find(sources.topics)(),
       openInDirectChats: find(nothing),
@@ -24,9 +23,8 @@ function reading(sources: { topics: Finds; asks: Finds; drafts: Finds }) {
     asks: { waitingAgents: () => find(sources.asks)(), unanswered: find(nothing) },
     messages: { waitingDrafts: () => find(sources.drafts)() },
     agentSchedules: { waitingProposals: find(nothing) },
-    log: (line) => logged.push(line),
+    log: () => {},
   });
-  return { waits, logged };
 }
 
 const broken = () => {
@@ -34,24 +32,18 @@ const broken = () => {
 };
 
 test('a source that fails or that could not read some of its records takes nothing from the others, and is named once however many sources give its kind of item', async () => {
-  const { waits } = reading({ topics: broken, asks: broken, drafts: { items: [draft('a')], unread: ['b：坏的'] } });
+  const waits = reading({ topics: broken, asks: broken, drafts: { items: [draft('a')], unread: ['b：坏的'] } });
   assert.deepEqual(await waits.onOwner(), { items: [draft('a')], missing: ['Agent 的请求', '待发消息'] });
   assert.deepEqual(await waits.ownerOn(), { items: [], missing: [] });
 });
 
-test('what cannot be read is logged when it begins, not at every reading, and again when it comes back after it was read', async () => {
-  const sources: Parameters<typeof reading>[0] = { topics: nothing, asks: nothing, drafts: broken };
-  const { waits, logged } = reading(sources);
-  await waits.onOwner();
-  await waits.onOwner();
-  assert.equal(logged.length, 1);
-  assert.match(logged[0], /待发消息.*disk I\/O error/);
-  sources.drafts = nothing;
-  await waits.onOwner();
-  assert.equal(logged.length, 1);
-  sources.drafts = broken;
-  await waits.onOwner();
-  assert.equal(logged.length, 2);
+test('a source is named as missing something at every reading that it fails, and no longer once it can be read', async () => {
+  const sources = { topics: nothing, asks: nothing, drafts: broken as Finds };
+  const waits = reading(sources);
+  for (const turn of ['the first', 'the next'])
+    assert.deepEqual(await waits.onOwner(), { items: [], missing: ['待发消息'] }, turn);
+  sources.drafts = { items: [draft('a')], unread: [] };
+  assert.deepEqual(await waits.onOwner(), { items: [draft('a')], missing: [] });
 });
 
 test('a record that cannot be read costs no other its items, and is named with the reason', async () => {

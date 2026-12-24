@@ -1177,11 +1177,10 @@ export const topicViewsOf = (f: { store: Store; topics: Topics; asks?: Asks }) =
   new TopicViews({ store: f.store.topics, topics: f.topics, asks: { find: (id) => f.asks?.find(id) } });
 // What waits on the owner and what the owner waits on over the topics of fixture f (see OwnerWaits), put together as server.ts does it, with
 // the background asks of f.asks, the latest that were built, when it has them. A fixture without Messages and agent schedules has no drafts
-// and no schedule cards to list. logged collects what the reading logs.
+// and no schedule cards to list.
 export function ownerWaitsOf(
   f: { store: Store; topics: Topics; asks?: Asks },
   modules: Partial<Pick<ConstructorParameters<typeof OwnerWaits>[0], 'messages' | 'agentSchedules'>> = {},
-  logged: string[] = [],
 ) {
   const nothing = { items: [], unread: [] };
   return new OwnerWaits({
@@ -1193,7 +1192,7 @@ export function ownerWaitsOf(
     messages: { waitingDrafts: async () => nothing },
     agentSchedules: { waitingProposals: async () => nothing },
     ...modules,
-    log: (line) => logged.push(line),
+    log: () => {},
   });
 }
 // The graph of root sessions over the records of fixture f, whose asks and schedules are the latest that were built, when it has them.

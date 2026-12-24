@@ -51,7 +51,7 @@ import type { PendingItem } from './api-pending.ts';
 
 // The list of what waits on the owner and the decisions on it, as the web page reaches them, over askFixture wired as server.ts wires it: f.t
 // is a topic of the group 个人助手 whose agent is a1. What goes out as the owner goes nowhere, and fails with f.fake.fail.ownerSend; f.sent()
-// gives the texts that went out. f.later(ms) moves the clock of everything, and f.logged has what the reading of the items logged.
+// gives the texts that went out. f.later(ms) moves the clock of everything.
 async function pendingFixture() {
   const f = await askFixture();
   const started = Date.now();
@@ -106,13 +106,12 @@ async function pendingFixture() {
     readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
     now,
   });
-  const logged: string[] = [];
   const graph = { rootKeys: () => sessionGraphOf(f).rootKeys() };
-  const waits = ownerWaitsOf(f, { messages, agentSchedules }, logged);
+  const waits = ownerWaitsOf(f, { messages, agentSchedules });
   const api = new ApiPending(f.store, {
     waits,
     graph,
-    log: (line) => logged.push(line),
+    log: () => {},
     chats: { of: (record) => f.topics.chats.of(record) },
     messages,
     requestCards: { decide: (...args) => f.topics.requestCards.decide(...args) },
@@ -128,7 +127,6 @@ async function pendingFixture() {
     schedules,
     agentSchedules,
     apiRuns,
-    logged,
     graph,
     waits,
     later(ms: number) {
@@ -622,7 +620,7 @@ test('an item whose answer got no result says so while it waits, a permission as
   assert.equal((await f.decide((await f.only('permission')).id, 'allow')).status, 502);
   assert.deepEqual(await notices(), [unansweredBefore, unansweredBefore]);
 });
-test('what cannot be read keeps nothing else from the list: missing names what the list is short of, and the log says why, once for as long as it stays so', async (t) => {
+test('what cannot be read keeps nothing else from the list, whose missing names what it is short of for as long as that stays so', async (t) => {
   const f = await pendingFixture();
   t.after(f.close);
   const ask = await f.askAway();
@@ -652,11 +650,10 @@ test('what cannot be read keeps nothing else from the list: missing names what t
   const short = { listed: [all[0], all[3], all[4]], missing: ['Agent 的请求', '待发消息'] };
   assert.deepEqual(await kinds(), short);
   assert.deepEqual(await kinds(), short);
-  assert.equal(f.logged.length, 2);
-  assert.ok(f.logged[0].includes(f.t.id) && f.logged[0].includes('disk I/O error'));
-  assert.ok(f.logged[1].includes(broken.id));
 
   // A module that cannot say what it has, and a graph that cannot be read, which leaves each item at the root of its own.
+  const { waitingProposals } = f.agentSchedules;
+  const { rootKeys } = f.graph;
   f.agentSchedules.waitingProposals = () => Promise.reject(Error('no proposals'));
   f.graph.rootKeys = () => {
     throw Error('no graph');
@@ -666,7 +663,13 @@ test('what cannot be read keeps nothing else from the list: missing names what t
     missing: ['Agent 的请求', '待发消息', '定时任务提案', '所在的任务'],
   });
   for (const { node, root } of await f.items()) assert.equal(root, node);
-  assert.equal(f.logged.length, 4);
+
+  // The next reading after all of it can be read again is whole.
+  f.sessions.get = get;
+  fs.rmSync(path.join(outbox, broken.key + '.json'));
+  Object.assign(f.agentSchedules, { waitingProposals });
+  Object.assign(f.graph, { rootKeys });
+  assert.deepEqual(await kinds(), { listed: all, missing: undefined });
 });
 test('a request that asks the same as an earlier one under its number is another one: the id of the earlier one answers nobody, and an id without the time that a request opened names only a request without one', async (t) => {
   const f = await pendingFixture();
