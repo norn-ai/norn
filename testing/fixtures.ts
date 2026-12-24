@@ -1198,12 +1198,11 @@ export function ownerWaitsOf(
 }
 // The graph of root sessions over the records of fixture f, whose asks and schedules are the latest that were built, when it has them.
 export const sessionGraphOf = (f: Parameters<typeof topicViewsOf>[0] & { schedules?: Schedules }) =>
-  new SessionGraph(f.store.tasks, {
+  new SessionGraph({
     topics: topicViewsOf(f),
     chats: f.topics.chats,
     asks: {
-      view: async () => (await f.asks?.view()) ?? [],
-      find: (id) => f.asks?.find(id),
+      graphFacts: async () => (await f.asks?.graphFacts()) ?? [],
       graphLinks: () => f.asks?.graphLinks() ?? [],
     },
     schedules: {

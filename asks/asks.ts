@@ -1,7 +1,7 @@
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import { handoffText, replyText } from '../sessions/handoff.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
-import { chosenConfig, chosenConfigText, startableConfigs } from '../capabilities/agent-configs.ts';
+import { chosenConfig, chosenConfigText, startableConfigs, whereItRuns } from '../capabilities/agent-configs.ts';
 import { withoutAttachments } from '../feishu/attachments.ts';
 import { stateOf, waitingRequest, waitsOf, webAnswer } from '../topics/session-requests.ts';
 import { refused } from '../tasks/decisions.ts';
@@ -21,7 +21,9 @@ import type {
   Input,
   SessionEvent,
   SessionEventType,
+  SessionId,
   SessionReport,
+  SessionStanding,
   SessionState,
   SessionStatus,
 } from '../sessions/session-types.ts';
@@ -33,7 +35,7 @@ import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { RequestRef } from '../topics/session-requests.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
 import type { Found } from '../tasks/owner-waits.ts';
-import type { AskLinks } from '../tasks/graph.ts';
+import type { AskFacts, AskLinks } from '../tasks/graph.ts';
 import type { BlockedWait, RequestWait, UnansweredAsk } from '../tasks/waiting.ts';
 
 // Background asks: the requests that an agent makes of another with norn task ask without naming a chat, such as a review or a diagnosis,
@@ -200,6 +202,7 @@ type Deps = {
     | 'consume'
     | 'forget'
     | 'get'
+    | 'standings'
     | 'waiting'
     | 'answer'
     | 'close'
@@ -518,26 +521,43 @@ export class Asks {
   // The asks as the console shows them: the title, who asked and whether it delegated, how it stands, and the status and the latest report of
   // its session, which the ask keeps once it closed (see closed).
   async view() {
-    const views = [];
-    for (const ask of this.#store.data.asks) {
-      const session = ask.state === 'open' ? await this.#sessionState(ask.id) : undefined;
-      const report = session?.report ?? ask.report;
-      views.push({
-        id: ask.id,
-        title: ask.title,
-        ...this.#askerOf(ask),
-        ...(ask.delegation && { delegated: true as const }),
-        bindingId: ask.bindingId,
-        state: ask.state,
-        ...(ask.error && { error: ask.error }),
-        ...(session && { status: session.status }),
-        ...(report && { report }),
-        createdAt: ask.createdAt,
-        lastActiveAt: session?.lastActiveAt ?? ask.closedAt ?? ask.lastInputAt,
-        ...(ask.closedAt !== undefined && { closedAt: ask.closedAt }),
-      });
-    }
-    return views;
+    const standings = await this.#standings();
+    return this.#store.data.asks.map((ask) => this.#viewOf(ask, standings.get(ask.id)));
+  }
+
+  // How the sessions of the open asks stand, by the ids of the asks, read at once for a view that shows every ask.
+  #standings(): Promise<Map<SessionId, SessionStanding>> {
+    const open = this.#store.data.asks.filter((ask) => ask.state === 'open');
+    return this.#deps.sessions.standings(open.map((ask) => ask.id));
+  }
+
+  // Ask ask as the console shows it, whose session stands as session says while it is open.
+  #viewOf(ask: Ask, session: SessionStanding | undefined) {
+    const report = session?.report ?? ask.report;
+    return {
+      id: ask.id,
+      title: ask.title,
+      ...this.#askerOf(ask),
+      ...(ask.delegation && { delegated: true as const }),
+      bindingId: ask.bindingId,
+      state: ask.state,
+      ...(ask.error && { error: ask.error }),
+      ...(session && { status: session.status }),
+      ...(report && { report }),
+      createdAt: ask.createdAt,
+      lastActiveAt: session?.lastActiveAt ?? ask.closedAt ?? ask.lastInputAt,
+      ...(ask.closedAt !== undefined && { closedAt: ask.closedAt }),
+    };
+  }
+
+  // What the graph of root sessions and their trees needs of each ask (see tasks/graph.ts): what the console shows of it, and where its agent
+  // runs.
+  async graphFacts(): Promise<AskFacts[]> {
+    const standings = await this.#standings();
+    return this.#store.data.asks.map((ask) => ({
+      ...this.#viewOf(ask, standings.get(ask.id)),
+      ...whereItRuns(this.#store.data, ask),
+    }));
   }
 
   // What the place of each ask in the graph of sessions follows from (see tasks/graph.ts).
