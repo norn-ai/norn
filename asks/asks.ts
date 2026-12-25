@@ -1,7 +1,7 @@
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import { handoffText, replyText } from '../sessions/handoff.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
-import { chosenConfig, chosenConfigText, startableConfigs, whereItRuns } from '../capabilities/agent-configs.ts';
+import { chosenConfig, chosenConfigText, startableConfigs, whereItRunsNow } from '../capabilities/agent-configs.ts';
 import { withoutAttachments } from '../feishu/attachments.ts';
 import { stateOf, waitingRequest, waitsOf, webAnswer } from '../topics/session-requests.ts';
 import { refused } from '../tasks/decisions.ts';
@@ -214,7 +214,10 @@ type Deps = {
   workspaces: Pick<Workspaces, 'record' | 'reserve'>;
   topics: Pick<Topics, 'topicOfConsumer' | 'handOff'>;
   askModel: AskModel;
+  // Whether machine m can start an agent now, which takes its runtime, and whether its client is connected to the control plane, whatever its
+  // runtime does (see whereItRunsNow).
   online: (m: Machine) => boolean;
+  connected: (m: Machine) => boolean;
   now?: () => number;
 };
 
@@ -551,12 +554,12 @@ export class Asks {
   }
 
   // What the graph of root sessions and their trees needs of each ask (see tasks/graph.ts): what the console shows of it, and where its agent
-  // runs.
+  // runs, with whether that machine can be reached now.
   async graphFacts(): Promise<AskFacts[]> {
     const standings = await this.#standings();
     return this.#store.data.asks.map((ask) => ({
       ...this.#viewOf(ask, standings.get(ask.id)),
-      ...whereItRuns(this.#store.data, ask),
+      ...whereItRunsNow(this.#store.data, ask, this.#deps.connected),
     }));
   }
 

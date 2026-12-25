@@ -23,8 +23,9 @@ import type {
 // on whatever becomes of the topic that it was made in, and so is the topic of the resident agent, which nothing hangs under either: the
 // resident hands out the owner's work, and as an upstream it would hide most of that work under one row.
 
-// Where the agent of a topic or a background ask runs, by the names that a view shows (see whereItRuns).
-type Where = Pick<GraphNode, 'machine' | 'agent'>;
+// Where the agent of a topic or a background ask runs, by the names that a view shows, and whether that machine is offline (see
+// whereItRunsNow).
+type Where = Pick<GraphNode, 'machine' | 'agent' | 'offline'>;
 
 // What the graph needs of a topic that is there, which one of a removed binding is not.
 // - openedBy: who opened it for an agent (see Topic.openedBy).
@@ -264,7 +265,11 @@ function recordedAsk(ask: AskLinks): Recorded {
   return { key: `ask:${ask.id}`, createdAt: ask.createdAt, relations };
 }
 
-const whereOf = ({ machine, agent }: Where): Where => ({ ...(machine && { machine }), ...(agent && { agent }) });
+const whereOf = ({ machine, agent, offline }: Where): Where => ({
+  ...(machine && { machine }),
+  ...(agent && { agent }),
+  ...(offline && { offline }),
+});
 
 // A topic is live until it is closed, also while it waits for the choice of an agent and after its start failed.
 function topicNode(t: TopicFacts): GraphNode {

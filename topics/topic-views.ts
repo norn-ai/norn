@@ -1,5 +1,5 @@
 import { consoleState } from './console-topics.ts';
-import { whereItRuns } from '../capabilities/agent-configs.ts';
+import { whereItRunsNow } from '../capabilities/agent-configs.ts';
 import { requestOf } from './request-cards.ts';
 import { sessionRefOf } from './topics.ts';
 import { sessionWords, statusWords, taskWords } from './opened-topics.ts';
@@ -8,6 +8,7 @@ import { sameRequest } from '../sessions/requests.ts';
 import { foundIn } from '../tasks/owner-waits.ts';
 import type { Store } from './storage.ts';
 import type { Ask } from '../asks/contracts.ts';
+import type { Machine } from '../capabilities/contracts.ts';
 import type { OpenedBy, SessionRef, Topic } from './contracts.ts';
 import type { Consumer, SessionState } from '../sessions/session-types.ts';
 import type { Asks } from '../asks/asks.ts';
@@ -27,12 +28,25 @@ export class TopicViews {
   #store: Store;
   #topics: Topics;
   #asks: Pick<Asks, 'find'>;
+  #connected: (m: Machine) => boolean;
 
-  // asks are the background asks, one of which may be what asked a topic.
-  constructor({ store, topics, asks }: { store: Store; topics: Topics; asks: Pick<Asks, 'find'> }) {
+  // asks are the background asks, one of which may be what asked a topic. connected tells whether the client of a machine is connected to the
+  // control plane, whatever its runtime does (see whereItRunsNow).
+  constructor({
+    store,
+    topics,
+    asks,
+    connected,
+  }: {
+    store: Store;
+    topics: Topics;
+    asks: Pick<Asks, 'find'>;
+    connected: (m: Machine) => boolean;
+  }) {
     this.#store = store;
     this.#topics = topics;
     this.#asks = asks;
+    this.#connected = connected;
   }
 
   // The state of the session of open topic t, or nothing.
@@ -170,7 +184,7 @@ export class TopicViews {
       title: t.title,
       bindingId: t.bindingId,
       chat: this.#topics.chats.of(t)?.name,
-      ...whereItRuns(this.#store.data, { ...t, kind: t.adopted?.kind }),
+      ...whereItRunsNow(this.#store.data, { ...t, kind: t.adopted?.kind }, this.#connected),
       state: consoleState(t.state),
       status: statuses.get(t.id),
       taskState: tasks.stateOf(t),

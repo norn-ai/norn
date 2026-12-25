@@ -1347,6 +1347,73 @@ test('a machine whose client is in but whose first list of its runtime is still 
     removeDir(dir);
   }
 });
+test('a node of the graph is offline while the client of its machine is not connected or the machine is disabled, and no longer once the client is in, also before it first listed its runtime', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'))),
+    state = path.join(dir, 'state'),
+    port = await freePort();
+  fs.mkdirSync(state);
+  const topic = {
+    ...{ id: 't', bindingId: 'b', appId: 'x', chatId: 'oc_1', rootId: 'om_t', title: '修登录', state: 'closed' },
+    ...{ error: '', messageIds: [], reactions: [], cards: [], createdAt: 1, machineId: 'm' },
+  };
+  fs.writeFileSync(
+    path.join(state, 'state.json'),
+    JSON.stringify({ machines: [{ id: 'm', name: 'machine-a', enabled: true }], topics: [topic] }),
+  );
+  const server = await bridgeServer(state, port, { BRIDGE_URL: '' });
+  let client: ClientProcess | undefined;
+  try {
+    const key = fs.readFileSync(path.join(state, 'access-key'), 'utf8').trim();
+    const api = async (p: string, body?: object): Promise<Json> =>
+      (
+        await fetch(`http://127.0.0.1:${port}/api/${p}`, {
+          method: body ? 'POST' : 'GET',
+          headers: { authorization: 'Bearer ' + key },
+          body: body && JSON.stringify(body),
+        })
+      ).json();
+    const offline = async () => {
+      const [{ node }] = (await api('graph/roots')).roots;
+      const [inTree] = (await api('graph/tree?node=topic:t')).nodes;
+      assert.deepEqual([node.machine, inTree.machine], ['machine-a', 'machine-a']);
+      assert.equal('offline' in node, 'offline' in inTree);
+      return 'offline' in node ? node.offline : 'absent';
+    };
+    const machine = async () => (await api('state')).machines[0];
+    const clientIn = async () => (await machine()).client.state === 'online';
+    assert.equal(await offline(), true);
+
+    const { config } = await api('machines/token', { id: 'm' });
+    client = bridgeClient(
+      configFile(dir, 'client.json', JSON.stringify({ ...JSON.parse(config), runtime: scripted({ delay: 1500 }) })),
+      { BRIDGE_CLIENT_SOCKET: path.join(dir, 'client.sock') },
+    );
+    const connecting = await until(async () => {
+      const m = await machine();
+      return m.client.state === 'online' && m;
+    }, 'the client is online');
+    assert.equal(connecting.state, 'connecting');
+    assert.equal(await offline(), 'absent');
+
+    // The client of a disabled machine stays connected.
+    await api('machines/disconnect', { id: 'm' });
+    assert.equal(await clientIn(), true);
+    assert.equal(await offline(), true);
+    await api('machines/connect', { id: 'm' });
+    assert.equal(await offline(), 'absent');
+
+    client.kill();
+    await client.exited;
+    await until(async () => !(await clientIn()), 'the client is gone');
+    assert.equal(await offline(), true);
+  } finally {
+    client?.kill();
+    await client?.exited;
+    await server.stop();
+    removeDir(dir);
+  }
+});
+
 test('the server keeps skills for the console and the access key alone: the state lists their index without their files; it reads a skill with its files, creates and edits its SKILL.md, imports a whole directory past the limit of other requests up to that of a skill, sets whether it is loaded by default and removes it', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-')),
     state = path.join(dir, 'state'),

@@ -81,6 +81,7 @@ async function world() {
     store: f.store.topics,
     topics: f.topics,
     asks: { find: (id) => f.asks.find(id) },
+    connected: () => true,
   });
   const tasks = f.tasks;
   const messages = new Messages(f.store.messages, {

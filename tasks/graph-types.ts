@@ -30,6 +30,9 @@ export type GraphNode = {
   // was taken over from its terminal. Absent while they are not known, and on automation tasks, which have no agent between two runs.
   machine?: string;
   agent?: string;
+  // True while that machine is disabled or its client is not connected to the control plane, also on a session that ended, and absent on every
+  // other node. A machine whose runtime alone is out of reach is not offline.
+  offline?: true;
   state: GraphNodeState;
   status?: SessionStatus;
   outcome?: GraphNodeOutcome;

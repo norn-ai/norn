@@ -541,7 +541,7 @@ export function topicFixture({
   // message id om_bot_<n>.
   const deps: Omit<DepsOf<typeof Topics>, 'tasks' | 'sessions' | 'agentSpecs' | 'workspaces'> = {
     // What the resident opens a context with: what waits on the owner among the topics of the fixture (see waitingOf).
-    waiting: () => waitingOf({ store: current.store, topics: current.topics }).view(),
+    waiting: () => waitingOf({ store: current.store, topics: current.topics, rt }).view(),
     files,
     agents: new MachineAgents(runtime, (m) => m.enabled),
     machine: ops.machine,
@@ -1173,13 +1173,24 @@ export function agentHistoryOf(
   });
 }
 // The views of the topics of fixture f (see TopicViews), with the background asks of f.asks, the latest that were built, when it has them.
-export const topicViewsOf = (f: { store: Store; topics: Topics; asks?: Asks }) =>
-  new TopicViews({ store: f.store.topics, topics: f.topics, asks: { find: (id) => f.asks?.find(id) } });
+export const topicViewsOf = (f: { store: Store; topics: Topics; rt: FakeRuntimes; asks?: Asks }) =>
+  new TopicViews({
+    store: f.store.topics,
+    topics: f.topics,
+    asks: { find: (id) => f.asks?.find(id) },
+    connected: (m) => clientConnected(f.rt, m),
+  });
+// Whether the client of machine m is connected to the control plane in a fixture whose runtimes are rt, as Clients.online tells it: only the
+// error of a client that is offline says that it is not, and a runtime that is down for another reason has a client that is in.
+function clientConnected(rt: FakeRuntimes, m: Machine) {
+  const { down } = rt.hosts[m.id] ?? rt;
+  return !(down instanceof Error && (down as Thrown).code === 'client_offline');
+}
 // What waits on the owner and what the owner waits on over the topics of fixture f (see OwnerWaits), put together as server.ts does it, with
 // the background asks of f.asks, the latest that were built, when it has them. A fixture without Messages and agent schedules has no drafts
 // and no schedule cards to list.
 export function ownerWaitsOf(
-  f: { store: Store; topics: Topics; asks?: Asks },
+  f: Parameters<typeof topicViewsOf>[0],
   modules: Partial<Pick<ConstructorParameters<typeof OwnerWaits>[0], 'messages' | 'agentSchedules'>> = {},
 ) {
   const nothing = { items: [], unread: [] };
@@ -1212,10 +1223,7 @@ export const sessionGraphOf = (f: Parameters<typeof topicViewsOf>[0] & { schedul
   });
 // norn task waiting over fixture f (see ownerWaitsOf). The runs of automation tasks are those of f.schedules, and nothing runs through the
 // interface.
-export function waitingOf(
-  f: { store: Store; topics: Topics; asks?: Asks; schedules?: Schedules },
-  waits = ownerWaitsOf(f),
-) {
+export function waitingOf(f: Parameters<typeof topicViewsOf>[0] & { schedules?: Schedules }, waits = ownerWaitsOf(f)) {
   return new Waiting({
     waits,
     topics: f.topics,
@@ -1817,6 +1825,7 @@ export async function askFixture() {
       topics: f.topics,
       askModel: f.deps.askModel,
       online: f.deps.online,
+      connected: (m) => clientConnected(f.rt, m),
       now,
     });
   let asks = buildAsks();

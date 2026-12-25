@@ -20,16 +20,28 @@ export const isAgentKind = (kind: unknown) => oneOf(agentKinds, kind);
 // What the console and the cards call a configuration unless it is named: machine, kind and model, such as machine-a · Claude · Seed.
 export const configName = (m: Pick<Machine, 'name'>, kind: Kind, model?: string) =>
   [m.name, kinds[kind], model].filter(Boolean).join(' · ');
+// What a record says of where its agent runs, and what a view calls it (see whereItRuns).
+type RunsOn = { machineId?: string; agentConfigId?: string; kind?: string };
+type Where = { machine?: string; agent?: string };
 // What a view calls the machine and the agent that a record names: the machine by its name, and the agent by that of the configuration that
 // it was started with. An agent without one, as one that was taken over from its terminal, goes by its kind. What the record does not say,
 // or says of a machine or a configuration that was deleted, is left out.
-export function whereItRuns(
-  data: ConfigData,
-  { machineId, agentConfigId, kind }: { machineId?: string; agentConfigId?: string; kind?: string },
-): { machine?: string; agent?: string } {
+export function whereItRuns(data: ConfigData, { machineId, agentConfigId, kind }: RunsOn): Where {
   const machine = data.machines.find((m) => m.id === machineId)?.name;
   const agent = data.agentConfigs.find((c) => c.id === agentConfigId)?.name ?? (kind && (kinds[kind] ?? kind));
   return { ...(machine && { machine }), ...(agent && { agent }) };
+}
+// whereItRuns for a view that also says whether the machine can be reached now: offline is true while the machine is disabled or its client
+// is not connected to the control plane, which connected tells (see Clients.online), and is left out otherwise. A machine whose runtime
+// alone is out of reach is not offline.
+export function whereItRunsNow(
+  data: ConfigData,
+  record: RunsOn,
+  connected: (m: Machine) => boolean,
+): Where & { offline?: true } {
+  const machine = data.machines.find((m) => m.id === record.machineId);
+  const offline = machine !== undefined && !(machine.enabled && connected(machine));
+  return { ...whereItRuns(data, record), ...(offline && { offline: true as const }) };
 }
 // A model is named as the agent takes it on its command line, such as sonnet or gpt-5.1-codex, and never starts with a dash.
 const modelName = /^[A-Za-z0-9][A-Za-z0-9._:\/[\]-]{0,99}$/;

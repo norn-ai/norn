@@ -8,6 +8,7 @@ import {
   agentTasksOf,
   askFixture,
   assert,
+  coded,
   daily,
   openerFixture,
   residentOpener,
@@ -16,7 +17,7 @@ import {
   webapp,
   withProjects,
 } from '../testing/fixtures.ts';
-import type { GraphTreeResponse } from './graph-types.ts';
+import type { GraphNode, GraphTreeResponse } from './graph-types.ts';
 
 type Fixture = Parameters<typeof sessionGraphOf>[0];
 
@@ -192,6 +193,62 @@ test('the node of an automation task names its chat, and neither a machine nor a
   try {
     const s = f.schedules.add(daily);
     assert.deepEqual(await placeOf(f, `schedule:${s.id}`), { chat: '个人助手', machine: undefined, agent: undefined });
+  } finally {
+    f.close();
+  }
+});
+
+// What the nodes of the tree that the session whose key is node is in say of their machine being out of reach, by key; a node without the field
+// is 'absent', and the root says the same in the list of the roots.
+async function offlineOf(f: Fixture, node: string) {
+  const { status, body } = await sessionGraphOf(f).tree(node);
+  assert.equal(status, 200);
+  const { nodes } = body as GraphTreeResponse;
+  const said = (n: GraphNode) => ('offline' in n ? n.offline : 'absent');
+  const { roots } = await sessionGraphOf(f).roots();
+  assert.equal(said(roots.find((root) => root.node.key === nodes[0].key)!.node), said(nodes[0]));
+  return Object.fromEntries(nodes.map((n) => [n.key, said(n)]));
+}
+
+test('the node of a topic or a background ask is offline while its machine is disabled or the client of the machine is not connected, and no longer once it is back; a runtime that is out of reach is no machine offline', async () => {
+  const f = await askFixture();
+  try {
+    f.later(1000);
+    const { topicId: ask } = await f.ask({ chat: undefined, agentConfig: '评审用' });
+    await f.settle();
+    const topic = `topic:${f.t.id}`;
+    const reached = { [topic]: 'absent', [`ask:${ask}`]: 'absent' };
+    const offline = { [topic]: true, [`ask:${ask}`]: true };
+    assert.deepEqual(await offlineOf(f, topic), reached);
+    f.rt.down = coded('client_offline', '机器 machine-b 离线：它的 Bridge 客户端没有连上');
+    assert.deepEqual(await offlineOf(f, topic), offline);
+    f.rt.down = coded('runtime_unreachable', '运行时连不上');
+    assert.deepEqual(await offlineOf(f, topic), reached);
+    f.rt.down = undefined;
+    assert.deepEqual(await offlineOf(f, topic), reached);
+
+    // The client of a disabled machine may stay connected.
+    f.m.enabled = false;
+    assert.deepEqual(await offlineOf(f, topic), offline);
+    // A topic that no routing gave a machine yet, or whose machine was deleted, names none that could be offline.
+    for (const machineId of [undefined, 'deleted']) {
+      f.t.machineId = machineId;
+      assert.deepEqual(await offlineOf(f, topic), { ...offline, [topic]: 'absent' });
+    }
+    f.t.machineId = f.m.id;
+    f.m.enabled = true;
+    assert.deepEqual(await offlineOf(f, topic), reached);
+  } finally {
+    f.close();
+  }
+});
+
+test('the node of an automation task, which has no machine, is never offline', async () => {
+  const f = scheduleFixture();
+  try {
+    const s = f.schedules.add(daily);
+    f.m.enabled = false;
+    assert.deepEqual(await offlineOf(f, `schedule:${s.id}`), { [`schedule:${s.id}`]: 'absent' });
   } finally {
     f.close();
   }

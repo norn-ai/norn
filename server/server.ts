@@ -338,7 +338,12 @@ const topics = new Topics(store.topics, {
   });
 // What the topics tell the views of what waits on the owner and what the owner waits on, and norn task list (see TopicViews). The asks are
 // made below, and read only once something asks the views.
-const topicViews = new TopicViews({ store: store.topics, topics, asks: { find: (id) => asks.find(id) } });
+const topicViews = new TopicViews({
+  store: store.topics,
+  topics,
+  asks: { find: (id) => asks.find(id) },
+  connected: (m) => clients.online(m.id),
+});
 // Its first check comes one interval after the start, once the apps have had time to connect. Each run of mode run is a session of its own.
 // The address of an event schedule begins with BRIDGE_URL, and is only its path without it.
 const schedules = new Schedules(store.schedules, {
@@ -371,6 +376,7 @@ const asks = new Asks(store.asks, {
   topics,
   askModel,
   online: ready,
+  connected: (m) => clients.online(m.id),
 });
 // The links that the tasks of topics and background asks hold (see AgentRefs), and the events from outside that find them through those
 // links (see ScheduleEvents): the schedules know the links only through the two operations that AgentRefs offers, holdersOf and deliver.
