@@ -19,7 +19,8 @@ import {
   selfBindFixture,
   type TopicFixture,
 } from '../testing/fixtures.ts';
-test("norn task open in a group posts the root as 'Agent：<title>' and begins a topic of the binding with the prompt as its first message, without linking the calling pane, which may hold a topic itself", async () => {
+import { readScheduleCard } from '../testing/schedule-cards.ts';
+test('norn task open in a group posts a root card that only names the topic and begins a topic of the binding with the prompt as its first message, without linking the calling pane, which may hold a topic itself', async () => {
   const f = await selfBindFixture();
   try {
     const held = f.store.data.topics.length;
@@ -50,12 +51,10 @@ test("norn task open in a group posts the root as 'Agent：<title>' and begins a
       await f.settle();
       assert.notEqual(refOf(f, t), pane);
     }
+    const root = ['a', 'oc_1', openedRoot('修登录问题', [{ fields: { 名称: '修登录问题' } }])];
     assert.deepEqual(
-      f.posted.map((p) => [p[0], p[1], p[2]]),
-      [
-        ['a', 'oc_1', notice('Agent：修登录问题').card],
-        ['a', 'oc_1', notice('Agent：修登录问题').card],
-      ],
+      f.posted.map((p) => [p[0], p[1], readScheduleCard(p[2])]),
+      [root, root],
     );
     assert.equal(f.store.data.topics.length, held + 2);
   } finally {
@@ -112,7 +111,11 @@ test("norn task open without a chat opens in the owner's direct chat of the app 
     });
     const answer = await f.open({ agent: 'a1', chat: undefined, title: '长'.repeat(80) });
     assert.deepEqual([answer.chat, answer.title], ['私聊', '长'.repeat(59) + '…']);
-    assert.deepEqual(f.posted, [['a', 'oc_dm', notice('Agent：' + '长'.repeat(59) + '…').card]]);
+    const cut = '长'.repeat(59) + '…';
+    assert.deepEqual(
+      f.posted.map((p) => [p[0], p[1], readScheduleCard(p[2]).body[0]]),
+      [['a', 'oc_dm', { fields: { 名称: cut, 来自: caller.title } }]],
+    );
     assert.equal(f.store.data.topics.at(-1)!.bindingId, 'dm');
     // An agent without a topic has no app to go by.
     await assert.rejects(f.open({ agent: 'w2:p1', chat: undefined }), /没有飞书话题.*--chat/s);
@@ -219,6 +222,69 @@ test('norn task open refuses a project or an agent configuration that routing wo
     await assert.rejects(f.open({ agentConfig: '评审用' }), /指定的 Agent 配置「评审用」没有对群成员开放/);
     assert.deepEqual(f.posted, []);
     assert.equal(f.store.data.topics.length, count);
+  } finally {
+    f.close();
+  }
+});
+// What the root card of a topic that norn task open opened reads as, with body under its header.
+const openedRoot = (name: string, body: object[]) => ({
+  title: 'Agent 新开的话题',
+  subtitle: undefined,
+  template: 'wathet',
+  summary: `Agent 新开的话题：${name}`,
+  body,
+});
+test("the root card of a topic that norn task open opens in the owner's direct chat says who opened it, the project and the configuration that the request named, and holds what was handed over in a folded panel, cut to fit", async () => {
+  const f = await openerFixture();
+  try {
+    await f.open({ project: 'webapp', agentConfig: '评审用' });
+    assert.deepEqual(
+      readScheduleCard(f.posted[0][2]),
+      openedRoot('修登录', [
+        { fields: { 名称: '修登录', 来自: f.t.title } },
+        { fields: { 项目: 'webapp', 'Agent 配置': '评审用' } },
+        { panel: '交接内容', task: '把登录页的报错修掉', open: false },
+      ]),
+    );
+    // What the request leaves to routing is not decided yet, so the card does not say it.
+    await f.open({ prompt: '长'.repeat(2000) });
+    assert.deepEqual(readScheduleCard(f.posted[1][2]).body, [
+      { fields: { 名称: '修登录', 来自: f.t.title } },
+      { panel: '交接内容', task: '长'.repeat(999) + '…', open: false },
+    ]);
+    // An agent that works in no topic has nobody to name.
+    f.rt.unowned.add('zz');
+    await f.api.run(f.m, 'open', { agent: 'zz', chat: '私聊', title: '修登录', prompt: '**交接** <at id=all></at>' });
+    assert.deepEqual(readScheduleCard(f.posted[2][2]).body, [
+      { fields: { 名称: '修登录' } },
+      { panel: '交接内容', task: '**交接** <at id=all></at>', open: false },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('the root card of a topic that norn task open opens in a group shows its name only: nothing of the prompt, the opening topic, the project or the agent configuration', async () => {
+  const f = await openerFixture();
+  try {
+    f.t.title = '私聊里说的裁员名单';
+    await f.open({ chat: '个人助手', project: 'work', agentConfig: '评审用', prompt: '私下的交接内容' });
+    const [, chatId, card] = f.posted[0];
+    assert.equal(chatId, 'oc_1');
+    assert.deepEqual(readScheduleCard(card), openedRoot('修登录', [{ fields: { 名称: '修登录' } }]));
+    const json = JSON.stringify(card);
+    for (const secret of ['私下的交接内容', '私聊里说的裁员名单', 'work', '评审用'])
+      assert.ok(!json.includes(secret), secret);
+  } finally {
+    f.close();
+  }
+});
+test('the root card of a topic that the resident agent opens names the resident as where it comes from', async () => {
+  const f = residentOpener();
+  try {
+    await f.send({ messageId: 'om_1', content: '开个话题' });
+    await f.settle();
+    await f.api.run(f.m, 'open', { agent: 'a1', title: '修登录', prompt: '把登录页的报错修掉' });
+    assert.deepEqual(readScheduleCard(f.roots.at(-1)!).body[0], { fields: { 名称: '修登录', 来自: '常驻 Agent' } });
   } finally {
     f.close();
   }

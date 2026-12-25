@@ -975,6 +975,12 @@ export class Schedules {
     return { scheduleId: labels.schedule, run: Number(labels.run) };
   }
 
+  // The name of the schedule of run as people read it (see scheduleName); nothing once the schedule is gone.
+  nameOf(run: ScheduleRun) {
+    const s = this.store.data.schedules.find((x) => x.id === run.scheduleId);
+    return s && scheduleName(s);
+  }
+
   // The app of the binding of the schedule whose run a session with labels is, whose owners hear what the machine of the run does (see
   // OutageNotices); nothing for another session, or once the schedule or its binding is gone.
   appOf(labels: Caller['labels']): string | undefined {

@@ -162,6 +162,13 @@ export const untitledOf = (summary: string, elements: object[], config?: object)
   body: { elements },
 });
 export const notice = (text: string, summary = text) => ({ card: untitledOf(summary, [plainText(text)]) });
+// The card in which the bot posts into a thread what an agent says with norn task ask --topic.
+export const agentMessage = (text: string) => ({
+  card: {
+    ...cardOf('Agent 的消息', 'wathet', [plainText(text)]),
+    config: { update_multi: true, summary: { content: `Agent 的消息：${text}` } },
+  },
+});
 export const replyOf = (text: string, summary = text, ...after: object[]) => ({
   card: untitledOf(summary, [{ tag: 'markdown', content: text }, ...after], { width_mode: 'fill' }),
 });
@@ -1234,8 +1241,9 @@ export function waitingOf(f: Parameters<typeof topicViewsOf>[0] & { schedules?: 
 }
 // The runs of automation tasks that the agent tasks of a fixture without schedules see: no agent does a run, so nothing is handed over when
 // an agent binds itself.
-export const noRuns: Pick<Schedules, 'runOf' | 'handOver'> = {
+export const noRuns: Pick<Schedules, 'runOf' | 'handOver' | 'nameOf'> = {
   runOf: () => undefined,
+  nameOf: () => undefined,
   handOver: async () => {
     throw Error('no runs in this fixture');
   },
@@ -1948,8 +1956,12 @@ export async function openerFixture() {
 // The resident agent as the topic that opens: residentFixture with the agent tasks, whose bot posts roots as om_root_<n>.
 export function residentOpener() {
   const f = residentFixture();
-  const api = agentTasksOf(f, async () => 'om_root_' + f.store.data.topics.length);
-  return Object.assign(f, { api });
+  const roots: object[] = [];
+  const api = agentTasksOf(f, async (a, chatId, content) => {
+    roots.push((content as { card: object }).card);
+    return 'om_root_' + f.store.data.topics.length;
+  });
+  return Object.assign(f, { api, roots });
 }
 // Removes a test directory. A process that was just stopped, or a child of it, can still be writing into the directory while it goes,
 // which makes the removal fail with ENOTEMPTY or EBUSY; Node retries those two errors when it is given maxRetries, so a short wait is

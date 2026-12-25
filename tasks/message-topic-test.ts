@@ -6,7 +6,7 @@ import {
   agentTasksOf,
   askFixture,
   assert,
-  notice,
+  agentMessage,
   promptsTo,
   refOf,
 } from '../testing/fixtures.ts';
@@ -54,7 +54,7 @@ test("an agent of the p2p chat may send one message into a live topic it did not
     assert.deepEqual([answer.topicId, 'chat' in answer && answer.chat, answer.title], [b.id, '评审群', '评审 MR']);
     assert.deepEqual(
       f.replies.map((r) => [r[1], r[2], r[3]]),
-      [['oc_review', 'om_root_1', notice('Agent：先看一下登录的测试')]],
+      [['oc_review', 'om_root_1', agentMessage('先看一下登录的测试')]],
     );
     assert.equal(promptsTo(f, refOf(f, b)).at(-1), `[来自话题「${sender.title}」的 Agent] 先看一下登录的测试`);
     f.says(refOf(f, b), '看完了，没问题');

@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { askFixture, assert, bash, fixtureCommands, notice } from '../testing/fixtures.ts';
+import { agentMessage, askFixture, assert, bash, fixtureCommands, notice } from '../testing/fixtures.ts';
 import { Commands } from '../capabilities/commands.ts';
 
 // Delegations: norn task delegate hands a goal to a background session (see asks/asks.ts) whose turns go back to nobody by themselves. Its
@@ -347,7 +347,7 @@ test('the delegated agent may ask its delegating topic with ask --topic, which p
     const asked = await as(f, 'a2', 'continue', { topic: f.t.id, text: '用哪个登录库？' });
     assert.equal(asked.topicId, f.t.id);
     await f.settle();
-    assert.deepEqual(f.replies.at(-1)![3], notice('Agent：用哪个登录库？'));
+    assert.deepEqual(f.replies.at(-1)![3], agentMessage('用哪个登录库？'));
     assert.equal(f.prompts('a1').at(-1), `[你交办的会话「修登录」（ID ${id}）的 Agent] 用哪个登录库？`);
     f.endTurn('a1', '用 passport');
     await f.commit();

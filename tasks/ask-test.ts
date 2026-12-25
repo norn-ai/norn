@@ -7,12 +7,14 @@ import {
   bash,
   coded,
   notice,
+  agentMessage,
   refOf,
   replyOf,
   route,
   routeConfig,
   wholeReads,
 } from '../testing/fixtures.ts';
+import { readScheduleCard } from '../testing/schedule-cards.ts';
 
 type Fixture = Awaited<ReturnType<typeof askFixture>>;
 
@@ -64,19 +66,28 @@ const memberSays = (f: Fixture, rootId: string, messageId: string, content: stri
     } as NormalizedMessage,
   );
 
-test("norn task ask posts 'Agent：<title>' and the request text as the root in the named chat, also in one of another app, and begins a topic there whose replies the asking topic gets, whose agent gets the text tagged as from the asking agent, with the binding's own agent configuration", async () => {
+test("norn task ask posts a card with the title and the request text as the root in the named chat, also in one of another app, and begins a topic there whose replies the asking topic gets, whose agent gets the text tagged as from the asking agent, with the binding's own agent configuration", async () => {
   const f = await askFixture();
   try {
     const answer = await f.ask({ text: '  请评审 MR !12\n重点看登录\n' });
     const b = await f.asked();
     assert.deepEqual(answer, { topicId: b.id, chat: '评审群', title: '评审 MR', rootMessageId: 'om_root_1' });
-    assert.deepEqual(f.posted, [
+    assert.deepEqual(
+      f.posted.map((p) => [p[0], p[1], readScheduleCard(p[2])]),
       [
-        'a',
-        'oc_review',
-        notice('Agent：评审 MR\n\n请评审 MR !12\n重点看登录', 'Agent：评审 MR 请评审 MR !12 重点看登录').card,
+        [
+          'a',
+          'oc_review',
+          {
+            title: 'Agent 的请求',
+            subtitle: undefined,
+            template: 'wathet',
+            summary: 'Agent 的请求：评审 MR',
+            body: [{ fields: { 名称: '评审 MR' } }, { panel: '请求', task: '请评审 MR !12\n重点看登录', open: true }],
+          },
+        ],
       ],
-    ]);
+    );
     assert.deepEqual(
       [b.bindingId, b.chatId, b.rootId, b.title, b.agentConfigId, b.task],
       [
@@ -100,6 +111,30 @@ test("norn task ask posts 'Agent：<title>' and the request text as the root in 
     const abroad = await f.asked();
     await finishTurn(f, refOf(f, abroad), '外面的回复');
     assert.deepEqual(f.prompts('a1').at(-1), fact(abroad.id, '最终回复：\n外面的回复', '问一下'));
+  } finally {
+    f.close();
+  }
+});
+test('a long request stands whole in the root card, folded, and names nobody', async () => {
+  const f = await askFixture();
+  try {
+    const text = '请看 <at id=all></at> **这里**。\n' + '细节'.repeat(1400);
+    await f.ask({ text });
+    assert.deepEqual(readScheduleCard(f.posted[0][2]).body, [
+      { fields: { 名称: '评审 MR' } },
+      { panel: '请求', task: text, open: false },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('the root card of a topic that a background ask opens names that ask as where it comes from', async () => {
+  const f = await askFixture();
+  try {
+    await f.ask({ chat: undefined, title: '查日志' });
+    await f.settle();
+    await f.api.run(f.m, 'open', { agent: 'a2', chat: '私聊', title: '修登录', prompt: '把登录修好' });
+    assert.deepEqual(readScheduleCard(f.posted.at(-1)![2]).body[0], { fields: { 名称: '修登录', 来自: '查日志' } });
   } finally {
     f.close();
   }
@@ -536,7 +571,7 @@ test('norn task ask --topic posts the message in the thread of the asked topic a
     );
     assert.deepEqual(
       inReviewChat(f).map((r) => [r[1], r[2], r[3]]),
-      [['oc_review', 'om_root_1', notice('Agent：继续，请再看测试')]],
+      [['oc_review', 'om_root_1', agentMessage('继续，请再看测试')]],
     );
     assert.equal(f.prompts(ref).at(-1), '[发起话题的 Agent] 继续，请再看测试');
     await finishTurn(f, ref, '结论：通过');

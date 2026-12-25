@@ -1,5 +1,5 @@
 import { oneOf, publicText } from '../store/core.ts';
-import { notice } from '../feishu/message-cards.ts';
+import { askCard, boundCard, messageCard, openedCard } from '../feishu/topic-cards.ts';
 import { promptLimit } from '../feishu/platform.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { postRoot, beginPrompted } from '../topics/api-topics.ts';
@@ -7,6 +7,7 @@ import { chosenConfig, kinds, startableConfigs } from '../capabilities/agent-con
 import { mayRead, openerTypes } from '../topics/opened-topics.ts';
 import { membersOpenTopics } from '../topics/access.ts';
 import { sameConsumer } from '../topics/lifecycle.ts';
+import { residentKind } from '../topics/resident.ts';
 import { askerTag, delegateeTag, otherAgentTag, topicConsumer } from '../topics/topics.ts';
 import type { Store } from './storage.ts';
 import type { App, Binding, Person } from '../feishu/contracts.ts';
@@ -158,8 +159,8 @@ export type TaskOps = {
 const titleLimit = 60;
 // The most characters that the text of an ask may have. The bot posts the text in the root message or in the thread as a card, which Feishu takes
 // up to 28000 bytes (see fits in message-cards.ts). The costliest character of a text is one that JSON escapes as \u0000, which takes 7 bytes in
-// a card that is serialized into a message, so 3000 characters take at most 21000, and the longest title and the summary of the card
-// (100 characters) at most 1200 more.
+// a card that is serialized into a message, so 3000 characters take at most 21000, which leaves room for the longest title, the summary of
+// the card (100 characters) and its layout (see topic-cards.ts).
 export const askTextLimit = 3000;
 type Deps = {
   topics: Pick<
@@ -178,12 +179,13 @@ type Deps = {
     | 'receiving'
     | 'followsReplies'
     | 'chats'
+    | 'residentSessions'
   >;
   adoption: Pick<Adoption, 'bind'>;
   views: Pick<TopicViews, 'openedBy'>;
   tasks: Pick<Tasks, 'state' | 'deliveries'>;
   history: Pick<AgentHistory, 'allowCaller'>;
-  runs: Pick<Schedules, 'runOf' | 'handOver'>;
+  runs: Pick<Schedules, 'runOf' | 'handOver' | 'nameOf'>;
   sessions: Pick<Sessions, 'end'>;
   asks: Pick<Asks, 'ask' | 'continue' | 'delegate' | 'redelegate' | 'find' | 'askOf' | 'holds'>;
   app: (id: string) => App;
@@ -290,7 +292,7 @@ export class AgentTasks {
     const b = this.deps.topics.chats.named(name);
     const a = this.deps.app(b.appId);
     const run = this.deps.runs.runOf(caller);
-    const post = () => postRoot(this.store, this.deps.send, a, b.chatId, rootText(title));
+    const post = () => postRoot(this.store, this.deps.send, a, b.chatId, boundCard(title));
     if (!run && !caller.agent) throw Error('这个 Agent 已经由会话接管');
     const t = run
       ? await this.deps.runs.handOver(run, async (handed) =>
@@ -329,7 +331,12 @@ export class AgentTasks {
     if (forMember && closedToMembers(b)) throw Error(memberOpenRefusal(b.name));
     const chosen = this.choice(b, opener, request);
     const a = this.deps.app(b.appId);
-    const root = await postRoot(this.store, this.deps.send, a, b.chatId, rootText(title));
+    // Only the owner reads a direct chat, so only there does the root message say what was handed over (see openedCard).
+    const card = openedCard(
+      title,
+      b.chatType === 'p2p' ? { from: this.nameOfCaller(agent, caller), ...this.namesOf(chosen), prompt } : undefined,
+    );
+    const root = await postRoot(this.store, this.deps.send, a, b.chatId, card);
     const topic = beginPrompted(this.deps.topics, a, b, root, {
       title,
       prompt,
@@ -347,6 +354,24 @@ export class AgentTasks {
     if (caller) return refTo(caller);
     const run = this.deps.runs.runOf(agent);
     return run && openedByRun(run);
+  }
+  // What people call where agent works, as the root card of a topic that it opens names it: the resident agent, the title of caller, its
+  // topic or background ask, or the name of the automation task whose run it does; nothing for any other agent.
+  nameOfCaller(agent: CallerOf<'agent'>, caller: Topic | Ask | undefined) {
+    if (!caller) {
+      const run = this.deps.runs.runOf(agent);
+      return run && this.deps.runs.nameOf(run);
+    }
+    if (!isAsk(caller) && this.deps.topics.residentSessions.holds(caller)) return residentKind;
+    return caller.title;
+  }
+  // The names of the project and the agent configuration that a request chose (see choice).
+  namesOf({ projectId, agentConfigId }: { projectId?: string; agentConfigId?: string }) {
+    const { projects, agentConfigs } = this.store.data;
+    return {
+      project: projects.find((p) => p.id === projectId)?.name,
+      agentConfig: agentConfigs.find((c) => c.id === agentConfigId)?.name,
+    };
   }
   // caller, the topic or the background ask whose agent opens a topic in the chat of binding b, as it follows the new topic: brief when the
   // chat of the caller may not read that chat. A caller whose binding is gone reads no other chat.
@@ -458,7 +483,7 @@ export class AgentTasks {
     const chosen = this.choice(b, asker.opener, request);
     const a = this.deps.app(b.appId);
     const replyTo = consumerOf(asker);
-    const root = await postRoot(this.store, this.deps.send, a, b.chatId, askRootText(title, body));
+    const root = await postRoot(this.store, this.deps.send, a, b.chatId, askCard(title, body));
     const topic = beginPrompted(this.deps.topics, a, b, root, {
       title,
       prompt: body,
@@ -635,7 +660,7 @@ export class AgentTasks {
   // to the id of the message. Rejects with what to tell the agent when the bot cannot post.
   async postInThread(t: Topic, body: string) {
     try {
-      return await this.deps.topics.post(t, { card: notice(`Agent：${body}`) });
+      return await this.deps.topics.post(t, { card: messageCard(body) });
     } catch (e) {
       throw Error('机器人未能在这个话题里发消息：' + publicText(e.message).split('\n')[0].slice(0, 200));
     }
@@ -690,10 +715,6 @@ const memberOpenRefusal = (chat: string) =>
   `群「${chat}」只有所有者能开新话题，这次是替群成员开的（群成员开的话题、或者这一轮里有群成员的消息），所以不能开`;
 // Whether binding b is a group whose members may not open topics, where open opens nothing for a member (see open). A direct chat is not.
 const closedToMembers = (b: Binding) => b.chatType === 'group' && !membersOpenTopics(b);
-// The root message of a topic that an agent bound: it says that an agent works on title.
-const rootText = (title: string) => `Agent：${title}`;
-// The root message of an ask: the title, and under it the request, which everybody in the chat reads.
-const askRootText = (title: string, body: string) => `Agent：${title}\n\n${body}`;
 // The text of an ask: not blank, trimmed, of at most askTextLimit characters. Line breaks are kept.
 function askText(v: unknown) {
   if (typeof v !== 'string' || !v.trim()) throw Error('需要 text（发给对方 Agent 的请求，聊天里的人都能看到）');

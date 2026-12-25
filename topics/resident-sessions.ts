@@ -106,6 +106,11 @@ export class ResidentSessions {
     this.#store.residents.replace(t.id, resident);
     this.#topics.update(t, fields);
   }
+  // Whether topic t is that of a resident agent, open or ended.
+  holds(t: Topic) {
+    return this.#store.residents.has(t.id);
+  }
+
   // Whether message msg of binding b, which belongs to topic t when it belongs to one, goes to the resident of b: in a direct chat with a
   // resident, a message of its topic, a message outside any thread other than /adopt, or a reply to a message of the resident.
   goesToResident(b: Binding, msg: Inbound, t: Topic | undefined) {

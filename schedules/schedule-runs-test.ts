@@ -70,7 +70,7 @@ const dm: Binding = {
 // The agent commands (norn task) of schedule fixture f as the composition root wires them (see server.ts): they find the run that an agent
 // does through f.schedules, which is the latest that was built, and its session through f.sessions.
 // send posts the root message of a topic that an agent binds itself to.
-function agentTasksOf(f: Fixture, send = async () => 'om_root') {
+function agentTasksOf(f: Fixture, send: Parameters<typeof fixtureTasksOf>[1] = async () => 'om_root') {
   return fixtureTasksOf(f, send, {
     get runs() {
       return f.schedules;
@@ -648,7 +648,14 @@ test('the topics that the agent of a run opened or bound itself to remember that
     f.at('2026-11-06T09:00:00+08:00');
     await f.tick();
     let roots = 0;
-    const api = agentTasksOf(f, async () => `om_root_${++roots}`);
+    const posted: any[] = [];
+    const api = agentTasksOf(f, async (_app, _chatId, content) => {
+      posted.push((content as { card: object }).card);
+      return `om_root_${++roots}`;
+    });
+    f.store.data.bindings.push({ ...f.b, id: 'dm', name: '私聊', chatId: 'oc_dm', chatType: 'p2p' });
+    await api.run(f.m, 'open', { agent: 'a1', chat: '私聊', title: '看看告警', prompt: '查一下登录告警' });
+    assert.deepEqual(readScheduleCard(posted[0]).body[0], { fields: { 名称: '看看告警', 来自: '总结昨天的提交' } });
     const inChat = { agent: 'a1', chat: '个人助手' };
     const opened = await api.run(f.m, 'open', { ...inChat, title: '修复登录告警', prompt: '查一下登录告警' });
     assert.equal(opened.notifies, false);

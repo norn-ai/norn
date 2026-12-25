@@ -67,17 +67,17 @@ const opened = (t: Topic, created: boolean): Opened => ({
   rootMessageId: t.rootId,
   created,
 });
-// Posts text as the bot into chat chatId of app a, outside any thread, and resolves to the id of the message, which is the root of a topic.
+// Posts card as the bot into chat chatId of app a, outside any thread, and resolves to the id of the message, which is the root of a topic.
 // Rejects with the code bot_cannot_post when the bot cannot: it is not in the chat yet, or its app is not connected.
 export async function postRoot(
   store: Pick<Store, 'log'>,
   send: Platforms['send'],
   a: App,
   chatId: string,
-  text: string,
+  card: object,
 ) {
   try {
-    return await send(a, chatId, { card: notice(text) });
+    return await send(a, chatId, { card });
   } catch (e) {
     store.log('开话题', `${a.name}：未能在聊天 ${chatId} 里发出话题的根消息，${brief(e)}`, 'error');
     throw refused('bot_cannot_post', '机器人未能在这个聊天里发消息：' + brief(e));
@@ -210,7 +210,7 @@ export class ApiTopics {
       if (!r.projectId) throw invalid('这个聊天还没有会话绑定，需要 projectId');
       normalizeBinding(fields(chatLabel('group')), chat, this.store.data);
     }
-    const root = await postRoot(this.store, this.send, a, r.chatId, r.rootText);
+    const root = await postRoot(this.store, this.send, a, r.chatId, notice(r.rootText));
     if (!b) {
       const name = await groupLabel(this.store, this.chatName, a, r.chatId);
       b = bound() ?? this.store.addBinding(fields(name), chat);

@@ -3,7 +3,16 @@ import { Store } from '../server/storage.ts';
 import { card } from '../feishu/request-cards.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
 import { identify } from '../capabilities/commands.ts';
-import { allowed, assert, notice, refOf, selfBindFixture } from '../testing/fixtures.ts';
+import { allowed, assert, refOf, selfBindFixture } from '../testing/fixtures.ts';
+import { readScheduleCard } from '../testing/schedule-cards.ts';
+// What the root card of a topic that norn task bind bound reads as, in a group and in a direct chat alike.
+const boundRoot = (name: string) => ({
+  title: 'Agent 绑定的话题',
+  subtitle: undefined,
+  template: 'wathet',
+  summary: `Agent 绑定的话题：${name}`,
+  body: [{ fields: { 名称: name } }],
+});
 const claudeChoice = { machine: 'm', agent: 'w2:p1', kind: 'claude', name: 'review', session: 's-claude' },
   codexChoice = { machine: 'm', agent: 'w2:p2', kind: 'codex' };
 test('norn task chats lists the bound chats with their kind and whether they are enabled, for any agent of a pane on a connected machine', async () => {
@@ -28,7 +37,10 @@ test('norn task bind posts the root through the bot, turns on remote answers and
   try {
     f.replies.length = 0;
     const answer = await f.bind({});
-    assert.deepEqual(f.posted, [['a', 'oc_1', notice('Agent：整理周报').card]]);
+    assert.deepEqual(
+      f.posted.map((p) => [p[0], p[1], readScheduleCard(p[2])]),
+      [['a', 'oc_1', boundRoot('整理周报')]],
+    );
     const t = f.topic('om_root_1')!,
       { id, createdAt, messageIds, session, ...rest } = t;
     // The first session of a topic carries the topic's id.
@@ -74,7 +86,10 @@ test("norn task bind in the owner's direct chat posts there, and a message in th
   const f = await selfBindFixture();
   try {
     await f.bind({ chat: '私聊', title: '回复同事' });
-    assert.deepEqual(f.posted, [['a', 'oc_dm', notice('Agent：回复同事').card]]);
+    assert.deepEqual(
+      f.posted.map((p) => [p[0], p[1], readScheduleCard(p[2])]),
+      [['a', 'oc_dm', boundRoot('回复同事')]],
+    );
     f.rt.calls.length = 0;
     await f.topics.handle(
       allowed,
