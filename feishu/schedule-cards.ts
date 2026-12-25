@@ -1,7 +1,7 @@
-import { card, plain, grey, decidedBy, clip } from './request-cards.ts';
-import { summaryOf } from './message-cards.ts';
-import { hideAddressesInPlainText } from './card-text.ts';
+import { plain, grey, decidedBy, clip } from './request-cards.ts';
+import { changedTag, fieldRows, headed, isShort, shownTextLength, textPanel } from './card-layout.ts';
 import type { ButtonValue, Decider } from './request-cards.ts';
+import type { Field } from './card-layout.ts';
 import type { Mode, TriggerKind } from '../schedules/contracts.ts';
 // Feishu cards (JSON 2.0) about schedules: the card that asks a person to confirm a schedule that the agent of a topic submitted, or a change
 // to one (see AgentSchedules), and what it shows once clicked or expired, without buttons; the card of a run that goes into a topic; and the
@@ -74,14 +74,6 @@ const templates: Record<Result, string> = {
   expired: 'grey',
   failed: 'red',
 };
-// The tag beside a field or the task where a change makes the schedule differ from what it was.
-const changedTag = "<text_tag color='orange'>已修改</text_tag>";
-// A task of at most this many lines and characters shows open; a longer one is folded.
-const openTask = { lines: 4, length: 200 };
-// How much of the task the card of a run shows. The run gives the agent the whole task, and its card only marks the run in the thread, so
-// the task is cut to a length that fits a card whatever characters it holds: a schedule made through the interface had no confirmation card
-// to measure it, and its task may be as long as any prompt.
-const runTaskShown = 1000;
 // How long the one line of the task on a failure card is: enough to recognise the task in a direct chat that lists the failures of every
 // schedule of the app.
 const taskLineLength = 40;
@@ -93,67 +85,6 @@ const triggerWords = (trigger: TriggerKind | undefined, phrase: string) =>
 const kindWord = (v: Pick<View, 'trigger'>) => (v.trigger === 'event' ? '自动化任务' : '定时任务');
 // A cooldown in minutes in words, on a card. An event schedule always has one (see Schedules.checkEvent).
 const cooldownWords = (minutes: number | undefined) => (minutes === 0 ? '不冷却，每个事件单独交' : `${minutes} 分钟`);
-
-// A card whose header says what happened (title), in its colour (template), and, when subtitle is given, which schedule. summary, when
-// given, is what the chat list and notifications show instead of the title.
-function headed(header: { title: string; subtitle?: string; template: string; summary?: string }, elements: object[]) {
-  const base = card(header.title, header.template, elements);
-  return {
-    ...base,
-    config: { ...base.config, ...(header.summary && { summary: summaryOf(header.summary) }) },
-    header: {
-      ...base.header,
-      ...(header.subtitle && {
-        subtitle: { tag: 'plain_text', content: hideAddressesInPlainText(header.subtitle) },
-      }),
-    },
-  };
-}
-
-// A fact on a card: its label, its value, whether a change made it differ from what the schedule had, and a line under the value, such as
-// what it was before.
-type Field = { label: string; value: string; changed?: boolean; under?: string };
-// A label is Bridge's own words, so it can be markdown, which carries its grey and the tag of a change. The value may come from a person
-// or the agent, so it is plain text.
-function fieldColumn(field: Field) {
-  const label = `<font color='grey'>${field.label}</font>` + (field.changed ? ' ' + changedTag : '');
-  return {
-    tag: 'column',
-    width: 'weighted',
-    weight: 1,
-    vertical_spacing: '4px',
-    elements: [
-      { tag: 'markdown', content: label, text_size: 'notation' },
-      plain(field.value),
-      ...(field.under ? [grey(field.under)] : []),
-    ],
-  };
-}
-// Fields two to a row, in their order. A field left over at the end has its row to itself and keeps its left edge with the fields above.
-function fieldRows(fields: Field[]) {
-  const rows: object[] = [];
-  for (let i = 0; i < fields.length; i += 2)
-    rows.push({ tag: 'column_set', horizontal_spacing: '16px', columns: fields.slice(i, i + 2).map(fieldColumn) });
-  return rows;
-}
-
-const isShort = (task: string) => task.split('\n').length <= openTask.lines && [...task].length <= openTask.length;
-// The task in a panel that a click opens or folds; changed marks a task that a change replaced.
-function taskPanel(task: string, { open, changed = false }: { open: boolean; changed?: boolean }) {
-  return {
-    tag: 'collapsible_panel',
-    expanded: open,
-    header: {
-      title: { tag: 'markdown', content: '**任务**' + (changed ? ' ' + changedTag : '') },
-      icon: { tag: 'standard_icon', token: 'down-small-ccm_outlined', size: '16px 16px' },
-      icon_position: 'right',
-      icon_expanded_angle: -180,
-    },
-    border: { color: 'grey', corner_radius: '5px' },
-    padding: '8px',
-    elements: [plain(task)],
-  };
-}
 
 function modeLabel(v: View) {
   if (v.trigger === 'event') return '对不上时：' + eventModeLabel(v);
@@ -280,7 +211,7 @@ export function factsOf(v: View): Facts {
 // What every confirmation card says of schedule v, whatever its outcome. A schedule of mode none has no task to show.
 const about = (v: View) => [
   ...fieldRows(facts(v)),
-  ...(v.task ? [taskPanel(v.task, { open: isShort(v.task), changed: v.taskChanged })] : []),
+  ...(v.task ? [textPanel('任务', v.task, { open: isShort(v.task), changed: v.taskChanged })] : []),
   details(v),
 ];
 const header = (v: View, result: Result) => ({
@@ -348,7 +279,7 @@ export function runCard(r: RunView) {
       { label: '时间', value: r.time },
       { label: '周期', value: r.phrase },
     ]),
-    taskPanel(clip(r.task, runTaskShown), { open: false }),
+    textPanel('任务', clip(r.task, shownTextLength), { open: false }),
   ]);
 }
 
