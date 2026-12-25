@@ -14,7 +14,7 @@ import type { ConsoleTopicDetail } from './topic-detail.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { TopicDetail } from './topic-detail.ts';
 import { Chats } from './chats.ts';
-import { topicFixture } from '../testing/fixtures.ts';
+import { coded, fixtureApp, topicFixture } from '../testing/fixtures.ts';
 import { retentionMs } from '../sessions/sessions.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-topic-detail-test-'));
@@ -417,6 +417,74 @@ test('the detail names the app of the topic by its Feishu app ID, as the list of
     assert.equal(gone.status, 200);
     assert.equal('appId' in gone.body, false);
     assert.deepEqual(await appOf('first'), first);
+  } finally {
+    f.close();
+  }
+});
+
+// A project whose topics have a workspace of their own, which the cleanup of a removed binding has to remove from the machine.
+const isolatedProject = {
+  project: { adopted: undefined, repos: ['git@github.com:example/work.git'], workMode: 'isolated' as const },
+};
+// A topic fixture with one running topic of the app that its store has, whose root message the detail therefore reads.
+async function boundTopic() {
+  const f = topicFixture(isolatedProject);
+  f.store.data.apps = [fixtureApp(f.b.appId)];
+  await f.send({ messageId: 'om_1', content: '修复登录页' });
+  await f.settle();
+  return Object.assign(f, { topic: f.store.data.topics[0] });
+}
+// Removes the binding of fixture f while its machine cannot be reached, so that the cleanup of its topics stays unfinished.
+async function unbindOffline(f: ReturnType<typeof topicFixture>) {
+  f.rt.down = coded('client_offline', '机器离线');
+  f.store.data.bindings = [];
+  await f.topics.lifecycle.unbind(f.b.id);
+}
+const notFound = { status: 404, body: { error: '会话不存在' } };
+
+test('the detail of a topic whose binding was removed is not found, like that of a topic that is not there, while the cleanup has yet to finish', async () => {
+  const f = await boundTopic();
+  try {
+    const read: string[] = [];
+    const detail = new TopicDetail(f.store.topics, {
+      tasks: f.tasks,
+      topics: f.topics,
+      sessions: f.sessions,
+      getMessage: async (_app, messageId) => {
+        read.push(messageId);
+        return undefined;
+      },
+      readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
+    });
+    assert.equal((await detail.get(f.topic.id)).status, 200);
+    assert.deepEqual(read, ['om_1']);
+    await unbindOffline(f);
+    assert.deepEqual(f.store.data.topics, [f.topic], 'the record is still there');
+    assert.deepEqual(await detail.get(f.topic.id), notFound);
+    assert.deepEqual(await detail.get('unknown'), notFound);
+    assert.deepEqual(read, ['om_1'], 'nothing more of the topic is read');
+  } finally {
+    f.close();
+  }
+});
+
+test('the detail of a topic whose binding is removed while the detail is read is not found', async () => {
+  const f = await boundTopic();
+  try {
+    const detail = new TopicDetail(f.store.topics, {
+      tasks: f.tasks,
+      topics: f.topics,
+      sessions: f.sessions,
+      // The root message is among the last things that the detail reads.
+      getMessage: async () => {
+        await unbindOffline(f);
+        return { thread_id: 'omt_1' };
+      },
+      readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
+    });
+    assert.deepEqual(f.store.data.bindings, [f.b]);
+    assert.deepEqual(await detail.get(f.topic.id), notFound);
+    assert.deepEqual(f.store.data.bindings, [], 'the binding was removed during the read');
   } finally {
     f.close();
   }

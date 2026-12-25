@@ -87,6 +87,8 @@ export type TopicDetailDeps = {
 export type TopicDetailAnswer =
   { status: 200; body: ConsoleTopicDetail } | { status: 400 | 404; body: { error: string } };
 
+const notFound: TopicDetailAnswer = { status: 404, body: { error: '会话不存在' } };
+
 function applinkHost(domain: App['domain']): string | undefined {
   if (domain === 'feishu') return 'https://applink.feishu.cn';
   if (domain === 'lark') return 'https://applink.larksuite.com';
@@ -138,10 +140,12 @@ export class TopicDetail {
     this.deps = deps;
   }
 
+  // The detail of the topic with id topicId. A topic whose binding was removed is not found, like one that is not there, although its record
+  // stays until its cleanup is done (see Lifecycle.unbind): its app may be another bot by then.
   async get(topicId: string | null): Promise<TopicDetailAnswer> {
     if (!topicId) return { status: 400, body: { error: '缺少会话 ID' } };
     const topic = this.store.data.topics.find((candidate) => candidate.id === topicId);
-    if (!topic) return { status: 404, body: { error: '会话不存在' } };
+    if (!topic || topic.going) return notFound;
 
     const binding = this.store.data.bindings.find((candidate) => candidate.id === topic.bindingId);
     const project = this.store.data.projects.find((candidate) => candidate.id === topic.projectId);
@@ -167,6 +171,8 @@ export class TopicDetail {
       this.#rootMessage(app, topic),
       sessions.length === 0 ? this.readTranscript(machine, kind, sessionId, topic.cwd) : undefined,
     ]);
+    // The binding may have been removed while the detail was read.
+    if (topic.going) return notFound;
     const feishu = feishuLink(app, topic, root?.thread_id);
     const rootPosition = wholeNumber(root?.message_position);
     const rootAt = wholeNumber(root?.create_time);
