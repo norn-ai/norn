@@ -13,6 +13,7 @@ import type { Topic } from './contracts.ts';
 import type { ConsoleTopicDetail } from './topic-detail.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { TopicDetail } from './topic-detail.ts';
+import { Chats } from './chats.ts';
 import { topicFixture } from '../testing/fixtures.ts';
 import { retentionMs } from '../sessions/sessions.ts';
 
@@ -138,6 +139,7 @@ test('returns task, location, Feishu thread link, and transcript for a running t
       error: '',
       createdAt: 1700000000000,
       chatId: 'oc_chat1',
+      appId: 'cli_a',
       chatName: '研发群',
       chatType: 'group',
       projectName: '示例项目',
@@ -380,6 +382,41 @@ test('the detail says where the root message of the topic is in its chat and whe
       throw Error('feishu api down');
     };
     assert.deepEqual(await rootOf(failing), { feishuUrlKind: 'chat', ...none });
+  } finally {
+    f.close();
+  }
+});
+
+test('the detail names the app of the topic by its Feishu app ID, as the list of chats does, which tells apart two apps bound to one group, and leaves it out once the app is gone', async () => {
+  const f = setup('app');
+  try {
+    f.store.data.apps.push({ ...f.app, id: 'a2', name: '值班助手', appId: 'cli_b' });
+    f.store.data.bindings.push({ ...f.store.data.bindings[0], id: 'b2', appId: 'a2' });
+    f.addTopic({ id: 'first' });
+    f.addTopic({ id: 'second', bindingId: 'b2', appId: 'a2' });
+    const detail = new TopicDetail(f.store.topics, {
+      tasks: f.tasks,
+      topics: f.topics,
+      sessions: f.sessions,
+      getMessage: async () => undefined,
+      readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
+    });
+    const appOf = async (id: string) => {
+      const { chatId, appId } = (await detail.get(id)).body as ConsoleTopicDetail;
+      return { chatId, appId };
+    };
+    const first = { chatId: 'oc_chat1', appId: 'cli_a' };
+    const second = { chatId: 'oc_chat1', appId: 'cli_b' };
+    assert.deepEqual(await appOf('first'), first);
+    assert.deepEqual(await appOf('second'), second);
+    const listed = new Chats(f.store.topics).takingWork().map(({ chatId, appId }) => ({ chatId, appId }));
+    assert.deepEqual(listed, [first, second]);
+
+    f.store.data.apps = f.store.data.apps.filter((app) => app.id !== 'a2');
+    const gone = await detail.get('second');
+    assert.equal(gone.status, 200);
+    assert.equal('appId' in gone.body, false);
+    assert.deepEqual(await appOf('first'), first);
   } finally {
     f.close();
   }

@@ -42,6 +42,10 @@ export type ConsoleTopicDetail = {
   createdAt: number;
   endedAt?: number;
   chatId: string;
+  // The ID that Feishu gives the app of the topic (cli_…), as WorkChat has it, and not the one that Bridge gives it, which ConsoleTopic has: a
+  // group may be bound to several apps, and a client that @s the bot in the thread must know which one the topic belongs to. Absent once the
+  // app is gone.
+  appId?: string;
   // True on the topic of a resident agent, which is the whole direct chat, and absent on every other.
   resident?: true;
   // Where the root message of the topic stands in its chat, and when it was sent, in ms, as Feishu says it: a client that knows the chat but
@@ -177,6 +181,7 @@ export class TopicDetail {
         createdAt: topic.createdAt,
         ...(topic.endedAt !== undefined && { endedAt: topic.endedAt }),
         chatId: topic.chatId,
+        ...(app && { appId: app.appId }),
         ...(this.store.residents.has(topic.id) && { resident: true as const }),
         ...(rootPosition !== undefined && { rootPosition }),
         ...(rootAt !== undefined && { rootAt }),
