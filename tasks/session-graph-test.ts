@@ -210,7 +210,7 @@ async function offlineOf(f: Fixture, node: string) {
   return Object.fromEntries(nodes.map((n) => [n.key, said(n)]));
 }
 
-test('the node of a topic or a background ask is offline while its machine is disabled or the client of the machine is not connected, and no longer once it is back; a runtime that is out of reach is no machine offline', async () => {
+test('the node of a topic or a background ask is offline while its machine is disabled or the client of the machine is not connected, and no longer once it is back, each by its own machine; a runtime that is out of reach is no machine offline', async () => {
   const f = await askFixture();
   try {
     f.later(1000);
@@ -238,6 +238,21 @@ test('the node of a topic or a background ask is offline while its machine is di
     f.t.machineId = f.m.id;
     f.m.enabled = true;
     assert.deepEqual(await offlineOf(f, topic), reached);
+
+    // Each node says it of its own machine: a background ask that ran on another machine and ended is offline with that one, under a topic
+    // whose machine is connected.
+    const far = f.store.data.machines.find((m) => m.name === 'machine-d')!;
+    far.enabled = true;
+    f.rt.hosts[far.id] = { agents: [], replies: {}, toolCalls: {}, requests: {} };
+    f.later(1000);
+    const { topicId: ended } = await f.ask({ chat: undefined, agentConfig: '停用机器上的' });
+    await f.settle();
+    await f.sessions.close(ended);
+    await f.settle();
+    assert.equal(f.asks.find(ended)!.state, 'closed');
+    assert.equal((await placeOf(f, `ask:${ended}`)).machine, 'machine-d');
+    f.rt.hosts[far.id].down = coded('client_offline', '机器 machine-d 离线：它的 Bridge 客户端没有连上');
+    assert.deepEqual(await offlineOf(f, topic), { ...reached, [`ask:${ended}`]: true });
   } finally {
     f.close();
   }
