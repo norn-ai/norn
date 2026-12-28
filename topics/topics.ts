@@ -646,14 +646,45 @@ export class Topics {
     }
     this.store.log('消息投递', `${a.name} → ${b.name}：已交给 ${agentNameOf(t)}`);
     // Messages posted for another agent also have ids. Only a person in the thread expects a reply here.
-    if (msg.sender && !msg.sender.bot && !this.store.residents.has(t.id))
-      this.update(t, { awaitingReply: [...(t.awaitingReply ?? []), id] });
+    const awaited = msg.sender && !msg.sender.bot && !this.store.residents.has(t.id);
+    if (awaited) this.update(t, { awaitingReply: [...(t.awaitingReply ?? []), id] });
     if (seenUntil && seenUntil > (t.contextAt ?? t.createdAt)) this.update(t, { contextAt: seenUntil });
     if (this.store.residents.has(t.id)) {
       if (text.startsWith('/')) this.update(t, { residentCommands: [...(t.residentCommands ?? []), id] });
       await this.residentSessions.sent(t, msg.messageId);
     }
+    // A message that joins the turn under way starts no turn of its own, so no start of a turn opens its COT.
+    if (awaited) await this.openWaitingCot(t, { message: id });
     return true;
+  }
+
+  // Opens a COT in topic t under a message of a person that waits for a reply, unless one is open: under the one with input message, or
+  // without one under the one that has waited longest. The turn that the agent works on shows how it goes there, also a turn that the
+  // message did not start. The session must say that a turn is under way, whatever the caller has just read: the topic may be behind, and
+  // the session also works while a text is typed whose turn has not started. A message that the session no longer holds gets none, since no
+  // end of a turn would close that COT. message gets none either while another message of the turn under way still has its reaction, which
+  // stands for one that never had a COT, as when the topic has yet to read the start of its turn, which opens it there. The reaction can
+  // mislead, as when Feishu refused the COT of that message, or after /stop with several messages that followed: message then gets none here.
+  async openWaitingCot(t: Topic, { message }: { message?: string } = {}) {
+    if (t.cot || !t.awaitingReply) return;
+    const state = await this.sessionOf(t);
+    if (!state || state.status !== 'working' || !state.turn) return;
+    const unshown = (id: string) => t.reactions.some((r) => r.messageId === messageOfInput(id));
+    if (
+      message !== undefined &&
+      state.current.some((id) => id !== message && t.awaitingReply?.includes(id) && unshown(id))
+    )
+      return;
+    const held = new Set([...state.current, ...state.queued]);
+    const input = t.awaitingReply.find((id) => held.has(id) && (message === undefined || id === message));
+    const origin = input && messageOfInput(input);
+    if (origin) await this.cot.open(t, origin);
+  }
+
+  // The input of the message under which the COT of topic t is open, while that message waits for a reply.
+  cotInput(t: Topic) {
+    const input = t.cot && messageInput(t.cot.origin);
+    return input && t.awaitingReply?.includes(input) ? input : undefined;
   }
 
   // Settle just these inputs and return the last message from a person among them. Queued messages still expect a reply.

@@ -32,9 +32,9 @@ export type CotDeps = {
 };
 
 // The Chain-of-Thought (COT) message of each turn of a topic, which shows the turn's progress under the message that it answers: it opens
-// when the turn starts, shows each tool call of the agent as a step, what the agent said on its way as text (see TurnReplies) and when the
-// agent waits on a request or its terminal, and closes when the turn ends, is interrupted, or the topic ends (see TopicEvents). It is
-// separate from Topics so the Feishu COT OpenAPI protocol stays self-contained.
+// when the turn starts or a message joins it (see Topics.openWaitingCot), shows each tool call of the agent as a step, what the agent said
+// on its way as text (see TurnReplies) and when the agent waits on a request or its terminal, and closes when the turn ends, is
+// interrupted, or the topic ends (see TopicEvents). It is separate from Topics so the Feishu COT OpenAPI protocol stays self-contained.
 export class Cot {
   #deps: CotDeps;
   // In memory: how many lines the COTs showed, which numbers the next one, since each line needs an id of its own.

@@ -116,7 +116,7 @@ export class Lifecycle {
   // stopped, and what waits for the session goes to it (see handOn). Then what the thread shows of the session follows what the session is
   // now: the cards of requests that the session does not wait on expire, a request that it waits on gets its card when it has none (one that
   // Feishu refused before the stop, see RequestCards.opened), the reactions of messages that wait for nothing go, and a COT whose turn is
-  // over closes.
+  // over closes, unless its message still waits for a reply.
   settleOpen(t: Topic) {
     return this.#topics.queue(t, () => this.#settle(t));
   }
@@ -132,7 +132,10 @@ export class Lifecycle {
       for (const r of [...t.reactions]) {
         if (!waiting.has(messageInput(r.messageId))) await this.#topics.reactions.drop(t, r);
       }
-      if (t.cot && state.status !== 'working' && state.status !== 'waiting') await this.#topics.cot.done(t);
+      // While the COT's message waits for a reply, the topic has not read what came of it, and that event, still to be read, says whether
+      // the COT completes or fails.
+      if (t.cot && !this.#topics.cotInput(t) && state.status !== 'working' && state.status !== 'waiting')
+        await this.#topics.cot.done(t);
     } catch (e) {
       this.#store.log('Agent 会话', `${agentNameOf(t)}：没能接上会话，${brief(e)}`, 'error');
     }

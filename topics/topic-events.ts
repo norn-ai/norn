@@ -75,13 +75,19 @@ export class TopicEvents {
         return topics.cot.waiting(t, true);
       case 'request.closed':
         await topics.requestCards.closed(t, { id: event.request, openedAt: event.openedAt }, event.how);
-        return topics.cot.waiting(t, t.cards.length > 0);
+        await topics.cot.waiting(t, t.cards.length > 0);
+        // A message that came while the agent waited has no COT yet, and the turn that goes on after the answer may be the one that takes
+        // it. A request that was withdrawn, as by /stop, says nothing of the turn going on.
+        if (event.how === 'answered') await topics.openWaitingCot(t);
+        return;
       case 'stuck':
         return this.#stuck(t, event);
       case 'turn.ended': {
         topics.turnEnded(t, event);
         await this.#replies.ended(t, event);
-        await topics.cot.done(t);
+        // A COT whose message this turn did not take stays open for the turn that takes it, so that the message gets no second one.
+        const waiting = topics.cotInput(t);
+        if (!waiting || event.inputs.includes(waiting)) await topics.cot.done(t);
         await this.#dropReactions(t, event.inputs);
         const message = topics.settleReplies(t, event.inputs);
         const reported = await this.#finish(t);
@@ -204,17 +210,18 @@ export class TopicEvents {
   }
 
   // A turn of the agent of topic t started with inputs, which the topic keeps no more (see Topics.inputsTaken and Topic.given). The COT of
-  // the turn opens under the message of the thread that the turn answers, the first among its inputs. A turn without one has no COT: one
-  // that someone typed in the terminal, and one that only what Bridge handed the agent started, such as a digest or what came of another
-  // session, which the thread does not mention, so that it has no message to answer. The agent runs, so what waits in the topic's carry
-  // because it could not start before goes to the session now, which gives it to the agent at once (see Topics.giveCarried). The
-  // resident decides for itself (see ResidentSessions).
+  // the turn opens under the message of the thread that the turn answers, the first among its inputs. A turn without one, such as one that
+  // the agent started by itself or that only a digest started, opens it under a message of a person that waits for a reply, which the turn
+  // may have taken in before its start was read (see Topics.openWaitingCot); while none waits it has no COT, since it has no message to
+  // answer. The agent runs, so what waits in the topic's carry because it could not start before goes to the session now, which gives it
+  // to the agent at once (see Topics.giveCarried). The resident decides for itself (see ResidentSessions).
   async #turnStarted(t: Topic, inputs: string[]) {
     if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.turnStarted(t, inputs);
     this.#topics.inputsTaken(t, inputs);
     this.#topics.forgetGiven(t, inputs);
     const origin = inputs.map(messageOfInput).find((id) => id !== undefined);
     if (origin) await this.#topics.cot.open(t, origin);
+    else await this.#topics.openWaitingCot(t);
     await this.#topics.giveCarried(t);
   }
 
@@ -237,15 +244,21 @@ export class TopicEvents {
   }
 
   // Inputs of topic t that will not be answered: their digest marks go, what the topic handed the session that never
-  // reached the agent waits for the next start (see Topics.inputsFailed), their messages lose their reactions, the COT of a turn that the
-  // agent left shows that it failed, and the thread hears why for the messages of people. Inputs that fail because the session closed are
-  // the topic's end, which says it.
+  // reached the agent waits for the next start (see Topics.inputsFailed), their messages lose their reactions, and the thread hears why for
+  // the messages of people. A COT whose message waits shows that it failed when that message is among the inputs, and stays open
+  // otherwise; any other COT shows that the agent left its turn. Inputs that fail because the session closed are the topic's end, which
+  // says it.
   async #failed(t: Topic, inputs: string[], reason: keyof typeof failureWords) {
+    const waiting = this.#topics.cotInput(t);
     this.#topics.settleReplies(t, inputs);
     this.#topics.inputsFailed(t, inputs, reason);
     await this.#dropReactions(t, inputs);
-    if (reason === 'exited') await this.#topics.cot.closeError(t, failureWords.exited);
     if (reason === 'closed') return;
+    if (waiting ? inputs.includes(waiting) : reason === 'exited') {
+      await this.#topics.cot.closeError(t, failureWords[reason]);
+      // Another message that waits may have joined the turn that goes on.
+      if (waiting) await this.#topics.openWaitingCot(t);
+    }
     if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.failed(t, inputs, reason);
     const messages = inputs.filter((id) => messageOfInput(id) !== undefined);
     if (messages.length) await this.#topics.notify(t, failedLine(t, reason));

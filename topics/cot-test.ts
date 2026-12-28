@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { failureWords } from '../sessions/handoff.ts';
 import { Store } from '../server/storage.ts';
 import { updateCot, runStarted } from '../feishu/cot.ts';
 import type { ToolCall } from '../runtimes/herdr/terminal.ts';
@@ -429,6 +430,426 @@ test('an open COT is kept on disk with its topic and completed after a restart w
     ]);
     assert.deepEqual(cotLog(f).at(-1), ['complete', 'c1', 'done']);
     assert.equal(new Store(f.dir).data.topics[0].cot, undefined);
+  } finally {
+    f.close();
+  }
+});
+
+// The first turn of the ready topic is over, and the agent goes on by itself after it, as when background work that it started is done: a
+// turn that takes no input. start emits it, and it is read at the next commit.
+async function continuation(f: Awaited<ReturnType<typeof readyTopic>>) {
+  const log = f.rt.log(f.m.id);
+  const parent = log.log.find((e) => e.process === 'a1' && e.type === 'turn.started')!.turnId!;
+  f.endTurn('a1', '先做到这里');
+  await f.commit();
+  f.api.length = 0;
+  f.replies.length = 0;
+  f.unreacted.length = 0;
+  return () => f.rt.stream('a1').emit({ type: 'turn.started', continuesTurnId: parent, deliveries: [] });
+}
+// The terminal of the agent takes nothing for now, so that the next message stays in the inbox of the session.
+const busyOnce = (f: Awaited<ReturnType<typeof readyTopic>>) => {
+  f.rt.on.prompt = () => {
+    throw coded('agent_busy', '输入框里有内容');
+  };
+};
+const runOf = (origin: string) => ({ threadId: 'om_1', runId: origin });
+const started = (cot: string, origin: string) => [
+  ['create', origin],
+  ['update', cot, ['RUN_STARTED', runOf(origin)]],
+];
+const completed = (cot: string, origin: string) => [
+  ['update', cot, ['RUN_FINISHED', { ...runOf(origin), status: 'done' }]],
+  ['complete', cot, 'done'],
+];
+const failed = (cot: string, message: string) => [
+  ['update', cot, ['RUN_ERROR', { message }]],
+  ['complete', cot, 'error'],
+];
+const sendSecond = async (f: Awaited<ReturnType<typeof readyTopic>>) => {
+  await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+  await f.settle();
+};
+
+test('a message that joins a turn which the agent started by itself gets a COT at once, which shows how that turn goes and completes with it', async () => {
+  const f = await readyTopic();
+  try {
+    (await continuation(f))();
+    await f.commit();
+    assert.deepEqual(f.api, []);
+    await sendSecond(f);
+    assert.deepEqual(cotLog(f), started('c2', 'om_2'));
+    assert.deepEqual(
+      f.unreacted.map((r) => r[1]),
+      ['om_2'],
+    );
+    f.api.length = 0;
+    f.rt.stream('a1').tools({ seq: 3, callId: 't1', phase: 'start', toolName: 'Bash', title: 'ls' });
+    f.rt.stream('a1').emit({ type: 'reply', text: '正在看', phase: 'progress' });
+    f.rt.stream('a1').tools({ seq: 4, callId: 't1', phase: 'end', toolName: 'Bash' });
+    await f.commit();
+    const events = eventsOf(f);
+    assert.deepEqual(events.slice(0, 2), opened('t1', 'Bash', 'ls', 'bash'));
+    assert.deepEqual(
+      events.slice(2, -1).map((e: any) => e[1].delta ?? e[0]),
+      ['TEXT_MESSAGE_START', '正在看', 'TEXT_MESSAGE_END'],
+    );
+    assert.deepEqual(events.at(-1), closed('t1'));
+    f.api.length = 0;
+    f.endTurn('a1', '看完了');
+    await f.commit();
+    await f.commit();
+    assert.deepEqual(
+      f.replies.map((r) => r[3]),
+      [replyOf('看完了')],
+    );
+    assert.deepEqual(cotLog(f), [
+      ['update', 'c2', ['RUN_FINISHED', { ...runOf('om_2'), status: 'done' }]],
+      ['complete', 'c2', 'done'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('a message that the session got before the start of a turn of the agent’s own was read gets a COT once that start is read', async () => {
+  const f = await readyTopic();
+  try {
+    const start = await continuation(f);
+    busyOnce(f);
+    await sendSecond(f);
+    assert.deepEqual(f.api, []);
+    start();
+    await f.commit();
+    assert.deepEqual(cotLog(f), started('c2', 'om_2'));
+  } finally {
+    f.close();
+  }
+});
+test('the COT of a message that a turn did not take stays open for the turn that takes it, and completes with that one', async () => {
+  const f = await readyTopic();
+  try {
+    (await continuation(f))();
+    await f.commit();
+    busyOnce(f);
+    await sendSecond(f);
+    assert.deepEqual(cotLog(f), started('c2', 'om_2'));
+    f.api.length = 0;
+    f.endTurn('a1', '后台的事做完了');
+    await f.commit();
+    await f.commit();
+    assert.equal(f.prompts('a1').length, 2);
+    assert.deepEqual(cotLog(f), []);
+    f.rt.stream('a1').tools({ seq: 3, callId: 't1', phase: 'start', toolName: 'Bash', title: 'ls' });
+    await f.commit();
+    assert.deepEqual(cotLog(f), [['update', 'c2', ...opened('t1', 'Bash', 'ls', 'bash')]]);
+    f.api.length = 0;
+    f.endTurn('a1', '第二条也好了');
+    await f.commit();
+    await f.commit();
+    assert.deepEqual(cotLog(f), [
+      ['update', 'c2', ['RUN_FINISHED', { ...runOf('om_2'), status: 'done' }]],
+      ['complete', 'c2', 'done'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('the COT of a message that waits for a later turn fails when that message could not be given to the agent', async () => {
+  const f = await readyTopic();
+  try {
+    (await continuation(f))();
+    await f.commit();
+    busyOnce(f);
+    await sendSecond(f);
+    f.api.length = 0;
+    f.rt.on.prompt = () => {
+      throw coded('timed_out', '超时');
+    };
+    f.endTurn('a1', '后台的事做完了');
+    await f.commit();
+    await f.commit();
+    assert.deepEqual(cotLog(f), [
+      ['update', 'c2', ['RUN_ERROR', { message: failureWords.not_delivered }]],
+      ['complete', 'c2', 'error'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('a turn that the agent starts by itself, or that only what Bridge hands it starts, has no COT while no message waits', async () => {
+  const f = await readyTopic();
+  try {
+    (await continuation(f))();
+    await f.commit();
+    f.endTurn('a1', '后台的事做完了');
+    await f.commit();
+    await f.topics.tell(f.t, { id: 'digest:1', text: '摘要' });
+    await f.settle();
+    await f.commit();
+    f.endTurn('a1', '看过摘要了');
+    await f.commit();
+    assert.equal(f.prompts('a1').length, 1);
+    assert.equal(f.replies.length, 2);
+    assert.deepEqual(f.api, []);
+  } finally {
+    f.close();
+  }
+});
+test('a command sent while a turn of the agent’s own is under way has one COT, which completes once the command is done', async () => {
+  const f = await readyTopic();
+  try {
+    (await continuation(f))();
+    await f.commit();
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '/compact' });
+    await f.settle();
+    assert.deepEqual(cotLog(f), started('c2', 'om_2'));
+    f.api.length = 0;
+    f.endTurn('a1', '后台的事做完了');
+    await f.commit();
+    await f.commit();
+    assert.equal(f.prompts('a1').at(-1), '/compact');
+    assert.deepEqual(cotLog(f), []);
+    f.endTurn('a1', '压缩好了');
+    await f.commit();
+    await f.commit();
+    assert.deepEqual(cotLog(f), completed('c2', 'om_2'));
+  } finally {
+    f.close();
+  }
+});
+test('the COT of a message that waits for a later turn survives a restart of the control plane and completes with that turn', async () => {
+  const f = await readyTopic();
+  try {
+    (await continuation(f))();
+    await f.commit();
+    busyOnce(f);
+    await sendSecond(f);
+    // The turn of the agent's own ends, and the terminal still takes nothing: the agent is idle and the message waits.
+    busyOnce(f);
+    f.endTurn('a1', '后台的事做完了');
+    await f.commit();
+    f.api.length = 0;
+    await f.restart(() => busyOnce(f));
+    assert.deepEqual(cotLog(f), []);
+    await f.tick();
+    await f.commit();
+    assert.equal(f.prompts('a1').at(-1)!.endsWith('two'), true);
+    assert.deepEqual(cotLog(f), []);
+    f.endTurn('a1', '第二条也好了');
+    await f.commit();
+    await f.commit();
+    assert.deepEqual(cotLog(f), [
+      ['update', 'c2', ['RUN_FINISHED', { ...runOf('om_2'), status: 'done' }]],
+      ['complete', 'c2', 'done'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('a message that is typed before the agent’s turn on it has started shows no COT until that turn starts', async () => {
+  const f = await readyTopic();
+  try {
+    f.endTurn('a1');
+    await f.commit();
+    f.api.length = 0;
+    // The runtime takes the text and does not report the start of its turn yet.
+    const log = f.rt.log(f.m.id);
+    let typed = '';
+    log.deliver = async (_, input) => {
+      typed = input.id;
+      return { delivered: true };
+    };
+    await sendSecond(f);
+    assert.equal((await f.sessions.get(f.t.session!)).status, 'working');
+    const first = typed;
+    // A second message meets an agent that the session calls working, with no turn under way yet.
+    await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
+    await f.settle();
+    assert.deepEqual(f.api, []);
+    log.emit('a1', { type: 'turn.started', input: first, deliveries: [first] });
+    await f.commit();
+    assert.deepEqual(cotLog(f), started('c2', 'om_2'));
+  } finally {
+    f.close();
+  }
+});
+test('a message sent after /stop and before the stopped turn has ended gets the COT itself, which the end of that turn leaves open', async () => {
+  const f = await readyTopic();
+  try {
+    await f.send({ messageId: 'om_stop', rootId: 'om_1', content: '/stop' });
+    await f.settle();
+    f.api.length = 0;
+    busyOnce(f);
+    await sendSecond(f);
+    assert.deepEqual(cotLog(f), started('c2', 'om_2'));
+    f.api.length = 0;
+    f.endTurn('a1');
+    await f.commit();
+    await f.commit();
+    assert.deepEqual(cotLog(f), []);
+    f.endTurn('a1', '改好了');
+    await f.commit();
+    await f.commit();
+    assert.deepEqual(cotLog(f), completed('c2', 'om_2'));
+  } finally {
+    f.close();
+  }
+});
+test('an agent that exits in a turn without the waiting message leaves the COT of that message to the turn that takes it', async () => {
+  const f = await readyTopic();
+  try {
+    f.endTurn('a1');
+    await f.commit();
+    await f.topics.tell(f.t, { id: 'digest:1', text: '摘要' });
+    await f.settle();
+    await f.commit();
+    f.api.length = 0;
+    busyOnce(f);
+    await sendSecond(f);
+    assert.deepEqual(cotLog(f), started('c2', 'om_2'));
+    f.api.length = 0;
+    f.rt.stream('a1').exit();
+    await f.commit();
+    await f.commit();
+    assert.deepEqual(cotLog(f), []);
+    f.endTurn('a2', '好了');
+    await f.commit();
+    await f.commit();
+    assert.deepEqual(cotLog(f), completed('c2', 'om_2'));
+  } finally {
+    f.close();
+  }
+});
+// The ready topic with a COT under om_2, which waits in the inbox of the idle agent, after the control plane stopped reading it: what the
+// session does from here on is read after a restart.
+async function unread() {
+  const f = await readyTopic();
+  (await continuation(f))();
+  await f.commit();
+  busyOnce(f);
+  await sendSecond(f);
+  busyOnce(f);
+  f.endTurn('a1', '后台的事做完了');
+  await f.commit();
+  f.api.length = 0;
+  f.topics.stop();
+  return f;
+}
+test('a message that could not be given to the agent while the control plane was down leaves its COT failed, not done', async () => {
+  const f = await unread();
+  try {
+    f.rt.on.prompt = () => {
+      throw coded('timed_out', '超时');
+    };
+    await f.sessions.tick();
+    await f.settle();
+    assert.deepEqual(cotLog(f), []);
+    await f.restart();
+    await f.commit();
+    assert.deepEqual(cotLog(f), failed('c2', failureWords.not_delivered));
+  } finally {
+    f.close();
+  }
+});
+test('a message whose turn started and ended while the control plane was down has one COT, which completes', async () => {
+  const f = await unread();
+  try {
+    await f.sessions.tick();
+    await f.settle();
+    f.endTurn('a1', '第二条也好了');
+    for (const m of f.store.data.machines) await f.runtimes.commit(m);
+    await f.settle();
+    assert.equal((await f.sessions.get(f.t.session!)).status, 'idle');
+    assert.deepEqual(cotLog(f), []);
+    await f.restart();
+    await f.commit();
+    assert.deepEqual(cotLog(f), completed('c2', 'om_2'));
+  } finally {
+    f.close();
+  }
+});
+// The ready topic whose agent, in a turn of its own, waits on a request for each of ids, with om_2 sent meanwhile.
+async function awaitingApproval(...ids: number[]) {
+  const f = await readyTopic();
+  (await continuation(f))();
+  await f.commit();
+  f.rt.requests['a1'] = ids.map((id) => ({ ...bash, id }));
+  for (const id of ids) f.rt.stream('a1').open(id);
+  await f.commit();
+  f.api.length = 0;
+  await sendSecond(f);
+  assert.deepEqual(f.api, []);
+  return f;
+}
+const answered = async (f: Awaited<ReturnType<typeof readyTopic>>, id: number) => {
+  f.rt.requests['a1'] = f.rt.requests['a1'].filter((r) => r.id !== id);
+  f.rt.stream('a1').emit({ type: 'request.closed', request: String(id), how: 'answered' });
+  await f.commit();
+};
+test('a message sent while the agent waits for an approval gets a COT once the last request is answered and the turn goes on', async () => {
+  const f = await awaitingApproval(1, 2);
+  try {
+    await answered(f, 1);
+    assert.deepEqual(f.api, []);
+    await answered(f, 2);
+    assert.deepEqual(cotLog(f), started('c2', 'om_2'));
+  } finally {
+    f.close();
+  }
+});
+test('a request that /stop withdraws opens no COT for the message that waits', async () => {
+  const f = await awaitingApproval(1);
+  try {
+    await f.send({ messageId: 'om_stop', rootId: 'om_1', content: '/stop' });
+    await f.settle();
+    f.rt.requests['a1'] = [];
+    await f.rt.stream('a1').withdraw(1);
+    await f.commit();
+    assert.deepEqual(f.api, []);
+  } finally {
+    f.close();
+  }
+});
+test('the start of a turn that is read after the turn is over opens no COT for a message that still waits', async () => {
+  const f = await readyTopic();
+  try {
+    const start = await continuation(f);
+    // The topic is behind: the message is ahead of the events of the turn in its queue, and the turn is over before either is handled.
+    let release = () => {};
+    const held = f.topics.queue(f.t, () => new Promise<void>((resolve) => (release = resolve)));
+    busyOnce(f);
+    const sent = f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    start();
+    f.endTurn('a1', '后台的事做完了');
+    for (const m of f.store.data.machines) await f.runtimes.commit(m);
+    // The session layer has recorded the end of the turn too. It cannot settle while the topic holds its events back.
+    const ends = async () =>
+      (await f.sessions.events([f.t.session!], { types: ['turn.ended'], limit: 10 })).events.length;
+    while ((await ends()) < 2) await new Promise(setImmediate);
+    release();
+    await Promise.all([held, sent]);
+    await f.settle();
+    assert.equal(f.replies.length, 1);
+    assert.deepEqual(f.api, []);
+  } finally {
+    f.close();
+  }
+});
+test('once the COT of a message that could not be given to the agent fails, the next waiting message gets one while the turn goes on', async () => {
+  const f = await readyTopic();
+  try {
+    (await continuation(f))();
+    await f.commit();
+    // The delivery of the first message stays under way until the test fails it.
+    let fail = (_: Error) => {};
+    f.rt.on.prompt = () => new Promise((_, reject) => (fail = reject));
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: 'two' });
+    await f.send({ messageId: 'om_3', rootId: 'om_1', content: 'three' });
+    assert.deepEqual(cotLog(f), started('c2', 'om_2'));
+    f.api.length = 0;
+    fail(coded('timed_out', '超时'));
+    await f.settle();
+    assert.deepEqual(cotLog(f), [...failed('c2', failureWords.not_delivered), ...started('c3', 'om_3')]);
   } finally {
     f.close();
   }
