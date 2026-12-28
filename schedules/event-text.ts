@@ -5,6 +5,7 @@ import type { ExternalEvent } from './contracts.ts';
 
 // What an agent reads of the external events that an event schedule gives it (see events.ts): Bridge's own line that says which schedule
 // got how many events and why they reach this agent, the events, and Bridge's own line that ends them. Only these two lines are Bridge's.
+// An agent whose replies people read who may not know what the events say gets the two lines without the events (see changeText).
 // Everything that comes from outside, the content of an event, its id and links, and the label of a link that an agent wrote, is written
 // so that it cannot break a line: the content is JSON that Bridge serialised itself, whose strings hold a line break only as \n, and the
 // rest has its line breaks escaped. So no event can write a line that passes for the end of the events, and an agent can tell what Bridge
@@ -64,23 +65,30 @@ function wholeEvent(e: ExternalEvent, n: number, timeZone: string) {
 const idOnly = (e: ExternalEvent, n: number, timeZone: string) =>
   eventHead(e, n, timeZone) + (e.links.length ? ' · 链接：' + linksText(e.links) : '');
 
-// The first line of an input of events for a holder of links: the links of its own that they matched, with their labels, each once and at
-// most linksNamed of them with the number of the others, and how many other holders got the same events, by their number only, so that
-// the title of a topic of one chat never reaches another.
-function holderHead(schedule: Parameters<typeof named>[0], events: ExternalEvent[]) {
+// The sentence that opens an input of events for a holder of links: how many came, and the links of its own that they matched, with their
+// labels, each once and at most linksNamed of them with the number of the others.
+function changedLinks(schedule: Parameters<typeof named>[0], events: ExternalEvent[]) {
   const links = new Map<string, string>();
   for (const link of events.flatMap((e) => e.refs ?? [])) {
     if (!links.has(link.url)) links.set(link.url, (link.label ? oneLine(link.label) + ' ' : '') + oneLine(link.url));
   }
   const listed = [...links.values()];
   const more = listed.length > linksNamed ? `；另有 ${listed.length - linksNamed} 条` : '';
-  const others = Math.max(0, ...events.map((e) => e.others ?? 0));
-  return (
-    `${opening}自动化任务${named(schedule)}收到 ${events.length} 个事件，和你挂的链接有关：${listed.slice(0, linksNamed).join('；')}${more}。` +
-    (others > 0 ? `另有 ${others} 个任务也收到了同样的事件。` : '') +
-    notTheOwner
-  );
+  return `${opening}自动化任务${named(schedule)}收到 ${events.length} 个事件，和你挂的链接有关：${listed.slice(0, linksNamed).join('；')}${more}。`;
 }
+
+// The first line of an input of events for a holder of links: how many came and for which of its links, and how many other holders got the
+// same events, by their number only, so that the title of a topic of one chat never reaches another.
+function holderHead(schedule: Parameters<typeof named>[0], events: ExternalEvent[]) {
+  const others = Math.max(0, ...events.map((e) => e.others ?? 0));
+  return changedLinks(schedule, events) + (others > 0 ? `另有 ${others} 个任务也收到了同样的事件。` : '') + notTheOwner;
+}
+
+// The input that tells a holder of links that events of schedule came, without anything that they carry: for an agent whose replies members
+// of a group read, who may not know what the events say. It holds only the words of Bridge and the links of the holder, with the labels that
+// its agent wrote: no content, link or id of an event, and not how many other holders got them. The agent reads the source instead.
+export const changeText = (schedule: Parameters<typeof named>[0], events: ExternalEvent[]) =>
+  `${changedLinks(schedule, events)}群成员看得到这个任务的回复，所以这里不给你事件的内容，你自己到来源去看它们现在的状态。\n${eventsEnd}`;
 
 // The first line of an input of events that no task holds a link of, which the fallback of the schedule gets.
 const fallbackHead = (schedule: Parameters<typeof named>[0], events: ExternalEvent[]) =>

@@ -14,6 +14,7 @@ import type {
   FinalReply,
   Input,
   SessionEvent,
+  SessionInput,
   SessionEventBody,
   SessionEventType,
   SessionCaller,
@@ -96,6 +97,9 @@ type Deps = {
   database: string;
   now?: () => number;
   log?: (line: string, level?: 'info' | 'error') => void;
+  // Whether the agent of session may read the full text of an input that has one (see SessionInput), as things stand now. It is asked as the
+  // input goes to the agent, each time that it does. No agent may without it.
+  readsFull?: (session: SessionCaller) => boolean;
   // Waits ms milliseconds, or until signal aborts (see consume); tests let it end when they choose.
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 };
@@ -173,17 +177,20 @@ const closedRequest = ({ id, openedAt }: RequestIdentity, how: 'answered' | 'wit
   how,
 });
 
-// The inputs that go together in the next turn: those of queued in order while their texts stay within maxTurnChars, and at least one.
 // Whether input is a command for the agent: text that starts with /, which an agent takes as a command only at the start of a prompt of its
 // own, and only between turns (see AgentRuntime.deliver).
 const command = (input: InputRecord) => input.text?.startsWith('/') === true;
 
+// How long the text of input may be when it goes to the agent, whichever of its texts that is (see SessionInput).
+const lengthOf = (input: InputRecord) => Math.max(input.text?.length ?? 0, input.full?.length ?? 0);
+
+// The inputs that go together in the next turn: those of queued in order while their texts stay within maxTurnChars, and at least one.
 function nextTurn(queued: InputRecord[]) {
   const turn = [queued[0]];
   if (command(queued[0])) return turn;
-  let chars = queued[0].text?.length ?? 0;
+  let chars = lengthOf(queued[0]);
   for (const input of queued.slice(1)) {
-    chars += input.text?.length ?? 0;
+    chars += lengthOf(input);
     if (chars > maxTurnChars || command(input)) break;
     turn.push(input);
   }
@@ -547,10 +554,10 @@ export class Sessions {
   // The input goes to the agent at once, also while it works on a turn, as typing into its terminal does: the agent's own queue takes it into
   // the turn or keeps it for later, and it ends with the turn that the runtime lists it in, at the latest the turn that answers after it was
   // typed (see AgentRuntime.deliver), whose final reply its consumer gets. While the agent waits on a request or on its terminal, the input
-  // waits.
-  async send(id: SessionId, input: Input, options: { replyTo?: Consumer } = {}) {
-    if (typeof input?.id !== 'string' || !input.id || typeof input.text !== 'string')
-      throw coded('invalid_params', '输入要有 id 和 text');
+  // waits. Which of the texts of an input with a full one the agent gets is decided as the input goes to it (see deliver).
+  async send(id: SessionId, input: SessionInput, options: { replyTo?: Consumer } = {}) {
+    const isText = typeof input?.text === 'string' && ['string', 'undefined'].includes(typeof input.full);
+    if (typeof input?.id !== 'string' || !input.id || !isText) throw coded('invalid_params', '输入要有 id 和 text');
     const replyTo = options.replyTo === undefined ? undefined : checkedConsumer(options.replyTo, id);
     const added = this.#change(() => {
       const s = this.#session(id);
@@ -561,6 +568,7 @@ export class Sessions {
         session: id,
         id: input.id,
         text: input.text,
+        ...(input.full !== undefined && { full: input.full }),
         state: 'queued',
         ...(replyTo && { replyTo }),
         at: now,
@@ -1460,7 +1468,7 @@ export class Sessions {
     // 30 seconds before the machine waits list it, as any wait does, not from when the integration first held an input.
     if (s.stuck === 'kind_unavailable' && !this.#holdsWork(s)) s.stuckSince = this.#now();
     this.#store.addInput(input);
-    this.#emit(s, { type: 'input', input: input.id, text: input.text });
+    this.#emit(s, { type: 'input', input: input.id, text: this.#textsNow(s, [input])[0] });
     if (s.journal) s.retryJournal = { at: 0, delay: 0 };
     delete s.startRetryAt;
     const waits: { seq: number; event: SessionEventBody }[] = [];
@@ -1906,6 +1914,7 @@ export class Sessions {
   #settle(inputs: InputRecord[], state: 'current' | 'done' | 'failed') {
     for (const input of inputs) {
       delete input.text;
+      delete input.full;
       input.state = state;
       this.#store.saveInput(input);
     }
@@ -2068,11 +2077,12 @@ export class Sessions {
   // Delivers the inputs of session s that go in runtime input delivery, their texts joined, and returns what the inbox does next: on, also
   // when the machine cannot confirm the delivery yet, whose events settle it; refused, when the runtime typed nothing (busy or waiting), and
   // the inputs wait again in their place in the queue, to go with the next ones; stop, when the machine cannot be reached. Replay the same
-  // ID on the original process until the machine returns a definitive result.
+  // ID on the original process until the machine returns a definitive result. Each try gives the inputs the texts that the agent may read
+  // then (see textsNow): the machine types a delivery at most once by its ID, so that the agent never gets both texts of an input.
   async #deliver(s: SessionRecord, delivery: string, first = false): Promise<'on' | 'refused' | 'stop'> {
     const inputs = this.#delivering(s.id, delivery);
     if (inputs.length === 0) return 'on';
-    const text = inputs.map((input) => input.text ?? '').join(inputSeparator);
+    const text = this.#textsNow(s, inputs).join(inputSeparator);
     const target = s.process ?? s.exitedProcess;
     if (!target) throw Error('missing original delivery process');
     let result: DeliverResult;
@@ -2144,6 +2154,14 @@ export class Sessions {
       this.#store.saveSession(delivered);
     });
     return 'on';
+  }
+
+  // What the agent of session s would get of each of inputs if they went to it now: the full text of an input that has one, when the layer
+  // above says that the agent may read it (see readsFull), and else the text.
+  #textsNow(s: SessionRecord, inputs: InputRecord[]) {
+    const some = inputs.some((input) => input.full !== undefined);
+    const full = some && this.#deps.readsFull?.({ session: s.id, labels: s.spec.labels ?? {} }) === true;
+    return inputs.map((input) => (full && input.full !== undefined ? input.full : (input.text ?? '')));
   }
 
   // The inputs of session that are on their way to the agent in runtime input delivery.

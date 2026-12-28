@@ -74,8 +74,8 @@ export class Chats {
   }
 
   // Whether record, a topic or a background ask, may get what is the owner's alone, such as the drafts and the names in norn task waiting or
-  // the events on the links that a task holds: its chat is there and lets only the owners @ the bot. In a group open to its members (see
-  // openToMembers), every member reads what the agent of a topic there writes.
+  // the content of the events on the links that a task holds: its chat is there and lets only the owners @ the bot. In a group open to its
+  // members (see openToMembers), every member reads what the agent of a topic there writes.
   ownersOnly(record: { bindingId: string }) {
     const chat = this.of(record);
     return chat !== undefined && !openToMembers(chat);

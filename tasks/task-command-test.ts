@@ -1187,18 +1187,23 @@ test('norn task --help describes delegate: both forms, that it is for work that 
   ])
     assert.ok(usage.includes(fact), fact);
 });
-test('norn task ref sends the link and the label to /tasks/ref and prints the links that the task holds, saying when other tasks hold the same link; refs and unref list what is left', async () => {
+test('norn task ref sends the link and the label to /tasks/ref and prints the links that the task holds, saying when other tasks hold the same link and when the events come without their content; refs and unref list what is left', async () => {
   // A day long past, so that each time is printed with its date, whatever day the test runs on.
   const at = new Date(2020, 0, 2, 9, 30).getTime();
   const mr = 'https://code.example.com/team/app/merge_requests/12';
   const pipeline = 'https://ci.example.com/pipelines/7';
   let shared = 0;
+  let withoutContent = false;
   const refs = [
     { url: mr, label: '登录修复', at },
     { url: pipeline, at, deliveredAt: at + 3600000 },
   ];
   const client = await fakeClient((op) =>
-    op === 'ref' ? { url: mr, shared, refs } : op === 'unref' ? { removed: 1, refs: refs.slice(1) } : { refs },
+    op === 'ref'
+      ? { url: mr, shared, ...(withoutContent && { withoutContent }), refs }
+      : op === 'unref'
+        ? { removed: 1, refs: refs.slice(1) }
+        : { refs },
   );
   try {
     const held = [
@@ -1219,6 +1224,12 @@ test('norn task ref sends the link and the label to /tasks/ref and prints the li
       (await run(client.socket, ['ref', '--url', mr])).out,
       /交给你。\n另有 2 个任务挂了同一个链接，同一个事件会交给你们每一个。\n这个任务挂着的链接：/,
     );
+    // A task whose replies the members of a group read is told that its events come without their content.
+    withoutContent = true;
+    assert.match(
+      (await run(client.socket, ['ref', '--url', mr])).out,
+      /^已挂上 .*。外部系统关于它的变化会作为以「\[Bridge\] 外部事件」开头的消息交给你。\n群成员看得到这个任务的回复，所以消息里不带事件的内容，只说你挂的哪些链接有变化，收到后自己到来源去看。\n另有 2 个任务/,
+    );
     assert.equal((await run(client.socket, ['refs'])).out, [...held, ''].join('\n'));
     assert.equal(
       (await run(client.socket, ['unref', '--url', mr])).out,
@@ -1230,6 +1241,7 @@ test('norn task ref sends the link and the label to /tasks/ref and prints the li
       client.calls.map((call) => [call[1].op, call[1].body]),
       [
         ['ref', { url: mr, label: '登录修复' }],
+        ['ref', { url: mr }],
         ['ref', { url: mr }],
         ['refs', {}],
         ['unref', { url: mr }],
@@ -1288,8 +1300,8 @@ test('norn task --help describes ref, unref and refs: what to attach, how links 
     '独立运行里的 Agent 不能挂链接',
     '接口运行里的 Agent 不能挂链接',
     '任务已经结束，或者已经用 norn task end 报告了结束',
-    '群里所有人都能 @ 机器人',
-    '这个任务的结论会转到群里所有人都能 @ 机器人的群里的话题',
+    '你的话题在群里所有人都能 @ 机器人的群里，或者你的结论一路往上会转到这种群里',
+    '事件的内容，只说你挂的哪些链接有变化，收到后自己到来源去看',
     '这个后台会话的结论要交给的一方已经不在或者已经结束',
     'url 只有站点的地址，没有路径和查询参数',
     '#/ 或 #!/ 开头的部分是页面的路由',

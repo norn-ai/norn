@@ -13,7 +13,7 @@ import type { Topics } from '../topics/topics.ts';
 import type { ApiRuns } from '../topics/api-runs.ts';
 import type { Schedules } from '../schedules/schedules.ts';
 import type { Commands, CallerOf } from '../capabilities/commands.ts';
-import type { Input } from '../sessions/session-types.ts';
+import type { SessionCaller, SessionInput } from '../sessions/session-types.ts';
 
 // The links that tasks hold, from the side of the agents and of the plugins that hand events over. The agent of a topic or of a background
 // ask attaches the link of an outside thing that it looks after with norn task ref, such as a merge request that it opened, removes it with
@@ -22,17 +22,23 @@ import type { Input } from '../sessions/session-types.ts';
 // neither the records nor the kinds of holder.
 //
 // A link counts while its holder can do something with an event: a topic while it takes input (see Topics.takesInput) and its task is open
-// and not reported as ending with the turn under way (see TopicTasks.ended); a background ask while it is open. For both, what its agent
-// concludes must reach only chats that let only the owners @ the bot, all the way up (see upstreamBlock): the chat of a topic and the
-// agents that follow its replies, the asker or the delegator of a background ask, and theirs in turn. It is checked whenever a link is
-// matched, and again in the queue of the topic as an event is handed over, from the records of the topics, the tasks and the asks, so it
-// never disagrees with them. The events that reach a link first are notices in the owner's direct chats, which are the owner's alone, so a
-// group where every member may @ the bot gets none of them: its members could attach the owner's merge request to an agent there and read
-// the notices in its thread, or in what an agent that it asked replies. A link of a topic whose task ended stays and counts again once the
-// task opens again; one of a background ask goes once the ask ended, and one of a topic once the record of the topic is gone, as the next
-// match or count finds (see liveHolders), or as the records of a topic that is forgotten go (see TaskRefs.forgetTopic). The resident agent
-// holds none, as its task never ends (see Topics.register), and nor do the runs of automation tasks and through the interface, whose agents
-// close when the run ends.
+// and not reported as ending with the turn under way (see TopicTasks.ended); a background ask while it is open and what it concludes has
+// somewhere to go, all the way up (see upstreamBlock). It is checked whenever a link is matched, and again in the queue of the topic or the
+// ask as an event is handed over, from the records of the topics, the tasks and the asks, so it never disagrees with them. A link of a
+// topic whose task ended stays and counts again once the task opens again; one of a background ask goes once the ask ended, and one of a
+// topic once the record of the topic is gone, as the next match or count finds (see liveHolders), or as the records of a topic that is
+// forgotten go (see TaskRefs.forgetTopic). The resident agent holds none, as its task never ends (see Topics.register), and nor do the runs
+// of automation tasks and through the interface, whose agents close when the run ends.
+//
+// What an event says is a notice in the owner's direct chats, which are the owner's alone. An agent reads it only while what the agent
+// concludes reaches only chats that let only the owners @ the bot, all the way up (see upstreamBlock): the chat of a topic and the agents
+// that follow its replies, the asker or the delegator of a background ask, and theirs in turn. In a group open to its members, a member
+// could attach the owner's merge request to an agent there and read the notices in its thread, or in what an agent that it asked replies.
+// Such an agent hears only that its own links changed, and looks at the source itself: it can still follow what it works on, and learns
+// nothing there that it could not have looked up before. Each input of events comes with both texts under one id (see SessionInput), and
+// the session asks readsFull which one the agent gets, as the input goes to it: the access of a chat and the followers of a topic may
+// change while an input waits, for a cooldown, in the queue of a topic, for a session to open, behind a request of the agent or for its
+// machine, also over a restart.
 
 // The longest link that a task holds, and the longest label of one.
 const urlLimit = 2000;
@@ -47,8 +53,9 @@ export type UnrefRequest = { url?: unknown; all?: unknown };
 // What refs answers: the links that the task of the agent holds, in the order attached.
 export type RefsAnswer = { refs: RefView[] };
 // What ref answers besides: the link that the task holds now, as it was first attached, and how many other tasks hold the same link,
-// which get the same events.
-export type RefAnswer = RefsAnswer & { url: string; shared: number };
+// which get the same events; withoutContent when the agent hears only that the link changed, not what the events say, as things stand now
+// (see readsFull).
+export type RefAnswer = RefsAnswer & { url: string; shared: number; withoutContent?: true };
 // What unref answers besides: how many links went.
 export type UnrefAnswer = RefsAnswer & { removed: number };
 // A holder that the links of an event find, as holdersOf answers: who holds the links (kept as it is, for deliver), and every link of its own
@@ -67,10 +74,6 @@ const noTaskRefusal =
   '这个 Agent 不属于任何进行中的飞书话题或后台会话：链接要挂在话题或后台会话的任务上。要跟进一个外部对象，先用 norn task bind 绑定一个话题';
 const endedRefusal = '任务已经结束，或者已经用 norn task end 报告了结束，挂上也收不到事件';
 const askEndedRefusal = '这个后台会话已经结束，挂上也收不到事件';
-const membersRefusal =
-  '群里所有人都能 @ 机器人的群里的话题不能挂链接：交来的事件是所有者私聊里的通知，群里的人会在线程里看到';
-const membersUpstreamRefusal =
-  '这个任务的结论会转到群里所有人都能 @ 机器人的群里的话题（提请求、交办或者跟随回复的一方），不能挂链接：交来的事件是所有者私聊里的通知，会让群里的人看到';
 const goneUpstreamRefusal =
   '这个后台会话的结论要交给的一方（提请求或者交办的话题、后台会话）已经不在或者已经结束，交来的事件没有地方去，不能挂链接';
 
@@ -158,14 +161,16 @@ export class AgentRefs {
     return [...found.values()];
   }
 
-  // Hands input to holder, as holdersOf found it, as what Bridge has for its agent: a topic gets it as what another session hands it, which
+  // Hands input to holder, as holdersOf found it, as what Bridge has for its agent, with its full text only for an agent that may read what
+  // the events say by the time that it gets the input (see readsFull): a topic gets it as what another session hands it, which
   // its thread says nothing of and which opens again a topic whose session closed for want of activity (see Topics.handOff); a background ask
   // as an input that names no consumer, on which a delegation owes a report again (see Asks.handOff). urls are the links of holder that the
   // events in input matched, which keep when they last got an event. Resolves to whether the holder took it: never once its links stopped
   // counting, as when the task of a topic ended since holdersOf found it, so that the caller hands the event elsewhere. That is checked again
-  // in the queue of the topic or the ask, just before its agent gets the input, since what goes before in the queue, or a change of a chat
-  // meanwhile, may end it.
-  async deliver(holder: string, urls: readonly string[], input: Input): Promise<boolean> {
+  // in the queue of the topic or the ask, just before its agent gets the input, since what goes before in the queue may end it. The topic and
+  // the session take an input once by its id, whichever text its agent got or will get, so the caller may hand it over again when it does
+  // not know whether the holder took it.
+  async deliver(holder: string, urls: readonly string[], input: SessionInput): Promise<boolean> {
     const place = holderOf(holder);
     if (!place || this.#standing(holder) !== 'live') return false;
     const taken =
@@ -174,6 +179,15 @@ export class AgentRefs {
         : await this.#deps.asks.handOff(place.ask, input, (ask) => this.#askCounts(ask));
     if (taken) this.#refs.delivered(holder, keysOf(urls), this.#now());
     return taken;
+  }
+
+  // Whether the agent of session, which holds links as the agent of a topic or of a background ask, may read what the events on them say, as
+  // things stand now (see the top of this file). An agent of anything else may not.
+  readsFull(session: SessionCaller): boolean {
+    const ask = this.#deps.asks.askOf(session);
+    if (ask) return !upstreamBlock(this.#deps, { ask });
+    const topic = this.#deps.topics.topicOf(session);
+    return topic !== undefined && !upstreamBlock(this.#deps, { topic });
   }
 
   // In the queue of the topic of place when it is one, which has a task then (see Topics.withTask): attaches url, whose link is link, with
@@ -192,6 +206,7 @@ export class AgentRefs {
     return {
       url: held.find((ref) => ref.key === link.key)!.url,
       shared: this.#shared(holder, link.key),
+      ...(upstreamBlock(this.#deps, place) && { withoutContent: true as const }),
       refs: held.map(viewOf),
     };
   }
@@ -212,11 +227,8 @@ export class AgentRefs {
   #refusal(place: Place): string | undefined {
     if ('topic' in place) {
       if (this.#deps.topicTasks.ended(place.topic.id, this.#deps.tasks)) return endedRefusal;
-      if (!this.#deps.topics.chats.ownersOnly(place.topic)) return membersRefusal;
     } else if (place.ask.state !== 'open') return askEndedRefusal;
-    const block = upstreamBlock(this.#deps, place);
-    if (block === 'members') return membersUpstreamRefusal;
-    if (block === 'gone') return goneUpstreamRefusal;
+    if (upstreamBlock(this.#deps, place) === 'gone') return goneUpstreamRefusal;
     return undefined;
   }
 
@@ -235,18 +247,15 @@ export class AgentRefs {
     return this.#askCounts(ask) ? 'live' : 'idle';
   }
 
-  // Whether the links of background ask ask, which is open, count: what its agent concludes reaches only chats that let only the owners @ the
-  // bot, all the way up.
+  // Whether the links of background ask ask, which is open, count: what its agent concludes has somewhere to go, all the way up.
   #askCounts(ask: Ask) {
-    return !upstreamBlock(this.#deps, { ask });
+    return upstreamBlock(this.#deps, { ask }) !== 'gone';
   }
 
-  // Whether the links of topic t count: it takes input, its task is open and not reported as ending, and what its agent concludes reaches
-  // only chats that let only the owners @ the bot.
+  // Whether the links of topic t count: it takes input, and its task is open and not reported as ending.
   #topicCounts(t: Topic) {
     if (!this.#deps.topics.takesInput(t) || this.#deps.topicTasks.idFor(t.id) === undefined) return false;
-    if (this.#deps.topicTasks.ended(t.id, this.#deps.tasks)) return false;
-    return !upstreamBlock(this.#deps, { topic: t });
+    return !this.#deps.topicTasks.ended(t.id, this.#deps.tasks);
   }
 
   // The holders whose links count now; the links of the holders that are gone go on the way.

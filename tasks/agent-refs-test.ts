@@ -3,8 +3,11 @@ import {
   askFixture,
   assert,
   at,
+  bash,
   commandsOf,
+  openerFixture,
   readyTopic,
+  requestTopic,
   residentFixture,
   topicFixture,
   webapp,
@@ -30,11 +33,14 @@ const noAsks: DepsOf<typeof AgentRefs>['asks'] = {
   handOff: async () => false,
 };
 
-// The links of fixture f as the composition root builds them: the records in the collection of the store of f, which forgets those of a
-// topic with the record of the topic, and the commands registered with those of f, its topics and its background asks when it has them. runs and apiRuns say which callers are runs of automation tasks and runs
-// through the interface; none are by default. refs.attach, detach and listed run norn task ref, unref and refs as an agent.
+// The links of fixture f as the composition root builds them: the records in the collection of the store of f, which forgets those of a topic
+// with the record of the topic, and the commands registered with those of f, its topics and its background asks when it has them. runs and
+// apiRuns say which callers are runs of automation tasks and runs through the interface; none are by default. The sessions of f ask the links
+// whether their agents may read the full text of an input, as server.ts has them do. refs.attach, detach and listed run norn task ref, unref
+// and refs as an agent.
 function refsOf(
-  f: Parameters<typeof commandsOf>[0] & Pick<Awaited<ReturnType<typeof readyTopic>>, 'm' | 'store' | 'tasks' | 'dir'>,
+  f: Parameters<typeof commandsOf>[0] &
+    Pick<Awaited<ReturnType<typeof readyTopic>>, 'm' | 'store' | 'tasks' | 'dir' | 'fake'>,
   {
     runs = { runOf: () => undefined },
     apiRuns = { holds: () => false },
@@ -50,6 +56,7 @@ function refsOf(
     apiRuns,
     now: () => now,
   });
+  f.fake.readsFull = (session) => refs.readsFull(session);
   const commands = commandsOf(f, [refs]);
   const run = (agent: string, op: 'ref' | 'unref' | 'refs', body: object = {}) =>
     commands.run(f.m, 'tasks', op, { agent, ...body });
@@ -87,6 +94,16 @@ const askOf = (f: AskFixture, id: string) => f.store.data.asks.find((a) => a.id 
 const taskOf = (f: Awaited<ReturnType<typeof readyTopic>>) => f.store.links.idFor(f.t.id)!;
 // The links of a holder that the links of an event matched.
 const urlsOf = (match: RefMatch) => match.refs.map((ref) => ref.url);
+// The binding of the group of the topic of f, whose access a test changes.
+const groupOf = (f: Awaited<ReturnType<typeof readyTopic>>) =>
+  f.store.data.bindings.find((b) => b.id === f.t.bindingId)!;
+// An input of events as the schedules hand it over: what any agent may read, and the full text, which only the owners may read.
+const changed = '[Bridge] 外部事件：你挂的链接有变化';
+const content = '[Bridge] 外部事件：评审人说改一下';
+const eventInput = (id: string) => ({ id, text: changed, full: content });
+// Which of the two texts of such an input agent got, in order.
+const eventsTo = (f: Awaited<ReturnType<typeof readyTopic>>, agent: string) =>
+  f.prompts(agent).flatMap((prompt) => prompt.split('\n\n').filter((text) => text === changed || text === content));
 
 test('the agent of a topic attaches a link with a label and lists it; an event on a sub-page of the link finds the topic, until the task of the topic ended, and again once it opened again', async () => {
   const f = await readyTopic();
@@ -204,44 +221,135 @@ test('the resident agent, the agent of a run of an automation task or of a run t
   }
 });
 
-test('a topic of a group where every member may @ the bot holds no link, nor does a background ask that such a topic asked; links held before the group opened to its members stop matching until it closes again', async () => {
-  const f = await askFixture();
+// In a group where only the owner opens topics (replies), every member still talks in the owner's topics and reads their threads, so its
+// topics count as open to the members (see Chats.ownersOnly) as those of a group where every member opens topics (members) do.
+for (const access of ['members', 'replies'] as const)
+  test(`a topic of a group open to its members (access ${access}), and a background ask that it asked, hold links and are told that they changed, never what the events say; once the group is for the owners alone, they get it all`, async () => {
+    const f = await askFixture();
+    const refs = refsOf(f);
+    try {
+      await askAway(f);
+      groupOf(f).access = access;
+      const attached = await refs.attach('a1', { url: mr });
+      assert.deepEqual(attached, { url: mr, shared: 0, withoutContent: true, refs: [{ url: mr, at: now }] });
+      assert.equal((await refs.attach('a2', { url: mr + '/diffs' })).withoutContent, true);
+      const [topic] = refs.holdersOf([mr]);
+      const [ask] = refs.holdersOf([mr + '/diffs']);
+      assert.deepEqual([urlsOf(topic), urlsOf(ask)], [[mr], [mr + '/diffs']]);
+      assert.equal(await refs.deliver(topic.holder, urlsOf(topic), eventInput('event-1')), true);
+      assert.equal(await refs.deliver(ask.holder, urlsOf(ask), eventInput('event-2')), true);
+      await f.commit();
+      assert.deepEqual([eventsTo(f, 'a1'), eventsTo(f, 'a2')], [[changed], [changed]]);
+
+      delete groupOf(f).access;
+      assert.equal('withoutContent' in (await refs.attach('a1', { url: mr })), false);
+      assert.equal(await refs.deliver(topic.holder, urlsOf(topic), eventInput('event-3')), true);
+      assert.equal(await refs.deliver(ask.holder, urlsOf(ask), eventInput('event-4')), true);
+      await f.commit();
+      assert.deepEqual(
+        [eventsTo(f, 'a1'), eventsTo(f, 'a2')],
+        [
+          [changed, content],
+          [changed, content],
+        ],
+      );
+    } finally {
+      f.close();
+    }
+  });
+
+test('an event that finds a topic of a group open to its members and one of the direct chat of the owner gives each its own: the first that its link changed, the second all of it', async () => {
+  const f = await openerFixture();
   const refs = refsOf(f);
   try {
-    await askAway(f);
+    const direct = await f.open();
+    assert.equal(direct.bindingId, 'dm');
+    groupOf(f).access = 'members';
     await refs.attach('a1', { url: mr });
-    await refs.attach('a2', { url: mr + '/diffs' });
-    const group = f.store.data.bindings.find((b) => b.id === f.t.bindingId)!;
-    group.access = 'members';
-    assert.deepEqual(refs.holdersOf([mr + '/diffs']), []);
-    await assert.rejects(refs.attach('a1', { url: mr + '/commits' }), /群里所有人都能 @ 机器人/);
-    await assert.rejects(
-      refs.attach('a2', { url: mr + '/commits' }),
-      /这个任务的结论会转到群里所有人都能 @ 机器人的群里的话题/,
-    );
-    delete group.access;
-    assert.deepEqual(refs.holdersOf([mr + '/diffs']).flatMap(urlsOf), [mr + '/diffs']);
+    await refs.attach('a2', { url: mr });
+    const found = refs.holdersOf([mr + '/diffs']);
+    assert.equal(found.length, 2);
+    for (const match of found)
+      assert.equal(await refs.deliver(match.holder, urlsOf(match), eventInput('event-1')), true);
+    await f.commit();
+    assert.deepEqual([eventsTo(f, 'a1'), eventsTo(f, 'a2')], [[changed], [content]]);
   } finally {
     f.close();
   }
 });
 
-// In a group where only the owner opens topics, every member still talks in the owner's topics and reads their threads, so its topics count
-// as open to the members (see Chats.ownersOnly) and hold no link either.
-test('a topic of a group where only the owner opens topics while every member talks in them holds no link, and one that it held before stops matching', async () => {
-  const f = await askFixture();
+// Whether the agent may read what the events say is asked as the input goes to it, wherever the input waited until then.
+test('an event that waited in the queue of the topic, or in its session behind a request of the agent, goes without its content once the group opened to its members meanwhile, and the same input handed over again adds nothing', async () => {
+  const f = await requestTopic(bash);
   const refs = refsOf(f);
   try {
     await refs.attach('a1', { url: mr });
-    assert.equal(refs.holdersOf([mr]).length, 1);
-    const group = f.store.data.bindings.find((b) => b.id === f.t.bindingId)!;
-    group.access = 'replies';
-    assert.deepEqual(refs.holdersOf([mr]), []);
-    await assert.rejects(refs.attach('a1', { url: mr + '/commits' }), /群里所有人都能 @ 机器人/);
+    const [match] = refs.holdersOf([mr]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    void f.topics.queue(f.t, () => gate);
+    const queued = refs.deliver(match.holder, urlsOf(match), eventInput('event-1'));
+    groupOf(f).access = 'members';
+    release();
+    assert.equal(await queued, true);
+    await f.commit();
+    assert.deepEqual(eventsTo(f, 'a1'), [changed]);
+
+    delete groupOf(f).access;
+    await f.openRequests();
+    assert.equal(await refs.deliver(match.holder, urlsOf(match), eventInput('event-2')), true);
+    await f.commit();
+    assert.deepEqual((await f.sessions.get(f.t.session!)).queued, ['event-2']);
+    groupOf(f).access = 'replies';
+    // The caller may not know whether the holder took it, and hands it over again with its id.
+    assert.equal(await refs.deliver(match.holder, urlsOf(match), eventInput('event-2')), true);
+    await f.withdrawRequest(1);
+    assert.deepEqual(eventsTo(f, 'a1'), [changed, changed]);
+    delete groupOf(f).access;
+    assert.equal(await refs.deliver(match.holder, urlsOf(match), eventInput('event-2')), true);
+    await f.commit();
+    assert.deepEqual(eventsTo(f, 'a1'), [changed, changed]);
   } finally {
     f.close();
   }
 });
+
+for (const access of ['members', undefined] as const)
+  test(`an event that waits for a topic to open again waits over a restart of the control plane, and goes ${access ? 'without its content when the group opened to its members by then' : 'whole when the group is still for the owners alone'}`, async () => {
+    const clock = { at: Date.parse('2026-03-01T08:00:00Z') };
+    const f = topicFixture({ now: () => clock.at });
+    withProjects(f, webapp);
+    f.b.defaultProjectId = 'g';
+    f.fake.sessions.push('s-1');
+    let refs = refsOf(f);
+    try {
+      await f.send({ messageId: 'om_1', content: '修复登录页' });
+      await f.settle();
+      f.rt.stream('a1').emit({ type: 'resume', resume: 's-1' });
+      await refs.attach('a1', { url: mr });
+      f.endTurn('a1', '提了 MR');
+      await f.commit();
+      clock.at += 7 * 24 * 3600000 + 1;
+      await f.topics.lifecycle.sweep();
+      // The skills of the agent are not placed before the control plane stops, so the event waits for the session that the topic opens.
+      f.fake.placing = new Promise(() => {});
+      const [match] = refs.holdersOf([mr]);
+      assert.equal(await refs.deliver(match.holder, urlsOf(match), eventInput('event-1')), true);
+      assert.equal(f.store.data.topics[0].state, 'starting');
+      if (access) f.store.data.bindings[0].access = access;
+      f.store.save();
+      await f.restart(() => {
+        delete f.fake.placing;
+        // The links are built over the new topics before the sessions start to deliver, as server.ts builds them.
+        f.fake.readsFull = (session) => (refs = refsOf(f)).readsFull(session);
+      });
+      await f.tick();
+      assert.equal(f.store.data.topics[0].state, 'open');
+      assert.deepEqual(f.prompts('a2'), [access ? changed : content]);
+    } finally {
+      f.close();
+    }
+  });
 
 test('a task holds at most 20 links; attaching a link that it holds, however it is written, only changes its label; unref takes one link or all of them', async () => {
   const f = await readyTopic();
@@ -430,7 +538,7 @@ test('an event that carries a merge request and a pipeline reaches both the topi
   }
 });
 
-test('a link of a background ask counts only while every ask up the chain of askers is open and the topic at its end is of a chat for the owners alone, two levels up', async () => {
+test('a link of a background ask counts only while every ask up the chain of askers is open, and its events come without their content while the topic at the end of the chain is of a group open to its members, two levels up', async () => {
   const f = await askFixture();
   const refs = refsOf(f);
   try {
@@ -439,27 +547,24 @@ test('a link of a background ask counts only while every ask up the chain of ask
     await f.settle();
     f.endTurn('a3', '收到');
     await f.commit();
-    await refs.attach('a3', { url: mr });
-    assert.equal(refs.holdersOf([mr]).length, 1);
-    const group = f.store.data.bindings.find((b) => b.id === f.t.bindingId)!;
-    group.access = 'members';
-    assert.deepEqual(refs.holdersOf([mr]), []);
-    await assert.rejects(
-      refs.attach('a3', { url: mr + '/commits' }),
-      /这个任务的结论会转到群里所有人都能 @ 机器人的群里的话题/,
-    );
-    delete group.access;
-    assert.equal(refs.holdersOf([mr]).length, 1);
+    assert.equal('withoutContent' in (await refs.attach('a3', { url: mr })), false);
+    groupOf(f).access = 'members';
+    assert.equal((await refs.attach('a3', { url: mr })).withoutContent, true);
+    const [match] = refs.holdersOf([mr]);
+    assert.equal(await refs.deliver(match.holder, urlsOf(match), eventInput('event-1')), true);
+    await f.commit();
+    assert.deepEqual(eventsTo(f, 'a3'), [changed]);
     await f.sessions.close(outer);
     await f.settle();
     assert.deepEqual(refs.holdersOf([mr]), []);
+    assert.equal(await refs.deliver(match.holder, urlsOf(match), eventInput('event-2')), false);
     await assert.rejects(refs.attach('a3', { url: mr + '/commits' }), /已经不在或者已经结束/);
   } finally {
     f.close();
   }
 });
 
-test('a topic whose replies the topic of a group open to its members follows, as one asked there with ask --chat, holds no link that counts, and the agent of such a topic may not read norn task waiting', async () => {
+test('a topic whose replies the topic of a group open to its members follows, as one asked there with ask --chat, gets the events on its links without their content, and the agent of such a topic may not read norn task waiting', async () => {
   const f = await askFixture();
   const refs = refsOf(f);
   try {
@@ -468,17 +573,15 @@ test('a topic whose replies the topic of a group open to its members follows, as
     const asked = await f.asked();
     f.endTurn('a2', '收到');
     await f.commit();
-    await refs.attach('a2', { url: mr });
-    assert.equal(refs.holdersOf([mr]).length, 1);
+    assert.equal('withoutContent' in (await refs.attach('a2', { url: mr })), false);
     assert.ok(await f.api.run(f.m, 'waiting', { agent: 'a2' }));
-    const group = f.store.data.bindings.find((b) => b.id === f.t.bindingId)!;
-    group.access = 'members';
+    groupOf(f).access = 'members';
     assert.equal(asked.bindingId, 'review');
-    assert.deepEqual(refs.holdersOf([mr]), []);
-    await assert.rejects(
-      refs.attach('a2', { url: mr + '/commits' }),
-      /这个任务的结论会转到群里所有人都能 @ 机器人的群里的话题/,
-    );
+    assert.equal((await refs.attach('a2', { url: mr })).withoutContent, true);
+    const [match] = refs.holdersOf([mr]);
+    assert.equal(await refs.deliver(match.holder, urlsOf(match), eventInput('event-1')), true);
+    await f.commit();
+    assert.deepEqual(eventsTo(f, 'a2'), [changed]);
     await assert.rejects(
       f.api.run(f.m, 'waiting', { agent: 'a2' }),
       /这个话题的回复会转到群成员都能 @机器人 的群里的话题，它的 Agent 不能用 norn task waiting/,
@@ -552,7 +655,7 @@ test('an event handed to a delegation in the turn whose report waits for its end
   }
 });
 
-test('a background ask is checked again in its queue just before it gets the event: one whose chain reached a group open to its members meanwhile takes nothing', async () => {
+test('a background ask is checked again in its queue just before it gets the event: one whose asker is gone by then takes nothing, and one whose chain reached a group open to its members gets it without its content', async () => {
   const f = await askFixture();
   const refs = refsOf(f);
   try {
@@ -561,11 +664,16 @@ test('a background ask is checked again in its queue just before it gets the eve
     await f.settle();
     await refs.attach('a2', { url: mr });
     const [match] = refs.holdersOf([mr]);
-    const handing = refs.deliver(match.holder, urlsOf(match), { id: 'event-1', text: '[Bridge] 外部事件：CI 失败' });
-    f.store.data.bindings.find((b) => b.id === f.t.bindingId)!.access = 'members';
-    assert.equal(await handing, false);
+    const opened = refs.deliver(match.holder, urlsOf(match), eventInput('event-1'));
+    groupOf(f).access = 'members';
+    assert.equal(await opened, true);
     await f.settle();
-    assert.ok(!f.prompts('a2').includes('[Bridge] 外部事件：CI 失败'));
+    assert.deepEqual(eventsTo(f, 'a2'), [changed]);
+    const gone = refs.deliver(match.holder, urlsOf(match), eventInput('event-2'));
+    f.store.data.topics = f.store.data.topics.filter((t) => t.id !== f.t.id);
+    assert.equal(await gone, false);
+    await f.settle();
+    assert.deepEqual(eventsTo(f, 'a2'), [changed]);
   } finally {
     f.close();
   }

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { enqueue, publicText } from '../store/core.ts';
 import { topicConsumer } from '../topics/topics.ts';
 import { named, short } from './names.ts';
-import { eventContent, eventText } from './event-text.ts';
+import { changeText, eventContent, eventText } from './event-text.ts';
 import { defaultCooldown, isEventSchedule, waitingEventIds, type Schedules } from './schedules.ts';
 import type { ScheduleSecret, SecretStore } from './storage.ts';
 import type { EventRecord, EventResult, EventTarget, ExternalEvent, Schedule } from './contracts.ts';
@@ -45,12 +45,14 @@ const hourMs = 3600000;
 // The holders of links, which tasks/ answers for (see the entry layer). holdersOf(links) gives the holders that an event with links gets, each
 // once with every link of its own that matched, with its label: tasks/ decides how a link matches and which holders count now, and answers
 // from memory. deliver(holder, urls, input) gives input to the agent of holder, urls being the links of holder that the events of input
-// matched, and resolves to whether it took it: never once the holder stopped counting since holdersOf found it. A holder is an id that only
-// tasks/ knows the meaning of: a topic or a background session.
+// matched, and resolves to whether it took it: never once the holder stopped counting since holdersOf found it. input has two texts under
+// one id: full with what the events say, and text without any of it, for an agent whose replies people read who may not know that. Who
+// that is, and which of the two the agent gets when it gets the input, is for tasks/ to say; this only writes both. A holder is an id that
+// only tasks/ knows the meaning of: a topic or a background session.
 export type HolderMatch = { holder: string; refs: readonly { url: string; label?: string }[] };
 export type LinkHolders = {
   holdersOf(links: readonly string[]): readonly HolderMatch[];
-  deliver(holder: string, urls: readonly string[], input: { id: string; text: string }): Promise<boolean>;
+  deliver(holder: string, urls: readonly string[], input: { id: string; text: string; full: string }): Promise<boolean>;
 };
 // The answer to a request to the address of a schedule: the status and the JSON body of the response. What authorize makes of the head of
 // such a request: the schedule that it may post an event to, or the answer that refuses it.
@@ -361,30 +363,37 @@ export class ScheduleEvents {
     return this.#track(round);
   }
 
-  // Gives the inputs that wait in schedule s for target to, each as the text of its events: to a holder through tasks/, with the links of
-  // the holder that they matched, and to the topic of the fallback through Topics.handOff. Nothing gives up on a target that is slow to
-  // answer: one that answers after Bridge gave up may have taken the input, which it would then get twice. An input leaves once it was
-  // taken or refused. One that a restart cuts short, or whose delivery failed, which leaves unknown whether the target got it, stays and
-  // goes again with its id, which the session and the topic take only once: after a restart, or at the next check (see tick), before what
-  // came for the same target after it. A failure is logged once for each input.
+  // Gives the inputs that wait in schedule s for target to, each as the text of its events: to a holder through tasks/, with the links of the
+  // holder that they matched and with the text without their content besides (see LinkHolders), and to the topic of the fallback through
+  // Topics.handOff. Nothing gives up on a target that is slow to answer: one that answers after Bridge gave up may have taken the input,
+  // which it would then get twice. An input leaves once it was taken or refused. One that a restart cuts short, or whose delivery failed,
+  // which leaves unknown whether the target got it, stays and goes again with its id, which the session and the topic take only once: after a
+  // restart, or at the next check (see tick), before what came for the same target after it. A failure is logged once for each input.
   async #giveAll(s: Schedule, to: EventTarget) {
     for (;;) {
       const input = !this.#stopped && this.#live(s) ? s.outbox?.find((x) => sameTarget(x.to, to)) : undefined;
       if (!input) return;
-      const message = { id: inputIdOf(s, input.seq), text: eventText(s, input.events, { holder: 'holder' in to }) };
+      const id = inputIdOf(s, input.seq);
       let taken: boolean;
       try {
         taken =
           'holder' in to
-            ? await this.#holders.deliver(to.holder, urlsOf(input.events), message)
-            : await this.#topics.handOff({ external: topicConsumer(to.topic) }, message);
+            ? await this.#holders.deliver(to.holder, urlsOf(input.events), {
+                id,
+                text: changeText(s, input.events),
+                full: eventText(s, input.events, { holder: true }),
+              })
+            : await this.#topics.handOff(
+                { external: topicConsumer(to.topic) },
+                { id, text: eventText(s, input.events, { holder: false }) },
+              );
       } catch (e) {
-        if (!this.#failed.has(message.id))
+        if (!this.#failed.has(id))
           this.#schedules.log(s, `自动化任务 ${short(s)} 的外部事件没有交出去，下一次检查时再交：${brief(e)}`, 'error');
-        this.#failed.add(message.id);
+        this.#failed.add(id);
         return;
       }
-      this.#failed.delete(message.id);
+      this.#failed.delete(id);
       if (this.#stopped || !this.#live(s)) return;
       s.outbox = s.outbox?.filter((x) => x !== input);
       if (!s.outbox?.length) delete s.outbox;

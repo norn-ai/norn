@@ -43,6 +43,7 @@ import type {
   ExternalConsumer,
   FailureReason,
   Input,
+  SessionInput,
   SessionEventType,
   SessionState,
   SessionStatus,
@@ -752,7 +753,7 @@ export class Topics {
   // says nothing of it. takes says, in the queue just before, whether the topic still takes it, for a caller whose input is only for a topic
   // in some state that what runs before it in the queue may change, such as an event on a link that the task of the topic holds (see
   // AgentRefs.deliver). Resolves to whether its agent gets it; never rejects.
-  async handOff(consumer: ExternalConsumer, input: Input, takes: (t: Topic) => boolean = () => true) {
+  async handOff(consumer: ExternalConsumer, input: SessionInput, takes: (t: Topic) => boolean = () => true) {
     const t = this.topicOfConsumer(consumer);
     if (!t) {
       this.store.log('话题转交', `${consumer.external} 不是任何话题，没有转交`, 'error');
@@ -772,7 +773,7 @@ export class Topics {
   // does input with startAgain, which is as good as one (see promptRun). The resident gets it as what Bridge tells it (see ResidentSessions.tell).
   // A topic that is going, an adopted topic or one of before the projects that ended, one whose root message was withdrawn, and one that
   // waits for an agent to adopt, take nothing, which is logged. Resolves to whether the agent of the topic gets it.
-  async relay(t: Topic, input: Input, { startAgain = false } = {}) {
+  async relay(t: Topic, input: SessionInput, { startAgain = false } = {}) {
     if (t.going) return false;
     if (this.store.residents.has(t.id)) return this.#tellResident(t, input);
     if (t.state === 'open' || t.state === 'starting') {
@@ -801,9 +802,9 @@ export class Topics {
   }
 
   // Keeps input in the carry of topic t, for its session; an input that waits there already stays as it is.
-  #carry(t: Topic, input: Input) {
-    if (t.carry?.some((x) => x.id === input.id)) return;
-    this.update(t, { carry: [...(t.carry ?? []), { id: input.id, text: input.text }] });
+  #carry(t: Topic, { id, text, full }: SessionInput) {
+    if (t.carry?.some((x) => x.id === id)) return;
+    this.update(t, { carry: [...(t.carry ?? []), { id, text, ...(full !== undefined && { full }) }] });
   }
 
   // In the queue of open topic t: gives its session what waits in its carry, in order; each leaves the carry once the session has it (see
@@ -825,12 +826,13 @@ export class Topics {
   // handed (see Topic.handed) until a turn takes it, from before the send, so that a restart between the two loses nothing; one that the
   // session had before, which the topic does not keep, was taken or failed then, and is not given again. Resolves to false for a session that
   // closed meanwhile, which takes nothing more.
-  async #handTo(t: Topic, { id, text }: Input) {
+  async #handTo(t: Topic, input: SessionInput) {
+    const { id } = input;
     const had = Boolean(t.handed?.some((x) => x.id === id));
-    if (!had) this.update(t, { handed: [...(t.handed ?? []), { id, text }] });
+    if (!had) this.update(t, { handed: [...(t.handed ?? []), input] });
     let added: boolean;
     try {
-      added = await this.deps.sessions.send(t.session!, { id, text });
+      added = await this.deps.sessions.send(t.session!, input);
     } catch (e) {
       if (!had) this.#unhand(t, [id]);
       if (e.code === 'closed') return false;

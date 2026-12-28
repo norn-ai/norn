@@ -32,6 +32,7 @@ import { AgentSpecs } from '../capabilities/agent-spec.ts';
 import type { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { FakeAgentRuntime } from './fake-agent-runtime.ts';
 import { Sessions } from '../sessions/sessions.ts';
+import type { SessionCaller } from '../sessions/session-types.ts';
 import { Asks, consumerOf as askConsumer } from '../asks/asks.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
 import { main as runCommand } from '../schedules/schedule-command.ts';
@@ -397,6 +398,9 @@ type Fake = {
   // of the next uploads to Feishu.
   images: Record<string, Buffer | Error>;
   uploadFail?: Error;
+  // Whether the agent of a session may read the full text of an input that has one (see Sessions), which a test that builds the links of the
+  // tasks sets to what they answer (see AgentRefs.readsFull), as server.ts does; no agent may without it.
+  readsFull?: (session: SessionCaller) => boolean;
 };
 export function topicFixture({
   binding,
@@ -702,7 +706,13 @@ export function topicFixture({
   };
   const build = (store: Store) => {
     const runtimes = rt;
-    const sessions = new Sessions({ runtime: (machine) => runtimes.of(machine), database, now: clock, sleep });
+    const sessions = new Sessions({
+      runtime: (machine) => runtimes.of(machine),
+      database,
+      now: clock,
+      sleep,
+      readsFull: (session) => fake.readsFull?.(session) ?? false,
+    });
     limitSends(sessions);
     // A database without the record of the workspaces gets it filled from what the plugins hold, as server.ts fills it: a test that takes
     // the record away before a restart starts on the records of a release before it.

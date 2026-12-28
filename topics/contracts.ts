@@ -1,7 +1,7 @@
 import type { ResourceDescriptor } from '@larksuite/channel';
 import type { Cot } from '../feishu/cot.ts';
 import type { Message } from './inbound.ts';
-import type { Consumer, Input, SessionEventType } from '../sessions/session-types.ts';
+import type { Consumer, SessionEventType, SessionInput } from '../sessions/session-types.ts';
 import type { Person } from '../feishu/contracts.ts';
 import type { Kind } from '../capabilities/contracts.ts';
 // A Feishu topic of a binding (see topics.ts): the thread of a message in a bound chat, whose agent runs in a session of the session layer
@@ -42,12 +42,14 @@ import type { Kind } from '../capabilities/contracts.ts';
 // topic or the background ask whose agent opened it with norn task open, for how it goes, and the one whose agent asked it with norn task
 // ask --chat, for its replies. A record stays for as long as the topic does.
 //
-// carry is what Bridge has for the agent of the topic that no session of the topic has: what another session handed it while the topic had
-// no open session, such as after its session aged out (see Topics.relay), and what the topic handed its session that failed before it
-// reached the agent (see handed). Its session gets it in order once it opens, and the open session at once (see Topics.giveCarried). handed is what the topic gave its open session from carry that no turn took
-// yet, so that one that fails before it reached the agent, because the agent could not start again or the session closed, goes back to carry
-// (see Topics.inputsFailed). given marks the digests among the inputs that the topics plugin gave the session of the topic and that no turn
-// took yet, so that a digest can be taken back while it waits (see Topics.withdraw and ApiDigests.accessChanged).
+// carry is what Bridge has for the agent of the topic that no session of the topic has: what another session handed it while the topic had no
+// open session, such as after its session aged out (see Topics.relay), and what the topic handed its session that failed before it reached
+// the agent (see handed). Its session gets it in order once it opens, and the open session at once (see Topics.giveCarried). handed is what
+// the topic gave its open session from carry that no turn took yet, so that one that fails before it reached the agent, because the agent
+// could not start again or the session closed, goes back to carry (see Topics.inputsFailed). An input with a full text keeps both texts in
+// either, since only the session decides which of them the agent gets, as the input goes to it (see SessionInput). given marks the digests
+// among the inputs that the topics plugin gave the session of the topic and that no turn took yet, so that a digest can be taken back while
+// it waits (see Topics.withdraw and ApiDigests.accessChanged).
 export type Topic = {
   id: string;
   bindingId: string;
@@ -96,8 +98,8 @@ export type Topic = {
   openedBy?: OpenedBy;
 
   subscribers?: Subscriber[];
-  carry?: Input[];
-  handed?: Input[];
+  carry?: SessionInput[];
+  handed?: SessionInput[];
   given?: Record<string, Given>;
   // The progress segments of the turn under way of the agent, which the thread does not show as they come (see TurnReplies).
   segments?: Segment[];

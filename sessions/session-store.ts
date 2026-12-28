@@ -92,15 +92,16 @@ export type SessionRecord = {
 // A session without its spec, for what looks at many sessions and needs nothing of their specs (see SessionStore.outlines).
 export type SessionOutline = Omit<SessionRecord, 'spec'>;
 
-// An input of a session: queued while it waits, delivering while it is on its way to the agent in runtime input delivery, current in the
-// turn under way, and done or failed once it has its outcome. Its text is kept only until then; replyTo is the consumer that gets its
-// outcomes (see Sessions.send). ahead marks an input that goes before those that wait without the mark: the handoff of a renew, and what
-// its turn carries to the new agent (see Sessions.renew).
+// An input of a session: queued while it waits, delivering while it is on its way to the agent in runtime input delivery, current in the turn
+// under way, and done or failed once it has its outcome. Its text is kept only until then, and so is full, what the agent reads in place of
+// text when it may (see SessionInput); replyTo is the consumer that gets its outcomes (see Sessions.send). ahead marks an input that goes
+// before those that wait without the mark: the handoff of a renew, and what its turn carries to the new agent (see Sessions.renew).
 export type InputState = 'queued' | 'delivering' | 'current' | 'done' | 'failed';
 export type InputRecord = {
   session: string;
   id: string;
   text?: string;
+  full?: string;
   state: InputState;
   delivery?: string;
   replyTo?: Consumer;
@@ -128,6 +129,7 @@ create table if not exists session_inputs(
   session text not null,
   id text not null,
   text text,
+  full_text text,
   state text not null,
   delivery text,
   reply_to text,
@@ -217,6 +219,7 @@ function inputOf(row: Row): InputRecord {
     session: row.session,
     id: row.id,
     ...(row.text !== null && { text: row.text }),
+    ...(row.full_text !== null && { full: row.full_text }),
     state: row.state,
     ...(row.delivery !== null && { delivery: row.delivery }),
     ...(row.reply_to !== null && { replyTo: JSON.parse(row.reply_to) }),
@@ -302,9 +305,10 @@ export class SessionStore {
     });
   }
 
-  // Adds the columns of the consumers of the inputs and of those that go ahead to a database that the session layer wrote before inputs had
-  // them. It drops the column that marked the inputs that went into the running turn, from before every input went to the agent at once; a
-  // release from before adds it again.
+  // Adds the columns of the consumers of the inputs, of those that go ahead and of their full texts to a database that the session layer
+  // wrote before inputs had them. A release from before the full texts gives the agent the text, which is fit for any agent. It drops the
+  // column that marked the inputs that went into the running turn, from before every input went to the agent at once; a release from before
+  // adds it again.
   #addInputColumns() {
     const columns = this.#all('pragma table_info(session_inputs)').map((row) => row.name);
     if (!columns.includes('reply_to')) this.#db.exec('alter table session_inputs add column reply_to text');
@@ -312,6 +316,7 @@ export class SessionStore {
       this.#db.exec('alter table session_inputs drop column into_running_turn');
     if (!columns.includes('ahead'))
       this.#db.exec('alter table session_inputs add column ahead integer not null default 0');
+    if (!columns.includes('full_text')) this.#db.exec('alter table session_inputs add column full_text text');
   }
 
   // Adds the column of the event that an event tells again (see retell) to a database that the session layer wrote before events had it.
@@ -450,11 +455,12 @@ export class SessionStore {
 
   addInput(input: InputRecord) {
     this.#run(
-      `insert into session_inputs(session, id, text, state, delivery, reply_to, ahead, at)
-       values(?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into session_inputs(session, id, text, full_text, state, delivery, reply_to, ahead, at)
+       values(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       input.session,
       input.id,
       input.text ?? null,
+      input.full ?? null,
       input.state,
       input.delivery ?? null,
       input.replyTo ? JSON.stringify(input.replyTo) : null,
@@ -465,8 +471,9 @@ export class SessionStore {
 
   saveInput(input: InputRecord) {
     this.#run(
-      'update session_inputs set text = ?, state = ?, delivery = ? where session = ? and id = ?',
+      'update session_inputs set text = ?, full_text = ?, state = ?, delivery = ? where session = ? and id = ?',
       input.text ?? null,
+      input.full ?? null,
       input.state,
       input.delivery ?? null,
       input.session,

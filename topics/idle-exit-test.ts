@@ -327,6 +327,36 @@ test('what another session hands a topic whose agent exited idle and then cannot
   }
 });
 
+test('what is handed to a topic with a full text besides keeps both when it goes back to wait for the next start of the agent, which then gets the one that it may read by then', async () => {
+  const f = await idleFixture();
+  try {
+    let readsFull = true;
+    f.fake.readsFull = () => readsFull;
+    await f.idleFor(2 * hour);
+    f.fake.fail.launch = coded('launch_failed', '准备启动参数失败');
+    for (const n of [1, 2])
+      await f.topics.handOff(
+        { external: topicConsumer(f.t.id) },
+        { id: `event:${n}`, text: `第 ${n} 个有变化`, full: `第 ${n} 个检查失败` },
+      );
+    await f.settle();
+    assert.deepEqual(
+      f.t.carry?.map((x) => [x.text, x.full]),
+      [
+        ['第 1 个有变化', '第 1 个检查失败'],
+        ['第 2 个有变化', '第 2 个检查失败'],
+      ],
+    );
+    delete f.fake.fail.launch;
+    readsFull = false;
+    await f.send({ messageId: 'om_2', rootId: 'om_1', content: '接着做' });
+    await f.settle();
+    assert.deepEqual(f.prompts('a2').join('\n\n').split('\n\n'), ['接着做', '第 1 个有变化', '第 2 个有变化']);
+  } finally {
+    f.close();
+  }
+});
+
 test('a topic that aged out and cannot start again tries once for what other sessions hand it, and its thread hears so once; what they hand it later waits without trying again, and the next message of the thread tries again, whose agent then gets all of it', async () => {
   const f = await idleFixture();
   const { t } = f;

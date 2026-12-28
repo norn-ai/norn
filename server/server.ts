@@ -246,6 +246,8 @@ const sessions = new Sessions({
     live.set(id, { ...rest, state: 'connected' });
     void network.flush(m);
   },
+  // Which agents may read what the events on the links of their tasks say (see AgentRefs, made below); it is asked only once the sessions run.
+  readsFull: (session) => agentRefs.readsFull(session),
   database: path.join(dir, 'tasks.db'),
   log: sessionLog,
 });

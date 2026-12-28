@@ -4,6 +4,12 @@ import type { AgentRef, AgentRequest, Answer, Cursor, Input, StartSpec, ToolEven
 // The session layer's types: the shapes of the layered design (the session layer, section 二), the part of them that is used so far.
 
 export type SessionId = string;
+
+// An input that a session is given (see Sessions.send): text is what its agent reads. full, when the layer above gives it, is what the agent
+// reads in place of text when it may (see readsFull of Sessions), for an input that holds what not every agent may read, or pass on, such as
+// what an event from outside says; text must then be fit for any agent. The session layer asks that as the input goes to the agent, so that
+// a right that changes while the input waits counts as it stands then, and the input has one id whichever of the two the agent gets.
+export type SessionInput = Input & { full?: string };
 export type { AgentRef, AgentRequest, Answer, Cursor, Input, StartSpec };
 
 // What a session is for and where it runs: its title, the labels that the layers above give it (kept and filtered on, never read here), and
@@ -76,9 +82,10 @@ export type MachineWait = {
 export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_failed' | 'not_delivered' | 'withdrawn';
 
 // What happens in a session:
-// - input: the session took an input into its inbox (see Sessions.send): input is its id and text all of it, which the inbox keeps only
-//   while the input waits. It is what the console shows of what the session was given (see Sessions.events); it is the outcome of no
-//   input, and a consumer session that subscribed to it gets nothing for it (see handoffText).
+// - input: the session took an input into its inbox (see Sessions.send): input is its id and text all of it, which the inbox keeps only while
+//   the input waits; of an input with a full text (see SessionInput), the one that the agent might read as the input came, though a right
+//   that changes while it waits gives the agent the other. It is what the console shows of what the session was given (see Sessions.events);
+//   it is the outcome of no input, and a consumer session that subscribed to it gets nothing for it (see handoffText).
 // - turn.started: a turn of the agent started; inputs are those that it took as it started, the first among them first.
 // - reply: what the agent said. Only the readers of the session's own events get it: it is the outcome of no input, and a consumer session
 //   that subscribed to it gets nothing for it (see handoffText). The consumers of the inputs get the final reply with the end of the turn.

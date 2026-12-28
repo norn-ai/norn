@@ -28,6 +28,8 @@ function sessionFixture() {
   const clock = { now: Date.parse('2026-12-14T09:00:00+08:00') };
   const waits: number[] = [];
   const underWay: (() => void)[] = [];
+  // The sessions whose agents may read the full text of an input that has one (see readsFull of Sessions), by id.
+  const fullReaders = new Set<string>();
   const sleep = (ms: number, signal: AbortSignal) =>
     new Promise<void>((resolve) => {
       waits.push(ms);
@@ -44,6 +46,7 @@ function sessionFixture() {
       database,
       now: () => clock.now,
       sleep,
+      readsFull: ({ session }) => fullReaders.has(session),
     });
     made.start();
     return made;
@@ -56,6 +59,7 @@ function sessionFixture() {
     clock,
     database,
     waits,
+    fullReaders,
     sessions: () => sessions,
     async restart(between?: () => void) {
       await sessions.stop();
@@ -4059,6 +4063,86 @@ test('how many sessions stand, read at once, is what the state of each says of i
     }
     const left = await f.sessions().standings([idle, working]);
     assert.deepEqual([...left.keys()], [working]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an input with a full text gives the agent the one that the layer above allows as the input goes to it, not as it came: after waiting on a request, over a restart and at a delivery that is tried again, once each', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    const typed = () => f.runtime.typed.map(([, input]) => input.text);
+    const event = (id: string) => ({ id, text: '有变化', full: '评审人说：改一下' });
+    // The agent waits on a request, so that the inputs wait in the session.
+    const hold = async (id: string) => {
+      f.runtime.emit('p1', { type: 'request.opened', request: { ...openRequest, id } });
+      await f.settle();
+    };
+    const answer = async (id: string) => {
+      const [request] = (await f.sessions().get(session)).requests;
+      assert.equal(request.id, id);
+      await f.sessions().answer(session, request, { decision: 'allow' });
+      await f.settle();
+    };
+    await f.sessions().send(session, event('i1'));
+    await f.settle();
+    assert.deepEqual(typed(), ['有变化'], 'nobody reads the full text unless the layer above says so');
+
+    f.fullReaders.add(session);
+    await f.sessions().send(session, event('i2'));
+    await f.settle();
+    assert.deepEqual(typed().slice(1), ['评审人说：改一下']);
+
+    // The agent may no longer read it by the time that the input goes, also after a restart meanwhile; the same input again adds nothing.
+    await hold('q1');
+    await f.sessions().send(session, event('i3'));
+    await f.settle();
+    f.fullReaders.delete(session);
+    await f.restart();
+    assert.equal(await f.sessions().send(session, event('i3')), false);
+    await answer('q1');
+    assert.deepEqual(typed().slice(2), ['有变化']);
+
+    await hold('q2');
+    await f.sessions().send(session, event('i4'));
+    f.fullReaders.add(session);
+    await answer('q2');
+    assert.deepEqual(typed().slice(3), ['评审人说：改一下']);
+
+    // A delivery that did not reach the machine goes again under its id, with the text that the agent may read by then.
+    f.runtime.deliverAnswers.push(coded('runtime_unreachable', '运行时不可用'));
+    await f.sessions().send(session, event('i5'));
+    await f.settle();
+    assert.equal(typed().length, 4);
+    f.fullReaders.delete(session);
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(typed().slice(4), ['有变化']);
+  } finally {
+    f.close();
+  }
+});
+
+test('the session keeps the full text of an input only while the input waits, and its input event holds what the agent could read as the input came', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    await f.sessions().send(session, { id: 'i1', text: '有变化', full: '评审人说：改一下' });
+    await f.settle();
+    f.fullReaders.add(session);
+    await f.sessions().send(session, { id: 'i2', text: '又有变化', full: '评审人说：可以了' });
+    await f.settle();
+    const { events } = await f.sessions().events([session], { types: ['input'], limit: 10 });
+    assert.deepEqual(
+      events.map((e) => e.type === 'input' && e.text),
+      ['有变化', '评审人说：可以了'],
+    );
+    const db = new DatabaseSync(f.database);
+    const rows = db.prepare('select * from session_inputs').all();
+    db.close();
+    assert.equal(rows.length, 2);
+    assert.ok(!JSON.stringify(rows).includes('评审人说'));
   } finally {
     f.close();
   }

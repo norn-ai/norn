@@ -44,15 +44,17 @@ const pipeline = 'https://ci.example/pipelines/7';
 // The links that the agents of tasks hold, as tasks/ answers for them (see LinkHolders): holdersOf gives each holder that holds a link that
 // is a prefix of one of the links asked for once, with every such link of its own. deliver records every attempt with the holder's links
 // and the id of the input, and in given what each holder took. A holder in gone takes nothing any more, as one whose task ended since
-// holdersOf found it; one in blocked does not answer an attempt until release answers every attempt that waits, as a slow one, or one
-// whose answer a restart of the control plane cuts short; and for one in failing deliver throws, as when tasks/ fails on the way, so that
-// nobody knows whether the holder got it.
+// holdersOf found it; one in restricted may not read what the events hold and gets the text without it, and any other gets the full text;
+// one in blocked does not answer an attempt until release answers every attempt that waits, as a slow one, or one whose answer a restart
+// of the control plane cuts short; and for one in failing deliver throws, as when tasks/ fails on the way, so that nobody knows whether the
+// holder got it.
 function fakeHolders() {
   const refs: { holder: string; url: string; label?: string }[] = [];
   const given: { holder: string; urls: readonly string[]; id: string; text: string }[] = [];
   const attempts: { holder: string; urls: readonly string[]; id: string }[] = [];
   const asked: (readonly string[])[] = [];
   const gone = new Set<string>();
+  const restricted = new Set<string>();
   const blocked = new Set<string>();
   const failing = new Set<string>();
   const waiting: (() => void)[] = [];
@@ -62,6 +64,7 @@ function fakeHolders() {
     attempts,
     asked,
     gone,
+    restricted,
     blocked,
     failing,
     holdersOf(links: readonly string[]) {
@@ -74,12 +77,12 @@ function fakeHolders() {
       }
       return [...found.values()];
     },
-    async deliver(holder: string, urls: readonly string[], input: { id: string; text: string }) {
+    async deliver(holder: string, urls: readonly string[], input: { id: string; text: string; full: string }) {
       attempts.push({ holder, urls, id: input.id });
       if (blocked.has(holder)) await new Promise<void>((resolve) => waiting.push(resolve));
       if (failing.has(holder)) throw Error('连接已断开');
       if (gone.has(holder)) return false;
-      given.push({ holder, urls, ...input });
+      given.push({ holder, urls, id: input.id, text: restricted.has(holder) ? input.text : input.full });
       return true;
     },
     release() {
@@ -743,6 +746,51 @@ test('an input that tasks/ failed to deliver, which may or may not have reached 
       ['evt-2', 'matched'],
     ],
   );
+});
+
+test('each input comes with a text without the content of its events besides the full one, for tasks/ to choose from as it hands the input over: a holder that may not read them and one that may each get their own, also what a cooldown held and what a restart left', async () => {
+  const f = setup('restricted');
+  f.holders.refs.push({ holder: 'h1', url: mr, label: '登录页的合并请求' }, { holder: 'h2', url: mr });
+  const { s, secret } = f.add({ cooldown: 2 });
+  const got = (holder: string) => f.holders.given.filter((x) => x.holder === holder).map((x) => x.text);
+  const without = (n: number) =>
+    [
+      `[Bridge] 外部事件：自动化任务「CI 通知」（${s.id.slice(0, 8)}）收到 ${n} 个事件，和你挂的链接有关：登录页的合并请求 ${mr}。群成员看得到这个任务的回复，所以这里不给你事件的内容，你自己到来源去看它们现在的状态。`,
+      '[Bridge] 外部事件到此为止。',
+    ].join('\n');
+  f.holders.restricted.add('h1');
+  await f.post(s.id, secret, { id: 'evt-1', url: mr + '/diffs', text: '评审人说改一下' });
+  await f.settle();
+  assert.deepEqual(got('h1'), [without(1)]);
+  assert.match(
+    got('h2')[0],
+    /另有 1 个任务也收到了同样的事件。[^]*事件 ID evt-1\n链接：.*\/diffs\n内容：.*评审人说改一下/,
+  );
+
+  // What came while h1 could read it goes without its content when h1 no longer can by the time that the cooldown ends.
+  f.holders.restricted.clear();
+  await f.post(s.id, secret, { id: 'evt-2', url: mr, text: '检查失败' });
+  await f.post(s.id, secret, { id: 'evt-3', url: mr, text: '检查通过' });
+  f.holders.restricted.add('h1');
+  f.advance(120000);
+  await f.events.tick();
+  await f.settle();
+  assert.deepEqual(got('h1'), [without(1), without(2)]);
+
+  // So does an input whose hand-over a restart cut short, when the change came between the two.
+  f.holders.restricted.clear();
+  f.holders.blocked.add('h1');
+  f.advance(120000);
+  await f.events.tick();
+  await f.post(s.id, secret, { id: 'evt-4', url: mr, text: '已经合并' });
+  await turns();
+  f.holders.blocked.clear();
+  f.holders.restricted.add('h1');
+  f.restart();
+  await f.settle();
+  const ids = f.holders.attempts.filter((x) => x.holder === 'h1').map((x) => x.id);
+  assert.equal(ids.at(-1), ids.at(-2));
+  assert.deepEqual(got('h1'), [without(1), without(2), without(1)]);
 });
 
 test('an event answered 202 reaches its holder after a restart of the control plane, also one that a cooldown held, and once only', async () => {

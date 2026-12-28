@@ -180,8 +180,9 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
          任务拿走的你也收不到；同样具体的几个任务都会收到。挂上以后列出这个任务挂着的全部链接；另有任务挂了同一个链接时会说有几个，确认是不是两边在重复做
          同一件事。再挂一次同一个链接（写法不同也算）只改说明。一个任务最多挂 20 个。
          话题和后台会话里的 Agent 能挂。话题的任务结束（包括用 norn task end 报告了结束）以后链接留着，但收不到事件，任务重新打开以后又能收到；
-         后台会话结束以后链接一起去掉。常驻 Agent、自动化任务的独立运行、接口运行不能挂；你的结论一路往上会转到群里所有人都能 @ 机器人的群里时
-         也不能挂（话题本身在这种群里，或者提请求、交办、跟随回复的一方在这种群里）：交来的事件是所有者私聊里的通知，不能让群里的人看到。
+         后台会话结束以后链接一起去掉。常驻 Agent、自动化任务的独立运行、接口运行不能挂。
+         你的话题在群里所有人都能 @ 机器人的群里，或者你的结论一路往上会转到这种群里（提请求、交办、跟随回复的一方在这种群里）时，消息里不带
+         事件的内容，只说你挂的哪些链接有变化，收到后自己到来源去看：事件的内容是所有者私聊里的通知，不能让群里的人看到。
   unref  去掉挂着的链接：--url 去掉这一个（写法不同也算），--all 去掉全部。把这件事交办或交接给别的 Agent 以后、或者不再需要跟进时用。
   refs   列出你的任务挂着的链接：链接、说明、挂上的时间和最近一次收到事件的时间。
 
@@ -289,8 +290,6 @@ Agent 通过它和 Bridge 的飞书话题打交道。命令只连本机的 Bridg
     先用 bind 绑定一个话题再挂。
   这个 Agent 不属于任何进行中的飞书话题或后台会话（ref、unref、refs）：链接要挂在话题或后台会话的任务上；要跟进，先用 bind 绑定一个话题。
   任务已经结束，或者已经用 norn task end 报告了结束（ref）：不用挂；所有者又说话、任务重新打开以后再挂。后台会话已经结束的也一样，不用挂。
-  群里所有人都能 @ 机器人的群里的话题不能挂链接、这个任务的结论会转到群里所有人都能 @ 机器人的群里的话题（ref）：交来的事件是所有者私聊里的
-    通知，会让群里的人看到。告诉所有者，不要换办法绕过。
   这个后台会话的结论要交给的一方已经不在或者已经结束（ref）：交来的事件没有地方去，不用挂。
   url 只有站点的地址，没有路径和查询参数（ref）：挂具体对象的链接，例如合并请求、流水线的地址。
   一个任务最多挂 20 个链接（ref）：先用 unref 去掉不再跟进的，再挂。
@@ -561,10 +560,14 @@ const refLine = (r: RefView, now: number) =>
   (r.deliveredAt === undefined ? '还没有收到过事件' : `最近一次收到事件是 ${wallTime(r.deliveredAt, now)}`);
 const heldLines = ({ refs }: RefsAnswer, now: number) =>
   refs.length ? ['这个任务挂着的链接：', ...refs.map((r) => refLine(r, now))].join('\n') : '这个任务没有挂链接。';
-// What ref prints once the link is held: what comes of it, how many other tasks get the same events, and the links of the task.
+// What ref prints once the link is held: what comes of it, whether that comes without what the events say, how many other tasks get the same
+// events, and the links of the task.
 const attached = (r: RefAnswer, now: number) =>
   [
     `已挂上 ${r.url}。外部系统关于它的变化会作为以「[Bridge] 外部事件」开头的消息交给你。`,
+    ...(r.withoutContent
+      ? ['群成员看得到这个任务的回复，所以消息里不带事件的内容，只说你挂的哪些链接有变化，收到后自己到来源去看。']
+      : []),
     ...(r.shared ? [`另有 ${r.shared} 个任务挂了同一个链接，同一个事件会交给你们每一个。`] : []),
     heldLines(r, now),
   ].join('\n');

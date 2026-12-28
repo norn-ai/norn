@@ -19,6 +19,7 @@ import type {
   Consumer,
   FailureReason,
   Input,
+  SessionInput,
   SessionEvent,
   SessionEventType,
   SessionId,
@@ -381,7 +382,7 @@ export class Asks {
   // the ask, as redelegate; takes says there, just before, whether the ask still takes it, for a caller whose input is only for an ask in
   // some state that may change meanwhile, such as an event on a link that the ask holds (see AgentRefs.deliver). Resolves to whether the
   // session has it, which it also has when it got the same input id before; an ask that is not open, or whose session ended, takes nothing.
-  async handOff(id: string, input: Input, takes: (ask: Ask) => boolean = () => true) {
+  async handOff(id: string, input: SessionInput, takes: (ask: Ask) => boolean = () => true) {
     return this.#track(
       enqueue(this.#queues, id, async () => {
         const ask = this.find(id);
@@ -981,7 +982,7 @@ export class Asks {
   // it finds whom it is for, and taken back when the input does not go in: when the session ended, or had the same input id before, for which
   // nothing new is owed. The ask was last given something now. Resolves to whether the input is new to the session; rejects with closed or
   // session_not_found once the session ended.
-  async #give(ask: Ask, input: Input, delegator?: Consumer) {
+  async #give(ask: Ask, input: SessionInput, delegator?: Consumer) {
     const d = ask.delegation;
     const before = d && { delegator: d.delegator, owed: d.owed, owedAfterReport: d.owedAfterReport };
     if (d) {
