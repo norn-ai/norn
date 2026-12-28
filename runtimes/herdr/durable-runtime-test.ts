@@ -1922,6 +1922,8 @@ test('idle display makes no info or snapshot requests and a change is pushed onc
   f.state.info.integrations.codex.ready = false;
   await f.runtime.processes();
   assert.deepEqual(f.runtime.unavailable, {});
+  // The list read one snapshot. The runtime reads another, once for this server of herdr, to look for panes that herdr restored.
+  await eventually(() => f.api.requests.filter((r) => r.method === 'session.snapshot').length === 2);
   const count = f.api.requests.length;
   t.mock.timers.tick(60000);
   await delay(30);
@@ -2001,7 +2003,7 @@ test('caller checks a live pane outside the launch queue and distinguishes ordin
     agent: await select(f.runtime, a.pane_id),
   });
   f.state.after = (m, r) => {
-    if (m === 'session.snapshot') r.result.snapshot.panes = [{ pane_id: 'shell' }];
+    if (m === 'session.snapshot') r.result.snapshot.panes.push({ pane_id: 'shell', terminal_id: 'term-shell' });
   };
   assert.ok('reason' in (await f.runtime.caller({ HERDR_SESSION: 'work', HERDR_PANE_ID: 'shell' }, undefined, true)));
   assert.ok('reason' in (await f.runtime.caller({ HERDR_SESSION: 'other', HERDR_PANE_ID: 'shell' }, undefined, true)));
@@ -2682,7 +2684,8 @@ test('missing log backs off before checking an uncertain launch', async (t) => {
   f.state.before = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
   await assert.rejects(f.runtime.start(f.spec, 'op'));
   await delay(160);
-  assert.equal(f.api.requests.filter((r) => r.method === 'session.snapshot').length, 1);
+  // One for the start and one, once for each server of herdr, to look for panes that herdr restored. None checks on the launch yet.
+  assert.equal(f.api.requests.filter((r) => r.method === 'session.snapshot').length, 2);
 });
 
 test('exiting after a continuation join lists both joined and queued deliveries', async (t) => {
@@ -3226,7 +3229,8 @@ test('handoff background reader backs off', async (t) => {
   await delay(150);
   assert.deepEqual(
     f.api.requests.slice(n).map((r) => r.method),
-    ['agent.events.info', 'agent.events'],
+    // The snapshot is the look for panes that herdr restored, once for each server of herdr that the runtime meets.
+    ['agent.events.info', 'agent.events', 'session.snapshot'],
   );
 });
 test('per log failures and raw isolation reasons', async (t) => {
@@ -3303,7 +3307,9 @@ test('cleanup transport loss preserves timeout', async (t) => {
   f.state.before = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
   await assert.rejects(f.runtime.start(f.spec, 'op'));
   now += 90000;
-  f.state.before = (m) => (m === 'session.snapshot' ? null : undefined);
+  // The first snapshot says that the agent is not there, the second one is for the cleanup.
+  let snapshots = 0;
+  f.state.before = (m) => (m === 'session.snapshot' && ++snapshots > 1 ? null : undefined);
   await assert.rejects(f.runtime.start(f.spec, 'op'), { code: 'start_failed', message: 'launch_timeout' });
   assert.equal(f.runtime.store.get('operation', 'op')?.state, 'cleanup');
 });
@@ -5947,4 +5953,1018 @@ test('a session that takes over a working agent tells its replies as final ones 
       ['turn.ended', true],
     ],
   );
+});
+
+// herdr saves its layout, the hidden panes of the runtime included. When its server starts anew, as after a reboot, it restores the panes
+// under their names and resumes the conversation in each by itself, without the launch options of the runtime. On 2026-12-28 a machine was
+// power-cycled: the runtime took the restored agents for someone else's, so three topics went on without their context, another
+// conversation got two processes, and 13 agents that nobody used stayed.
+const kept = '00000000-0000-4000-8000-00000000000a';
+type Fixture = Awaited<ReturnType<typeof setup>>;
+// This machine has the conversation kept, which is when a launch resumes it.
+function haveTranscript(f: Fixture) {
+  const dir = path.join(f.spec.cwd, '.codex', 'sessions');
+  fs.mkdirSync(dir, { recursive: true });
+  const meta = { payload: { cwd: f.spec.cwd } };
+  fs.writeFileSync(path.join(dir, `rollout-${kept}.jsonl`), JSON.stringify(meta) + '\n');
+}
+// Starts an agent on the conversation kept, as the session layer does for the next input of a session.
+function resume(f: Fixture, operation: string) {
+  haveTranscript(f);
+  return f.runtime.start({ ...f.spec, resume: kept }, operation);
+}
+// What each launch request that reached herdr asked for: the conversation to resume, or new. held is what the other agents of the machine
+// were on at that moment, by terminal: a launch on one of these conversations makes a second process on it.
+function watchLaunches(f: Fixture) {
+  const launches: { on: string; held: string[] }[] = [];
+  const before = f.state.before;
+  f.state.before = (m, params) => {
+    const forced = before(m, params);
+    if (forced === undefined && m === 'agent.start_in_new_workspace')
+      launches.push({
+        on: params.args[0] === 'resume' ? params.args.at(-1) : 'new',
+        held: f.state.agents.map((a) => a.terminal_id),
+      });
+    return forced;
+  };
+  return launches;
+}
+// The conversation that the process of operation went on with, as its started event tells the session layer.
+const wentOnWith = (f: Fixture, process: string) =>
+  f.runtime.store.read().flatMap((e) => (e.type === 'started' && e.process === process ? [e.resume] : []));
+// herdr's server started anew after it had saved its layout, and the runtime has read the records of the processes that ended with it.
+async function restartHerdr(f: Fixture) {
+  f.state.saveLayout();
+  f.state.restart();
+  await f.runtime.collect();
+}
+const restored = {
+  'reports its conversation': () => {},
+  'reports no conversation yet': (a: any) => delete a.agent_session,
+  'has no agent that herdr recognises yet': (a: any) => {
+    delete a.agent_session;
+    delete a.agent;
+  },
+};
+for (const [state, arrange] of Object.entries(restored))
+  test(`a conversation goes on after herdr restarted while its restored pane ${state}`, async (t) => {
+    const f = await setup(t);
+    const { process: old } = await resume(f, 'first');
+    await restartHerdr(f);
+    assert.equal(f.runtime.store.get('process', old)?.state, 'exited');
+    arrange(f.state.agents[0]);
+    const launches = watchLaunches(f);
+    const { process: next } = await resume(f, 'second');
+    assert.deepEqual(launches, [{ on: kept, held: [] }]);
+    assert.deepEqual(f.state.closed, ['term1-restored']);
+    assert.deepEqual(wentOnWith(f, next), [kept]);
+    assert.deepEqual(await f.runtime.deliver(next, input), { delivered: true });
+  });
+test('a conversation that the process began goes on after herdr restarted while its restored pane reports none', async (t) => {
+  const f = await setup(t);
+  // The agent names its new conversation once it runs, which is before its journal opens.
+  f.state.before = (m) => {
+    if (m === 'agent.events.open') f.state.agents[0].agent_session.value = kept;
+  };
+  await f.runtime.start(f.spec, 'first');
+  await restartHerdr(f);
+  f.state.before = () => undefined;
+  delete (f.state.agents[0] as any).agent_session;
+  const launches = watchLaunches(f);
+  const { process } = await resume(f, 'second');
+  assert.deepEqual(launches, [{ on: kept, held: [] }]);
+  assert.deepEqual(wentOnWith(f, process), [kept]);
+});
+test('a conversation that the agent changed to before the runtime heard of it goes on after herdr restarted', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'first');
+  f.state.agents[0].agent_session.value = kept;
+  await restartHerdr(f);
+  const launches = watchLaunches(f);
+  const { process } = await resume(f, 'second');
+  assert.deepEqual(launches, [{ on: kept, held: [] }]);
+  assert.deepEqual(wentOnWith(f, process), [kept]);
+});
+test('a conversation goes on after herdr restarted before the last records of its process are read', async (t) => {
+  const f = await setup(t);
+  await resume(f, 'first');
+  f.state.saveLayout();
+  f.state.restart();
+  // The journal has not ended the log yet, and the runtime sees that the terminal is gone.
+  f.state.pages.set(log, f.state.pages.get(log)!.slice(0, -1));
+  await f.runtime.collect();
+  const launches = watchLaunches(f);
+  const { process } = await resume(f, 'second');
+  assert.deepEqual(launches, [{ on: kept, held: [] }]);
+  assert.deepEqual(wentOnWith(f, process), [kept]);
+});
+// herdr saves its layout 5 seconds after a change, so a pane that was closed right before the power went comes back.
+const closedBefore: Record<string, (f: Fixture) => Promise<unknown>> = {
+  'process was closed': async (f) => {
+    const { process } = await resume(f, 'first');
+    f.state.saveLayout();
+    await f.runtime.close(process);
+  },
+  'start was cancelled': async (f) => {
+    f.state.after = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
+    await assert.rejects(resume(f, 'first'), { code: 'runtime_unreachable' });
+    f.state.after = () => undefined;
+    f.state.saveLayout();
+    // The agent that is cancelled has not reported its conversation yet.
+    delete (f.state.agents[0] as any).agent_session;
+    await f.runtime.cancel('first');
+  },
+};
+for (const [reason, end] of Object.entries(closedBefore))
+  test(`a conversation goes on when herdr restores a pane that was closed because its ${reason}`, async (t) => {
+    const f = await setup(t);
+    await end(f);
+    assert.deepEqual(f.state.closed, ['term1']);
+    f.state.restart();
+    await f.runtime.collect();
+    delete (f.state.agents[0] as any).agent_session;
+    const launches = watchLaunches(f);
+    const { process } = await resume(f, 'second');
+    assert.deepEqual(launches, [{ on: kept, held: [] }]);
+    assert.deepEqual(wentOnWith(f, process), [kept]);
+  });
+test('a conversation goes on when someone tried to take over its restored pane in vain', async (t) => {
+  const f = await setup(t);
+  await resume(f, 'first');
+  await restartHerdr(f);
+  f.state.before = (m) => (m === 'pane.set_remote_answers' ? { error: { code: 'pane_not_found' } } : undefined);
+  await assert.rejects(f.runtime.attach(await select(f.runtime, 'w1:p1'), 'take'), { code: 'start_failed' });
+  f.state.before = () => undefined;
+  const launches = watchLaunches(f);
+  const { process } = await resume(f, 'second');
+  assert.deepEqual(launches, [{ on: kept, held: [] }]);
+  assert.deepEqual(wentOnWith(f, process), [kept]);
+});
+test('a session keeps its conversation across a restart of herdr', async (t) => {
+  const f = await setup(t);
+  const sessions = new Sessions({ database: ':memory:', runtime: () => f.runtime });
+  sessions.start();
+  t.after(() => sessions.stop());
+  haveTranscript(f);
+  const start = { ...f.spec, resume: kept };
+  const { session } = await sessions.open({ title: 'topic', agent: { machine: 'm', start } });
+  const told: string[] = [];
+  await sessions.subscribe(session, { external: 'thread' }, ['resume.failed']);
+  sessions.consume('thread', (e) => {
+    told.push(e.type);
+  });
+  await sessions.send(session, { id: 'a', text: 'first' });
+  await taken(sessions);
+  await restartHerdr(f);
+  await taken(sessions);
+  await sessions.send(session, { id: 'b', text: 'second' });
+  await taken(sessions);
+  assert.deepEqual(f.state.inputs, ['first', 'second']);
+  assert.equal((await sessions.get(session)).conversation, kept);
+  assert.deepEqual(told, []);
+  assert.equal(f.state.agents.filter((a) => a.agent_session.value === kept).length, 1);
+});
+test('a start waits while the runtime still takes the process of the restored pane for live', async (t) => {
+  const f = await setup(t);
+  await resume(f, 'first');
+  f.state.saveLayout();
+  // The runtime has not read anything since herdr restarted.
+  f.state.restart();
+  const launches = watchLaunches(f);
+  await assert.rejects(resume(f, 'second'), { code: 'runtime_unreachable' });
+  assert.deepEqual([launches, f.state.closed], [[], []]);
+  await f.runtime.collect();
+  const { process } = await resume(f, 'second');
+  assert.deepEqual(launches, [{ on: kept, held: [] }]);
+  assert.deepEqual(wentOnWith(f, process), [kept]);
+});
+
+// herdr goes away right after it answered the first request of method that follows the close of a pane.
+function goesAway(f: Fixture, method: string) {
+  const { socket } = f.api;
+  f.state.after = (m) => {
+    if (m === method && f.state.closed.length && fs.existsSync(socket)) fs.renameSync(socket, `${socket}.off`);
+    return undefined;
+  };
+}
+// What interrupts the start between the first look at the restored pane and the launch. Every one of them ends the same way: a retry of the
+// operation goes on with the conversation, in the only process on it.
+const interruptions: Record<string, (f: Fixture) => void> = {
+  'herdr goes away before it closes the pane': (f) => {
+    f.state.before = (m) => (m === 'agent.control' ? null : undefined);
+  },
+  'the answer to the close is lost': (f) => {
+    f.state.after = (m) => (m === 'pane.close' ? null : undefined);
+  },
+  'herdr refuses to close the pane': (f) => {
+    f.state.before = (m) => (m === 'agent.control' ? { error: { code: 'confirmation_required' } } : undefined);
+  },
+  'herdr restarts once more as the pane closes': (f) => {
+    f.state.before = (m) => {
+      if (m === 'agent.control' && !f.state.agents[0].terminal_id.endsWith('-restored2')) f.state.restart();
+      return undefined;
+    };
+  },
+  'herdr goes away between the close and the launch': (f) => goesAway(f, 'session.snapshot'),
+  'herdr goes away right before the launch': (f) => goesAway(f, 'agent.events.info'),
+};
+for (const [interruption, arrange] of Object.entries(interruptions))
+  test(`a retry of the start resumes the conversation when ${interruption}`, async (t) => {
+    const f = await setup(t);
+    await resume(f, 'first');
+    await restartHerdr(f);
+    arrange(f);
+    const launches = watchLaunches(f);
+    await assert.rejects(resume(f, 'second'), { code: 'runtime_unreachable' });
+    assert.deepEqual(launches, []);
+    f.state.before = f.state.after = () => undefined;
+    if (fs.existsSync(`${f.api.socket}.off`)) fs.renameSync(`${f.api.socket}.off`, f.api.socket);
+    const again = watchLaunches(f);
+    // The client may have restarted as well before the control plane asks again.
+    await f.restart();
+    const { process } = await resume(f, 'second');
+    assert.deepEqual(again, [{ on: kept, held: [] }]);
+    assert.deepEqual(wentOnWith(f, process), [kept]);
+    assert.equal(new Set(f.state.closed).size, f.state.closed.length);
+  });
+test('a start goes on when the restored pane is gone by the time it is closed', async (t) => {
+  const f = await setup(t);
+  await resume(f, 'first');
+  await restartHerdr(f);
+  f.state.before = (m) => {
+    if (m === 'agent.control' && f.state.agents[0]?.terminal_id === 'term1-restored') f.state.agents = [];
+  };
+  const launches = watchLaunches(f);
+  const { process } = await resume(f, 'second');
+  assert.deepEqual(launches, [{ on: kept, held: [] }]);
+  assert.deepEqual(wentOnWith(f, process), [kept]);
+});
+test('a retry of the start resumes the conversation when the client is killed between the close and the launch', async (t) => {
+  const f = await setup(t);
+  await resume(f, 'first');
+  await restartHerdr(f);
+  await f.runtime.stop();
+  // The runtime runs git as it prepares the launch, which is after it closed the pane. This git kills the client.
+  const bin = path.join(f.spec.cwd, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), '#!/bin/sh\nkill -9 $PPID\n', { mode: 0o700 });
+  const options = { ...f.options, env: { ...f.options.env, PATH: `${bin}:/usr/bin:/bin` } };
+  const spec = { ...f.spec, instructions: 'be brief', resume: kept };
+  const program = `
+    import { DurableRuntime } from './durable-runtime.ts';
+    const runtime = await DurableRuntime.open({ ...${JSON.stringify(options)}, log: () => {} });
+    await runtime.start(${JSON.stringify(spec)}, 'second');
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', program], {
+    cwd: import.meta.dirname,
+    stdio: 'inherit',
+  });
+  assert.equal(await new Promise((resolve) => child.once('exit', (_, signal) => resolve(signal))), 'SIGKILL');
+  assert.deepEqual(f.state.closed, ['term1-restored']);
+  const launches = watchLaunches(f);
+  await f.restart();
+  const { process: next } = await f.runtime.start(spec, 'second');
+  assert.deepEqual(launches, [{ on: kept, held: [] }]);
+  assert.deepEqual(wentOnWith(f, next), [kept]);
+});
+
+test('a start whose preparation does not finish fails for good, so that it does not hold up the machine at every retry', async (t) => {
+  const f = await setup(t);
+  await f.runtime.stop();
+  const bin = path.join(f.spec.cwd, 'bin');
+  const runs = path.join(f.spec.cwd, 'runs');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho run >> '${runs}'\nexec sleep 600\n`, { mode: 0o700 });
+  f.options.env = { ...f.options.env, PATH: `${bin}:/usr/bin:/bin` } as typeof f.options.env;
+  await f.restart();
+  const spec = { ...f.spec, kind: 'claude' as const };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const start = assert.rejects(f.runtime.start(spec, 'op'), { code: 'start_failed' });
+  while (!fs.existsSync(runs)) await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(60000);
+  await start;
+  t.mock.timers.reset();
+  await assert.rejects(f.runtime.start(spec, 'op'), { code: 'start_failed' });
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'run\n');
+  assert.ok(!f.api.requests.some((r) => r.method === 'agent.start_in_new_workspace'));
+});
+
+test('the panes that herdr restored go away without any input, and the agents of others stay', async (t) => {
+  const f = await setup(t, true);
+  for (const operation of ['one', 'two', 'three']) await f.runtime.start(f.spec, operation);
+  // Someone's own agent, and one of another runtime, whose names look like those of this one.
+  f.state.agents.push(agent(7), { ...agent(8, 'n' + 'a'.repeat(30)), hidden: true } as ReturnType<typeof agent>);
+  await eventually(() => f.state.waits.size === 3);
+  f.state.saveLayout();
+  f.state.restart();
+  // The client notices that herdr is another server only as its reads are tried again, 5 seconds later.
+  for (let i = 0; i < 300 && f.state.agents.length > 2; i++) await delay(50);
+  assert.deepEqual(f.state.closed.toSorted(), ['term1-restored', 'term2-restored', 'term3-restored']);
+  assert.deepEqual(
+    f.state.agents.map((a) => a.terminal_id),
+    ['term7-restored', 'term8-restored'],
+  );
+});
+test('a client that stopped before it closed a restored pane closes it after its next start', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  await restartHerdr(f);
+  assert.deepEqual(f.state.closed, []);
+  f.options.automatic = true;
+  await f.restart();
+  // The client lists the agents once it is connected.
+  await f.runtime.processes();
+  await eventually(() => f.state.closed.length > 0);
+  assert.deepEqual(f.state.closed, ['term1-restored']);
+});
+test('a restored pane that herdr does not close holds up neither the others nor its next try', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'one');
+  await f.runtime.start(f.spec, 'two');
+  await restartHerdr(f);
+  let refusals = 0;
+  f.state.before = (m, params) =>
+    m === 'agent.control' && params.terminal_id === 'term1-restored' && refusals++ === 0
+      ? { error: { code: 'confirmation_required' } }
+      : undefined;
+  f.options.automatic = true;
+  await f.restart();
+  await f.runtime.processes();
+  await eventually(() => f.state.closed.includes('term2-restored'));
+  assert.equal(refusals, 1);
+  for (let i = 0; i < 300 && f.state.agents.length; i++) await delay(50);
+  assert.deepEqual(f.state.closed, ['term2-restored', 'term1-restored']);
+});
+
+// What the runtime must leave alone: an agent on terminal. When it is on the conversation that the next start asks for, the start goes on a
+// new conversation, as it does with any agent that is not the runtime's to close.
+//
+// The runtime also closes restored panes on its own. Each test has one that it must close, from the process marker, the first one started.
+// It is put behind the agent in question, so that once it is closed, that agent was passed over.
+async function leftAlone(f: Fixture, terminal: string) {
+  const launches = watchLaunches(f);
+  const held = f.state.agents.some((a) => a.agent_session.value === kept);
+  const { process } = await resume(f, 'next');
+  assert.deepEqual(
+    launches.map((launch) => launch.on),
+    [held ? 'new' : kept],
+  );
+  assert.deepEqual(wentOnWith(f, process), [held ? undefined : kept]);
+  assert.deepEqual(f.state.closed, []);
+  const marker = f.state.agents.findIndex((a) => a.terminal_id.startsWith('term1-restored'));
+  f.state.agents.push(...f.state.agents.splice(marker, 1));
+  const { terminal_id } = f.state.agents.at(-1)!;
+  f.options.automatic = true;
+  await f.restart();
+  await f.runtime.processes();
+  await eventually(() => f.state.closed.includes(terminal_id));
+  assert.deepEqual(f.state.closed, [terminal_id]);
+  assert.ok(f.state.agents.some((a) => a.terminal_id === terminal));
+}
+const others = {
+  'someone has the conversation open in a terminal of their own': agent(7),
+  'another runtime has the conversation open in a hidden pane of its own': {
+    ...agent(7, 'n' + 'a'.repeat(30)),
+    hidden: true,
+  },
+};
+for (const [case_, other] of Object.entries(others))
+  test(`nothing of others is closed when ${case_}`, async (t) => {
+    const f = await setup(t);
+    await f.runtime.start(f.spec, 'marker');
+    f.state.agents.push({ ...other, agent_session: { value: kept } });
+    await restartHerdr(f);
+    await leftAlone(f, 'term7-restored');
+  });
+test('an agent of another runtime is never closed when its pane has the ID that one of this runtime had', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'marker');
+  const { process } = await resume(f, 'closed');
+  await f.runtime.close(process);
+  f.state.closed.length = 0;
+  const other = { ...agent(7, 'n' + 'a'.repeat(30)), pane_id: 'w2:p1', agent_session: { value: kept } };
+  f.state.agents.push(other);
+  await restartHerdr(f);
+  await leftAlone(f, 'term7-restored');
+});
+test('an agent that goes on in its terminal is never closed, also when the runtime has given up on it', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'marker');
+  await restartHerdr(f);
+  const { process } = await resume(f, 'first');
+  // Someone turned the remote answers off, so the agent is no longer the runtime's, although it runs on.
+  f.state.agents[1].remote_answers = false;
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: false, reason: 'gone' });
+  const now = Date.now();
+  const clock = t.mock.method(Date, 'now', () => now + 60000);
+  await f.runtime.collect();
+  clock.mock.restore();
+  assert.equal(f.runtime.store.get('process', process)?.state, 'exited');
+  await leftAlone(f, 'term2');
+});
+test('an agent that a live handoff of herdr carries over goes on', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'marker');
+  await restartHerdr(f);
+  const { process } = await resume(f, 'carried');
+  // The new server imports the running process under its terminal ID (see from_handoff_fd in restore_tab of herdr).
+  f.state.info.server_instance = 'successor';
+  await f.runtime.collect();
+  await leftAlone(f, 'term2');
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+});
+test('an agent that was let go of stays in its terminal, also after herdr restarted', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'marker');
+  const { process } = await resume(f, 'released');
+  await f.runtime.detach(process);
+  await restartHerdr(f);
+  await leftAlone(f, 'term2-restored');
+});
+test('an agent that was being let go of as herdr went down stays in its restored terminal', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'marker');
+  const { process } = await resume(f, 'released');
+  f.state.after = (m) => (m === 'pane.set_remote_answers' ? null : undefined);
+  await assert.rejects(f.runtime.detach(process), { code: 'runtime_unreachable' });
+  f.state.after = () => undefined;
+  // The runtime has not read the last records of the process when the next start comes.
+  f.state.saveLayout();
+  f.state.restart();
+  await leftAlone(f, 'term2-restored');
+});
+// herdr gives a pane another ID when it moves to another workspace. The terminal ID stays.
+const move = (f: Fixture) => (f.state.agents[1].pane_id = 'w9:p1');
+const changeConversation = (f: Fixture) => (f.state.agents[1].agent_session.value = 'another');
+const takeovers: Record<string, (f: Fixture, detach: () => Promise<void>) => Promise<unknown>> = {
+  'goes on': async () => {},
+  'goes on in another place': async (f) => move(f),
+  'was let go of': async (_, detach) => detach(),
+  'was let go of, and the pane moved': async (f, detach) => detach().then(() => move(f)),
+  'was let go of, the pane moved, and herdr restarted': async (f, detach) => {
+    await detach();
+    move(f);
+    await restartHerdr(f);
+  },
+  'was let go of, all but the name changed, and herdr restarted twice': async (f, detach) => {
+    await detach();
+    move(f);
+    changeConversation(f);
+    await restartHerdr(f);
+    await restartHerdr(f);
+  },
+};
+for (const [state, arrange] of Object.entries(takeovers))
+  test(`a restored pane that someone took over is never closed: the takeover ${state}`, async (t) => {
+    const f = await setup(t);
+    await f.runtime.start(f.spec, 'marker');
+    await resume(f, 'first');
+    await restartHerdr(f);
+    const { process } = await f.runtime.attach(await select(f.runtime, 'w2:p1'), 'take');
+    await arrange(f, () => f.runtime.detach(process));
+    await leftAlone(f, f.state.agents[1].terminal_id);
+  });
+
+test('a restored pane is closed although an agent of someone else had its pane ID meanwhile', async (t) => {
+  const f = await setup(t);
+  const { process } = await resume(f, 'first');
+  f.state.saveLayout();
+  await f.runtime.close(process);
+  f.state.endLogs();
+  await f.runtime.collect();
+  // herdr counts its workspaces anew from the layout on disk after a power cut, so an ID can come twice.
+  f.state.agents.push({ ...agent(5), name: undefined, pane_id: 'w1:p1' } as any);
+  const taken = await f.runtime.attach(await select(f.runtime, 'w1:p1'), 'take');
+  await f.runtime.detach(taken.process);
+  f.state.restart();
+  await f.runtime.collect();
+  const launches = watchLaunches(f);
+  await resume(f, 'second');
+  assert.deepEqual(launches, [{ on: kept, held: [] }]);
+});
+
+// herdr writes the name of an agent to disk only once the agent is ready, but its conversation at once. Nothing proves then that the pane
+// is the runtime's.
+test('a restored pane that herdr had saved without its name is left alone', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'marker');
+  const ready = Promise.withResolvers<void>();
+  f.state.ready = ready.promise;
+  const start = assert.rejects(resume(f, 'first'), { code: 'runtime_unreachable' });
+  await eventually(() => f.state.agents.length === 2);
+  f.state.saveLayout();
+  f.state.restart();
+  await start;
+  f.state.ready = undefined;
+  await leftAlone(f, 'term2-restored');
+});
+
+// Between the input that asks for an agent and the agent that is registered, the client, herdr or the connection can go away at any point.
+// Each point is a request of the start: one that herdr does not get any more (before), or whose answer the client does not get (after).
+const points: Record<string, ['before' | 'after', method: string, now?: (f: Fixture) => boolean]> = {
+  'the launch reaches herdr': ['before', 'agent.start_in_new_workspace'],
+  'the launch is answered': ['after', 'agent.start_in_new_workspace'],
+  'the launched agent is looked up': ['before', 'session.snapshot', (f) => launchCount(f) > 0],
+  'the agent is claimed': ['before', 'agent.control'],
+  'the claim is answered': ['after', 'pane.set_remote_answers'],
+  'the journal is opened': ['before', 'agent.events.open'],
+  'the opened journal is answered': ['after', 'agent.events.open'],
+  'the first records are read': ['before', 'agent.events'],
+  'the agent is looked up for the last time': [
+    'before',
+    'session.snapshot',
+    (f) => f.api.requests.some((r) => r.method === 'agent.events.open'),
+  ],
+};
+const launchCount = (f: Fixture) => f.api.requests.filter((r) => r.method === 'agent.start_in_new_workspace').length;
+// Loses the connection at point, for good. The function that it returns brings it back.
+function loseConnection(f: Fixture, point: string) {
+  const [side, method, now = () => true] = points[point];
+  let gone = false;
+  const at = (here: string) => (m: string) => {
+    gone ||= side === here && m === method && now(f);
+    return gone ? null : undefined;
+  };
+  [f.state.before, f.state.after] = [at('before'), at('after')];
+  return () => {
+    f.state.before = f.state.after = () => undefined;
+  };
+}
+const herdrs: Record<string, (f: Fixture) => void> = {
+  'herdr goes on': () => {},
+  'herdr restarts with the pane': (f) => {
+    f.state.saveLayout();
+    f.state.restart();
+  },
+  'herdr restarts without the pane': (f) => f.state.restart(),
+  'herdr hands over to another server': (f) => f.state.handoff(),
+  'herdr restarts and then hands over': (f) => {
+    f.state.saveLayout();
+    f.state.restart();
+    f.state.handoff();
+  },
+};
+// A session whose agent left when it was idle gets an input. arrange interferes with the start of the next agent; what it returns runs once
+// the first try of that start is over. The input must reach the conversation of the session, in one agent.
+async function inputArrives(t: test.TestContext, arrange: (f: Fixture) => void | (() => Promise<void> | void)) {
+  const f = await setup(t);
+  const sessions = new Sessions({ database: ':memory:', runtime: () => f.runtime });
+  sessions.start();
+  t.after(() => sessions.stop());
+  haveTranscript(f);
+  const start = { ...f.spec, resume: kept };
+  const { session } = await sessions.open({ title: 'topic', agent: { machine: 'm', start } });
+  await taken(sessions);
+  await f.runtime.close(f.runtime.store.records()[0].process);
+  f.state.endLogs();
+  await f.runtime.collect();
+  await taken(sessions);
+  assert.deepEqual(f.state.agents, []);
+  f.api.requests.length = 0;
+  const failed: string[] = [];
+  await sessions.subscribe(session, { external: 'thread' }, ['resume.failed']);
+  sessions.consume('thread', (e) => {
+    failed.push(e.type);
+  });
+  const next = arrange(f);
+  await sessions.send(session, { id: 'a', text: 'the input' });
+  await taken(sessions);
+  await next?.();
+  for (let i = 0; i < 10 && !f.state.inputs.length; i++) {
+    await f.runtime.collect().catch(() => {});
+    await sessions.tick();
+    await taken(sessions);
+  }
+  assert.deepEqual(f.state.inputs, ['the input']);
+  assert.deepEqual(failed, []);
+  assert.equal((await sessions.get(session)).conversation, kept);
+  // The agent that has the input is one that the runtime launched, with its own options, and the only one.
+  assert.deepEqual(
+    (f.state.agents as ReturnType<typeof agent>[]).map((a) => [
+      a.agent_session.value,
+      a.terminal_id.includes('restored'),
+      a.remote_answers,
+    ]),
+    [[kept, false, true]],
+  );
+}
+for (const point of Object.keys(points))
+  for (const [fate, then] of Object.entries(herdrs)) {
+    // Whether a launch request that was lost on the way has reached herdr can only be told once herdr is another server. As long as it is
+    // the same, the runtime does not launch again (see the test of the uncertain launch).
+    if (point !== 'the launch reaches herdr' || fate !== 'herdr goes on')
+      for (const client of ['goes on', 'restarts'])
+        test(`an input gets its conversation in one agent when the connection is lost before ${point}, ${fate} and the client ${client}`, (t) =>
+          inputArrives(t, (f) => {
+            const reconnect = loseConnection(f, point);
+            return async () => {
+              assert.deepEqual(f.state.inputs, []);
+              then(f);
+              reconnect();
+              if (client === 'restarts') await f.restart();
+            };
+          }));
+    // herdr can also change so fast that the client loses no request.
+    if (fate !== 'herdr goes on')
+      test(`an input gets its conversation in one agent when ${fate} right before ${point}`, (t) =>
+        inputArrives(t, (f) => {
+          const [side, method, now = () => true] = points[point];
+          let done = false;
+          f.state[side] = (m: string) => {
+            if (done || m !== method || !now(f)) return;
+            done = true;
+            then(f);
+          };
+        }));
+  }
+test('an agent that dies on the same server of herdr before it is registered fails its start for good', async (t) => {
+  const f = await setup(t);
+  f.state.before = (m) => (m === 'agent.control' ? null : undefined);
+  await assert.rejects(resume(f, 'op'), { code: 'runtime_unreachable' });
+  f.state.before = () => undefined;
+  f.state.agents = [];
+  await assert.rejects(resume(f, 'op'), { code: 'start_failed' });
+  await assert.rejects(resume(f, 'op'), { code: 'start_failed' });
+  assert.equal(launchCount(f), 1);
+});
+test('a start whose launch answer was lost takes the agent also when the client comes back after the deadline', async (t) => {
+  const f = await setup(t);
+  f.state.after = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
+  await assert.rejects(resume(f, 'op'), { code: 'runtime_unreachable' });
+  f.state.after = () => undefined;
+  await f.runtime.stop();
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 600000);
+  await f.restart();
+  const { process } = await resume(f, 'op');
+  assert.deepEqual(wentOnWith(f, process), [kept]);
+  assert.deepEqual(f.state.closed, []);
+  assert.equal(launchCount(f), 1);
+});
+// A client up to 44ee02c saved neither the server that got the launch nor, before the answer, the terminal.
+for (const then of ['takes over the agent', 'is cancelled'])
+  test(`a start that an older client left waiting for its answer ${then} after the update`, async (t) => {
+    const f = await setup(t);
+    f.state.after = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
+    await assert.rejects(resume(f, 'op'), { code: 'runtime_unreachable' });
+    f.state.after = () => undefined;
+    const { store } = f.runtime;
+    const { server, terminal, ref, ...older } = store.get('operation', 'op')!;
+    store.tx(() => store.save(older));
+    await f.restart();
+    if (then === 'is cancelled') {
+      await f.runtime.cancel('op');
+      assert.deepEqual(f.state.closed, ['term1']);
+    } else {
+      const { process } = await resume(f, 'op');
+      assert.deepEqual(wentOnWith(f, process), [kept]);
+      assert.deepEqual(f.state.closed, []);
+    }
+    assert.equal(launchCount(f), 1);
+  });
+for (const point of ['the launch is answered', 'the agent is claimed'])
+  test(`a start that is cancelled leaves no pane when herdr restarted after the connection was lost before ${point}`, async (t) => {
+    const f = await setup(t);
+    const reconnect = loseConnection(f, point);
+    await assert.rejects(resume(f, 'op'), { code: 'runtime_unreachable' });
+    reconnect();
+    f.state.saveLayout();
+    f.state.restart();
+    await f.runtime.cancel('op');
+    await assert.rejects(resume(f, 'op'), { code: 'start_failed' });
+    f.options.automatic = true;
+    await f.restart();
+    await f.runtime.processes();
+    await eventually(() => !f.state.agents.length);
+    assert.equal(launchCount(f), 1);
+  });
+
+// herdr answers a launch once the agent is ready for prompts, which takes seconds, up to a minute. The fixture is at that point: herdr
+// lists the agent, and the runtime waits for the answer.
+async function launching(f: Fixture, launch = () => resume(f, 'op')) {
+  const ready = Promise.withResolvers<void>();
+  f.state.ready = ready.promise;
+  const start = launch().then(
+    () => 'started',
+    (e) => e.code,
+  );
+  // The runtime notes which terminal it is as soon as herdr lists it.
+  await eventually(() => f.runtime.store.get('operation', 'op')?.terminal === 'term1').catch((e) => {
+    ready.resolve();
+    throw e;
+  });
+  return { start, ready };
+}
+test('a live handoff of herdr while an agent starts loses neither the agent nor its conversation', async (t) => {
+  const f = await setup(t);
+  const launches = watchLaunches(f);
+  const { start, ready } = await launching(f);
+  f.state.handoff();
+  assert.equal(await start, 'runtime_unreachable');
+  assert.equal(f.state.agents[0].name, undefined);
+  // The new server does not know that the agent still starts, and would type a prompt into it. The start waits.
+  await assert.rejects(resume(f, 'op'), { code: 'runtime_unreachable' });
+  ready.resolve();
+  await eventually(() => f.state.agents[0].agent_status === 'idle');
+  const { process } = await resume(f, 'op');
+  assert.deepEqual(launches, [{ on: kept, held: [] }]);
+  assert.deepEqual(f.state.closed, []);
+  assert.deepEqual(wentOnWith(f, process), [kept]);
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+});
+test('an agent that the new server of herdr does not recognize yet after a live handoff is not launched again', async (t) => {
+  const f = await setup(t);
+  const { start, ready } = await launching(f, () => f.runtime.start(f.spec, 'op'));
+  f.state.handoff();
+  assert.equal(await start, 'runtime_unreachable');
+  await assert.rejects(f.runtime.start(f.spec, 'op'), { code: 'runtime_unreachable' });
+  ready.resolve();
+  await eventually(() => f.state.agents[0].agent_status === 'idle');
+  await f.runtime.start(f.spec, 'op');
+  assert.equal(launchCount(f), 1);
+  assert.deepEqual(f.state.closed, []);
+});
+test('an agent that does not get ready in time after a live handoff of herdr is closed', async (t) => {
+  const f = await setup(t);
+  const { start } = await launching(f);
+  f.state.handoff();
+  assert.equal(await start, 'runtime_unreachable');
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 90000);
+  await assert.rejects(resume(f, 'op'), { code: 'start_failed', message: 'launch_timeout' });
+  assert.deepEqual(f.state.closed, ['term1']);
+});
+for (const [spec, launch] of Object.entries({
+  'that resumes a conversation': resume,
+  // The new server does not recognize the agent yet.
+  'of a new conversation': (f: Fixture, operation: string) => f.runtime.start(f.spec, operation),
+}))
+  test(`a start ${spec} leaves no pane when it is cancelled after a live handoff of herdr`, async (t) => {
+    const f = await setup(t);
+    const { start } = await launching(f, () => launch(f, 'op'));
+    f.state.handoff();
+    assert.equal(await start, 'runtime_unreachable');
+    await f.runtime.cancel('op');
+    assert.deepEqual(f.state.closed, ['term1']);
+  });
+
+// The launch answer was lost on a server of herdr that goes on, and the runtime knows the terminal of the start. What becomes of the start
+// depends on what herdr lists there. herdr keeps its name on the agent until the process ends, another program runs there or the agent was
+// not ready in time, and says launch_pending until the agent was idle for the first time. An agent that asks something as it starts is
+// pending until someone answers it (see reconcile_managed_agent_at in src/terminal/state.rs of herdr).
+type Fate = 'waits' | 'registered' | 'closed' | 'left alone';
+const moments = { 'before the deadline': 0, 'after the deadline': 1, 'when it is cancelled': 2 };
+const pending = { launch_pending: true };
+const nameless = { name: undefined };
+const sights: Record<string, [listed: object, ...fates: Fate[]]> = {
+  'its name and no kind yet': [{ ...pending, agent: undefined, agent_status: 'unknown' }, 'waits', 'closed', 'closed'],
+  'its name, still starting': [{ ...pending, agent_status: 'working' }, 'waits', 'closed', 'closed'],
+  'its name, idle but not ready yet': [pending, 'waits', 'closed', 'closed'],
+  'its name, blocked as it starts': [{ ...pending, agent_status: 'blocked' }, 'waits', 'closed', 'closed'],
+  'its name, ready': [{}, 'registered', 'registered', 'closed'],
+  'its name, ready and working': [{ agent_status: 'working' }, 'registered', 'registered', 'closed'],
+  'its name, ready and blocked': [{ agent_status: 'blocked' }, 'registered', 'registered', 'closed'],
+  'its name, ready, and no kind for a moment': [{ agent: undefined }, 'waits', 'closed', 'closed'],
+  'its name and another conversation': [{ agent_session: { value: 'another' } }, 'closed', 'closed', 'closed'],
+  'no name, idle': [nameless, 'registered', 'registered', 'closed'],
+  'no name, working': [{ ...nameless, agent_status: 'working' }, 'waits', 'closed', 'closed'],
+  'no name, blocked': [{ ...nameless, agent_status: 'blocked' }, 'waits', 'closed', 'closed'],
+  'no name and another kind': [{ ...nameless, agent: 'claude' }, 'closed', 'closed', 'closed'],
+  'no agent, only the pane': [{ ...nameless, unrecognized: true }, 'closed', 'closed', 'closed'],
+  'the name of another agent': [{ name: 'another' }, 'left alone', 'left alone', 'left alone'],
+  'the name of another agent and no kind': [
+    { name: 'another', agent: undefined },
+    'left alone',
+    'left alone',
+    'left alone',
+  ],
+};
+for (const [sight, [listed, ...fates]] of Object.entries(sights))
+  for (const [moment, at] of Object.entries(moments))
+    for (const client of ['goes on', 'restarts'])
+      test(`a start whose answer was lost: herdr lists ${sight}, ${moment}, the client ${client}: ${fates[at]}`, async (t) => {
+        const f = await setup(t);
+        const { start } = await launching(f);
+        f.state.disconnect();
+        assert.equal(await start, 'runtime_unreachable');
+        const [a] = f.state.agents;
+        const { name } = a;
+        const ready = { launch_pending: undefined, agent: 'codex', agent_status: 'idle' };
+        Object.assign(a, ready, listed);
+        const now = Date.now();
+        t.mock.method(Date, 'now', () => now + (at === 1 ? 90000 : 0));
+        if (client === 'restarts') await f.restart();
+        const fate = fates[at];
+        if (at === 2) await f.runtime.cancel('op');
+        else {
+          const outcome = await resume(f, 'op').then(
+            () => 'started',
+            (e) => e.code,
+          );
+          const codes: Record<string, string> = { waits: 'runtime_unreachable', registered: 'started' };
+          assert.equal(outcome, codes[fate] ?? 'start_failed');
+        }
+        assert.deepEqual(f.state.closed, fate === 'closed' ? ['term1'] : []);
+        if (fate !== 'closed') assert.equal(a.remote_answers, fate === 'registered');
+        if (fate === 'waits') {
+          Object.assign(a, ready, { name });
+          const { process } = await resume(f, 'op');
+          assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+        }
+        assert.equal(launchCount(f), 1);
+      });
+test('a start that is cancelled before the runtime knows its terminal closes the agent, also when herdr lists no kind yet', async (t) => {
+  const f = await setup(t);
+  f.state.after = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
+  await assert.rejects(resume(f, 'op'), { code: 'runtime_unreachable' });
+  f.state.after = () => undefined;
+  Object.assign(f.state.agents[0], pending, { agent: undefined, agent_status: 'unknown' });
+  await f.runtime.cancel('op');
+  assert.deepEqual(f.state.closed, ['term1']);
+});
+test('a cancelled start that nobody saw for a while closes its agent when herdr lists it after all', async (t) => {
+  const f = await setup(t);
+  f.state.before = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
+  await assert.rejects(resume(f, 'op'), { code: 'runtime_unreachable' });
+  f.state.before = () => undefined;
+  await f.runtime.cancel('op');
+  f.state.agents.push(agent(1, f.runtime.store.get('operation', 'op')?.name));
+  await f.runtime.stop();
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now + 600000);
+  await f.restart();
+  assert.deepEqual(f.state.closed, ['term1']);
+});
+test('an agent whose kind herdr does not list right as it is registered goes on', async (t) => {
+  const f = await setup(t);
+  f.state.before = (m) => {
+    if (m !== 'session.snapshot') return;
+    const opened = f.api.requests.some((r) => r.method === 'agent.events.open');
+    Object.assign(f.state.agents[0] ?? {}, { agent: opened ? undefined : 'codex' });
+  };
+  const { process } = await resume(f, 'op');
+  f.state.before = () => undefined;
+  f.state.agents[0].agent = 'codex';
+  assert.deepEqual(await f.runtime.deliver(process, input), { delivered: true });
+});
+// Moves the pane of the first agent to another workspace right before the first request of operation reaches herdr.
+function moveBefore(f: Fixture, operation: string) {
+  let moved = false;
+  f.state.before = (m, params) => {
+    if (m !== 'agent.control' || params.operation !== operation || moved) return;
+    moved = true;
+    f.state.agents[0].pane_id = 'w9:p1';
+  };
+}
+test('a start whose pane moves right before it is claimed leaves no agent behind when it fails', async (t) => {
+  const f = await setup(t);
+  moveBefore(f, 'pane.set_remote_answers');
+  await assert.rejects(resume(f, 'op'), { code: 'start_failed' });
+  assert.deepEqual(f.state.closed, ['term1']);
+});
+test('a cancelled start whose pane moves right before it is closed is closed at the next try', async (t) => {
+  const f = await setup(t);
+  const { start } = await launching(f);
+  f.state.disconnect();
+  assert.equal(await start, 'runtime_unreachable');
+  moveBefore(f, 'pane.close');
+  await f.runtime.cancel('op');
+  assert.deepEqual(f.state.closed, []);
+  await f.runtime.collect();
+  assert.deepEqual(f.state.closed, ['term1']);
+});
+test('an agent that does not get ready in time is closed, so that it does not keep the conversation', async (t) => {
+  const f = await setup(t);
+  const { start, ready } = await launching(f);
+  // herdr takes the name back from an agent that is not ready in time and leaves it open (see NotReady in src/api/agent_start.rs).
+  delete (f.state.agents[0] as any).name;
+  f.state.after = (m) => (m === 'agent.start_in_new_workspace' ? { error: { code: 'timeout' } } : undefined);
+  ready.resolve();
+  assert.equal(await start, 'start_failed');
+  assert.deepEqual(f.state.closed, ['term1']);
+});
+
+// Preparing a launch runs git and the CLI, for up to a minute. git waits here until the test has done what happens meanwhile.
+async function preparing(f: Fixture, operation: string, meanwhile: () => void) {
+  const bin = path.join(f.spec.cwd, 'bin');
+  const [runs, goOn] = ['runs', 'go-on'].map((name) => path.join(f.spec.cwd, name));
+  fs.mkdirSync(bin);
+  const wait = `while [ ! -e '${goOn}' ]; do sleep 0.01; done`;
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ntouch '${runs}'\n${wait}\nexit 1\n`, { mode: 0o700 });
+  const { env } = f.options;
+  Object.assign(f.options, { env: { ...env, PATH: `${bin}:/usr/bin:/bin` } });
+  haveTranscript(f);
+  const start = f.runtime.start({ ...f.spec, instructions: 'be brief', resume: kept }, operation).then(
+    () => 'started',
+    (e) => e.code,
+  );
+  await eventually(() => fs.existsSync(runs));
+  meanwhile();
+  fs.writeFileSync(goOn, '');
+  const outcome = await start;
+  Object.assign(f.options, { env });
+  return outcome;
+}
+for (const [state, arrange] of Object.entries(restored))
+  test(`a conversation gets one agent when herdr restarts while its launch is prepared and the closed pane is back and ${state}`, async (t) => {
+    const f = await setup(t);
+    await resume(f, 'first');
+    await restartHerdr(f);
+    const launches = watchLaunches(f);
+    // herdr has not saved yet that the pane is closed.
+    const start = preparing(f, 'second', () => {
+      f.state.restart();
+      arrange(f.state.agents[0]);
+    });
+    assert.equal(await start, 'runtime_unreachable');
+    assert.deepEqual(launches, []);
+    assert.equal(f.runtime.store.get('operation', 'second'), undefined);
+    const { process } = await resume(f, 'second');
+    assert.deepEqual(launches, [{ on: kept, held: [] }]);
+    assert.deepEqual(f.state.closed, ['term1-restored', 'term1-restored2']);
+    assert.deepEqual(wentOnWith(f, process), [kept]);
+  });
+test('a conversation that someone opens while its launch is prepared gets no second agent', async (t) => {
+  const f = await setup(t);
+  const launches = watchLaunches(f);
+  const other = { ...agent(7), agent_session: { value: kept } };
+  const start = preparing(f, 'op', () => f.state.agents.push(other));
+  assert.equal(await start, 'runtime_unreachable');
+  assert.deepEqual(launches, []);
+  const { process } = await resume(f, 'op');
+  assert.deepEqual(launches, [{ on: 'new', held: ['term7'] }]);
+  assert.deepEqual(wentOnWith(f, process), [undefined]);
+  assert.deepEqual(f.state.closed, []);
+});
+test('an agent goes on alone when herdr restarted right before its launch arrived and restored the closed pane again', async (t) => {
+  const f = await setup(t);
+  await resume(f, 'first');
+  await restartHerdr(f);
+  f.state.before = (m) => {
+    if (m === 'agent.start_in_new_workspace') f.state.restart();
+  };
+  const { process } = await resume(f, 'second');
+  assert.deepEqual(wentOnWith(f, process), [kept]);
+  assert.deepEqual(
+    f.state.agents.map((a) => [a.agent_session.value, a.remote_answers]),
+    [[kept, true]],
+  );
+});
+
+// The runtime closes the restored panes on its own, one after the other.
+async function closing(f: Fixture, asFirstCloses: () => void) {
+  await f.runtime.start(f.spec, 'one');
+  await f.runtime.start(f.spec, 'two');
+  await restartHerdr(f);
+  f.state.before = (m) => {
+    if (m === 'agent.control' && !f.state.closed.length) asFirstCloses();
+  };
+  f.options.automatic = true;
+  await f.restart();
+  await f.runtime.processes();
+}
+test('no pane is closed any more once the runtime stops', async (t) => {
+  const f = await setup(t);
+  let stopped: Promise<void> | undefined;
+  await closing(f, () => (stopped = f.runtime.stop()));
+  await eventually(() => !!stopped);
+  await stopped;
+  assert.deepEqual(f.state.closed, ['term1-restored']);
+});
+test('no pane is closed any more once the runtime has lost its database', async (t) => {
+  const f = await setup(t);
+  await closing(f, () => fs.renameSync(f.file, `${f.file}.lost`));
+  await eventually(() => f.runtime.store.failed);
+  assert.deepEqual(f.state.closed, ['term1-restored']);
+});
+const ends: Record<string, (f: Fixture) => unknown> = {
+  'the runtime stops': (f) => f.runtime.stop(),
+  'the runtime has lost its database': (f) => fs.renameSync(f.file, `${f.file}.lost`),
+};
+for (const [end, happens] of Object.entries(ends))
+  test(`a start that closes two restored panes leaves the second one alone when ${end} meanwhile`, async (t) => {
+    const f = await setup(t);
+    // The first agent left the conversation for another one, and a second one went on with it.
+    await resume(f, 'first');
+    f.state.agents[0].agent_session.value = 'another';
+    await resume(f, 'second');
+    await restartHerdr(f);
+    let ended: unknown;
+    f.state.before = (m) => {
+      if (m === 'agent.control' && !f.state.closed.length) ended = happens(f);
+    };
+    await assert.rejects(resume(f, 'third'), { code: 'runtime_unreachable' });
+    await ended;
+    assert.deepEqual(f.state.closed, ['term1-restored']);
+  });
+test('what the owner asks for does not wait until all restored panes are closed', async (t) => {
+  const f = await setup(t);
+  let closedBefore: number | undefined;
+  await closing(f, () => {
+    void f.runtime.processes();
+    void f.runtime.head();
+    void f.runtime.detach('nobody').catch(() => (closedBefore = f.state.closed.length));
+  });
+  await eventually(() => f.state.closed.length === 2);
+  assert.equal(closedBefore, 1);
 });

@@ -65,8 +65,8 @@ const checks = [
   ],
   [
     runtime,
-    'a.terminal_id === p.terminal : a.name === p.name',
-    'a.terminal_id === p.terminal : a.name.startsWith(p.name)',
+    'agents.find((a) => a.name === p.name)?.terminal_id;',
+    'agents.find((a) => a.name?.startsWith(p.name!))?.terminal_id;',
     'start and attach recover',
   ],
   [
@@ -88,17 +88,13 @@ const checks = [
     '',
     'claude commits a fresh',
   ],
+  [runtime, "if (a.remote_answers && p.cleanup === 'closed')", 'if (false)', 'cancel closes'],
+  [runtime, 'if (a?.remote_answers) {', 'if (false) {', 'cancel closes'],
   [
     runtime,
-    "if (failed || a.remote_answers) await this.#control(p, 'pane.close', { pane_id: p.ref });",
-    '',
-    'cancel closes',
-  ],
-  [
-    runtime,
-    "await this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: false });",
-    'void 0;',
-    'cancel closes',
+    "try {\n        await this.#control(p, 'pane.close', { pane_id: p.ref });",
+    'try {',
+    'cancel after lost start finds only',
   ],
   [
     runtime,
@@ -136,7 +132,7 @@ const checks = [
   ],
   [journal, 'gapFromByte: offset', 'gapFromByte: 0', 'verified replies precede'],
   [journal, 'exit(\n      store,\n      p,', 'if(false)exit(store,p,', 'long waits renew'],
-  [runtime, "if (p.state === 'claimed' && p.log)", 'if(false)', 'registration that loses'],
+  [runtime, "if (!listed && p.state === 'claimed' && p.log)", 'if(false)', 'registration that loses'],
   [
     runtime,
     '(await this.#snapshot()).agents.find((a) => same(p, a) && a.remote_answers)',
@@ -216,11 +212,11 @@ const checks = [
     '',
     'paused sessions are notified',
   ],
-  [runtime, 'if (!failed && !p.paused) return;', 'if (!failed) return;', 'during cleanup'],
-  [runtime, 'if (!p.failure || this.store.failed) throw cleanupError;', 'throw cleanupError;', 'definitive if cleanup'],
+  [runtime, 'if (!p.paused) return;', 'return;', 'during cleanup'],
+  [runtime, 'if (!p.failure || this.store.failed) throw e;', 'throw e;', 'definitive if cleanup'],
   // 7. An unrelated stream cannot block admission or recovery.
   [runtime, 'if (error && !recovering)', 'if(error)', 'recovery isolates lost launch'],
-  [runtime, "p.failure = 'gone_before_registration';", '', 'recovery isolates lost launch'],
+  [runtime, "p.failure ??= 'gone_before_registration';", '', 'recovery isolates lost launch'],
   [
     runtime,
     'if (manual && !manual.agent_session?.value)',
@@ -293,7 +289,7 @@ const checks = [
   [journal, ' || e.tail_excluded === true', '', 'close reads the codex tail'],
   [journal, 'turnId || deliveries.length ?', 'turnId ?', 'exit timeout reports'],
   [runtime, 'const exitWait = 25000;', 'const exitWait = 24000;', 'exit timeout reports'],
-  [runtime, "if (!failed && !p.paused && p.cleanup === 'closed')", 'if(false)', 'close reads the codex tail'],
+  [runtime, "if (!p.paused && p.cleanup === 'closed')", 'if(false)', 'close reads the codex tail'],
   [
     runtime,
     "if (category === 'unavailable')",
@@ -302,17 +298,17 @@ const checks = [
   ],
   [
     runtime,
-    "if (p.state === 'creating' && p.launchUntil) throw unreachable('launch pending');",
+    "if (Date.now() < (p.launchUntil ?? 0)) throw unreachable('launch pending');",
     '',
     'uncertain launch arrives',
   ],
-  [runtime, 'Date.now() >= p.launchUntil)', 'false)', 'uncertain launch timeout'],
-  [runtime, 'if (!created && p.launchUntil) return;', '', 'uncertain launch cancel'],
+  [runtime, 'Date.now() < (p.launchUntil ?? 0)', 'true', 'uncertain launch timeout'],
+  [runtime, 'if (Date.now() < p.launchUntil + launchTimeout) return;', '', 'uncertain launch cancel'],
   [runtime, 'p.launchUntil = Date.now() + launchTimeout;', '', 'uncertain launch timeout'],
   [
     runtime,
-    "p.failure = 'gone_before_registration';\n      p.state = 'failed';",
-    "p.failure = 'gone_before_registration';p.state = 'exited';",
+    "p.failure ??= 'gone_before_registration';\n      if (p.name) await this.#giveUp(p);",
+    "p.failure ??= 'gone_before_registration';\n      if (p.name) { p.state = 'exited'; this.#save(p); }",
     'vanished registration fails',
   ],
   [
@@ -430,9 +426,9 @@ const checks = [
   [fake, 'paused: pauses.get(log) ?? null,', 'paused: null,', 'sampled wait shares'],
   // Late session binding, bounded reconciliation and registration.
   [journal, 'bindSession(store, p, item.source_id[1]);', 'void 0;', 'readerless close learns'],
-  [runtime, 'Date.now() >= p.launchUntil + launchTimeout', 'false', 'cleanup expires'],
+  [runtime, 'Date.now() < p.launchUntil + launchTimeout', 'true', 'cleanup expires'],
   [runtime, 'p.cleanupAbandonedAt = Date.now();', '', 'cleanup expires'],
-  [runtime, 'if (this.store.failed || !transient(e)) throw e;', 'throw e;', 'cleanup transport loss'],
+  [runtime, 'if (!p.failure || this.store.failed) throw e;', 'throw e;', 'cleanup transport loss'],
   [runtime, 'info.journal.loading === true', 'false', 'loading waits on first open'],
   [runtime, 'if (!e.loading) throw e;', 'throw e;', 'loading waits on first open'],
   [
@@ -496,12 +492,7 @@ const checks = [
   [fake, 'staleIdle.delete(log);', 'void 0;', 'idle sequence changes'],
   [runtime, "if (e.refusal === 'instance_conflict')", 'if(false)', 'takeover conflict after runtime.db loss'],
   [runtime, "old.failure ?? 'operation failed'", "'operation failed'", 'takeover conflict after runtime.db loss'],
-  [
-    runtime,
-    'if (!p.failure || this.store.failed) throw cleanupError;',
-    'throw cleanupError;',
-    'takeover conflict survives lost release',
-  ],
+  [runtime, 'if (!p.failure || this.store.failed) throw e;', 'throw e;', 'takeover conflict survives lost release'],
   [fake, 'instance !== p.instance &&', '', 'Herdr instance conflict only guards'],
   [fake, 'other.process === a &&', '', 'Herdr instance conflict only guards'],
   [
@@ -570,7 +561,7 @@ const checks = [
   ['relay.ts', 'writeStarted = true;', '', 'lost prompt after typing'],
   ['relay.ts', 'notSent: !writeStarted', 'notSent: false', 'handoff before connect refused'],
   [runtime, 'error.notSent === true', 'false', 'handoff before connect missing'],
-  [runtime, 'if (e.notSent)', 'if(false)', 'handoff before connect refused'],
+  [runtime, 'if (e.notSent) {', 'if (false) {', 'handoff before connect refused'],
   [runtime, 'this.#rejectPrompt(p, request);\n          throw e;', 'throw e;', 'handoff before connect missing'],
   [runtime, 'throw unreachable(e.refusal);', 'return agent;', 'foreground conflict before'],
   // A foreground return may advance only the verified epoch.
@@ -613,8 +604,8 @@ const checks = [
   [runtime, "if (p.closePending === 'gap')", 'if(false)', 'detach recovers a paused close'],
   [
     runtime,
-    'if (p.closePending) return this.#closeStream(p);\n    const failed',
-    'const failed',
+    "if (p.closePending) return this.#closeStream(p);\n    if (p.state === 'cleanup')",
+    "if (p.state === 'cleanup')",
     'detach marks its intentional gap',
   ],
   [
@@ -653,8 +644,8 @@ const checks = [
   [runtime, 'if (p.ack < p.position) await this.#drain(p);', '', 'detach final ack loss'],
   [
     runtime,
-    "if (!failed && !p.paused && p.cleanup === 'closed')",
-    "if (!failed && !p.paused && (!a || p.cleanup === 'closed'))",
+    "if (!p.paused && p.cleanup === 'closed')",
+    "if (!p.paused && (!a || p.cleanup === 'closed'))",
     'detach during suspension',
   ],
   [journal, 'delete p.closePending;', '', 'detach commits the tail'],
@@ -813,7 +804,12 @@ const checks = [
   // A takeover of records that cannot be read is refused and leaves nothing behind, and a fault that shows later is reported once.
   [runtime, 'if (!p.name) this.#awaitFirstSample(p, health);', '', 'the journal cannot read is not taken over'],
   [runtime, '&& !movedFaults.includes(first.paused)', '', 'the first sample finds source_changed'],
-  [runtime, 'if (!p.name && p.log)', 'if (false)', 'can be once they are readable'],
+  [
+    runtime,
+    'if (p.log)\n      await this.#seal(p)',
+    'if (false)\n      await this.#seal(p)',
+    'can be once they are readable',
+  ],
   [runtime, 'if (!fault.told)', '', 'cannot read either are reported once'],
   [
     runtime,
@@ -828,6 +824,118 @@ const checks = [
     '!Array.isArray(requests)',
     'permission details from a reused pane',
   ],
+  // 12. A pane that Herdr restored gives its conversation back, and nothing of others is closed.
+  [
+    runtime,
+    'await this.#freeConversation(agents, resume)',
+    'agents',
+    'while its restored pane reports its conversation',
+  ],
+  [runtime, '[a.agent_session?.value, p.session, p.resume]', '[a.agent_session?.value]', 'reports no conversation yet'],
+  [
+    runtime,
+    'if (!this.#clearing && this.#server !== this.#cleared) void this.#clearRestored();',
+    '',
+    'go away without any input',
+  ],
+  [runtime, 'if (left) throw left;', '', 'holds up neither the others'],
+  [runtime, '(a) => a.terminal_id === agent.terminal_id)', '() => true)', 'does not wait until all restored panes'],
+  [runtime, 'this.#checkOpen();\n      try {', 'try {', 'when the runtime stops meanwhile'],
+  [runtime, 'this.#checkOpen();\n      try {', 'try {', 'when the runtime has lost its database meanwhile'],
+  [runtime, 'found.filter(({ process }) => over(process))', 'found', 'still takes the process'],
+  [
+    runtime,
+    "if (find(left).length) throw unreachable(refusal ? diagnostic(refusal) : 'restored_pane_open');",
+    '',
+    'refuses',
+  ],
+  [runtime, '|| process.terminal === terminal_id', '', 'goes on in its terminal'],
+  [runtime, "exited === 'detached' ? [] :", '', 'let go of stays in its terminal'],
+  [runtime, 'p.paneName = manual!.name;', '', 'all but the name changed'],
+  [store, "and json_extract(record,'$.state')<>'failed'", '', 'take over its restored pane in vain'],
+  // The conversation is still free as the launch goes out, on the server that gets it.
+  [
+    runtime,
+    "if (taken((await this.#snapshot()).agents)) throw unreachable('conversation_taken');",
+    '',
+    'someone opens',
+  ],
+  [
+    runtime,
+    "if ((await this.#info(true)).server !== p.server) throw unreachable('herdr_restarted');",
+    '',
+    'the closed pane is back and reports no conversation yet',
+  ],
+  [runtime, 'if (p.name && p.resume) {', 'if (false) {', 'goes on alone'],
+  [runtime, 'if (e.notSent) this.#releaseOperation(p);', '', 'goes away right before the launch'],
+  // A launch that ended with its server is not taken for one that failed, nor a restored agent for the launched one.
+  [
+    runtime,
+    'const moved = (await this.#info(true)).server !== p.server;',
+    'const moved = false;',
+    'restarts without the pane',
+  ],
+  [
+    runtime,
+    'const moved = (await this.#info(true)).server !== p.server;',
+    'const moved = true;',
+    'dies on the same server',
+  ],
+  [
+    runtime,
+    'if (p.terminal && found?.agent) return false;',
+    'if (found?.agent) return false;',
+    'herdr restarts with the pane',
+  ],
+  [
+    runtime,
+    'if (p.name) await this.#ended(p, this.#paneOfStart(p, await this.#snapshot()));',
+    '',
+    'herdr restarts with the pane right before the agent is claimed',
+  ],
+  [runtime, 'p.operation = p.process;', '', 'restarts without the pane'],
+  // An agent goes on through a live handoff, also while it starts.
+  [runtime, 'await this.#pinLaunch(p, launching);', '', 'handoff of herdr while an agent starts'],
+  [runtime, 'moved && !(p.terminal && found)', 'moved', 'does not recognize yet after a live handoff'],
+  [
+    runtime,
+    'return p.terminal !== undefined && !moved;',
+    'return p.terminal !== undefined;',
+    'does not recognize yet after a live handoff',
+  ],
+  [runtime, "['idle', 'done'].includes(agent.agent_status)", 'true', 'lists no name, working, before the deadline'],
+  // Only a ready agent is registered. Whatever else is in the terminal of a start that failed or was cancelled is closed, except the agent
+  // of someone else.
+  [runtime, 'agent.name ? !agent.launch_pending', 'agent.name ? true', 'blocked as it starts, after the deadline'],
+  [runtime, 'agent?.agent !== undefined &&', '', 'no kind for a moment, before the deadline'],
+  [runtime, '|| (agent?.name && agent.name !== p.name)', '', 'lists the name of another agent, before the deadline'],
+  [
+    runtime,
+    '|| (agent?.name && agent.name !== p.name)',
+    '',
+    'lists the name of another agent and no kind, when it is cancelled',
+  ],
+  [runtime, 'if (found) {', 'if (found?.agent?.agent) {', 'lists its name and no kind yet, when it is cancelled'],
+  [runtime, 'if (found) {', 'if (found?.agent) {', 'a new conversation leaves no pane when it is cancelled'],
+  [
+    runtime,
+    "if (e.code === 'process_not_found') return;\n        throw e;",
+    '',
+    'whose pane moves right before it is closed',
+  ],
+  [
+    runtime,
+    "if (!p.name && (e.code === 'process_not_found'",
+    "if ((e.code === 'process_not_found'",
+    'whose pane moves right before it is claimed',
+  ],
+  [
+    runtime,
+    'const current = listedIn(await this.#snapshot());',
+    'const current = (await this.#snapshot()).agents.find((a) => same(p, a));',
+    'does not list right as it is registered',
+  ],
+  [fake, 'a.launch_pending ? undefined : a.name', 'a.name', 'saved without its name'],
   // Check the peer used for fault injection against the socket contract.
   [fake, 'verified.has(kind) &&', '', 'Herdr socket contract ready'],
   [fake, 'after < floor', 'false', 'Herdr socket contract cursor'],

@@ -16,7 +16,7 @@
 
 `Sessions.open` 启动 Agent，Agent 就绪后才返回；固定能力缺项报 `kind_unsupported`，其他启动失败报 `start_failed`（机器不在线报 `machine_offline`），不留下会话。上层可以指定会话 ID（`open(参数, { id })`）：有的上层要在 Agent 就绪之前就把 ID 交出去，之后用这个 ID 找回会话。这个 ID 已经有会话在用时报 `invalid_params`，不启动 Agent，什么都不改；同一个 ID 的两次 `open` 同时进行时，后完成的那次报 `invalid_params`，关掉它启动的 Agent，接管的 Agent 则只放开（运行时的 `detach`），不关：那是有人在终端里用着的 Agent。没能启动的会话不留下，它的 ID 可以再用。
 
-启动参数带着要接着的对话（`resume`，例如话题在会话结束以后重新打开时）时，会话记下它在接着哪个对话，但不把请求里的对话当成会话的对话：运行时的 `started` 事件说 Agent 确实接着这个对话启动了，会话的对话才是它。运行时启动了 Agent 却没有接着这个对话（`started` 不带 `resume`，例如机器上有一个活着的 Agent 正在这个对话上），或者接着它启动失败、换了一个新对话再启动（和会话里重新启动 Agent 一样，见下面「进程退出不等于会话结束」）时，会话报 `resume.failed`，`conversation` 是没能接着的那个对话；在 Agent 报上新的对话 ID 之前，会话没有对话。会话记下的启动参数不带 `resume`，之后跟着 Agent 报上来的对话 ID，所以以后重新启动或者 `renew` 都不会回到当初接着的那个对话。
+启动参数带着要接着的对话（`resume`，例如话题在会话结束以后重新打开时）时，会话记下它在接着哪个对话，但不把请求里的对话当成会话的对话：运行时的 `started` 事件说 Agent 确实接着这个对话启动了，会话的对话才是它。运行时启动了 Agent 却没有接着这个对话（`started` 不带 `resume`，例如机器上有一个不归 norn 管的 Agent 正在这个对话上），或者接着它启动失败、换了一个新对话再启动（和会话里重新启动 Agent 一样，见下面「进程退出不等于会话结束」）时，会话报 `resume.failed`，`conversation` 是没能接着的那个对话；在 Agent 报上新的对话 ID 之前，会话没有对话。会话记下的启动参数不带 `resume`，之后跟着 Agent 报上来的对话 ID，所以以后重新启动或者 `renew` 都不会回到当初接着的那个对话。
 
 `open(参数, { consumers })` 让 `consumers` 里的每个消费方（`{ consumer, types }`，和 `subscribe` 的参数一样）在记下会话的同一个事务里订阅它，所以它们从会话的第一个事件起都收得到，包括开会话时就报的 `resume.failed`；`open` 返回之后再 `subscribe` 会错过这些事件。消费方会话不在或者已经结束时，和 `subscribe` 一样报 `session_not_found` 或 `closed`，不启动 Agent；Agent 启动期间消费方会话结束了的，不订阅它，会话照常打开。
 
@@ -177,7 +177,7 @@ Claude、Antigravity 这类 Agent 把说的每段话先当作进展报上来，�
 
 两次都没能启动时，会话没有 `startRetryAfter` 的，排着的输入以 `failed`（`start_failed`）结束。有 `startRetryAfter` 的，输入继续排着，什么都不失败：会话报一次 `stuck`（`start_failed`），过 `startRetryAfter` 之后的 `tick` 再试，期间来了新的输入（包括会话层转交来的）就马上再试；再试还是失败时不再报 `stuck`，直到启动成功或者等的原因变了。这样排着的输入里上层补不回来的（例如 renew 带到新上下文的回复，见下面「换新的上下文」）不会因为一次启动失败就丢掉；不设 `startRetryAfter` 的上层照旧在 `failed` 里拿到结果，自己决定怎么办。
 
-重新启动遇到断线时，保留原操作 ID 等待恢复。只有明确的恢复失败才允许改用新对话。
+重新启动遇到断线时，保留原操作 ID 等待恢复。只有明确的恢复失败才允许改用新对话。Herdr 重启后会自己恢复 norn 的 pane 并接着里面的对话，机器先关掉这样的 pane 再接着对话启动；暂时关不掉时和断线一样等待，不改用新对话（见 [机器和客户端](machines.md) 的「Herdr 重启后恢复的 pane」）。
 
 ## 空闲的 Agent
 

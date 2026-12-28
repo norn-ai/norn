@@ -53,7 +53,13 @@ type Options = Scope & {
   preview?: (ref: string, seq: number) => Promise<{ text: string; truncated: boolean } | null>;
 };
 type Agent = HerdrAgent & { terminal_id: string; title?: string };
-type Snapshot = Omit<HerdrSnapshot, 'agents'> & { agents: Agent[] };
+// herdr lists every pane, and as agents those whose program it recognizes as one or that have a name.
+type Snapshot = Omit<HerdrSnapshot, 'agents' | 'panes'> & {
+  agents: Agent[];
+  panes: (HerdrSnapshot['panes'][number] & { terminal_id: string })[];
+};
+// The pane of a start, the agent that herdr lists in it, and whether that agent takes prompts (see #paneOfStart).
+type StartPane = { pane: Snapshot['panes'][number]; agent?: Agent; ready: boolean };
 // A selector binds an unclaimed pane to the instance shown by the picker.
 const instance = (a: Agent) =>
   createHash('sha256')
@@ -86,6 +92,8 @@ const unreachable = (message: string) => failure('runtime_unreachable', message)
 const sameTerminal = (p: Registration, a: Agent) => a.terminal_id === p.terminal && a.agent === p.kind;
 const same = (p: Registration, a: Agent) =>
   sameTerminal(p, a) && (!p.session || !a.agent_session?.value || a.agent_session.value === p.session);
+// Whether the runtime has recorded that process p is over. Its last records may still have to be read then (see #retire).
+const over = (p: Registration) => p.state === 'exited' || p.state === 'failed' || p.ending !== undefined;
 const transient = (e: Error & { code?: string }) => e.code === 'runtime_unreachable' || e.code === 'timed_out';
 // Whether the terminal of agent a, whose process is p, has no work left, for
 // the quiet window of #reconcile. herdr reports an idle agent as done until
@@ -134,6 +142,8 @@ const diagnostic = (value: unknown) =>
 const faultOf = (e: Error & { code?: unknown; refusal?: unknown; fault?: string }) =>
   e.fault ?? (e.refusal || !e.code ? diagnostic(e.refusal ?? e.message) : e.message);
 const launchTimeout = 90000;
+// How often the runtime looks for the terminal of an agent while herdr launches it (see #pinLaunch).
+const launchPollMs = 100;
 const backoff = 5000;
 const exitWait = 25000;
 // How long a takeover waits for the first sample of the agent's records. The journal takes one within about 250 ms, so 3 seconds is ample
@@ -186,6 +196,9 @@ export class DurableRuntime implements AgentRuntime {
   #interruptions = new Map<string, string>();
   #health?: Health;
   #server?: string;
+  // The server of herdr that has no pane left which it restored from a process of this runtime (see #clearRestored).
+  #cleared?: string;
+  #clearing = false;
   // herdr may not be the server that answered last: it was out of reach or failed since, and may have restarted meanwhile. Its next answer
   // to a read is taken only after the runtime asked it again which server and journal it is (see refresh).
   #recheck = false;
@@ -271,6 +284,36 @@ export class DurableRuntime implements AgentRuntime {
     for (const known of [this.#verified, this.#interruptions])
       for (const id of known.keys()) if (!active.has(id)) known.delete(id);
     for (const [id, c] of this.#readers) if (!active.has(id)) c.abort();
+    if (!this.#clearing && this.#server !== this.#cleared) void this.#clearRestored();
+  }
+  // Closes the panes that the present server of herdr restored from processes of this runtime (see #restored), also when no input ever asks
+  // for their conversations. Only a server that starts anew restores panes, so each server needs this once; the runtime hears of a new one
+  // when it asks about the journal (see #info). It goes on until none is left: a process that ended with the server before is over only once
+  // its records are read, and herdr can fail to close a pane. Each pane takes its own turn in the queue, so that nothing else waits for all.
+  async #clearRestored() {
+    this.#clearing = true;
+    let logged: string | undefined;
+    while (!this.#stopped && !this.store.failed && this.#server !== this.#cleared) {
+      const server = this.#server;
+      try {
+        const found = await this.#run(async () => this.#restored((await this.#snapshot()).agents));
+        let left: Error | undefined;
+        for (const { agent } of found)
+          await this.#run(async () =>
+            this.#closeRestored((await this.#snapshot()).agents, (a) => a.terminal_id === agent.terminal_id),
+          ).catch((e) => {
+            left ??= e;
+          });
+        if (left) throw left;
+        this.#cleared = server;
+      } catch (e) {
+        const reason = faultOf(e);
+        if (reason !== logged && !this.#stopped) this.#options.log('restored panes left: ' + reason);
+        logged = reason;
+        await delay(backoff, undefined, { ref: false });
+      }
+    }
+    this.#clearing = false;
   }
   async #listen(previous: Registration, signal: AbortSignal) {
     try {
@@ -391,11 +434,14 @@ export class DurableRuntime implements AgentRuntime {
   #wake() {
     for (const wake of this.#waiters) wake();
   }
+  #checkOpen() {
+    if (this.#stopped) throw unreachable('runtime stopped');
+    this.store.check();
+  }
   #run<T>(work: () => Promise<T>) {
     const next = this.#queue
       .then(async () => {
-        if (this.#stopped) throw unreachable('runtime stopped');
-        this.store.check();
+        this.#checkOpen();
         return work();
       })
       .catch((e) => {
@@ -542,6 +588,7 @@ export class DurableRuntime implements AgentRuntime {
     if (
       !isRecord(snapshot) ||
       !Array.isArray(snapshot.agents) ||
+      !Array.isArray(snapshot.panes) ||
       snapshot.agents.some((a) => !a.terminal_id || !a.pane_id)
     )
       throw unreachable('snapshot');
@@ -653,6 +700,59 @@ export class DurableRuntime implements AgentRuntime {
         this.store.save(p);
       });
     }
+  }
+  // The panes among agents that herdr restored from processes of this runtime, each with its process.
+  //
+  // herdr saves its layout, hidden panes included. When its server starts anew, as after a reboot, it restores the panes and resumes the
+  // conversation in each by itself, without the permission mode, the instructions and the other launch options of the runtime. The runtime
+  // cannot use such an agent, which only stands in the way of its conversation.
+  //
+  // This is the only place that says whether a pane is the runtime's to close. The proof is the name: the runtime made it up at random for
+  // one process and saved it. herdr lists a restored pane under its name at once, even while it does not yet report the conversation or the
+  // kind of its agent. The terminal tells a restored pane from an agent that goes on: a live handoff keeps the terminal ID, and a restored
+  // pane gets a new one. A pane stops being the runtime's when its agent was let go of, or when someone took it over later: then the last
+  // process of the pane is that takeover, which has no name of its own.
+  #restored(agents: Agent[]) {
+    const processes = this.store.processesOf(agents.flatMap((a) => a.name ?? []));
+    return agents.flatMap((agent) => {
+      const { name, terminal_id } = agent;
+      const process = name === undefined ? undefined : processes.findLast((p) => (p.name ?? p.paneName) === name);
+      if (!process?.name || process.terminal === terminal_id) return [];
+      const exited = process.state === 'exited' ? this.store.exitReason(process.process) : process.cleanup;
+      return exited === 'detached' ? [] : [{ agent, process }];
+    });
+  }
+  // Closes the panes among agents that herdr restored from processes of this runtime, as far as concerned says, and returns the agents that
+  // run after that. It rejects as unreachable while one is left, so whoever needs the conversation tries again instead of starting a second
+  // process on it or giving it up. That is also the case when the runtime does not yet know that the process of the pane is over.
+  //
+  // herdr answers pane.close only after every process of the terminal ended (see shutdown_pane_processes in src/pane.rs of herdr), and it
+  // answers one request after the other. So once it answered, or no longer lists the pane after its answer was lost, the old agent neither
+  // writes its transcript nor holds the conversation.
+  async #closeRestored(agents: Agent[], concerned: (agent: Agent, process: Registration) => boolean) {
+    const find = (agents: Agent[]) => this.#restored(agents).filter(({ agent, process }) => concerned(agent, process));
+    const found = find(agents);
+    if (!found.length) return agents;
+    let refusal: unknown;
+    for (const { agent, process } of found.filter(({ process }) => over(process))) {
+      const { terminal_id, pane_id } = agent;
+      this.#checkOpen();
+      try {
+        await this.#call('agent.control', { terminal_id, operation: 'pane.close', params: { pane_id } });
+        this.#options.log(process.process + ' restored pane closed');
+      } catch (e) {
+        // A refusal can mean that the pane is gone. The agents that are left tell.
+        if (transient(e)) throw e;
+        refusal = e.refusal;
+      }
+    }
+    const left = (await this.#snapshot()).agents;
+    if (find(left).length) throw unreachable(refusal ? diagnostic(refusal) : 'restored_pane_open');
+    return left;
+  }
+  // Closes the restored panes among agents that are on conversation, by what herdr reports or by what the runtime knows of their processes.
+  #freeConversation(agents: Agent[], conversation: string) {
+    return this.#closeRestored(agents, (a, p) => [a.agent_session?.value, p.session, p.resume].includes(conversation));
   }
   #save(p: Registration) {
     this.store.tx(() => this.store.save(p));
@@ -1272,32 +1372,48 @@ export class DurableRuntime implements AgentRuntime {
         p.ref = manual!.pane_id;
         p.terminal = manual!.terminal_id;
         p.session = manual!.agent_session?.value;
+        p.paneName = manual!.name;
+        this.#save(p);
       } else {
         // Herdr accepts a unique agent name of at most 32 bytes. Persist the entire random name before starting.
         p.name = 'n' + randomBytes(15).toString('hex');
-      }
-      this.#save(p);
-      if (typeof target !== 'string') {
-        const resume = agents.some((a) => a.agent === kind && a.agent_session?.value === target.resume)
-          ? undefined
-          : target.resume;
+        // A conversation never gets a second process: when an agent that is not the runtime's to close has it, this one starts on a new
+        // conversation. The registration is saved only with the launch request, so that a start that ends before that, when a pane does not
+        // close or the client is killed, leaves nothing behind and a retry of the operation begins anew.
+        const { resume } = target;
+        const taken = (agents: Agent[]) => agents.some((a) => a.agent === kind && a.agent_session?.value === resume);
+        const free = resume !== undefined && !taken(await this.#freeConversation(agents, resume));
+        const launch = await launchArgs(this.#options.env, {
+          kind,
+          dir: p.cwd,
+          model: target.model,
+          permissionMode: kind === 'claude' ? target.permissionMode : undefined,
+          allowedCommands: target.allowedCommands,
+          prompt: target.instructions,
+          resume: free ? resume : undefined,
+          timeoutMs: 60000,
+        }).catch((e) => {
+          // A preparation that did not finish in time fails for good as well, so that no retry holds up the queue for as long again.
+          if (this.store.failed) throw e;
+          p.state = 'failed';
+          this.#save(p);
+          throw failure('start_failed', 'launch failed');
+        });
+        // The preparation can take a minute. What the start found before must still hold as the launch goes out: a server that started anew
+        // meanwhile may have restored the closed pane again, since herdr saves its layout only 5 seconds after a change, and someone may
+        // have opened the conversation. The snapshot comes first: when the server is still the same after it, it is of that server.
+        if (launch.resumed) {
+          p.resume = resume;
+          if (taken((await this.#snapshot()).agents)) throw unreachable('conversation_taken');
+        }
+        p.server = health.server;
+        if ((await this.#info(true)).server !== p.server) throw unreachable('herdr_restarted');
         try {
-          const launch = await launchArgs(this.#options.env, {
-            kind,
-            dir: p.cwd,
-            model: target.model,
-            permissionMode: kind === 'claude' ? target.permissionMode : undefined,
-            allowedCommands: target.allowedCommands,
-            prompt: target.instructions,
-            resume,
-            timeoutMs: 60000,
-          });
-          if (launch.resumed) p.resume = resume;
           // Save the same deadline used by the socket before the request
           // can reach Herdr. Recovery never sends another launch.
           p.launchUntil = Date.now() + launchTimeout;
           this.#save(p);
-          const result = await this.#call('agent.start_in_new_workspace', {
+          const launching = this.#call('agent.start_in_new_workspace', {
             name: p.name,
             kind,
             cwd: p.cwd,
@@ -1306,12 +1422,15 @@ export class DurableRuntime implements AgentRuntime {
             args: launch.args,
             timeout_ms: 60000,
           });
+          await this.#pinLaunch(p, launching);
+          const result = await launching;
           if (!isRecord(result.agent) || result.agent.name !== p.name || typeof result.agent.terminal_id !== 'string')
             throw unreachable('start result');
-          delete p.launchUntil;
           p.terminal = result.agent.terminal_id;
           this.#save(p);
         } catch (e) {
+          // The request did not reach Herdr, so there is no launch to look for.
+          if (e.notSent) this.#releaseOperation(p);
           if (transient(e) || this.store.failed) throw e;
           delete p.launchUntil;
           p.state = e.refusal && e.refusal !== 'agent_name_taken' ? 'cleanup' : 'failed';
@@ -1324,65 +1443,143 @@ export class DurableRuntime implements AgentRuntime {
       return registration(p);
     });
   }
-  // A missing launch response is never a reason to issue a second start.
+  // Saves the terminal of start p as soon as herdr lists its agent. herdr answers launching only once the agent is ready, up to a minute
+  // later. A live handoff before that ends the request without an answer and takes the name from the agent, which goes on: herdr carries
+  // names over as it saves them, without those of agents that are not ready (see capture_tab in src/persist/snapshot.rs of herdr). Then
+  // only the terminal still says which agent it is.
+  async #pinLaunch(p: Registration, launching: Promise<unknown>) {
+    let answered = false;
+    const answer = launching.then(
+      () => (answered = true),
+      () => (answered = true),
+    );
+    while (!answered) {
+      await Promise.race([answer, delay(launchPollMs, undefined, { ref: false })]);
+      if (answered) return;
+      const { agents } = await this.#snapshot().catch(() => ({ agents: [] as Agent[] }));
+      const a = agents.find((a) => a.name === p.name);
+      if (!a) continue;
+      p.ref = a.pane_id;
+      p.terminal = a.terminal_id;
+      return this.#save(p);
+    }
+  }
+  // Lets a retry of the operation of start p launch an agent anew. The record of p stays, under an operation of its own: its name is what
+  // proves that a pane is the runtime's, also when herdr restores the pane later from a layout that it saved before.
+  #releaseOperation(p: Registration) {
+    p.operation = p.process;
+    p.state = 'failed';
+    delete p.launchUntil;
+    this.#save(p);
+  }
+  // The pane that start p opened, as snapshot shows it, the agent that herdr lists in it, and whether that agent takes prompts. It is
+  // undefined when there is no such pane, and also when the agent there has a name that the runtime did not give it: that is another
+  // agent, which someone started in the terminal since. An agent without a name still counts, because herdr takes the name from one that
+  // was not ready in time, or not yet at a live handoff.
+  //
+  // herdr knows when an agent that it launched is ready, which is when it was idle for the first time, and says launch_pending until then:
+  // without any deadline when the agent asks something as it starts. Of an agent without a name it no longer knows that it starts, and
+  // would type a prompt into it, so such an agent is ready only while it is idle.
+  #paneOfStart(p: Registration, { agents, panes }: Snapshot): StartPane | undefined {
+    const terminal = p.terminal ?? agents.find((a) => a.name === p.name)?.terminal_id;
+    const pane = panes.find((pane) => pane.terminal_id === terminal);
+    const agent = agents.find((a) => a.terminal_id === terminal);
+    if (!pane || (agent?.name && agent.name !== p.name)) return;
+    const ready =
+      agent?.agent !== undefined &&
+      (agent.name ? !agent.launch_pending : ['idle', 'done'].includes(agent.agent_status));
+    return { pane, agent, ready };
+  }
+  // Whether the agent of start p has ended, given what #paneOfStart found in a snapshot right before. herdr lists the agent in its pane
+  // until then, at first by its name alone. Only after a live handoff it lists the pane without an agent until it recognizes the program.
+  //
+  // It rejects as unreachable when another server of herdr than the one that got the launch no longer has the terminal of the launch, or
+  // when that terminal was never known. Only a live handoff keeps a terminal. Otherwise the launched agent is gone, or nothing tells it
+  // from one that a server restored since, without the launch options of the runtime. No input has reached it yet. So its pane is closed
+  // like any restored one, and a retry of the operation launches the agent anew. On the server that got the launch, a missing answer is
+  // never a reason for a second launch.
+  async #ended(p: Registration, found?: StartPane) {
+    if (p.terminal && found?.agent) return false;
+    // When the server is still the same now, it is the one that gave the snapshot. A client up to 44ee02c did not save the server; a start
+    // that it left waiting for its answer counts as one on the same server, so that the update of the client does not launch a second agent.
+    const moved = p.server !== undefined && (await this.#info(true)).server !== p.server;
+    if (moved && !(p.terminal && found)) {
+      this.#releaseOperation(p);
+      throw unreachable('herdr_restarted');
+    }
+    return p.terminal !== undefined && !moved;
+  }
+  // The agent of start p, ready for prompts, or undefined when the start has failed. As long as the agent can still become ready it rejects
+  // as unreachable, so that the operation is tried again.
+  async #startedAgent(p: Registration, snapshot: Snapshot) {
+    const found = this.#paneOfStart(p, snapshot);
+    if (await this.#ended(p, found)) return;
+    if (found?.agent && found.ready)
+      return same({ ...p, terminal: found.agent.terminal_id }, found.agent) ? found.agent : undefined;
+    if (Date.now() < (p.launchUntil ?? 0)) throw unreachable('launch pending');
+    p.failure = 'launch_timeout';
+  }
+  // Gives up registration p, which failed for good. A lost answer of the cleanup cannot change why it failed: the registration keeps the
+  // intent to clean up, which is tried again on its own.
+  async #giveUp(p: Registration) {
+    p.state = 'cleanup';
+    this.#save(p);
+    try {
+      await this.#cleanup(p);
+    } catch (e) {
+      if (!p.failure || this.store.failed) throw e;
+      this.#options.log(p.process + ' pending cleanup');
+    }
+  }
   // Reconcile the exact operation name, then pin the terminal and native session.
   async #finish(p: Registration, health?: Health) {
     // Only a real resume or takeover has an existing conversation. Fresh starts
     // let the journal capture its boundary even if the CLI already shows an ID.
     if (p.name) p.session = p.session ?? p.resume;
     else if (!p.session) throw failure('start_failed', conversationRequired);
-    if (p.state === 'creating' && p.launchUntil && Date.now() >= p.launchUntil) {
-      p.state = 'cleanup';
-      p.failure = 'launch_timeout';
-      this.#save(p);
-      try {
-        await this.#cleanup(p);
-      } catch (e) {
-        if (this.store.failed || !transient(e)) throw e;
-        this.#options.log(p.process + ' pending timeout cleanup');
-      }
-      throw failure('start_failed', p.failure);
-    }
-    const a = (await this.#snapshot()).agents.find((a) =>
-      p.terminal ? a.terminal_id === p.terminal : a.name === p.name,
-    );
-    if (
-      !a ||
-      a.agent !== p.kind ||
-      (p.terminal && a.terminal_id !== p.terminal) ||
-      (p.session && a.agent_session?.value && a.agent_session.value !== p.session)
-    ) {
-      if (p.state === 'claimed' && p.log) {
-        p.state = 'live';
-        p.ending = Date.now();
-        this.store.tx(() => {
-          this.store.append(p, {
-            type: 'started',
-            kind: p.kind,
-            cwd: p.cwd,
-            operationId: p.operation,
-            resume: p.resume,
-          });
-          if (p.session && !p.resume) this.store.append(p, { type: 'resume', resume: p.session });
-          this.store.save(p);
+    const listedIn = (snapshot: Snapshot) =>
+      p.name ? this.#paneOfStart(p, snapshot)?.agent : snapshot.agents.find((a) => same(p, a));
+    const snapshot = await this.#snapshot();
+    const listed = listedIn(snapshot);
+    if (!listed && p.state === 'claimed' && p.log) {
+      p.state = 'live';
+      p.ending = Date.now();
+      this.store.tx(() => {
+        this.store.append(p, {
+          type: 'started',
+          kind: p.kind,
+          cwd: p.cwd,
+          operationId: p.operation,
+          resume: p.resume,
         });
-        await this.#drain(p);
-        return;
-      }
-      if (p.state === 'creating' && p.launchUntil) throw unreachable('launch pending');
+        if (p.session && !p.resume) this.store.append(p, { type: 'resume', resume: p.session });
+        this.store.save(p);
+      });
+      await this.#drain(p);
+      return;
+    }
+    const a = p.name ? await this.#startedAgent(p, snapshot) : listed;
+    if (!a) {
       // Without a log or a started event there is no published process.
       // Retries must observe the original failure, never a successful exit.
-      p.failure = 'gone_before_registration';
-      p.state = 'failed';
-      this.#save(p);
+      p.failure ??= 'gone_before_registration';
+      if (p.name) await this.#giveUp(p);
+      else {
+        p.state = 'failed';
+        this.#save(p);
+      }
       throw failure('start_failed', p.failure);
     }
     // A retry by operation ID can reach this path outside collect().
     // Verify handoff before acquiring a claim, not after opening its log.
     health ??= await this.#info(true);
-    delete p.launchUntil;
     p.ref = a.pane_id;
     p.terminal = a.terminal_id;
+    // herdr can have restarted right as the launch went out. The agent runs then beside the pane that was restored from the last one.
+    if (p.name && p.resume) {
+      this.#save(p);
+      await this.#freeConversation(snapshot.agents, p.resume);
+    }
     let first: Record<string, unknown>;
     try {
       if (p.state === 'creating') {
@@ -1412,7 +1609,7 @@ export class DurableRuntime implements AgentRuntime {
         p.failure = conversationUnreadable;
         throw Error(p.failure);
       }
-      const current = (await this.#snapshot()).agents.find((a) => same(p, a));
+      const current = listedIn(await this.#snapshot());
       if (!current) {
         p.ending = Date.now();
       } else if (!current.remote_answers) throw Error('claim lost');
@@ -1448,6 +1645,7 @@ export class DurableRuntime implements AgentRuntime {
       this.#wake();
     } catch (e) {
       if (transient(e) || this.store.failed) throw e;
+      if (p.name) await this.#ended(p, this.#paneOfStart(p, await this.#snapshot()));
       if (e.code === 'kind_unavailable' || e.code === 'kind_unsupported') {
         p.failureCode = e.code;
         p.failure = e.message;
@@ -1460,21 +1658,10 @@ export class DurableRuntime implements AgentRuntime {
         p.failure = p.name
           ? 'instance_conflict'
           : 'instance_conflict：Herdr 已有未关闭的实例，本机缺少可用的接管记录，runtime.db 可能已丢失';
-      if (e.code === 'process_not_found' || (!p.name && p.state !== 'claimed')) {
+      if (!p.name && (e.code === 'process_not_found' || p.state !== 'claimed')) {
         p.state = 'failed';
         this.#save(p);
-      } else {
-        p.state = 'cleanup';
-        this.#save(p);
-        try {
-          await this.#cleanup(p);
-        } catch (cleanupError) {
-          // A lost cleanup reply cannot change the cause of a definitive
-          // refusal. The persisted cleanup intent is retried independently.
-          if (!p.failure || this.store.failed) throw cleanupError;
-          this.#options.log(p.process + ' pending cleanup');
-        }
-      }
+      } else await this.#giveUp(p);
       throw failure(p.failureCode ?? 'start_failed', p.failure ?? 'registration failed');
     }
     await this.#drain(p, first, true);
@@ -1519,57 +1706,64 @@ export class DurableRuntime implements AgentRuntime {
       this.store.save(p);
     });
   }
+  // Closes the pane of start p, which failed or was cancelled, whatever the agent there is at. The registration keeps this intent until
+  // herdr closed the pane or no longer has it.
+  async #closeStart(p: Registration) {
+    const found = this.#paneOfStart(p, await this.#snapshot());
+    if (found) {
+      p.ref = found.pane.pane_id;
+      p.terminal = found.pane.terminal_id;
+      this.#save(p);
+      try {
+        await this.#control(p, 'pane.close', { pane_id: p.ref });
+      } catch (e) {
+        // The pane has moved or gone since the snapshot. The next one tells.
+        if (e.code === 'process_not_found') return;
+        throw e;
+      }
+    } else if (!p.terminal && p.launchUntil) {
+      // The launch may still arrive. Allow it one more window before giving up on it.
+      if (Date.now() < p.launchUntil + launchTimeout) return;
+      p.cleanupAbandonedAt = Date.now();
+    }
+    p.state = 'failed';
+    this.#save(p);
+  }
+  // Lets go of the agent of takeover p, which was refused or cancelled. The agent runs on.
+  async #releaseTakeover(p: Registration) {
+    const a = (await this.#snapshot()).agents.find((a) => same(p, a));
+    if (a?.remote_answers) {
+      p.ref = a.pane_id;
+      await this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: false }).catch((e) => {
+        if (e.code !== 'process_not_found') throw e;
+      });
+    }
+    // Its stream would be in the way of the next takeover (instance_conflict). A stream that herdr refuses to close is none that this
+    // registration holds.
+    if (p.log)
+      await this.#seal(p).catch((e) => {
+        if (!e.refusal) throw e;
+      });
+    p.state = 'failed';
+    this.#save(p);
+  }
   async #cleanup(p: Registration) {
     if (p.closePending) return this.#closeStream(p);
-    const failed = p.state === 'cleanup';
-    // Allow one more launch window for a late instance. Check the durable
-    // deadline before querying, even on recovery after a long outage.
-    if (failed && !p.ref && p.launchUntil && Date.now() >= p.launchUntil + launchTimeout) {
-      p.cleanupAbandonedAt = Date.now();
-      p.state = 'failed';
-      this.#save(p);
-      return;
-    }
-    const agents = (await this.#snapshot()).agents;
-    if (failed && p.name && !p.ref) {
-      const created = agents.find(
-        (a) => a.name === p.name && a.agent === p.kind && (!p.terminal || p.terminal === a.terminal_id),
-      );
-      // A negative snapshot cannot rule out a late start within the window.
-      if (!created && p.launchUntil) return;
-      if (created) {
-        p.ref = created.pane_id;
-        p.terminal = created.terminal_id;
-        p.session = created.agent_session?.value;
-        this.#save(p);
-      }
-    }
-    const a = agents.find((a) => same(p, a));
-    if (a && (!failed || !p.name || a.name === p.name)) {
+    if (p.state === 'cleanup') return p.name ? this.#closeStart(p) : this.#releaseTakeover(p);
+    const a = (await this.#snapshot()).agents.find((a) => same(p, a));
+    if (a) {
       p.ref = a.pane_id;
       try {
-        if ((failed && p.name) || p.cleanup === 'closed') {
-          if (failed || a.remote_answers) await this.#control(p, 'pane.close', { pane_id: p.ref });
-        } else if (a.remote_answers)
+        if (a.remote_answers && p.cleanup === 'closed') await this.#control(p, 'pane.close', { pane_id: p.ref });
+        else if (a.remote_answers)
           await this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: false });
       } catch (e) {
         if (e.code !== 'process_not_found') throw e;
-        if (!failed && !p.paused) return;
+        if (!p.paused) return;
       }
     }
-    if (!failed && !p.paused && p.cleanup === 'closed') {
+    if (!p.paused && p.cleanup === 'closed') {
       await this.#retire(p);
-      return;
-    }
-    if (failed) {
-      // The agent of a refused takeover runs on. Its stream would be in the way of the next takeover (instance_conflict). A stream that
-      // herdr refuses to close is none that this registration holds.
-      if (!p.name && p.log)
-        await this.#seal(p).catch((e) => {
-          if (!e.refusal) throw e;
-        });
-      p.state = 'failed';
-      this.#save(p);
       return;
     }
     if (p.cleanup !== 'detached') return this.#exitWithGap(p);

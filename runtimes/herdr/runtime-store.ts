@@ -43,11 +43,17 @@ export type Registration = {
   selector?: string;
   kind: Kind;
   cwd: string;
+  // The random name under which the runtime started the agent. A takeover has none.
   name?: string;
+  // The name that the pane of a takeover had. It can be one that the runtime gave, when herdr restored the pane and someone took it over
+  // since. The name stays with the pane wherever it moves, so it says also later that the pane is no longer the runtime's.
+  paneName?: string;
   ref?: string;
   repliesIncomplete?: true;
   // A lost launch response can precede the first snapshot containing the terminal.
   launchUntil?: number;
+  // The server of herdr that got the launch request (see #ended in durable-runtime.ts).
+  server?: string;
   // No matching terminal appeared during the bounded cleanup period.
   cleanupAbandonedAt?: number;
   ending?: number;
@@ -258,6 +264,8 @@ export class RuntimeStore {
       // cutover is done on every machine and nothing reads it any more (see docs/releases.md, 「最早能更新上来的发布版」).
       db.exec('drop table if exists cutover');
       db.exec("update deliveries set status='unknown' where status='sending'");
+      // The events are kept forever, and exitReason looks for the end of single processes among them.
+      db.exec("create index if not exists exits on events(process) where json_extract(body,'$.type')='exited'");
     } catch (error) {
       db.close();
       if (error.errcode === 5 || error.errcode === 6)
@@ -313,9 +321,35 @@ export class RuntimeStore {
     const row = this.db.prepare('select record from processes where ' + key + '=?').get(id);
     return row && JSON.parse(String(row.record));
   }
+  // The processes whose pane had one of names, the oldest first: the one that the runtime started under it, and each takeover of its pane. A
+  // takeover that failed left the agent as it was and does not count.
+  processesOf(names: string[]): Registration[] {
+    const among = (key: string) => `json_extract(record,'$.${key}') in (select value from json_each(?))`;
+    const list = JSON.stringify(names);
+    return this.db
+      .prepare(
+        `select record from processes
+        where ${among('name')} or ${among('paneName')} and json_extract(record,'$.state')<>'failed'
+        order by rowid`,
+      )
+      .all(list, list)
+      .map((row) => JSON.parse(String(row.record)));
+  }
+  // Why process ended, as its exited event says (see RuntimeEventBody); undefined when it has none or did not say.
+  exitReason(process: string) {
+    const row = this.db
+      .prepare(
+        `select json_extract(body,'$.reason') as reason from events
+        where process=? and json_extract(body,'$.type')='exited' order by seq desc limit 1`,
+      )
+      .get(process);
+    return row?.reason ?? undefined;
+  }
   save(p: Registration) {
     this.db
-      .prepare('insert into processes values(?,?,?) on conflict(process) do update set record=excluded.record')
+      .prepare(
+        'insert into processes values(?,?,?) on conflict(process) do update set operation=excluded.operation, record=excluded.record',
+      )
       .run(p.process, p.operation, JSON.stringify(p));
   }
   append(p: Registration, body: RuntimeEventBody) {

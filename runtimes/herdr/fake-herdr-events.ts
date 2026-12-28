@@ -1,3 +1,4 @@
+import type net from 'node:net';
 import { fakeHerdrApi } from './fake-herdr-api.ts';
 import { herdrSocket } from './relay.ts';
 
@@ -92,8 +93,19 @@ export const reply = (seq: number, id = 'message') =>
 export const end = (seq: number) =>
   fact(seq, { type: 'turn.ended', reason: 'completed', evidence: 'task_complete', final: reply(1).source_id });
 type Json = any;
+// The conversation that the launch arguments of an agent resume, which the agent then reports as its own.
+function resumed(args: string[] = []) {
+  if (args[0] === 'resume') return args.at(-1);
+  const option = args.findIndex((arg) => arg === '--resume' || arg === '--conversation');
+  return option < 0 ? undefined : args[option + 1];
+}
 export async function journalServer(env: NodeJS.ProcessEnv, session = 'default') {
   const waits = new Map<string, () => void>();
+  // The connections of the requests that herdr has not answered yet: long reads that wait for the next record, and launches.
+  const waiting = new Set<net.Socket>();
+  // The kind of each agent that herdr launched, which herdr lists only once it recognizes the program.
+  const kinds = new WeakMap<object, string>();
+  let restarts = 0;
   class Pages extends Map<string, Json[]> {
     override set(log: string, page: Json[]) {
       super.set(log, page);
@@ -218,6 +230,89 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
       requestEvent(log, id, 'request_withdraw');
     },
     waits,
+    // herdr has its layout in memory and on disk. It writes the disk 5 seconds after a change (see SESSION_SAVE_DEBOUNCE in src/app/mod.rs
+    // of herdr), so after a power cut a pane can be missing that was opened right before, and one can be back that was closed right before.
+    // A test calls saveLayout where those 5 seconds passed. An agent whose launch is still pending is saved with the conversation that its
+    // arguments resume, but without its name (see capture_tab in src/persist/snapshot.rs of herdr).
+    layout: [] as Json[],
+    saveLayout() {
+      state.layout = state.agents.map((a: Json) => ({
+        ...a,
+        name: a.launch_pending ? undefined : a.name,
+        agent: a.agent ?? kinds.get(a),
+      }));
+    },
+    // herdr's server starts anew, as after a reboot: no agent process goes on, and the server restores the panes of the layout on disk (see
+    // restore_tab in src/persist/restore.rs of herdr). A restored pane keeps its pane ID and gets a new terminal ID (TerminalId::alloc)
+    // without remote answers (TerminalState::new). When its agent had reported a conversation, herdr resumes that by itself a little
+    // later, and from the first answer on it lists the pane with the kind, the conversation and the name that were saved
+    // (with_pending_agent_resume_plan, set_persisted_agent_session, restore_managed_agent). Any other pane, and a second pane on the same
+    // conversation (see pane_restore_startup), becomes a nameless shell, which is no agent.
+    // While the agent starts there, the detection of the server may find neither the conversation nor the kind for a while; the name stays
+    // until the agent exits (see reconcile_managed_agent_at in src/terminal/state.rs). A test changes the restored agent itself for that.
+    restart() {
+      state.succeed('+');
+      delete (state.info.journal as Json).transfer;
+      const conversations = new Set<string>();
+      restarts++;
+      state.agents = state.layout.flatMap(({ launch_pending, ...a }) => {
+        const conversation = a.agent_session?.value;
+        if (!conversation || conversations.has(conversation)) return [];
+        conversations.add(conversation);
+        const terminal_id = a.terminal_id.replace(/-restored\d*$/, '') + '-restored' + (restarts > 1 ? restarts : '');
+        return [{ ...a, terminal_id, agent_status: 'idle', remote_answers: false }];
+      });
+      state.endLogs();
+    },
+    // The journal ends the log of each process that is gone, also of those that ended with the server before (see retire and close_unread in
+    // src/app/transcripts/durable.rs of herdr).
+    endLogs() {
+      for (const { id, binding, process } of state.bindings.values()) {
+        if (state.agents.includes(process)) continue;
+        const rows = state.pages.get(id) ?? [];
+        if (rows.some((row) => row.event.type === 'exited')) continue;
+        const session_id = binding.session;
+        const drained = { drain_complete: true, drain_error: null };
+        const unread = { drain_complete: false, drain_error: 'ownership_unverified', gap_from_byte: 0 };
+        state.pages.set(id, [
+          ...rows,
+          {
+            seq: rows.length + 1,
+            source_id: session_id ? ['file', binding.cli, session_id, 'exited', null, null, null] : ['exit', ''],
+            event: { type: 'exited', turn_id: null, ...(session_id ? { session_id, ...drained } : unread) },
+          },
+        ]);
+      }
+    },
+    // herdr hands its terminals to a new server while the agents go on (see perform_live_handoff in src/server/headless/lifecycle.rs of
+    // herdr). Each terminal keeps its ID, its pane ID and its remote answers (see from_handoff_fd in restore_tab). The names go over in the
+    // same snapshot of the layout as on disk, so an agent whose launch is still pending loses its name, and the new server no longer knows
+    // that it starts. It takes the kind from the conversation. Without one it knows nothing of the agent until it recognizes the program
+    // in the terminal: it lists the pane, but no agent there (see is_agent_terminal in src/terminal/state.rs), which is unrecognized here.
+    handoff() {
+      state.succeed('>');
+      Object.assign(state.info.journal, { transfer: 'verified' });
+      for (const a of state.agents as Json[]) {
+        if (!a.launch_pending) continue;
+        delete a.name;
+        delete a.launch_pending;
+        Object.assign(a, a.agent_session ? { agent: kinds.get(a) } : { unrecognized: true });
+      }
+    },
+    // Another server answers from now on.
+    succeed(mark: string) {
+      state.disconnect();
+      state.info.server_instance += mark;
+    },
+    // The connections that wait end without an answer.
+    disconnect() {
+      for (const connection of waiting) connection.destroy();
+      waiting.clear();
+    },
+    // Until when a launched agent is not ready for prompts. herdr answers the launch once it is. Before that it lists the agent under its
+    // name with launch_pending (see begin_managed_agent and start_agent_in_new_workspace), at first without a kind, since it has not
+    // recognized the program yet (see effective_agent_label), and without a conversation unless the arguments resume one.
+    ready: undefined as Promise<void> | undefined,
     invalidateIdle(log: string) {
       staleIdle.add(log);
     },
@@ -315,7 +410,7 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
   const readerKey = (log: string, reader: string) => JSON.stringify([log, reader]);
   function answer(method: string, p: Json) {
     const a = state.agents.find(
-      (a) => a.name === p.target || a.pane_id === (p.pane_id ?? p.target) || a.terminal_id === p.target,
+      (a) => a.pane_id === (p.pane_id ?? p.target) || (p.target && (a.name === p.target || a.terminal_id === p.target)),
     );
     const stream = (stream: object) => ({ result: { type: 'agent_events', stream } });
     const log = p.log_id;
@@ -333,10 +428,20 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
         return { result: { type: 'agent_events_info', info: health() } };
       case 'session.snapshot':
         return {
-          result: { type: 'session_snapshot', snapshot: { agents: state.agents, panes: [], tabs: [], workspaces: [] } },
+          result: {
+            type: 'session_snapshot',
+            snapshot: {
+              agents: state.agents.filter((a: Json) => !a.unrecognized),
+              panes: state.agents.map(({ pane_id, terminal_id }) => ({ pane_id, terminal_id })),
+              tabs: [],
+              workspaces: [],
+            },
+          },
         };
       case 'agent.start_in_new_workspace': {
         const started = { ...agent(state.agents.length + 1, p.name), agent: p.kind };
+        const conversation = resumed(p.args);
+        if (conversation) started.agent_session.value = conversation;
         state.agents.push(started);
         return { result: { type: 'agent_started', agent: started } };
       }
@@ -527,9 +632,11 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
           // Enforce the adapter's single-waiter invariant without overwriting
           // the pending connection and losing its next notification.
           if (waits.has(log)) return { error: { code: 'journal_busy' } };
+          waiting.add(connection);
           await new Promise<void>((resolve) => {
             const wake = () => {
               clearTimeout(timer);
+              waiting.delete(connection);
               connection.off('close', wake);
               if (waits.get(log) === wake) waits.delete(log);
               resolve();
@@ -543,7 +650,25 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
       }
       const forced = state.before(method, params);
       if (forced !== undefined) return forced;
-      const result = structuredClone(answer(method, params));
+      const answered = answer(method, params);
+      if (method === 'agent.start_in_new_workspace' && state.ready) {
+        const started: Json = state.agents.at(-1);
+        const { agent, agent_session } = started;
+        kinds.set(started, agent);
+        delete started.agent;
+        if (!resumed(params.args)) delete started.agent_session;
+        Object.assign(started, { launch_pending: true, agent_status: 'unknown' });
+        const ready = state.ready.then(() => {
+          delete started.launch_pending;
+          delete started.unrecognized;
+          Object.assign(started, { agent, agent_session, agent_status: 'idle' });
+        });
+        waiting.add(connection);
+        await Promise.race([ready, new Promise((resolve) => connection.once('close', resolve))]);
+        waiting.delete(connection);
+        if (connection.destroyed) return null;
+      }
+      const result = structuredClone(answered);
       const changed = state.after(method, result);
       return changed === undefined ? result : changed;
     },

@@ -1002,7 +1002,7 @@ Codex 的 `.codex/config.toml` 的处理：
 - 话题重新打开（见 [继续做](#继续做)）时，`Lifecycle` 开会话，启动参数带 `resume: <conversation>`。
 - 会话层在 Agent 退出之后重新启动它时，也接着会话自己记的对话启动，没能恢复时再不带对话启动一次（见 [会话层](sessions.md) 的「进程退出不等于会话结束」）。
 
-机器端在启动前检查 `resume` 和同类 Agent 的活动会话，再由 `runtimes/herdr/launch.ts` 准备恢复参数。会话层根据 `started` 确认恢复结果。未能恢复时，话题收到 `resume.failed`，提示「未能恢复之前的 Agent 会话，已启动新的会话」。
+机器端在启动前检查 `resume` 和同类 Agent 的活动会话，先关掉 Herdr 重启后从 norn 自己的进程恢复出来、占着这个对话的 pane（见 [机器和客户端](machines.md) 的「Herdr 重启后恢复的 pane」），再由 `runtimes/herdr/launch.ts` 准备恢复参数。会话层根据 `started` 确认恢复结果。未能恢复时，话题收到 `resume.failed`，提示「未能恢复之前的 Agent 会话，已启动新的会话」。
 
 这带来两个差别：
 

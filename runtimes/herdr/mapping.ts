@@ -23,6 +23,8 @@ export type HerdrAgent = {
   name?: string;
   agent_session?: { value: string };
   agent_status: string;
+  // herdr launched the agent and it was not ready for prompts yet.
+  launch_pending?: boolean;
   state_change_seq?: number;
   reply_seq?: number;
   request_ids?: number[];
