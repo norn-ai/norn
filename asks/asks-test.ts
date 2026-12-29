@@ -1254,3 +1254,20 @@ test('a nested turn error can reach a private background asker', async (t) => {
   await f.commit();
   assert.match(f.prompts('a2').at(-1)!, new RegExp('ask --topic ' + helper.topicId + '.*private error'));
 });
+
+test('a late interrupt sends no empty reply notice to the asker', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  const id = await askAway(f);
+  const ack = Promise.withResolvers<void>();
+  f.rt.on.interrupt = () => ack.promise;
+  const stop = f.sessions.interrupt(id);
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'quota', category: 'quota' } });
+  await f.commit();
+  assert.deepEqual(handedOver(f), []);
+  ack.resolve();
+  await stop;
+  await f.commit();
+  assert.deepEqual(handedOver(f), []);
+});

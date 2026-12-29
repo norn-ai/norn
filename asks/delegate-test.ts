@@ -581,3 +581,28 @@ test('group diagnostic hides the cause from the initiator', async (t) => {
   assert.match(handedOver(f).join(' '), /网络错误/);
   assert.doesNotMatch(handedOver(f).join(' '), /private/);
 });
+
+test('a failed late interrupt still delivers the first error after the next delegation reported', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  const id = await delegateAway(f);
+  const ack = Promise.withResolvers<void>();
+  f.rt.on.interrupt = () => ack.promise;
+  const stop = f.sessions.interrupt(id);
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'quota', category: 'quota' } });
+  await f.commit();
+  assert.deepEqual(handedOver(f), []);
+  await delegate(f, { topic: id, text: '继续', title: undefined });
+  await f.settle();
+  await as(f, 'a2', 'end', { outcome: 'achieved', reason: '完成' });
+  f.endTurn('a2', '已验证');
+  await f.commit();
+  assert.deepEqual(handedOver(f), [report(id, '已完成。完成', '已验证')]);
+  ack.reject(Error('failed'));
+  await assert.rejects(stop);
+  await f.commit();
+  assert.equal(handedOver(f).length, 2);
+  assert.match(handedOver(f)[1], /额度用完.*delegate --topic/);
+  assert.equal(askOf(f, id).delegation!.owed, false);
+});

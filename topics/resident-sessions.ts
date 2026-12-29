@@ -681,8 +681,7 @@ export class ResidentSessions {
   #stop(a: App, b: Binding, msg: Inbound) {
     const t = this.current(b);
     const lifecycle = this.#topics.lifecycle;
-    if (t?.state === 'open' && (t.cot || !lifecycle.workCots(b).length))
-      return this.#topics.queue(t, () => lifecycle.stop(t));
+    if (t?.state === 'open' && (t.cot || !lifecycle.workCots(b).length)) return lifecycle.stop(t);
     return lifecycle.stopChat(a, b, msg);
   }
 }

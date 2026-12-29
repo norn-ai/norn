@@ -385,6 +385,7 @@ export class Sessions {
   // In memory: the requests that an answer is on its way to, by answerKey (see answer). An answer that a stop of the control plane cuts short
   // leaves the request waiting, marked as unsure, until the runtime says that it closed.
   #answering = new Set<string>();
+  #interrupts = new Map<string, Promise<void>>();
   // In memory: the consumer sessions that the change under way handed something to, whose inboxes run once it is on disk (see change).
   #handedTo = new Set<string>();
   // In memory: the sessions whose idle agent could not be closed, which is logged once until it is closed.
@@ -409,6 +410,12 @@ export class Sessions {
     for (const machine of this.#store.machinesInUse()) this.#follow(machine);
     for (const s of this.#store.sessions()) {
       if (s.closedAt !== undefined) continue;
+      // No acknowledgement can reach this instance for a pre-restart RPC.
+      if (s.interrupt || s.pendingEnds)
+        this.#change(() => {
+          this.#flushInterrupts(s);
+          this.#store.saveSession(s);
+        });
       if (ending(s)) this.#track(this.close(s.id, s.closeReason));
       else if (!this.#paused.has(s.spec.agent.machine)) this.#schedule(s.id);
     }
@@ -689,15 +696,68 @@ export class Sessions {
     const s = this.#session(id);
     if (ending(s)) throw coded('closed', `会话已经结束：${id}`);
     if (!s.process) return;
-    await this.#deps.runtime(s.spec.agent.machine).interrupt(s.process);
-    // Esc can also reach a stuck prompt between turns. Only record a successful interrupt of a running turn.
-    if (!s.inTurn) return;
-    this.#change(() => {
-      const current = this.#session(id);
-      if (current.process !== s.process || !current.inTurn) return;
-      current.turnInterrupted = true;
-      this.#store.saveSession(current);
-    });
+    const existing = s.interrupt && this.#interrupts.get(s.interrupt);
+    if (existing) return existing;
+    const token = s.inTurn ? uuid() : undefined;
+    if (token)
+      this.#change(() => {
+        s.interrupt = token;
+        this.#store.saveSession(s);
+      });
+    const request = this.#interrupt(s, s.process, token);
+    if (token) this.#interrupts.set(token, request);
+    try {
+      await request;
+    } finally {
+      if (token) this.#interrupts.delete(token);
+      if (!this.#stopped && adopted(s) && !this.#session(id).process) this.#schedule(id);
+    }
+  }
+
+  async #interrupt(s: SessionRecord, process: string, token?: string) {
+    const timeout = new AbortController();
+    let success = false;
+    try {
+      await Promise.race([
+        this.#deps.runtime(s.spec.agent.machine).interrupt(process),
+        (this.#deps.sleep ?? sleep)(30000, timeout.signal).then(() => {
+          throw coded('timed_out', '等待中断确认超时');
+        }),
+      ]);
+      success = true;
+    } finally {
+      timeout.abort();
+      if (token && !this.#stopped)
+        this.#change(() => {
+          const current = this.#session(s.id);
+          if (current.interrupt === token) {
+            delete current.interrupt;
+            if (success) current.turnInterrupted = true;
+          } else {
+            const end = current.pendingEnds?.find((x) => x.token === token);
+            if (!end) return;
+            const remaining = current.pendingEnds!.filter((x) => x !== end);
+            if (remaining.length) current.pendingEnds = remaining;
+            else delete current.pendingEnds;
+            if (success) {
+              if (current.lastTurnError?.id === end.event.error?.id && !end.event.superseded)
+                delete current.lastTurnError;
+              delete end.event.error;
+              end.event.interrupted = true;
+            }
+            this.#emit(current, end.event);
+          }
+          this.#store.saveSession(current);
+        });
+    }
+  }
+
+  // A closed session cannot emit another outcome. As on restart, deliver
+  // unresolved failures once in the transaction that removes the pending ends.
+  #flushInterrupts(s: SessionRecord) {
+    delete s.interrupt;
+    for (const { event } of s.pendingEnds ?? []) this.#emit(s, event);
+    delete s.pendingEnds;
   }
 
   // Lets consumer get the events of types of session id from now on: an external consumer reads them in its stream until the session closes,
@@ -937,7 +997,7 @@ export class Sessions {
   // consumer never takes the absence of a process for the absence of its last result.
   suspendedAndDrained(id: SessionId, consumer: string) {
     const s = this.#session(id);
-    if (s.process || !s.exitedProcess || s.starting || s.reattach || ending(s)) return false;
+    if (s.process || s.pendingEnds || !s.exitedProcess || s.starting || s.reattach || ending(s)) return false;
     if (this.#store.inputs(id, ['queued', 'delivering', 'current']).length) return false;
     return this.#store.consumerEvents(consumer, this.#store.consumerCursor(consumer), 1).length === 0;
   }
@@ -1770,11 +1830,15 @@ export class Sessions {
           this.#moveDelivery(s.id, d, ['delivering', 'current'], 'current'),
         );
         s.inTurn = true;
+        delete s.interrupt;
+        const afterPendingInterrupt = s.pendingEnds?.some(({ event }) => !event.superseded);
+        for (const { event } of s.pendingEnds ?? []) event.superseded = true;
         delete s.replies;
         delete s.turnInterrupted;
         if (s.stuck === 'terminal') delete s.stuck;
         this.#emit(s, {
           type: 'turn.started',
+          ...(afterPendingInterrupt && { afterPendingInterrupt: true as const }),
           inputs,
           ...(event.turnId && { turnId: event.turnId }),
           ...(s.parent && { continuesTurnId: s.parent }),
@@ -1860,7 +1924,7 @@ export class Sessions {
         if (!error) delete s.lastTurnError;
         else if (error.message !== s.lastTurnError?.message || error.category !== s.lastTurnError.category)
           s.lastTurnError = { ...error, id: `turn-error:${uuid()}` };
-        this.#emit(s, {
+        const end: Extract<SessionEventBody, { type: 'turn.ended' }> = {
           type: 'turn.ended',
           inputs,
           reason,
@@ -1872,7 +1936,12 @@ export class Sessions {
           replied: Boolean(final),
           interrupted: s.turnInterrupted === true || event.reason === 'unconfirmed',
           ...(event.reason === 'unconfirmed' && { unconfirmed: true as const }),
-        });
+        };
+        // The runtime cursor, finished inputs and outcome are committed
+        // together. Only publishing the ambiguous failure waits for Esc.
+        if (end.error && s.interrupt) (s.pendingEnds ??= []).push({ token: s.interrupt, event: end });
+        else this.#emit(s, end);
+        delete s.interrupt;
         delete s.parent;
         s.inTurn = false;
         delete s.replies;
@@ -1888,7 +1957,8 @@ export class Sessions {
       case 'exited': {
         if (s.drainUntil !== undefined) {
           delete s.process;
-          this.#closeRecord(s, s.closeReason!);
+          delete s.drainUntil;
+          if (!s.pendingEnds) this.#closeRecord(s, s.closeReason!);
           break;
         }
         const suspending = s.suspending;
@@ -1912,7 +1982,8 @@ export class Sessions {
     this.#lose(s, 'exited', exited.deliveries);
     if (!adopted(s)) return;
     if (exited.restored) s.reattach = { agent: exited.restored, since: this.#now() };
-    else if (!this.#store.inputs(s.id, ['delivering']).length) this.#closeRecord(s, s.closeReason ?? 'exited');
+    else if (!s.pendingEnds && !this.#store.inputs(s.id, ['delivering']).length)
+      this.#closeRecord(s, s.closeReason ?? 'exited');
   }
 
   // The process of session s is gone: the requests of its agent close (see withdrawRequests), the inputs of its turn fail with reason, and
@@ -1939,6 +2010,7 @@ export class Sessions {
     delete s.renewing;
     s.inTurn = false;
     delete s.replies;
+    delete s.interrupt;
     delete s.turnInterrupted;
     if (s.stuck === 'terminal') delete s.stuck;
     if (s.renew && (s.renew.now || !this.#handoffWaits(s))) this.#renewed(s);
@@ -2067,7 +2139,7 @@ export class Sessions {
       if (adopted(s) && !s.process) {
         const agent = s.reattach ? await this.#reattach(s) : 'gone';
         if (agent === 'back') continue;
-        if (agent === 'gone') this.#endExited(id);
+        if (agent === 'gone' && !s.pendingEnds) this.#endExited(id);
         return;
       }
       if (this.#replaceDue(s)) {
@@ -2556,6 +2628,11 @@ export class Sessions {
         timer.abort();
       }
     }
+    // An exit can precede the Esc acknowledgement. Keep closed last and
+    // wait only for the bounded requests that still own a failure.
+    if (this.#stopped) return;
+    const pending = this.#session(id).pendingEnds;
+    if (pending) await Promise.allSettled(pending.map(({ token }) => this.#interrupts.get(token)));
     if (this.#stopped) return;
     this.#change(() => {
       const x = this.#session(id);
@@ -2570,6 +2647,7 @@ export class Sessions {
   // how to dispose of a process still held after the deadline (see closeProcess).
   #closeRecord(s: SessionRecord, reason: string) {
     delete s.drainUntil;
+    this.#flushInterrupts(s);
     this.#withdrawRequests(s);
     this.#fail(s, this.#store.inputs(s.id, ['queued', 'delivering', 'current']), 'closed');
     this.#emit(s, { type: 'closed', reason });

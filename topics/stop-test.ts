@@ -1,6 +1,6 @@
 import test from 'node:test';
 import { Store } from '../server/storage.ts';
-import { assert, coded, cotLog, notice, readyTopic } from '../testing/fixtures.ts';
+import { assert, coded, cotLog, notice, readyTopic, until } from '../testing/fixtures.ts';
 // COT. The events of the run of the ready topic om_1 that its first message started, as cotLog shows them: a step per tool call that
 // opens with its title or tool name and an icon and closes as done or failed, and a line of text for the status.
 const run = { threadId: 'om_1', runId: 'om_1' };
@@ -157,4 +157,28 @@ test('/stop without a session record tells the owner that there is nothing to st
   } finally {
     f.close();
   }
+});
+
+test('a pending stop leaves the topic queue open and a late stop cannot close the next COT', async (t) => {
+  const f = await readyTopic();
+  t.after(() => f.close());
+  const ack = Promise.withResolvers<void>();
+  f.rt.on.interrupt = () => ack.promise;
+  const stop = f.send({ messageId: 'om_stop', rootId: 'om_1', content: '/stop' });
+  try {
+    await until(() => interrupted(f).length > 0, 'interrupt started', 5000);
+    const log = f.rt.log(f.m.id);
+    log.endTurn('a1', log.turnInput('a1'), undefined, { error: { message: 'quota', category: 'quota' } });
+    await until(async () => (await f.sessions.get(f.t.session!)).status === 'idle', 'first turn ended', 5000);
+    const next = f.send({ messageId: 'om_next', rootId: 'om_1', content: '继续' });
+    await until(() => f.prompts('a1').some((x) => x.includes('继续')), 'next input sent', 5000);
+    await next;
+    await until(() => f.t.cot?.origin === 'om_next', 'next COT opened', 5000);
+  } finally {
+    ack.resolve();
+    await stop;
+    await f.settle();
+  }
+  assert.equal(f.t.cot?.origin, 'om_next');
+  assert.deepEqual(f.replies, []);
 });

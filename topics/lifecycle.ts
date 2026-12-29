@@ -504,29 +504,37 @@ export class Lifecycle {
     });
   }
 
-  // /stop in open topic t, in its queue: interrupts the turn of its agent (see Sessions.interrupt), and the open COT shows the run
-  // interrupted; without one a notice says that the turn stops. Only an agent that works or waits is interrupted: at an idle prompt the Esc of
-  // an interrupt can open a menu of the agent (Claude's rewind). Never rejects.
+  // Hold the queue only to select the running turn and initiate Esc. Its
+  // acknowledgement may arrive after the topic has opened another COT.
   async stop(t: Topic) {
     try {
-      const status = await this.#topics.statusOf(t);
-      if (!status || !['working', 'waiting', 'stuck'].includes(status))
-        return await this.#topics.notify(t, 'Agent 当前空闲，无需停止');
-      await this.#deps.sessions.interrupt(t.session!);
+      const pending = await this.#topics.queue(t, async () => {
+        const status = await this.#topics.statusOf(t);
+        if (!status || !['working', 'waiting', 'stuck'].includes(status)) {
+          await this.#topics.notify(t, 'Agent 当前空闲，无需停止');
+          return;
+        }
+        return { cot: t.cot?.messageId, session: t.session, request: this.#deps.sessions.interrupt(t.session!) };
+      });
+      if (!pending) return;
+      await pending.request;
+      this.#store.log('话题停止', `${agentNameOf(t)}：已发送停止`);
+      await this.#topics.queue(t, async () => {
+        if (t.session !== pending.session || t.cot?.messageId !== pending.cot) return;
+        if (t.cot) await this.#topics.cot.closeInterrupted(t);
+        else await this.#topics.notify(t, '已停止 Agent 当前的工作');
+      });
     } catch (e) {
       this.#store.log('话题停止', `${agentNameOf(t)}：未能停止，${brief(e)}`, 'error');
-      return await this.#topics.notify(t, '未能停止 Agent，请稍后重试');
+      return this.#topics.queue(t, () => this.#topics.notify(t, '未能停止 Agent，请稍后重试'));
     }
-    this.#store.log('话题停止', `${agentNameOf(t)}：已发送停止`);
-    if (t.cot) await this.#topics.cot.closeInterrupted(t);
-    else await this.#topics.notify(t, '已停止 Agent 当前的工作');
   }
 
   // /stop as a root message of binding b, which the stop button of a COT sends in a direct chat: it stops the one open topic of the chat whose
   // COT is open; with none or several the bot asks in the message's thread for /stop in the topic. It never opens a topic. Never rejects.
   async stopChat(a: App, b: Binding, msg: Inbound) {
     const open = this.workCots(b);
-    if (open.length === 1) return this.#topics.queue(open[0], () => this.stop(open[0]));
+    if (open.length === 1) return this.stop(open[0]);
     try {
       await this.#deps.reply(a, b.chatId, msg.messageId, { card: notice(`请在要停止的话题里发送 ${slash.stop}`) });
     } catch (e) {

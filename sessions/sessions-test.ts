@@ -4871,3 +4871,131 @@ test('a reused request number after a runtime restart rejects the old answer eve
   await f.sessions().answer(session, second, { decision: 'deny' });
   assert.deepEqual(f.runtime.answers, [['p2', 'q1', { decision: 'deny' }]]);
 });
+
+function holdInterrupt(f: Fixture) {
+  const ack = Promise.withResolvers<void>();
+  const interrupt = f.runtime.interrupt.bind(f.runtime);
+  f.runtime.interrupt = async (process) => {
+    await interrupt(process);
+    return ack.promise;
+  };
+  return ack;
+}
+
+for (const result of ['success', 'failure', 'timeout', 'restart', 'exit']) {
+  test('a late interrupt is confined to the first turn on ' + result, async (t) => {
+    const f = sessionFixture();
+    t.after(() => f.close());
+    const session = await opened(f);
+    const send = async (id: string) => {
+      await f.sessions().send(session, { id, text: id }, { replyTo: { external: 'initiator' } });
+      await f.settle();
+    };
+    const fail = (message: string) =>
+      f.runtime.endTurn('p1', f.runtime.turnInput('p1'), undefined, { error: { message, category: 'service' } });
+    const errors = async () =>
+      (await f.events('initiator')).flatMap((e) =>
+        e.type === 'turn.ended' && e.error ? [[e.inputs[0], e.error.message]] : [],
+      );
+    await send('first');
+    const ack = holdInterrupt(f);
+    const pending = f.sessions().interrupt(session);
+    await until(() => f.runtime.interrupts.length === 1);
+    fail('quota');
+    await f.settle();
+    assert.deepEqual(await errors(), []);
+    if (result === 'exit') {
+      f.runtime.exit('p1');
+      await f.settle();
+    }
+    if (result === 'restart') await f.restart();
+    await send('second');
+    const process = result === 'exit' ? 'p2' : 'p1';
+    if (result === 'failure' || result === 'timeout') {
+      if (result === 'failure') ack.reject(Error('rejected'));
+      else {
+        assert.ok(f.waits.length);
+        f.fireTimers();
+      }
+      await assert.rejects(pending);
+      ack.resolve();
+    } else {
+      ack.resolve();
+      await pending;
+    }
+    f.runtime.endTurn(process, f.runtime.turnInput(process), undefined, {
+      error: { message: 'network', category: 'network' },
+    });
+    await f.settle();
+    const expected = result === 'success' || result === 'exit' ? [] : [['first', 'quota']];
+    assert.deepEqual(await errors(), [...expected, ['second', 'network']]);
+    await f.restart();
+    assert.deepEqual(await errors(), [...expected, ['second', 'network']]);
+  });
+}
+test('a pending interrupt lets subsequent errors and final replies through before failure', async (t) => {
+  const f = sessionFixture();
+  t.after(() => f.close());
+  const session = await opened(f);
+  const { session: consumer } = await f.sessions().open(spec);
+  const send = async (id: string) => {
+    await f.sessions().send(session, { id, text: id }, { replyTo: { session: consumer } });
+    await f.settle();
+  };
+  const fail = (message: string) =>
+    f.runtime.endTurn('p1', f.runtime.turnInput('p1'), undefined, { error: { message, category: message } });
+  const typed = () => f.runtime.typed.filter(([p]) => p === 'p2').map(([, input]) => input.text);
+  await send('first');
+  const ack = holdInterrupt(f);
+  const pending = f.sessions().interrupt(session);
+  await until(() => f.runtime.interrupts.length === 1);
+  fail('quota');
+  await f.settle();
+  await send('second');
+  fail('network');
+  await f.settle();
+  await send('third');
+  endTurn(f, 'p1', 'Recovered');
+  await f.settle();
+  assert.equal(typed().length, 2);
+  assert.match(typed()[0], /网络错误/);
+  assert.match(typed()[1], /Recovered/);
+  ack.reject(Error('rejected'));
+  await assert.rejects(pending, /rejected/);
+  await f.settle();
+  assert.equal(typed().length, 3);
+  assert.match(typed()[2], /额度用完/);
+});
+
+for (const adopted of [true, false])
+  test(
+    'an interrupt still owns its pending error while ' + (adopted ? 'an adopted agent exits' : 'the session closes'),
+    async (t) => {
+      const f = sessionFixture();
+      t.after(() => f.close());
+      const { session } = await f
+        .sessions()
+        .open(adopted ? { ...spec, agent: { machine: 'm', adopt: 'pane-1' } } : spec);
+      await f.sessions().subscribe(session, { external: 'run' }, allTypes);
+      await f.sessions().send(session, { id: 'i1', text: 'start' });
+      await f.settle();
+      const ack = holdInterrupt(f);
+      const pending = f.sessions().interrupt(session);
+      await until(() => f.runtime.interrupts.length === 1);
+      f.runtime.endTurn('p1', f.runtime.turnInput('p1'), undefined, { error: { message: 'quota', category: 'quota' } });
+      await f.settle();
+      const close = adopted ? f.runtime.exit('p1') : f.sessions().close(session);
+      if (!adopted) await until(() => f.runtime.closes.length > 0);
+      await new Promise((resolve) => setImmediate(resolve));
+      ack.resolve();
+      await pending;
+      await close;
+      await f.settle();
+      const events = await f.events('run');
+      const ends = events.filter((e) => e.type === 'turn.ended');
+      assert.equal(ends.length, 1);
+      assert.equal(ends[0].interrupted, true);
+      assert.equal(ends[0].error, undefined);
+      assert.equal(events.at(-1)?.type, 'closed');
+    },
+  );

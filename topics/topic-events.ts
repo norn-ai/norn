@@ -38,6 +38,12 @@ export class TopicEvents {
     this.#replies = new TurnReplies({ store, topics });
   }
 
+  #errorNotice(t: Topic, error: { message: string; category: string }) {
+    return this.#topics.chats.of(t)?.chatType === 'p2p'
+      ? `这一轮因上游服务报错结束，没有回复：${error.message}。可以在话题里重发。`
+      : `这一轮因${errorCategory(error.category)}结束，没有回复。可以在话题里重发。`;
+  }
+
   async handle(t: Topic, event: SessionEvent) {
     if (t.going) return;
     try {
@@ -59,6 +65,8 @@ export class TopicEvents {
     const topics = this.#topics;
     switch (event.type) {
       case 'turn.started':
+        if (event.afterPendingInterrupt && t.cot && !event.inputs.includes(topics.cotInput(t)!))
+          await topics.cot.done(t);
         await this.#replies.started(t);
         return this.#turnStarted(t, event.inputs);
       case 'reply':
@@ -83,6 +91,14 @@ export class TopicEvents {
       case 'stuck':
         return this.#stuck(t, event);
       case 'turn.ended': {
+        // The next turn already owns the topic's segments, report and COT.
+        if (event.superseded) {
+          await this.#dropReactions(t, event.inputs);
+          const message = topics.settleReplies(t, event.inputs);
+          if (message && event.error && !this.#store.residents.has(t.id))
+            await topics.notify(t, this.#errorNotice(t, event.error));
+          return;
+        }
         topics.turnEnded(t, event);
         await this.#replies.ended(t, event);
         // A COT whose message this turn did not take stays open for the turn that takes it, so that the message gets no second one.
@@ -102,11 +118,7 @@ export class TopicEvents {
           if (state?.status === 'idle' && !state.queued.length)
             await topics.notify(
               t,
-              event.error
-                ? topics.chats.of(t)?.chatType === 'p2p'
-                  ? `这一轮因上游服务报错结束，没有回复：${event.error.message}。可以在话题里重发。`
-                  : `这一轮因${errorCategory(event.error.category)}结束，没有回复。可以在话题里重发。`
-                : '这一轮没有最终回复。你可以在话题里追问处理结果。',
+              event.error ? this.#errorNotice(t, event.error) : '这一轮没有最终回复。你可以在话题里追问处理结果。',
             );
         }
         return;

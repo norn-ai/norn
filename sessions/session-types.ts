@@ -130,7 +130,7 @@ export type TurnError = UpstreamError & { id: string };
 //   event tells that a session waits for an adopted agent that a restart of the runtime ended, or that it has it back.
 export type SessionEventBody =
   | { type: 'input'; input: string; text: string }
-  | { type: 'turn.started'; inputs: string[]; turnId?: string; continuesTurnId?: string }
+  | { type: 'turn.started'; afterPendingInterrupt?: true; inputs: string[]; turnId?: string; continuesTurnId?: string }
   | {
       type: 'reply';
       text: string;
@@ -151,6 +151,7 @@ export type SessionEventBody =
       replied: boolean;
       error?: TurnError;
       interrupted: boolean;
+      superseded?: true;
       unconfirmed?: true;
       reason: 'completed' | 'cancelled' | 'unconfirmed';
       turnId?: string;

@@ -143,6 +143,7 @@ export function handoffInput(
   event: SessionEventBody,
   options: HandoffOptions = {},
 ) {
+  if (event.type === 'turn.ended' && event.reason === 'completed' && event.interrupted && !event.replied) return;
   const text = handoffText(source, event, options);
   if (text === undefined) return;
   if (event.type === 'turn.ended' && event.error && !options.brief)

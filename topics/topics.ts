@@ -452,7 +452,7 @@ export class Topics {
       return this.queue(t, () => this.adoption.release(a, b, t)).catch((e) =>
         this.store.log('话题接管', `${b.name}：${brief(e)}`, 'error'),
       );
-    if (t.state === 'open' && text === slash.stop) return this.queue(t, () => this.lifecycle.stop(t));
+    if (t.state === 'open' && text === slash.stop) return this.lifecycle.stop(t);
     // The commands mean nothing to a topic without a session.
     if (t.state !== 'open' && [slash.stop, slash.release].includes(text)) return;
     return this.deliver(a, b, t, msg, { reaction: msg.messageId });

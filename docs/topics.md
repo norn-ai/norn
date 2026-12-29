@@ -1397,7 +1397,7 @@ Claude 在 auto 模式下由分类器直接放行或拒绝大多数操作，仍�
 
 ### `/stop` 和斜杠命令的实现
 
-`/stop` 在 `topics/lifecycle.ts`（`Lifecycle.stop` / `stopChat`），排在话题队列里，先读一次会话的状态（`Topics.statusOf`），会话为 `working`、`waiting` 或 `stuck` 时才调用 `Sessions.interrupt`，由运行时执行 `agent send-keys <pane> esc`；别的状态回复「Agent 当前空闲，无需停止」。话题没有打开的会话时，`/stop` 不处理（`Topics.take`）。
+`/stop` 在 `topics/lifecycle.ts`（`Lifecycle.stop` / `stopChat`），排在话题队列里，先读一次会话的状态（`Topics.statusOf`），会话为 `working`、`waiting` 或 `stuck` 时才调用 `Sessions.interrupt`，由运行时执行 `agent send-keys <pane> esc`；别的状态回复「Agent 当前空闲，无需停止」。话题没有打开的会话时，`/stop` 不处理（`Topics.take`）。等待运行时确认时会释放话题队列。确认只处理发出中断时的执行过程卡片，新一轮的输入、回复和卡片不受影响。若上游错误先于确认到达，按[会话层的中断规则](sessions.md)决定是否通知。
 
 斜杠命令在 `Platforms.start` 连接成功、读取机器人信息之后同步：
 
