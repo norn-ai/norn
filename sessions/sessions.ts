@@ -1796,7 +1796,13 @@ export class Sessions {
         break;
       }
       case 'request.opened': {
-        const request: WaitingRequest = { ...event.request, openedAt: this.#now() };
+        // A replay can open two generations of the same request in a single millisecond. Use the last
+        // persisted opening as a lower bound even after the process, or the control plane, has restarted.
+        const [last] = this.#store.sessionEvents(s.id, { types: ['request.opened'], limit: 1 });
+        const previous = last?.type === 'request.opened' ? last.request.openedAt : undefined;
+        const now = this.#now();
+        const openedAt = previous === undefined ? now : Math.max(now, previous + 1);
+        const request: WaitingRequest = { ...event.request, openedAt };
         requestGone(s, request.id);
         s.requests = [...s.requests, request];
         if (s.stuck === 'terminal') delete s.stuck;

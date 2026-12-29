@@ -1668,7 +1668,9 @@ test('a request whose answer the runtime took waits for nobody from then on, als
     f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
     await f.settle();
     assert.deepEqual(await waiting(), ['q2', 'q1']);
-    await f.sessions().answer(session, q1, { decision: 'deny' });
+    await assert.rejects(f.sessions().answer(session, q1, { decision: 'deny' }), { code: 'request_not_found' });
+    const reopened = (await f.sessions().get(session)).requests.find((request) => request.id === q1.id)!;
+    await f.sessions().answer(session, reopened, { decision: 'deny' });
     assert.deepEqual(took, ['q1', 'q1']);
   } finally {
     f.close();
@@ -4847,4 +4849,25 @@ test('the session keeps the full text of an input only while the input waits, an
   } finally {
     f.close();
   }
+});
+
+test('a reused request number after a runtime restart rejects the old answer even in the same millisecond', async (t) => {
+  const f = sessionFixture();
+  t.after(f.close);
+  const session = await takenOver(f);
+  const waiting = async () => (await f.sessions().get(session)).requests[0];
+  f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+  await f.settle();
+  const first = await waiting();
+  f.runtime.restart('p1');
+  await f.settle();
+  await f.restart();
+  f.runtime.emit('p2', { type: 'request.opened', request: openRequest });
+  await f.settle();
+  const second = await waiting();
+  await assert.rejects(f.sessions().answer(session, first, { decision: 'allow' }), { code: 'request_not_found' });
+  assert.deepEqual(f.runtime.answers, []);
+  assert.notEqual(second.openedAt, first.openedAt);
+  await f.sessions().answer(session, second, { decision: 'deny' });
+  assert.deepEqual(f.runtime.answers, [['p2', 'q1', { decision: 'deny' }]]);
 });
