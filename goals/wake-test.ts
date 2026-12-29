@@ -593,3 +593,63 @@ test('an unavailable delivery record suppresses a retry until the next change', 
   f.at(320);
   assert.notEqual(s.prepareWake(f.id, 'A')!.id, draft.id);
 });
+
+for (const mode of ['move back', 'save', 'old version']) {
+  test('owner undo restores the lead and respects the last delivery after restart: ' + mode, (t) => {
+    const { f, db } = database(t);
+    f.lead();
+    f.change();
+    assert.ok(f.wake(2));
+    f.at(3);
+    const other = f.store.create(b, { name: '另一个', goal: '核对' }, 'B');
+    if (mode === 'old version') {
+      db.prepare("update goal_places set membership='owner_removed' where goalId=? and topicId='A'").run(f.id);
+      legacy(db, f.id, 'place', 'A', 'owner_removed', f.now());
+    } else f.store.move(owner, f.id, 'A', mode === 'move back' ? other : null);
+    f.restart();
+    assert.equal(f.store.read(f.id).leadTopicId, undefined);
+    assert.equal(f.store.read(other).leadTopicId, undefined);
+    if (mode === 'move back') f.store.move(owner, other, 'A', f.id);
+    else if (mode === 'save') f.store.save({ goalId: f.id, fields: {}, topicIds: ['A'], todos: [], links: [] });
+    else {
+      db.prepare("update goal_places set membership='owner_added' where goalId=? and topicId='A'").run(f.id);
+      legacy(db, f.id, 'place', 'A', 'owner_added', f.now());
+      f.restart();
+    }
+    assert.equal(f.store.read(f.id).leadTopicId, 'A');
+    assert.ok(
+      f.store
+        .history()
+        .at(-1)!
+        .changes.some((c: any) => c.kind === 'lead' && c.after === 'A'),
+    );
+    const count = f.store.history().length;
+    f.store.join(owner, f.id, 'A');
+    f.restart();
+    assert.equal(f.store.history().length, count);
+    f.store.edit(owner, f.id, { head: '确认' });
+    assert.equal(f.wake(11), undefined);
+    assert.ok(f.wake(12));
+  });
+}
+
+for (const intervening of ['new lead', 'new lead released', 'ended then reopened', 'merged away', 'agent left']) {
+  test('owner addition does not reclaim a former lead after ' + intervening, (t) => {
+    const { f } = database(t);
+    f.lead();
+    f.store.move(intervening === 'agent left' ? a : owner, f.id, 'A', null);
+    if (intervening.startsWith('new lead')) f.store.assign(b, f.id, 'B');
+    if (intervening === 'new lead released') f.store.assign(b, f.id, null);
+    if (intervening === 'ended then reopened') {
+      f.store.state(owner, f.id, 'done');
+      f.store.state(owner, f.id, 'open');
+    }
+    if (intervening === 'merged away') {
+      const other = f.store.create(b, { name: '新任务', goal: '核对' }, 'B');
+      f.store.merge(owner, f.id, other);
+    }
+    f.restart();
+    f.store.join(owner, f.id, 'A');
+    assert.equal(f.store.read(f.id).leadTopicId, intervening === 'new lead' ? 'B' : undefined);
+  });
+}

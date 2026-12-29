@@ -487,7 +487,7 @@ type Place = {
 | --- | --- | --- |
 | `/api/goals/todos/done` | `{goalId, todoId, answer?, expect?}` | 完成一条待办，保留第一次回答。需要发消息时，调用方先以所有者身份发到原话题，成功后再标记。发送后带上原问题和提问话题，见下文。带 `pendingId` 的改用 `/api/pending/decide`。 |
 | `/api/goals/state` | `{goalId, state}` | 设为 `done` 或 `dropped`，用 `open` 撤销。 |
-| `/api/goals/move` | `{goalId, topicId, into}` | 从原任务移走话题，`into` 为目标任务 ID 或 `null`（仅移走），返回原任务。只有所有者可以加回。 |
+| `/api/goals/move` | `{goalId, topicId, into}` | 从原任务移走话题，`into` 为目标任务 ID 或 `null`（仅移走），返回原任务。只有所有者可以加回。通过 `move` 或 `save` 放回原任务时，如果期间没有指定其他负责会话、任务没有结束过，原负责关系一起恢复。 |
 | `/api/goals/merge` | `{goalId, into}` | 合入 `into` 指定的任务，返回目标任务。 |
 
 调用 `/api/goals/todos/done` 时可传 `expect: {text, topicId}`，两项分别为发出回答前看到的问题原文和提问话题 ID。服务端在完成待办的同一事务内逐字核对。任一项不符，返回 HTTP 409 和 `{error}`，保留待办，请刷新任务核对。已发出的回答不要重发。未传 `expect` 时直接完成。待办已经完成时仍返回原结果，保留第一次回答。用合并前的 ID 时在合并后的任务里核对。

@@ -87,6 +87,7 @@ create index if not exists goal_todos_by_goal on goal_todos(goalId);
 create table if not exists goal_links(goalId text,url text,title text not null,primary key(goalId,url));
 create table if not exists goal_places(goalId text,topicId text,membership text not null,primary key(goalId,topicId));
 create index if not exists goal_places_by_topic on goal_places(topicId);
+create table if not exists goal_removed_leads(goalId text primary key, topicId text not null);
 create table if not exists goal_history(at integer not null,actor text not null,changes text not null);
 `;
 
@@ -122,20 +123,25 @@ export class GoalStore {
       for (const row of history.iterate(this.#indexedThrough())) {
         const changes: Change[] = JSON.parse(String(row.changes));
         this.#wakes.modified(Number(row.rowid), Number(row.at), JSON.parse(String(row.actor)), changes);
-        for (const change of changes) this.#recoverLead(w, change);
+        const via = changes.some((c) => c.kind === 'merge') ? 'merge' : 'place';
+        for (const change of changes) this.#recoverLead(w, change, via);
+        // A restored lead follows the changes made after the undo, including
+        // later edits in the same stretch of old-version history.
+        if (w.startWatching) {
+          this.#wakes.start(w.startWatching, Number(row.at));
+          delete w.startWatching;
+        }
       }
       this.#clearInvalid(w);
     });
     this.#wakes.due(this.leads(), this.#now());
   }
 
-  // Replay releases as well as merges in audit order. Reopening a goal or
-  // adding a removed topic later does not restore a previous assignment.
-  #recoverLead(w: Write, { kind, goalId, item, after }: Change) {
+  // Replay changes to the assignment in the order the old version saw them.
+  #recoverLead(w: Write, { kind, goalId, item, after }: Change, via: 'merge' | 'place') {
     if (kind === 'merge') return this.#mergeLead(w, item, goalId);
-    if (kind === 'place' && (!after || after === 'owner_removed') && this.#lead(goalId) === item)
-      this.#setLead(w, goalId, null);
-    if (kind === 'state' && (after as { state: State }).state !== 'open') this.#setLead(w, goalId, null);
+    if (kind === 'place') this.#membershipLead(w, goalId, item, after as Membership | null, via);
+    if (kind === 'state' && (after as { state: State }).state !== 'open') this.#endLead(w, goalId);
   }
 
   #invalidLeads(id?: string) {
@@ -340,7 +346,7 @@ export class GoalStore {
       .prepare('update goals set state=?,endedAt=?,endedByOwner=? where id=?')
       .run(state, state === 'open' ? null : w.at, Number(endedByOwner), id);
     w.changes.push({ goalId: id, kind: 'state', item: id, before, after: { state, reason, endedByOwner } });
-    if (state !== 'open') this.#setLead(w, id, null);
+    if (state !== 'open') this.#endLead(w, id);
   }
 
   add(actor: Actor, id: string, todo: NewTodo, member = false) {
@@ -442,12 +448,19 @@ export class GoalStore {
     if (agent && before === 'owner_removed') throw Error('所有者已移走这个话题，只有所有者可以加回');
     if (agent && before === 'owner_added' && after === null) throw Error('所有者加入的话题只有所有者可以移走');
     if (agent && before === 'owner_added') return;
-    this.#setMembership(w, id, topic, before, after);
+    this.#setMembership(w, id, topic, before, after, 'place');
   }
-  #setMembership(w: Write, id: string, topic: string, before: Membership | null, after: Membership | null) {
+  #setMembership(
+    w: Write,
+    id: string,
+    topic: string,
+    before: Membership | null,
+    after: Membership | null,
+    via: 'merge' | 'place',
+  ) {
     if (after) this.#db.prepare('insert or replace into goal_places values(?,?,?)').run(id, topic, after);
     else this.#db.prepare('delete from goal_places where goalId=? and topicId=?').run(id, topic);
-    if ((!after || after === 'owner_removed') && this.#lead(id) === topic) this.#setLead(w, id, null);
+    this.#membershipLead(w, id, topic, after, via);
     w.changes.push({ goalId: id, kind: 'place', item: topic, before, after });
   }
   inherit(actor: Actor, parent: string, child: string, resident: boolean) {
@@ -464,12 +477,35 @@ export class GoalStore {
     });
   }
 
+  // Only an explicit owner move can be undone. A merge can produce the
+  // same membership values without the owner moving this topic.
+  #membershipLead(w: Write, id: string, topic: string, after: Membership | null, via: 'merge' | 'place') {
+    if (!after || after === 'owner_removed') {
+      if (this.#lead(id) !== topic) return;
+      if (via === 'place' && after === 'owner_removed')
+        this.#db.prepare('insert into goal_removed_leads values(?,?)').run(id, topic);
+      this.#setLead(w, id, null);
+      return;
+    }
+    if (after !== 'owner_added') return;
+    const undo = this.#db.prepare('delete from goal_removed_leads where goalId=? and topicId=?').run(id, topic);
+    if (undo.changes && via === 'place' && this.#setLead(w, id, topic)) w.startWatching = id;
+  }
+
+  #forgetRemovedLead(id: string) {
+    this.#db.prepare('delete from goal_removed_leads where goalId=?').run(id);
+  }
+  #endLead(w: Write, id: string) {
+    this.#forgetRemovedLead(id);
+    this.#setLead(w, id, null);
+  }
   #lead(id: string) {
     return this.#db.prepare('select leadTopicId from goals where id=?').get(id)!.leadTopicId as string | null;
   }
   #setLead(w: Write, id: string, topic: string | null) {
     const before = this.#lead(id);
     if (before === topic) return false;
+    if (topic) this.#forgetRemovedLead(id);
     if (before) this.#wakes.recover(w.at, id);
     this.#db.prepare('update goals set leadTopicId=? where id=?').run(topic, id);
     if (!topic) this.#wakes.stop(id);
@@ -533,7 +569,7 @@ export class GoalStore {
     }
     if (!this.#lead(target)) this.#wakes.stop(id);
     this.#wakes.merge(id, target);
-    this.#setLead(w, id, null);
+    this.#endLead(w, id);
   }
   #mergeMemberships(w: Write, id: string, target: string) {
     const db = this.#db;
@@ -541,7 +577,7 @@ export class GoalStore {
       const topic = String(row.topicId);
       const old = this.#membership(target, topic);
       const membership = mergedMembership(row.membership as Membership, old);
-      if (old !== membership) this.#setMembership(w, target, topic, old, membership);
+      if (old !== membership) this.#setMembership(w, target, topic, old, membership, 'merge');
     }
     db.prepare('delete from goal_places where goalId=?').run(id);
   }
