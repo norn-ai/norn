@@ -135,6 +135,25 @@ class Guards(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "launchd.*system"):
             self.session.scope(42)
 
+    def test_saved_panes_precede_replacement_and_survive_rollback(self):
+        before = {"a": (45, "124", "/example.scope")}
+        after = {"b": (46, "321", None)}
+        self.session.wait = Mock(side_effect=[before, after])
+        self.session.pid = Mock(return_value=42)
+        self.session.confirm = Mock()
+        self.session.verify = Mock(side_effect=[RuntimeError("injected"), None])
+        saved = self.root / "panes.json"
+        expected = {"a": dict(shell_pid=45, shell_start="124", cgroup="/example.scope")}
+
+        def check_saved(pid, source, target, protocol, report):
+            self.assertEqual(json.loads(saved.read_text()), expected)
+            return pid + 1
+
+        self.session.switch = check_saved
+        with self.assertRaisesRegex(RuntimeError, "已退回"):
+            self.session.update(self.old, self.new, 22, Mock())
+        self.assertEqual(json.loads(saved.read_text()), expected)
+
     @patch("handoff.MAC", False)
     def test_scope_mismatch(self):
         with patch("handoff.cgroup", return_value="/app.slice/herdr-server-other.scope"):
@@ -237,7 +256,10 @@ def real_server(previous, target, delegated):
                     status = json.loads((job / "status.json").read_text())
                     print(status, flush=True)
                     assert status["state"] == expected
-
+                    assert json.loads((job / "panes.json").read_text()) == {
+                        key: dict(shell_pid=shell, shell_start=start, cgroup=group)
+                        for key, (shell, start, group) in before.items()
+                    }
 
                 run(old, new, "done")
                 second = session.pid()

@@ -33,6 +33,12 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def write_json(path, value):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False))
+    temporary.replace(path)
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -275,6 +281,11 @@ class Session:
         self.confirm(pid, old)
         report("等待请求处理完毕并核对两次窗格快照")
         panes = self.wait(pid)
+        # Keep the original shell identities for manual checks even if rollback fails.
+        write_json(old.path.parent / "panes.json", {
+            key: dict(shell_pid=shell, shell_start=start, cgroup=group)
+            for key, (shell, start, group) in panes.items()
+        })
         owner = self.switch(pid, old, new, protocol, report)
         try:
             self.verify(owner, panes)
@@ -334,9 +345,7 @@ def trial(old, delegated):
 
 def main(job):
     def report(message, state="running"):
-        temporary = job / "status.tmp"
-        temporary.write_text(json.dumps(dict(state=state, message=message), ensure_ascii=False))
-        temporary.replace(job / "status.json")
+        write_json(job / "status.json", dict(state=state, message=message))
 
     rehearsing = True
     try:
