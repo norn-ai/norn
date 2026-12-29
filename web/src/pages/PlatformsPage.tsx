@@ -42,12 +42,16 @@ type SavePatch = {
 const domainName = (domain: string) =>
   domain === 'lark' ? 'Lark 国际版' : domain.startsWith('https://') ? domain : '飞书开放平台';
 
-// Builds the unbound-group default payload without empty optional fields (automatic config and owner-only access are omitted).
-function buildUnboundGroups(next: UnboundGroupDefault): UnboundGroupDefault {
-  const value: UnboundGroupDefault = { projectId: next.projectId };
-  if (next.agentConfigId) value.agentConfigId = next.agentConfigId;
+// Builds the payload of the new-group settings without empty fields (automatic config and owner-only access are omitted). A configuration
+// belongs to automatic binding, so it goes with the project; with nothing left there is no setting.
+function buildUnboundGroups(next: UnboundGroupDefault): UnboundGroupDefault | null {
+  const value: UnboundGroupDefault = {};
+  if (next.projectId) {
+    value.projectId = next.projectId;
+    if (next.agentConfigId) value.agentConfigId = next.agentConfigId;
+  }
   if (next.access) value.access = next.access;
-  return value;
+  return Object.keys(value).length ? value : null;
 }
 
 // Combined inline editor for App ID and App Secret: changing App ID requires providing a new App Secret in the same
@@ -169,6 +173,7 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
   const [customDraft, setCustomDraft] = useState(isCustomDomain ? app.domain : '');
   const [customSaving, setCustomSaving] = useState(false);
   const [customError, setCustomError] = useState('');
+  const [savingNewGroups, setSavingNewGroups] = useState(false);
   const showError = (msg: string) => toast(msg, 'error');
   const bindingCount = state.bindings.filter((b) => b.appId === app.id).length;
   const unboundGroups = app.unboundGroups;
@@ -205,19 +210,27 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
     await refresh();
   }
 
+  // Every selector of the new-group settings saves the whole setting, built from the values it shows, so all of them wait until one change
+  // is saved and read back: another one made meanwhile would put the old values back, such as who may @ the bot.
   async function saveUnboundGroups(next: UnboundGroupDefault | null) {
-    await request('/apps/unbound-groups', { id: app.id, unboundGroups: next });
-    await refresh();
+    setSavingNewGroups(true);
+    try {
+      await request('/apps/unbound-groups', { id: app.id, unboundGroups: next });
+      await refresh();
+    } finally {
+      setSavingNewGroups(false);
+    }
   }
 
   async function saveUnboundMode(mode: string) {
+    const access = unboundGroups?.access;
     if (mode === 'card') {
-      await saveUnboundGroups(null);
+      await saveUnboundGroups(buildUnboundGroups({ access }));
       return;
     }
     const projectId = state.projects[0]?.id;
     if (!projectId) throw Error('还没有项目，请先新建项目');
-    await saveUnboundGroups({ projectId });
+    await saveUnboundGroups(buildUnboundGroups({ projectId, access }));
   }
 
   async function saveCustomDomain() {
@@ -434,16 +447,30 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
           </PropRow>
         </PropSection>
 
-        <PropSection title="未绑定的群">
+        <PropSection title="新群的默认设置">
           <p className="prop-hint">
             {
-              '群里有人 @ 机器人时，按这里的设置建好绑定并开始处理这条消息，群里不发卡片。谁的 @ 会触发由「谁可以 @ 机器人」决定。私聊不受影响。'
+              '第一次绑定的群用这里的设置，已经绑定的群不变（在「会话绑定」里单独改），私聊不受影响。自动绑定时，谁的 @ 会触发由「谁可以 @ 机器人」决定。'
             }
           </p>
+          <PropRow label="谁可以 @ 机器人">
+            <InlineSelect
+              ariaLabel="谁可以 @ 机器人"
+              disabled={savingNewGroups}
+              value={unboundAccess}
+              options={groupAccessOptions}
+              onSave={(next) =>
+                saveUnboundGroups(buildUnboundGroups({ ...unboundGroups, access: storedAccess(next as GroupAccess) }))
+              }
+              onError={showError}
+            />
+          </PropRow>
+          <GroupAccessNotes access={unboundAccess} configs={state.agentConfigs} />
           <PropRow label="被 @ 时">
             <InlineSelect
               ariaLabel="被 @ 时"
-              value={unboundGroups ? 'auto' : 'card'}
+              disabled={savingNewGroups}
+              value={unboundGroups?.projectId ? 'auto' : 'card'}
               options={[
                 { value: 'card', label: '发绑定卡片给我' },
                 { value: 'auto', label: '按默认配置自动绑定' },
@@ -452,11 +479,12 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
               onError={showError}
             />
           </PropRow>
-          {unboundGroups && (
+          {unboundGroups?.projectId && (
             <>
               <PropRow label="默认项目">
                 <InlineSelect
                   ariaLabel="默认项目"
+                  disabled={savingNewGroups}
                   value={unboundGroups.projectId}
                   options={state.projects.map((p) => ({ value: p.id, label: p.name }))}
                   onSave={(projectId) => saveUnboundGroups(buildUnboundGroups({ ...unboundGroups, projectId }))}
@@ -466,6 +494,7 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
               <PropRow label="Agent 配置">
                 <InlineSelect
                   ariaLabel="Agent 配置"
+                  disabled={savingNewGroups}
                   value={unboundGroups.agentConfigId || ''}
                   options={[
                     { value: '', label: '按任务自动选' },
@@ -479,20 +508,6 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
                   onError={showError}
                 />
               </PropRow>
-              <PropRow label="谁可以 @ 机器人">
-                <InlineSelect
-                  ariaLabel="谁可以 @ 机器人"
-                  value={unboundAccess}
-                  options={groupAccessOptions}
-                  onSave={(next) =>
-                    saveUnboundGroups(
-                      buildUnboundGroups({ ...unboundGroups, access: storedAccess(next as GroupAccess) }),
-                    )
-                  }
-                  onError={showError}
-                />
-              </PropRow>
-              <GroupAccessNotes access={unboundAccess} configs={state.agentConfigs} />
             </>
           )}
         </PropSection>

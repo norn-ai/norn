@@ -105,6 +105,37 @@ test('a binding is added for a group without posting anything: the group is name
     f.close();
   }
 });
+test("a binding added without access takes who may @ the bot from the app's setting for new groups, an access that the request gives wins, and the checks of a fixed configuration go by the result", async () => {
+  const f = setupFixture();
+  try {
+    f.store.data.apps[0].unboundGroups = { access: 'members' };
+    const refused = await f.setup.answerBinding({ chatId: 'oc_new', projectId: 'p', agentConfigId: 'c' });
+    assert.deepEqual([refused.status, refused.body.code, f.read], [400, 'invalid_request', []]);
+    assert.equal((await f.setup.answerBinding({ chatId: 'oc_new', projectId: 'p' })).status, 200);
+    assert.equal(f.store.data.bindings[1].access, 'members');
+    f.names.oc_two = '用户反馈群';
+    const two = await f.setup.answerBinding({ chatId: 'oc_two', projectId: 'p', access: 'owner', agentConfigId: 'c' });
+    assert.equal(two.status, 200);
+    assert.equal('access' in f.store.data.bindings[2], false);
+  } finally {
+    f.close();
+  }
+});
+test("a binding that the app's setting for new groups no longer allows once the name is read is refused as invalid_request, and nothing is added", async () => {
+  const f = setupFixture();
+  try {
+    f.setup.chatName = async () => {
+      f.store.data.apps[0].unboundGroups = { access: 'members' };
+      return '告警群';
+    };
+    const r = await f.setup.answerBinding({ chatId: 'oc_new', projectId: 'p', agentConfigId: 'c' });
+    assert.deepEqual([r.status, r.body.code], [400, 'invalid_request']);
+    assert.match(r.body.error, /只能固定对群成员开放的 Agent 配置/);
+    assert.equal(f.store.data.bindings.length, 1);
+  } finally {
+    f.close();
+  }
+});
 test("a binding for a group whose name cannot be read is still added, called 群聊 as the card's binding is, with a log line that says so", async () => {
   const f = setupFixture();
   try {

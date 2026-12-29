@@ -49,6 +49,7 @@ const bindingData = (bindings: Binding[] = [], agentConfigs: AgentConfig[] = [])
   bindings,
   projects: [routeProject],
   agentConfigs,
+  apps: [],
 });
 const weekdays930 = { cron: '30 9 * * 1-5', timeZone: 'Asia/Shanghai', task: '总结昨天的提交', mode: 'run' };
 

@@ -2047,13 +2047,13 @@ test('platforms credentials edit requires secret when App ID changes, clears sec
   expect(within(detail()).getByLabelText<HTMLInputElement>('App Secret').value).toBe('');
 });
 
-test('platforms app detail edits unbound group auto-binding inline and saves each change to /api/apps/unbound-groups', async () => {
+test('platforms app detail edits the settings for new groups inline and saves each change to /api/apps/unbound-groups', async () => {
   const state = sampleState();
   const fetch = stubFetch({
     '/api/state': () => structuredClone(state),
     '/api/apps/unbound-groups': (body: {
       id: string;
-      unboundGroups: { projectId: string; agentConfigId?: string; access?: 'members' | 'replies' } | null;
+      unboundGroups: { projectId?: string; agentConfigId?: string; access?: 'members' | 'replies' } | null;
     }) => {
       state.apps = state.apps.map((a) =>
         a.id === body.id ? { ...a, unboundGroups: body.unboundGroups ?? undefined } : a,
@@ -2066,17 +2066,29 @@ test('platforms app detail edits unbound group auto-binding inline and saves eac
   await screen.findByRole('heading', { level: 1, name: '平台连接' });
   const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
 
-  // Enabled app (工作助手) starts with card mode: explanation is shown and default-binding fields are hidden.
-  expect(within(detail()).getByRole('heading', { level: 3, name: '未绑定的群' })).toBeTruthy();
+  // Enabled app (工作助手) starts with card mode: who may @ the bot is shown, the automatic binding's fields are hidden.
+  expect(within(detail()).getByRole('heading', { level: 3, name: '新群的默认设置' })).toBeTruthy();
   expect(
     within(detail()).getByText(
-      '群里有人 @ 机器人时，按这里的设置建好绑定并开始处理这条消息，群里不发卡片。谁的 @ 会触发由「谁可以 @ 机器人」决定。私聊不受影响。',
+      '第一次绑定的群用这里的设置，已经绑定的群不变（在「会话绑定」里单独改），私聊不受影响。自动绑定时，谁的 @ 会触发由「谁可以 @ 机器人」决定。',
     ),
   ).toBeTruthy();
   expect(within(detail()).getByLabelText<HTMLSelectElement>('被 @ 时').value).toBe('card');
   expect(within(detail()).queryByLabelText('默认项目')).toBeNull();
   expect(within(detail()).queryByLabelText('Agent 配置')).toBeNull();
-  expect(within(detail()).queryByLabelText('谁可以 @ 机器人')).toBeNull();
+  expect(within(detail()).getByLabelText<HTMLSelectElement>('谁可以 @ 机器人').value).toBe('owner');
+
+  // Who may @ the bot is set without automatic binding, and the owner alone leaves no setting.
+  await user.selectOptions(within(detail()).getByLabelText('谁可以 @ 机器人'), '群里所有人');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: { access: 'members' },
+    }),
+  );
+  expect(within(detail()).getByLabelText<HTMLSelectElement>('被 @ 时').value).toBe('card');
+  await user.selectOptions(within(detail()).getByLabelText('谁可以 @ 机器人'), '只有我');
+  await waitFor(() => expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({ id: 'app-1', unboundGroups: null }));
 
   // Switch to auto-binding: saves first project and reveals default-binding fields.
   await user.selectOptions(within(detail()).getByLabelText('被 @ 时'), '按默认配置自动绑定');
@@ -2145,15 +2157,27 @@ test('platforms app detail edits unbound group auto-binding inline and saves eac
     }),
   );
 
-  // Switch back to card mode: saves null and hides default-binding fields.
+  // Switching how a mention is answered keeps who may @ the bot, both ways.
+  await user.selectOptions(within(detail()).getByLabelText('谁可以 @ 机器人'), '群里所有人');
+  await waitFor(() =>
+    expect(within(detail()).getByLabelText<HTMLSelectElement>('谁可以 @ 机器人').value).toBe('members'),
+  );
   await user.selectOptions(within(detail()).getByLabelText('被 @ 时'), '发绑定卡片给我');
   await waitFor(() =>
     expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
       id: 'app-1',
-      unboundGroups: null,
+      unboundGroups: { access: 'members' },
     }),
   );
   expect(within(detail()).queryByLabelText('默认项目')).toBeNull();
+  expect(within(detail()).getByLabelText<HTMLSelectElement>('谁可以 @ 机器人').value).toBe('members');
+  await user.selectOptions(within(detail()).getByLabelText('被 @ 时'), '按默认配置自动绑定');
+  await waitFor(() =>
+    expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({
+      id: 'app-1',
+      unboundGroups: { projectId: 'p-1', access: 'members' },
+    }),
+  );
 });
 
 test('platforms unbound group settings filter agent configs to member-open ones when access is members and surface save errors', async () => {
@@ -2197,6 +2221,45 @@ test('platforms unbound group settings filter agent configs to member-open ones 
   await user.selectOptions(within(detail()).getByLabelText('默认项目'), 'test');
   expect(await screen.findByText('项目不存在')).toBeTruthy();
   expect(within(detail()).getByLabelText<HTMLSelectElement>('默认项目').value).toBe('p-1');
+});
+
+test('the settings for new groups take one change at a time: every selector waits until the save and the refresh are done, so the next change builds on the saved values', async () => {
+  const state = sampleState();
+  state.apps[0].unboundGroups = { access: 'members' };
+  let save = deferred();
+  const fetch = stubFetch({
+    '/api/state': () => structuredClone(state),
+    '/api/apps/unbound-groups': () => save.promise,
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole('heading', { level: 1, name: '平台连接' });
+  const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
+  const select = (name: string) => within(detail()).getByLabelText<HTMLSelectElement>(name);
+
+  await user.selectOptions(select('谁可以 @ 机器人'), '只有我');
+  expect(select('被 @ 时').disabled).toBe(true);
+  state.apps[0].unboundGroups = undefined;
+  save.resolve(reply({ ok: true }));
+  await waitFor(() => expect(select('被 @ 时').disabled).toBe(false));
+  expect(select('谁可以 @ 机器人').value).toBe('owner');
+
+  save = deferred();
+  await user.selectOptions(select('被 @ 时'), '按默认配置自动绑定');
+  expect(bodyOf(fetch, '/api/apps/unbound-groups')).toEqual({ id: 'app-1', unboundGroups: { projectId: 'p-1' } });
+  expect(select('谁可以 @ 机器人').disabled).toBe(true);
+  state.apps[0].unboundGroups = { projectId: 'p-1' };
+  save.resolve(reply({ ok: true }));
+  await waitFor(() => expect(select('默认项目').disabled).toBe(false));
+
+  // While one of the automatic binding's selectors saves, all the others wait too, and a failure lets them go.
+  save = deferred();
+  await user.selectOptions(select('默认项目'), 'test');
+  for (const name of ['谁可以 @ 机器人', '被 @ 时', 'Agent 配置']) expect(select(name).disabled, name).toBe(true);
+  save.resolve(reply({ error: '项目不存在' }, 400));
+  expect(await screen.findByText('项目不存在')).toBeTruthy();
+  for (const name of ['谁可以 @ 机器人', '被 @ 时', '默认项目', 'Agent 配置'])
+    expect(select(name).disabled, name).toBe(false);
 });
 
 test('destructive actions ask for confirmation before sending a request, and cancelling sends nothing', async () => {

@@ -1,12 +1,14 @@
 import type { ResidentSetting } from '../topics/resident-types.ts';
 // The open platform that an app uses: Feishu, Lark, or the https address of a custom one.
 export type AppDomain = 'feishu' | 'lark' | `https://${string}`;
-// What a group of this app gets the first time someone allowed to open a topic there (see access below) @-mentions it before any binding
-// of the chat exists: a binding to projectId, with agentConfigId fixed when given (otherwise routed per topic, like any binding) and access
-// deciding who may trigger it and then write to the bot there, under the same rule as Binding.access. Since the message that triggers it
-// opens a topic, a member triggers it only where members open topics ('members'); with 'replies', or with access left out, only an owner
-// does. Without this field, the chat gets the binding card instead (see normalizeUnboundGroups and Platforms.receive in platform.ts).
-export type UnboundGroupDefault = { projectId: string; agentConfigId?: string; access?: Binding['access'] };
+// The settings of an app for its new groups, those without a binding (see normalizeUnboundGroups in platform.ts). access says who may @ the
+// bot in them, under the same rule as Binding.access; every new group binding of the app takes it unless whoever makes the binding gives an
+// access of its own (see normalizeBinding). With projectId, the first @-mention of the bot in such a group by someone who may open a topic
+// there makes the binding by itself, to that project and with agentConfigId fixed when given (otherwise routed per topic, like any binding).
+// Since the message that triggers it opens a topic, a member triggers it only where members open topics ('members'); with 'replies', or with
+// access left out, only an owner does. Without projectId, an owner's @-mention gets the binding card instead (see
+// Platforms.receiveFromPerson in platform.ts).
+export type UnboundGroupDefault = { projectId?: string; agentConfigId?: string; access?: Binding['access'] };
 // A Feishu app (see normalizeApp in platform.ts). Feishu names the app and its bot (see Platforms.syncBot), whose avatar is stored beside
 // the state file; createdVia marks an app that the registration flow added (see Registrations).
 export type App = {

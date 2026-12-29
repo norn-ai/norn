@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { Store } from '../server/storage.ts';
 import { Readable } from 'node:stream';
 import {
   normalizeApp,
@@ -902,6 +903,7 @@ test("an app's unboundGroups default that is open to the members of a group lets
     };
   f.store.data.projects = [routeProject];
   f.store.data.agentConfigs = [config];
+  f.store.data.apps = [app];
   f.platforms.runtime.set(
     'a',
     runtimeOf({
@@ -935,6 +937,7 @@ test("an app's unboundGroups default whose members talk only in the topics of th
     };
   f.store.data.projects = [routeProject];
   f.store.data.agentConfigs = [config];
+  f.store.data.apps = [app];
   f.platforms.runtime.set(
     'a',
     runtimeOf({
@@ -958,6 +961,32 @@ test("an app's unboundGroups default whose members talk only in the topics of th
     const binding = f.store.data.bindings[0];
     assert.deepEqual([binding.access, binding.agentConfigId], ['replies', config.id]);
     assert.deepEqual(f.messages, [[app, binding, ownerMentioned]]);
+  } finally {
+    f.close();
+  }
+});
+test("an app's unboundGroups without a project only says who may @ the bot: an owner's mention still asks for the binding card, a member's does nothing, the setting is kept across a restart, and clearing it leaves no empty object", async () => {
+  const f = platformFixture(),
+    app: App = { ...allowed };
+  f.store.data.apps = [app];
+  try {
+    f.platforms.setUnboundGroups(app.id, { access: 'members' });
+    assert.deepEqual(new Store(f.dir).data.apps[0].unboundGroups, { access: 'members' });
+    const memberMentioned: NormalizedMessage = {
+      ...inbound,
+      chatId: 'oc_new',
+      chatType: 'group',
+      mentionedBot: true,
+      senderId: 'ou_other',
+    };
+    await f.platforms.receive(app, memberMentioned);
+    assert.deepEqual([f.store.data.bindings, f.messages, f.unbound], [[], [], []]);
+    const ownerMentioned: NormalizedMessage = { ...memberMentioned, messageId: 'om_2', senderId: 'ou_user' };
+    await f.platforms.receive(app, ownerMentioned);
+    assert.deepEqual(f.unbound, [[app, ownerMentioned]]);
+    assert.deepEqual(f.store.data.bindings, []);
+    f.platforms.setUnboundGroups(app.id, {});
+    assert.equal('unboundGroups' in app, false);
   } finally {
     f.close();
   }
@@ -993,6 +1022,48 @@ test("two @-mentions of the same unbound group that arrive before its name is re
     assert.equal(f.store.data.logs.filter((l) => l.message.includes('被 @，按默认配置绑定')).length, 1);
   } finally {
     f.close();
+  }
+});
+test("an automatic binding is made wholly from the settings in force when the mention arrived: a change while the group's name is being read does not mix into it, whether it opens the group or closes it", async () => {
+  const config = { ...routeConfig, openToMembers: true as const },
+    other = { ...routeProject, id: 'p-other', name: 'other' };
+  for (const [before, after, senderId] of [
+    [undefined, 'members', 'ou_user'],
+    ['members', undefined, 'ou_other'],
+  ] as const) {
+    const f = platformFixture(),
+      app: App = { ...allowed };
+    f.store.data.apps = [app];
+    f.store.data.projects = [routeProject, other];
+    f.store.data.agentConfigs = [config];
+    let resolveChat!: (v: { name?: string }) => void;
+    const chatInfo = new Promise<{ name?: string }>((r) => (resolveChat = r));
+    f.platforms.runtime.set(
+      'a',
+      runtimeOf({ getConnectionStatus: () => ({ state: 'connected' }), getChatInfo: () => chatInfo }),
+    );
+    try {
+      f.platforms.setUnboundGroups(app.id, { projectId: routeProject.id, access: before });
+      const received = f.platforms.receive(app, {
+        ...inbound,
+        chatId: 'oc_new',
+        chatType: 'group',
+        mentionedBot: true,
+        senderId,
+      });
+      f.platforms.setUnboundGroups(app.id, { projectId: other.id, agentConfigId: config.id, access: after });
+      resolveChat({ name: '产品群' });
+      await received;
+      const binding = f.store.data.bindings[0];
+      assert.deepEqual(
+        [binding.defaultProjectId, binding.agentConfigId, binding.access],
+        [routeProject.id, undefined, before],
+        String(before),
+      );
+      assert.equal(f.messages.length, 1, String(before));
+    } finally {
+      f.close();
+    }
   }
 });
 test('an image is uploaded for messages through the connected channel and resolves to its key; a missing permission and other Feishu errors are named', async () => {

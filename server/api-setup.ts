@@ -80,8 +80,9 @@ export class ApiSetup {
   }
 
   // Binds the group chat chatId of an app to the project projectId, with the options of the request, and resolves to {bindingId, name}.
-  // access (owner, the default, members or replies), requireMention (default true) and agentConfigId (default none) are the options of a binding
-  // (see normalizeBinding), whose checks apply. Nothing is posted into the chat, and the name is read from Feishu as for the binding card.
+  // access (owner, members or replies; default what the app sets for new groups, else owner), requireMention (default true) and
+  // agentConfigId (default none) are the options of a binding (see normalizeBinding), whose checks apply. Nothing is posted into the chat,
+  // and the name is read from Feishu as for the binding card.
   // Rejects with the code invalid_request, unknown_project or binding_exists. A refused request leaves nothing behind.
   async createBinding(request: Record<string, unknown>) {
     const { chatId, projectId, agentConfigId, access, requireMention } = request;
@@ -95,9 +96,12 @@ export class ApiSetup {
     // One request after the other: one for the chat that another is binding finds that binding.
     return enqueue(this.queues, 'binding', async () => {
       this.refuseBound(a.id, chatId);
-      this.validated(() => normalizeBinding(fields(chatLabel('group')), chat, this.store.data));
+      const check = (name: string) => this.validated(() => normalizeBinding(fields(name), chat, this.store.data));
+      check(chatLabel('group'));
       const name = await groupLabel(this.store, this.chatName, a, chatId);
       this.refuseBound(a.id, chatId);
+      // The app's settings for new groups or the configuration may have changed while the name was being read.
+      check(name);
       const binding = addBinding(this.store, fields(name), chat);
       return { bindingId: binding.id, name: binding.name };
     });

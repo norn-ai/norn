@@ -1,6 +1,6 @@
 import type { Binding } from '../../../feishu/contracts.ts';
 
-// Who may @ the bot in a group, as the selectors 「谁可以 @ 机器人」 of a binding and of an app's default for unbound groups offer it (see
+// Who may @ the bot in a group, as the selectors 「谁可以 @ 机器人」 of a binding and of an app's settings for new groups offer it (see
 // Binding.access): the owner alone, which the stored access leaves out; the owner opening topics and everyone talking in them (replies);
 // or everyone (members). The options go from the closest to the most open.
 export type GroupAccess = 'owner' | NonNullable<Binding['access']>;

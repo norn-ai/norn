@@ -1281,11 +1281,11 @@ test("the server reads and writes an app's unboundGroups default through its own
     });
     assert.deepEqual(await api('projects/remove', { id: project }), {
       status: 400,
-      body: { error: '请先修改使用该项目的应用的「未绑定的群」设置' },
+      body: { error: '请先修改使用该项目的应用的「新群的默认设置」' },
     });
     assert.deepEqual(await api('agent-configs/remove', { id: memberConfig }), {
       status: 400,
-      body: { error: 'bot 的「未绑定的群」设置固定用这个配置，不能删除' },
+      body: { error: 'bot 的「新群的默认设置」固定用这个配置，不能删除' },
     });
     // null turns the default off again, back to the binding card, and then both removals go through.
     assert.deepEqual(await api('apps/unbound-groups', { id: app, unboundGroups: null }), {

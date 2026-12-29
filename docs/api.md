@@ -21,13 +21,13 @@
 | `POST /api/agent-configs/default` | `{id}` | 把这套配置设为默认。 |
 | `POST /api/bindings/save` | `{id, defaultProjectId?, agentConfigId?, requireMention?, access?, enabled?, resident?}` | 只改给出的字段。 |
 | `POST /api/bindings/remove` | `{id}` | 删除绑定。 |
-| `POST /api/apps/unbound-groups` | `{id, unboundGroups}` | 改应用「被 @ 时」自动绑定未绑定群的默认配置，见下。 |
+| `POST /api/apps/unbound-groups` | `{id, unboundGroups}` | 改应用的「新群的默认设置」，见下。 |
 
 这组接口自己的行为：
 
 - `/api/projects/save`：接管的目录不能经接口设置，只有改成带仓库或每个话题独立时才会放掉。
 - `/api/agent-configs/save`：改已有的配置时，没有给出的可选字段会去掉。`permissionMode` 可以是 `default`、`auto`、`bypassPermissions`，Claude 还可以是 `dontAsk`。`allowedCommands` 的每项是程序名或程序名加固定的词（`mkdir -p images`）。`apiOnly: true` 是「只给接口运行用」：这套配置不进入路由、`norn task targets`、`open` 和 `ask` 的候选，不能做默认配置，也不能被绑定、应用的 `unboundGroups` 和常驻 Agent 引用；已被它们引用的配置不能改成 `apiOnly`。
-- `/api/apps/unbound-groups`：`unboundGroups` 是 `{projectId, agentConfigId?, access?}`（和 `Binding` 的同名字段一样检查，`projectId` 必填）或 `null`（改回给没有绑定的聊天发绑定卡片，即没有这个字段时的行为）。改动立即生效，不要求先停用应用，和 `/api/apps/save` 不同。见 [话题](topics.md) 的「在飞书里绑定聊天」。
+- `/api/apps/unbound-groups`：`unboundGroups` 是 `{projectId?, agentConfigId?, access?}`（和 `Binding` 的同名字段一样检查）或 `null`。`access` 是这个应用新建群聊绑定时的默认值；有 `projectId` 时，没有绑定的群里有权限的人 @ 机器人会自动绑定到它，没有时照旧发绑定卡片。`agentConfigId` 只能和 `projectId` 一起给。`null`，以及三项都没有（`access` 为 `owner` 算没有），都是去掉这项设置。改动立即生效，只影响之后新建的绑定，不要求先停用应用，和 `/api/apps/save` 不同。见 [话题](topics.md) 的「在飞书里绑定聊天」。
 
 字段本身的限制（`access` 是 `owner`、`members` 或 `replies`，私聊不能设为 `members` 或 `replies`、不能固定 Agent 配置、不能设常驻 Agent；`access` 是 `members` 的绑定和应用的 `unboundGroups` 只能固定对成员开放的配置，固定着它时不能取消这套配置的 `openToMembers`，`replies` 的可以固定任何一套（成员在那里开不了话题）；被绑定、`unboundGroups` 固定的配置、被进行中话题使用的项目和配置不能删除等）和管理台共用，见 [话题](topics.md) 的「保存和删除时的检查」。
 
@@ -37,7 +37,7 @@
 - `agentConfigs`：带 `description`、`openToMembers` 和 `apiOnly`。
 - `defaultAgentConfigId`：没有配置时没有这一项。
 - `bindings`：不含 `workspaces`；固定了配置的群聊绑定带 `agentConfigId`。
-- `apps`：设了自动绑定默认配置的应用带 `unboundGroups`，不含任何密钥。
+- `apps`：设了「新群的默认设置」的应用带 `unboundGroups`，不含任何密钥。
 
 `GET /api/state` 没有待绑定聊天的列表。
 
@@ -193,7 +193,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 1. 先校验请求。这类请求在控制面上一个接一个处理，所以同一个键的两个请求同时到达，或者两个请求同时为同一个聊天建绑定，后一个看到的都是前一个的结果。
 2. 聊天没有绑定时，先用 `normalizeBinding` 检查项目。
 3. 机器人用 `Platforms.send` 在聊天里发根消息：一张不带标题的纯文本卡片，内容是请求里的 `rootText`，没有时是标题，Bridge 不加自己的字。
-4. 发出之后才读群名，经 `addBinding` 建绑定。绑定和绑定卡片建的一样：群聊，需要 @机器人，名称取群名（读不到时叫「群聊」并记一条日志）。
+4. 发出之后才读群名，经 `addBinding` 建绑定。绑定和绑定卡片建的一样：群聊，需要 @机器人，名称取群名（读不到时叫「群聊」并记一条日志），`access` 总是用应用「新群的默认设置」里的值（没有设时只有所有者）：这个接口没有 `access` 字段，给了也不读。要用别的设置，先调 `POST /api/bindings/add` 建绑定，再开话题。
 5. 根消息发不出去时，绑定和话题都还没有写，什么也不留下。
 6. 像定时任务的运行一样，经 `Topics.begin` 以这条根消息开话题，prompt 是它的第一条消息（不贴表情），话题记录记下键。
 7. 话题记录落盘后接口就回答，不等 Agent 启动；启动的结果和其他话题一样显示在话题里。
@@ -234,9 +234,9 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `chatId` | 是 | `oc_…`。 |
 | `projectId` | 是 | 默认项目，不存在时 404。 |
 | `appId` | 否 | Bridge 里应用的 ID 或飞书的 App ID，只有一个应用时可以省略。 |
-| `access` | 否 | `owner`（默认）、`members`（群里所有人能开话题、在话题里说话）或 `replies`（只有所有者能开新话题，所有者开的话题里所有人都能说话），见 [话题](topics.md) 的「谁能说话」。 |
+| `access` | 否 | 不给时用应用「新群的默认设置」里的值，没有设时是 `owner`。可以是 `owner`、`members`（群里所有人能开话题、在话题里说话）或 `replies`（只有所有者能开新话题，所有者开的话题里所有人都能说话），见 [话题](topics.md) 的「谁能说话」。 |
 | `requireMention` | 否 | 布尔值，默认 `true`，和绑定卡片建的一样。 |
-| `agentConfigId` | 否 | 固定的 Agent 配置，默认不固定。`access` 是 `members` 时必须是对成员开放的配置；`replies` 的群里成员开不了话题，可以固定任何一套。 |
+| `agentConfigId` | 否 | 固定的 Agent 配置，默认不固定。最后得到的 `access`（给的，或应用的默认）是 `members` 时必须是对成员开放的配置；`replies` 的群里成员开不了话题，可以固定任何一套。 |
 
 名称取群名：机器人读不到时（还没进群、没有权限）绑定照样建，名称是「群聊」，并记一条日志「未能读取群名称」，和绑定卡片一样。机器人什么都不发。
 

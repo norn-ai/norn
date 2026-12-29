@@ -12,7 +12,7 @@ import { text, uuid, enqueue, isRecord } from '../store/core.ts';
 import type { Store } from './storage.ts';
 import { registerCommands } from '../topics/commands.ts';
 import { isBotMessage, isOwner, membersOpenTopics, openToMembers } from '../topics/access.ts';
-import type { App, AppDomain, Binding, SeenBot } from './contracts.ts';
+import type { App, AppDomain, Binding, SeenBot, UnboundGroupDefault } from './contracts.ts';
 import type { TriggerMessage } from '../schedules/contracts.ts';
 import type { Click } from './request-cards.ts';
 import type { Attachment } from './attachments.ts';
@@ -212,15 +212,18 @@ function residentOf(chatType: Binding['chatType'], resident: unknown, data: Bind
 }
 // A binding routes one chat of an app to a default project, a group's; every topic in that chat gets an agent of its own, whose
 // configuration routing picks (see Lifecycle.route), unless the binding fixes one. app, chat and its type come from Feishu, never from the
-// client, and a direct chat needs no mention.
+// client, and a direct chat needs no mention. A group whose caller gives no access takes the one that its app sets for new groups (see
+// App.unboundGroups); this is the one place that applies it, so that every way of making a binding follows the setting.
 export function normalizeBinding(
   b: BindingFields,
   chat: { appId: string; chatId: string; chatType: Binding['chatType'] },
-  data: BindingData,
+  data: BindingData & { apps: readonly Readonly<App>[] },
 ): Binding {
   if (data.bindings.some((x) => x.appId === chat.appId && x.chatId === chat.chatId))
     throw Error('该聊天已有绑定，请先移除旧绑定');
-  const access = accessOf(chat.chatType, b.access);
+  const appDefault =
+    chat.chatType === 'group' ? data.apps.find((a) => a.id === chat.appId)?.unboundGroups?.access : undefined;
+  const access = accessOf(chat.chatType, b.access ?? appDefault);
   return {
     id: uuid(),
     name: text(b.name, 60),
@@ -312,14 +315,18 @@ export function changeBinding(binding: Binding, b: BindingFields, data: BindingD
     else delete binding.resident;
   }
 }
-// What App.unboundGroups is made of, once checked, from what the console or an API caller gave: a group's default project and access, and
-// the agent configuration it fixes, under exactly the same checks as a binding's own fields of the same name (see defaultProject, accessOf
-// and fixedAgentConfig above), since the binding that this default makes is a group binding in every other respect. Unlike a binding's own
-// default project, this one is required: there is no chat yet to fall back to being routed per topic, only the setting that says a chat
-// should become one.
+// What App.unboundGroups is made of, once checked, from what the console or an API caller gave: who may @ the bot in a new group, and, for a
+// group that binds itself, its default project and the agent configuration it fixes, under exactly the same checks as a binding's own fields
+// of the same name (see defaultProject, accessOf and fixedAgentConfig above), since the binding that comes of them is a group binding in
+// every other respect. A configuration is only fixed together with a project, because without one no binding is made automatically and the
+// binding card fixes none. Nothing to set is no setting.
 export type UnboundGroupsFields = { projectId?: unknown; agentConfigId?: unknown; access?: unknown };
-export function normalizeUnboundGroups(b: UnboundGroupsFields, data: BindingData): NonNullable<App['unboundGroups']> {
+export function normalizeUnboundGroups(b: UnboundGroupsFields, data: BindingData): App['unboundGroups'] {
   const access = accessOf('group', b.access);
+  if (b.projectId == null) {
+    if (b.agentConfigId != null && b.agentConfigId !== '') throw Error('固定 Agent 配置要同时选默认项目');
+    return access.access && { access: access.access };
+  }
   const project = defaultProject('group', b.projectId, data);
   const config = fixedAgentConfig('group', access.access, b.agentConfigId, data);
   return {
@@ -744,11 +751,10 @@ export class Platforms {
   }
   setUnboundGroups(id: string, groups: unknown) {
     const a = this.app(id);
-    if (groups == null) delete a.unboundGroups;
-    else {
-      if (!isRecord(groups)) throw Error('请求内容无效');
-      a.unboundGroups = normalizeUnboundGroups(groups, this.store.data);
-    }
+    if (groups != null && !isRecord(groups)) throw Error('请求内容无效');
+    const next = isRecord(groups) ? normalizeUnboundGroups(groups, this.store.data) : undefined;
+    if (next) a.unboundGroups = next;
+    else delete a.unboundGroups;
     this.store.save();
   }
   saveBinding(x: Binding, b: BindingFields) {
@@ -916,20 +922,23 @@ export class Platforms {
       );
     }
   }
-  // The binding that app a's unboundGroups default makes for its group chat chatId, the first time someone it allows @-mentions the bot
-  // (see receive): the project and, when given, the agent configuration and access of the default, named like any binding a card or the
-  // API makes, by the group's name in Feishu. Reuses addBinding, so the binding is checked the same way and logged the same "name →
-  // project" line. enqueue serializes calls by chat: a second @-mention that arrives before the first is bound waits behind it and then
-  // finds the binding already there, so the two land in the one binding instead of making two (see enqueue in store/core.ts).
-  autoBind(a: App, chatId: string) {
+  // The binding that app a's settings for new groups make for its group chat chatId, the first time someone they allow @-mentions the bot
+  // (see receiveFromPerson): the project and, when given, the agent configuration and access, named like any binding a card or the API
+  // makes, by the group's name in Feishu. settings are those in force when the mention arrived, and all three come from them: the owner may
+  // change them while the name is being read, and a mix of the two versions is a setting that nobody chose. The access is therefore given
+  // explicitly, 'owner' where the settings have none, so that normalizeBinding does not read the app's current one. Reuses addBinding, so
+  // the binding is checked the same way and logged the same "name → project" line. enqueue serializes calls by chat: a second @-mention
+  // that arrives before the first is bound waits behind it and then finds the binding already there, so the two land in the one binding
+  // instead of making two (see enqueue in store/core.ts).
+  autoBind(a: App, chatId: string, settings: UnboundGroupDefault) {
     return enqueue(this.autoBinding, JSON.stringify([a.id, chatId]), async () => {
       const already = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === chatId);
       if (already) return already;
-      const unbound = a.unboundGroups!,
+      const { projectId, agentConfigId, access = 'owner' } = settings,
         name = await groupLabel(this.store, (app, id) => this.chatName(app, id), a, chatId),
         binding = addBinding(
           this.store,
-          { name, defaultProjectId: unbound.projectId, agentConfigId: unbound.agentConfigId, access: unbound.access },
+          { name, defaultProjectId: projectId, agentConfigId, access },
           { appId: a.id, chatId, chatType: 'group' },
         );
       this.store.log(
@@ -950,25 +959,26 @@ export class Platforms {
     if (isBotMessage(msg) && msg.messageId) return this.receiveFromBot(a, msg);
   }
   // A message of an owner goes to the chat's binding, or asks for one; a message of anyone else only to a binding that is open to the members
-  // of its group (see toTopics), or triggers an app's unboundGroups default where members may open topics, which is checked before falling
+  // of its group (see toTopics), or triggers an app's automatic binding where members may open topics, which is checked before falling
   // back to the binding card (see autoBind). Direct chats never get the automatic default: only a group can have a project, and only the
   // owner talks in a direct chat anyway. Chats without a binding are otherwise the owners' alone.
   receiveFromPerson(a: App, msg: NormalizedMessage) {
     const owner = isOwner(a, msg.senderId),
       b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
     if (b) return this.toTopics(a, b, msg, owner);
-    // An unbound group whose app has an unboundGroups default gets its binding the moment someone it allows mentions the bot, and the
+    // An unbound group whose app has a default project for new groups gets its binding the moment someone it allows mentions the bot, and the
     // message that triggered it starts right away, like any message of a chat that was already bound. That message opens the first topic
     // of the chat, so a member triggers it only where members open topics (see membersOpenTopics).
+    const settings = a.unboundGroups;
     if (
       msg.chatType === 'group' &&
       msg.mentionedBot &&
-      a.unboundGroups &&
-      (owner || membersOpenTopics({ chatType: 'group', access: a.unboundGroups.access }))
+      settings?.projectId &&
+      (owner || membersOpenTopics({ chatType: 'group', access: settings.access }))
     ) {
       // Returned, not fired and forgotten, so a caller that awaits receive (such as a test) sees the binding and the message land
       // before it goes on; the event handler that calls receive otherwise never awaits it.
-      return this.autoBind(a, msg.chatId)
+      return this.autoBind(a, msg.chatId, settings)
         .then((bound) => this.toTopics(a, bound, msg, owner))
         .catch((e) => this.store.log('会话绑定', `${a.name}：按默认配置绑定未能完成，${e.message}`, 'error'));
     }

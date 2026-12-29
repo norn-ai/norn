@@ -24,13 +24,13 @@ export function checkConfig(data: Store['data'], id: string, change: 'members' |
       (!members || membersOpenTopics({ chatType: 'group', access: a.unboundGroups.access })),
   );
   if (apps.length)
-    throw Error(`${apps.map((a) => a.name).join('、')} 的「未绑定的群」设置固定用这个配置，不能${reason}`);
+    throw Error(`${apps.map((a) => a.name).join('、')} 的「新群的默认设置」固定用这个配置，不能${reason}`);
 }
 export function checkBindingProject(bindings: Binding[], id: string) {
   if (bindings.some((b) => b.defaultProjectId === id)) throw Error('请先修改使用该项目的会话绑定');
 }
 export function checkAppProject(apps: App[], id: string) {
-  if (apps.some((a) => a.unboundGroups?.projectId === id)) throw Error('请先修改使用该项目的应用的「未绑定的群」设置');
+  if (apps.some((a) => a.unboundGroups?.projectId === id)) throw Error('请先修改使用该项目的应用的「新群的默认设置」');
 }
 
 export function replaceBindingProject(bindings: Binding[], from: string, to: string) {

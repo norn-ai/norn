@@ -212,6 +212,17 @@ test('a chat without a binding needs a project and nothing else: a missing one i
     f.close();
   }
 });
+test("the binding that a request makes of a chat without one takes who may @ the bot from the app's setting for new groups", async () => {
+  const f = apiTopicFixture();
+  try {
+    f.store.data.apps[0].unboundGroups = { access: 'members' };
+    f.names.oc_new = '新群';
+    const r = await f.open({ chatId: 'oc_new', prompt: 'x', projectId: 'p' });
+    assert.equal(f.store.data.bindings.find((b) => b.id === r.bindingId)!.access, 'members');
+  } finally {
+    f.close();
+  }
+});
 test("with more than one app a request names its app, by Bridge's id of the app or by its App ID; without one, with one that does not exist and without any app it is invalid input", async () => {
   const f = apiTopicFixture();
   try {

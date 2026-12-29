@@ -181,6 +181,18 @@ test('a message in a group without a binding gets the binding card in its thread
     f.close();
   }
 });
+test("the binding that a click on the card makes of a group takes who may @ the bot from the app's setting for new groups", async () => {
+  const f = bindFixture();
+  try {
+    f.store.data.apps = [{ ...bindApp, unboundGroups: { access: 'replies' } }];
+    await f.chats.open(bindApp, groupMessage);
+    f.chats.click(bindApp, f.click('om_card1', { project: 'p1' }));
+    await settle();
+    assert.equal(f.store.data.bindings[0].access, 'replies');
+  } finally {
+    f.close();
+  }
+});
 test('a direct chat gets a card without a dropdown, named 私聊, and no model is asked', async () => {
   const f = bindFixture();
   try {

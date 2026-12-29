@@ -14,6 +14,7 @@ const bindingData = (bindings: Binding[] = [], agentConfigs: AgentConfig[] = [])
   bindings,
   projects: [routeProject],
   agentConfigs,
+  apps: [] as App[],
 });
 test('a binding gives a group a default project and no agent configuration, which routing picks per topic; app, chat and its type come from Feishu, never from the client', () => {
   const chat = { appId: 'a', chatId: 'oc_1', chatType: 'group' as const },
@@ -261,8 +262,7 @@ test("an app's unboundGroups default needs a group's project like any binding, m
     agentConfigId: 'c2',
     access: 'members',
   });
-  // The project is required: there is no chat yet to fall back to being routed per topic.
-  for (const projectId of ['gone', '', undefined, null])
+  for (const projectId of ['gone', ''])
     assert.throws(() => normalizeUnboundGroups({ projectId }, data), /^Error: 项目不存在$/, String(projectId));
   assert.throws(
     () => normalizeUnboundGroups({ projectId: 'p', agentConfigId: 'gone' }, data),
@@ -273,6 +273,31 @@ test("an app's unboundGroups default needs a group's project like any binding, m
     /^Error: 这个群允许群成员说话，只能固定对群成员开放的 Agent 配置$/,
   );
   assert.throws(() => normalizeUnboundGroups({ projectId: 'p', access: 'all' }, data), /字段无效：access/);
+});
+test("an app's unboundGroups may set only who may @ the bot in a new group; a fixed agent configuration needs a default project, and a setting with nothing in it is no setting", () => {
+  const data = bindingData([], [{ id: 'c1', name: '私用', machineId: 'm', kind: 'claude' }]);
+  for (const access of ['members', 'replies'] as const)
+    for (const projectId of [undefined, null])
+      assert.deepEqual(normalizeUnboundGroups({ projectId, access }, data), { access });
+  for (const nothing of [{}, { access: 'owner' }, { projectId: null, agentConfigId: '', access: null }])
+    assert.equal(normalizeUnboundGroups(nothing, data), undefined, JSON.stringify(nothing));
+  assert.throws(
+    () => normalizeUnboundGroups({ agentConfigId: 'c1', access: 'replies' }, data),
+    /^Error: 固定 Agent 配置要同时选默认项目$/,
+  );
+});
+test("a new group binding takes the access of its app's unboundGroups when the caller gives none; a given access wins, owner included, and direct chats and other apps are unaffected", () => {
+  const chat = { appId: 'a', chatId: 'oc_1', chatType: 'group' as const },
+    input = { name: '群', defaultProjectId: 'p' },
+    app = { id: 'a', unboundGroups: { access: 'members' } } as App,
+    data = { ...bindingData(), apps: [app] };
+  for (const access of [undefined, null])
+    assert.equal(normalizeBinding({ ...input, access }, chat, data).access, 'members', String(access));
+  assert.equal('access' in normalizeBinding({ ...input, access: 'owner' }, chat, data), false);
+  assert.equal(normalizeBinding({ ...input, access: 'replies' }, chat, data).access, 'replies');
+  assert.equal('access' in normalizeBinding(input, { ...chat, appId: 'other' }, data), false);
+  const dm = { appId: 'a', chatId: 'oc_2', chatType: 'p2p' as const };
+  assert.equal('access' in normalizeBinding({ name: '私聊' }, dm, data), false);
 });
 test('an agent configuration that a binding fixes cannot be removed, and one that a members binding fixes cannot be closed to members, with the names of the bindings in the error; other changes to it go through', () => {
   const f = managedStore();
@@ -356,11 +381,11 @@ test("an app's unboundGroups default that fixes a project or an agent configurat
     f.store.data.apps = [app];
     assert.throws(
       () => removeProject(f.store.capabilities, project.id),
-      /^Error: 请先修改使用该项目的应用的「未绑定的群」设置$/,
+      /^Error: 请先修改使用该项目的应用的「新群的默认设置」$/,
     );
     assert.throws(
       () => saveAgentConfig(f.store.capabilities, { id: config.id, name: '告警', machineId: 'm1', kind: 'claude' }),
-      /^Error: 示例协作助手 的「未绑定的群」设置固定用这个配置，不能取消对群成员开放$/,
+      /^Error: 示例协作助手 的「新群的默认设置」固定用这个配置，不能取消对群成员开放$/,
     );
     assert.equal(config.openToMembers, true);
     // A default whose members talk only in the topics of the owners does not hold it open to members: no member opens a topic there.
@@ -369,10 +394,10 @@ test("an app's unboundGroups default that fixes a project or an agent configurat
     assert.equal('openToMembers' in config, false);
     assert.throws(
       () => removeAgentConfig(f.store.capabilities, config.id),
-      /^Error: 示例协作助手 的「未绑定的群」设置固定用这个配置，不能删除$/,
+      /^Error: 示例协作助手 的「新群的默认设置」固定用这个配置，不能删除$/,
     );
-    // Clearing the default lets both go.
-    delete app.unboundGroups;
+    // A setting that only says who may @ the bot holds neither.
+    app.unboundGroups = { access: 'members' };
     removeProject(f.store.capabilities, project.id);
     const other = saveAgentConfig(f.store.capabilities, { name: '其他', machineId: 'm2', kind: 'codex' });
     setDefaultAgentConfig(f.store.capabilities, other.id);

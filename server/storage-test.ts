@@ -179,7 +179,7 @@ test('project deletion checks bindings and residents before application defaults
   delete store.data.bindings[0].defaultProjectId;
   assert.throws(remove, /会话绑定/);
   store.data.bindings = [];
-  assert.throws(remove, /未绑定的群/);
+  assert.throws(remove, /新群的默认设置/);
   store.data.apps = [];
   assert.throws(remove, /进行中的话题/);
   store.data.topics = [];
