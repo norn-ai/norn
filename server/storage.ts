@@ -20,6 +20,7 @@ import {
   checkActiveProject,
 } from '../topics/storage.ts';
 import { schedulesState, scheduleSecretsState, ScheduleRouting } from '../schedules/storage.ts';
+import { configRestriction } from '../capabilities/agent-configs.ts';
 import { launchSettings } from '../capabilities/agent-spec.ts';
 import type { SessionCaller, StartSpec } from '../sessions/session-types.ts';
 import { pluginLabel as topicLabel } from '../topics/topics.ts';
@@ -69,15 +70,17 @@ export class Store extends JsonStore<State> {
   }
   // Only ordinary topics and background asks follow their chosen configuration. Residents use configure themselves.
   restartSettings = ({ session, labels }: SessionCaller, machine: string, kind: StartSpec['kind']) => {
-    let id: string | undefined;
+    let record;
     if (labels.plugin === topicLabel && !this.residents.has(labels.topic)) {
-      id = this.data.topics.find((t) => t.id === labels.topic)?.agentConfigId;
+      record = this.data.topics.find((t) => t.id === labels.topic);
     } else if (labels.plugin === askLabel) {
-      id = this.data.asks.find((a) => a.id === session)?.agentConfigId;
+      record = this.data.asks.find((a) => a.id === session);
     }
-    if (!id) return;
-    const config = this.data.agentConfigs.find((c) => c.id === id);
-    if (config?.machineId === machine && config.kind === kind) return launchSettings(config);
+    if (!record?.agentConfigId) return;
+    const config = this.data.agentConfigs.find((c) => c.id === record.agentConfigId);
+    if (!config || config.machineId !== machine || config.kind !== kind) return;
+    if (configRestriction(config, record.opener?.owner === false)) return;
+    return launchSettings(config);
   };
 
   readonly machines: import('../machines/storage.ts').Store = this.view(['machines', 'notices'], []);

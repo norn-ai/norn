@@ -54,7 +54,7 @@ export type SessionRecord = {
   starting: boolean;
   operation?: string;
   // The settings chosen for this operation survive a lost answer. They become part of spec only when the start succeeds.
-  restartSettings?: RestartSettings;
+  restartSettings?: { operation: string; settings: RestartSettings };
   outage?: {
     since: number;
     reason: PauseReason;

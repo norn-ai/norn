@@ -149,6 +149,13 @@ export const fixedConfigCodes = [
   'fixed_config_other',
 ];
 const fixedConfigError = (code: string, message: string) => Object.assign(Error(message), { code });
+
+// Why a topic or a background ask cannot use this configuration, regardless of whether its machine is online.
+export function configRestriction(config: AgentConfig, members: boolean) {
+  if (config.apiOnly) return 'apiOnly';
+  if (members && !config.openToMembers) return 'members';
+}
+
 // The only candidate of a start whose binding fixes the configuration that fixedId names, under the same rules as any candidate. It never
 // falls back to another configuration: when this one cannot run the start, the start fails and says why, calling it holder.
 export function fixedConfig(
@@ -161,9 +168,9 @@ export function fixedConfig(
   const config = data.agentConfigs.find((c) => c.id === fixedId);
   if (!config) throw fixedConfigError('fixed_config_missing', `${holder}不存在`);
   const named = `${holder}「${config.name}」`;
-  if (config.apiOnly) throw fixedConfigError('fixed_config_missing', `${named}只给接口运行用，话题不能用它`);
-  if (members && !config.openToMembers)
-    throw fixedConfigError('fixed_config_not_for_members', `${named}没有对群成员开放`);
+  const restriction = configRestriction(config, members);
+  if (restriction === 'apiOnly') throw fixedConfigError('fixed_config_missing', `${named}只给接口运行用，话题不能用它`);
+  if (restriction === 'members') throw fixedConfigError('fixed_config_not_for_members', `${named}没有对群成员开放`);
   const machine = data.machines.find((m) => m.id === config.machineId);
   if (!machine?.enabled) throw fixedConfigError('fixed_config_offline', `${named}所在的机器已停用`);
   if (!online(machine)) throw fixedConfigError('fixed_config_offline', `${named}所在的机器不在线`);
@@ -203,8 +210,7 @@ export function startableConfigs(
   { members, fixedConfigId, unattended = false }: { members: boolean; fixedConfigId?: string; unattended?: boolean },
 ) {
   if (fixedConfigId) return [fixedConfig(data, online, fixedConfigId, members)];
-  const topicConfigs = data.agentConfigs.filter((c) => !c.apiOnly);
-  const allowed = members ? topicConfigs.filter((c) => c.openToMembers) : topicConfigs;
+  const allowed = data.agentConfigs.filter((c) => !configRestriction(c, members));
   if (members && !allowed.length) throw Object.assign(Error(noConfigForMembers), { code: 'no_member_configs' });
   const startable = allowed.filter((c) => {
     const machine = data.machines.find((m) => m.id === c.machineId);

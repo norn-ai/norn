@@ -2277,13 +2277,15 @@ export class Sessions {
       // An operation whose answer was lost may already have a process. Keep its settings on reconnection.
       if (!x.operation) {
         const { agent, labels } = x.spec;
-        if ('start' in agent)
-          x.restartSettings = this.#deps.restartSettings?.(
+        x.operation = uuid();
+        if ('start' in agent) {
+          const settings = this.#deps.restartSettings?.(
             { session: x.id, labels: labels ?? {} },
             agent.machine,
             agent.start.kind,
           );
-        x.operation = uuid();
+          x.restartSettings = settings && { operation: x.operation, settings };
+        }
       }
       delete x.startRetryAt;
       x.starting = true;
@@ -2295,7 +2297,9 @@ export class Sessions {
     // The agent that configure gave may be on a machine whose events the session layer does not read yet.
     this.#follow(agent.machine);
     const runtime = this.#deps.runtime(agent.machine);
-    const spec = restartSpec(agent.start, starting.restartSettings);
+    // A release that only knows operation may have left settings from a previous start in the record.
+    const settings = starting.restartSettings?.operation === operation ? starting.restartSettings.settings : undefined;
+    const spec = restartSpec(agent.start, settings);
     const start = starting.conversation ? { ...spec, resume: starting.conversation } : spec;
     let started: StartedProcess;
     try {
@@ -2335,7 +2339,7 @@ export class Sessions {
       const x = this.#session(s.id);
       delete x.operation;
       delete x.restartSettings;
-      if (starting.restartSettings) x.spec.agent = { ...agent, start: spec };
+      if (settings) x.spec.agent = { ...agent, start: spec };
       x.process = started.process;
       x.starting = false;
       if (x.stuck === 'machine_offline' || x.stuck === 'start_failed' || x.stuck === 'kind_unavailable') delete x.stuck;
@@ -2569,8 +2573,8 @@ export class Sessions {
     if (s.operation) {
       this.#store.opening(s.spec.agent.machine, s.id, s.operation, true);
       delete s.operation;
-      delete s.restartSettings;
     }
+    delete s.restartSettings;
     delete s.reattach;
   }
 

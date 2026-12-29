@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { coded, readyTopic } from '../testing/fixtures.ts';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { saveAgentConfig } from '../capabilities/agent-configs.ts';
+import { coded, readyTopic, topicFixture, type TopicFixture } from '../testing/fixtures.ts';
 
 type Fixture = Awaited<ReturnType<typeof readyTopic>>;
 
@@ -15,7 +18,7 @@ async function followUp(f: Fixture, messageId: string) {
   await f.settle();
 }
 
-async function exited(f: Fixture, ref = 'a1') {
+async function exited(f: TopicFixture, ref = 'a1') {
   f.fake.sessions.push('s-1');
   f.rt.stream(ref).emit({ type: 'resume', resume: 's-1' });
   f.endTurn(ref);
@@ -74,6 +77,51 @@ for (const change of ['removed', 'kind', 'machine'])
       await followUp(f, 'om_2');
       assert.deepEqual(f.launched[1], ['m', { ...f.launched[0][1], resume: 's-1' }]);
       assert.equal((await f.sessions.get(f.t.session!)).conversation, 's-1');
+    } finally {
+      f.close();
+    }
+  });
+
+for (const [opener, access, refresh] of [
+  ['member', 'owner only', false],
+  ['owner', 'owner only', true],
+  ['missing', 'owner only', true],
+  ['member', 'members', true],
+  ['owner', 'api only', false],
+] as const)
+  test(`a topic restart checks the original opener (${opener}) against current configuration access (${access})`, async () => {
+    const f = topicFixture({
+      binding: { access: 'members' },
+      config: { model: 'restricted', permissionMode: 'dontAsk', allowedCommands: ['helper'], openToMembers: true },
+    });
+    try {
+      const senderId = opener === 'member' ? 'ou_member' : 'ou_user';
+      await f.send({ senderId, messageId: 'om_1', content: '开始' });
+      await f.settle();
+      const [topic] = f.store.data.topics;
+      assert.equal(topic.opener?.owner, opener !== 'member');
+      if (opener === 'missing') delete topic.opener;
+      await exited(f);
+      const before = (await f.sessions.get(topic.session!)).spec.agent;
+      assert.ok('start' in before);
+      if (access === 'owner only') saveAgentConfig(f.store.capabilities, { ...f.config, openToMembers: false });
+      const settings = { model: 'new', permissionMode: 'bypassPermissions' };
+      saveAgentConfig(f.store.capabilities, {
+        ...f.config,
+        ...settings,
+        allowedCommands: [],
+        apiOnly: access === 'api only',
+      });
+      // A member follows up even in the owner's topic. Access depends on who opened it.
+      await f.send({ senderId: 'ou_member', messageId: 'om_2', rootId: 'om_1', content: '继续' });
+      await f.settle();
+      const { allowedCommands, ...start } = before.start;
+      const expected = refresh ? { ...start, ...settings } : before.start;
+      assert.deepEqual(f.launched[1], [
+        'm',
+        { ...(refresh ? { kind: 'claude', dir: start.cwd, ...settings } : f.launched[0][1]), resume: 's-1' },
+      ]);
+      assert.deepEqual((await f.sessions.get(topic.session!)).spec.agent, { ...before, start: expected });
     } finally {
       f.close();
     }
@@ -168,6 +216,47 @@ test('a restart that never reached the machine reads the settings again on recon
     await f.tick();
     assert.deepEqual(f.launched[1], ['m', { ...f.launched[0][1], model: 'new', resume: 's-1' }]);
     assert.equal((await savedStart(f)).model, 'new');
+  } finally {
+    f.close();
+  }
+});
+
+test('a restart ignores settings left by a different operation in both the launch and the saved spec', async () => {
+  const f = await readyTopic({ config: { model: 'saved', permissionMode: 'dontAsk', allowedCommands: ['helper'] } });
+  try {
+    await exited(f);
+    const before = await savedStart(f);
+    const runtime = f.rt.of('m');
+    const start = runtime.start;
+    runtime.start = async () => {
+      throw coded('machine_offline', 'lost answer');
+    };
+    saveAgentConfig(f.store.capabilities, {
+      ...f.config,
+      model: 'stale',
+      permissionMode: 'bypassPermissions',
+      allowedCommands: [],
+    });
+    await followUp(f, 'om_2');
+    runtime.start = start;
+    await f.restart(() => {
+      // A release that knows only operation finished the first start and recorded another, leaving the old settings behind.
+      const db = new DatabaseSync(path.join(f.dir, 'tasks.db'));
+      try {
+        const changed = db
+          .prepare(
+            `update sessions set data=json_set(data,'$.operation','other')
+          where id=? and json_extract(data,'$.operation') is not null and json_extract(data,'$.restartSettings') is not null`,
+          )
+          .run(f.t.session!);
+        assert.equal(changed.changes, 1);
+      } finally {
+        db.close();
+      }
+    });
+    await f.tick();
+    assert.deepEqual(f.launched[1], ['m', { ...f.launched[0][1], resume: 's-1' }]);
+    assert.deepEqual(await savedStart(f), before);
   } finally {
     f.close();
   }

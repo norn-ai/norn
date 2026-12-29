@@ -14,6 +14,7 @@ import {
   webapp,
 } from '../testing/fixtures.ts';
 import { waitingLines } from '../tasks/waiting-lines.ts';
+import { saveAgentConfig } from '../capabilities/agent-configs.ts';
 import { identify } from '../capabilities/commands.ts';
 import { topicConsumer } from '../topics/topics.ts';
 
@@ -737,6 +738,54 @@ test('what the agent of an asking topic says on what came back after its task en
     f.close();
   }
 });
+
+for (const scenario of ['api only', 'member access revoked', 'missing opener'])
+  test(`a background restart checks the recorded opener and current access: ${scenario}`, async () => {
+    const f = await askFixture();
+    try {
+      const config = saveAgentConfig(f.store.capabilities, {
+        ...f.config,
+        model: 'restricted',
+        permissionMode: 'dontAsk',
+        allowedCommands: ['helper'],
+        openToMembers: true,
+      });
+      // Exercise the stored opener directly. The task command rejects new requests from a member's agent.
+      const asker = { external: topicConsumer(f.t.id) };
+      const ask = await f.asks.ask({
+        asker,
+        title: '评审',
+        text: '请评审',
+        binding: f.store.data.bindings.find((b) => b.id === 'dm')!,
+        agentConfigId: config.id,
+        ...(scenario === 'member access revoked' && { opener: { id: 'ou_member', owner: false } }),
+      });
+      await f.settle();
+      const original = f.launched.at(-1)!;
+      assert.equal(original[1].model, 'restricted');
+      f.fake.sessions.push('s-2');
+      f.rt.stream('a2').emit({ type: 'resume', resume: 's-2' });
+      f.endTurn('a2');
+      f.rt.stream('a2').exit();
+      await f.commit();
+      saveAgentConfig(f.store.capabilities, {
+        ...config,
+        openToMembers: false,
+        apiOnly: scenario === 'api only',
+        model: 'new',
+        permissionMode: 'bypassPermissions',
+        allowedCommands: [],
+      });
+      await f.asks.continue(ask.id, asker, '[发起话题的 Agent]', '继续');
+      await f.settle();
+      const { allowedCommands, ...start } = original[1];
+      const expected =
+        scenario === 'missing opener' ? { ...start, model: 'new', permissionMode: 'bypassPermissions' } : original[1];
+      assert.deepEqual(f.launched.at(-1), ['m', { ...expected, resume: 's-2' }]);
+    } finally {
+      f.close();
+    }
+  });
 
 test('the agent of a background ask exits after 2 hours idle and starts again on its conversation for the next input; an ask without activity for 7 days closes, telling the asker of an input that waits, and its workspace is removed once its machine is online; its branch stays taken', async () => {
   const f = await askFixture();
