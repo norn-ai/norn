@@ -28,7 +28,7 @@ const layers = [
   ],
   ['sessions'],
   ['capabilities'],
-  ['topics', 'feishu', 'asks', 'schedules', 'messages', 'tasks', 'knowledge', 'skill-platform'],
+  ['topics', 'feishu', 'asks', 'schedules', 'messages', 'tasks', 'goals', 'knowledge', 'skill-platform'],
   [
     ...commands,
     'server',

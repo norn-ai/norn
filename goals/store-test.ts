@@ -1,0 +1,132 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TaskStore } from '../tasks/task-store.ts';
+import { GoalStore } from './store.ts';
+import type { Todo } from './store.ts';
+
+const first = { session: 's1' },
+  second = { session: 's2' },
+  owner = { owner: true } as const;
+const spec = { name: '发布', goal: '交付版本' };
+const todo = (kind: 'person' | 'agent' | 'owner') => ({
+  who: kind === 'person' ? { kind, name: '评审人' } : { kind },
+  text: kind,
+});
+
+test('groups and since follow unfinished todos, pending items disappear, only a new todo reopens', () => {
+  let now = 1;
+  const store = new GoalStore(':memory:', () => now++);
+  const id = store.create(first, spec, 'A');
+  const read = () => store.read(id);
+  assert.equal(read().group, 'in_progress');
+  const add = (kind: 'person' | 'agent' | 'owner') => store.add(first, id, todo(kind));
+  add('person');
+  assert.equal(read().group, 'waiting_other');
+  add('agent');
+  assert.equal(read().group, 'waiting_other');
+  add('owner');
+  const asked = read().todos[0];
+  store.add(first, id, { ...todo('owner'), text: '确认' });
+  assert.equal(read().group, 'waiting_owner');
+  assert.equal(read().since, asked.askedAt);
+  store.finish(second, id, asked.id);
+  assert.ok(read().todos.at(-1)?.done);
+  assert.equal(read().since, read().todos[0].askedAt);
+  const pending: Todo = { ...todo('owner'), id: 'p', pendingId: 'p', askedAt: 0, topicId: 'A' };
+  assert.equal(store.read(id, [pending]).since, 0);
+  assert.equal(read().todos.length, 4);
+  store.state(first, id, 'done', '交付');
+  assert.equal(read().group, 'done');
+  assert.equal(read().since, read().updatedAt);
+  add('agent');
+  assert.equal(read().state, 'done');
+  store.add(second, id, { ...todo('agent'), text: '再检查' });
+  assert.equal(read().state, 'open');
+  store.state(owner, id, 'dropped');
+  assert.equal(read().group, 'done');
+  store.add(first, id, { ...todo('person'), text: '签字' });
+  assert.equal(read().state, 'open');
+});
+
+test('existing task database, independent writers and retries preserve both answers and one audit per change', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'goal-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'tasks.db');
+  new TaskStore(path).close();
+  const a = new GoalStore(path, () => 123),
+    b = new GoalStore(path, () => 124);
+  const id = a.create(first, spec, 'A');
+  assert.equal(b.create(first, spec, 'A'), id);
+  for (const store of [a, b]) {
+    store.add(first, id, todo('agent'));
+    store.add(first, id, todo('owner'));
+    store.link(second, id, { title: '说明', url: 'https://example.org' });
+    store.edit(second, id, { head: '评审' });
+  }
+  const [x, y] = a.read(id).todos;
+  await Promise.all([
+    Promise.resolve().then(() => a.finish(first, id, x.id, '好')),
+    Promise.resolve().then(() => b.finish(second, id, y.id)),
+  ]);
+  b.finish(second, id, x.id);
+  assert.equal(a.read(id).todos.filter((x) => x.done).length, 2);
+  assert.equal(a.read(id).todos.find((t) => t.id === x.id)?.done?.answer, '好');
+  const history = a.history();
+  assert.equal(history.length, 7);
+  assert.deepEqual(history.at(-1)?.actor, second);
+  assert.equal(history.at(-1)?.at, 124);
+  assert.equal(history.at(-1)?.changes[0].item, y.id);
+  assert.equal(history.at(-1)?.changes[0].before.done, undefined);
+  assert.equal(history.at(-1)?.changes[0].after.done.at, 124);
+});
+
+test('owner removals survive inheritance and merges in either direction, old IDs resolve transitively', () => {
+  const store = new GoalStore(':memory:');
+  const a = store.create(first, spec, 'A'),
+    b = store.create(first, spec, 'B'),
+    c = store.create(first, spec, 'C');
+  store.join(first, a, 'B');
+  store.move(owner, a, 'B', null);
+  assert.throws(() => store.join(second, a, 'B'));
+  store.inherit(first, 'A', 'B', false);
+  assert.deepEqual(store.ids('B'), [b]);
+  store.add(first, a, todo('agent'));
+  store.link(first, a, { title: '说明', url: 'https://example.org' });
+  store.merge(second, b, a);
+  assert.deepEqual(store.ids('B'), []);
+  store.join(first, c, 'B');
+  store.merge(second, a, c);
+  const n = store.history().length;
+  store.merge(second, a, c);
+  assert.equal(store.history().length, n);
+  assert.deepEqual(store.ids('B'), []);
+  assert.throws(() => store.join(second, b, 'B'));
+  store.join(owner, b, 'B');
+  assert.deepEqual(store.ids('B'), [c]);
+  store.edit(second, b, { head: '修改' });
+  assert.equal(store.read(c).head, '修改');
+  assert.equal(store.read(b).id, c);
+  assert.equal(store.read(c).todos.length, 1);
+  assert.equal(store.read(c).links.length, 1);
+  assert.deepEqual(store.list(true), [c]);
+});
+
+test('only one open goal of a non-resident topic is inherited, even with closed goals', () => {
+  const s = new GoalStore(':memory:');
+  const open = () => s.inherit(first, 'A', 'child', false);
+  open();
+  const a = s.create(first, spec, 'A');
+  s.inherit(first, 'A', 'child', true);
+  assert.deepEqual(s.ids('child'), []);
+  const b = s.create(first, { ...spec, name: '检查' }, 'A');
+  open();
+  assert.deepEqual(s.ids('child'), []);
+  s.state(first, b, 'done', '完成');
+  open();
+  open();
+  assert.deepEqual(s.ids('child'), [a]);
+  assert.deepEqual(s.list(false), [a]);
+});

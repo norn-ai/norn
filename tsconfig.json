@@ -33,6 +33,7 @@
     "messages/**/*.ts",
     "schedules/**/*.ts",
     "knowledge/**/*.ts",
+    "goals/**/*.ts",
     "skill-platform/**/*.ts",
     "machines/**/*.ts",
     "testing/**/*.ts",
