@@ -1132,7 +1132,10 @@ export class DurableRuntime implements AgentRuntime {
     // A suspended agent may be absent from the snapshot. A takeover waiting
     // for idle still needs to reconcile its outstanding permission requests.
     if (streamFault(p) && !p.awaitingIdle) return;
-    if (!p.unverified && !p.ending && p.state === 'live' && this.#verified.get(p.process) !== server) {
+    // A request already waiting at takeover can be answered in the terminal without a withdrawal in this journal.
+    // Recheck it after each read, including an empty page on the same server.
+    const pending = p.selector && p.requests.length > 0;
+    if (!p.unverified && !p.ending && p.state === 'live' && (pending || this.#verified.get(p.process) !== server)) {
       await this.#verify(p);
       this.#verified.set(p.process, server);
     }

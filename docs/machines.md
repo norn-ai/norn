@@ -342,7 +342,7 @@ Claude 和 agy 的日志还可以按需带两种记录：一轮的根 `turn.star
 
 还没登记完的实例换了对话（例如 `/clear`），或者在有日志之前就消失了，保存 `start_failed` 和 `gone_before_registration`，释放认领，不发布启动或退出。已有日志、终端里的 Agent 又消失了，则保留读者。已经登记完的 Agent 换了对话不算消失，运行时在新的对话上换一个日志接着读。移动 pane 后按终端 ID 更新操作目标。收到 `instance_mismatch` 或确认终端消失后，停止投递并继续补读，等待 Herdr 发出 `exited`。等待满 25 秒后仍读到空的末页，则先报告 `exit_timeout` 缺口再结束。带缺口的退出页先提交已核验的回复，再报告缺口和退出。
 
-权限请求详情和接管时的保留回复分别通过 `agent.requests` 和 `agent.replies` 读取。这两个方法的 `target` 使用当前窗格 ID。收到结果后再核对终端和会话身份，避免窗格复用时读取其他进程的内容。回答仍通过 `agent.control` 限定终端。
+权限请求详情和接管时的保留回复分别通过 `agent.requests` 和 `agent.replies` 读取。这两个方法的 `target` 使用当前窗格 ID。收到结果后再核对终端和会话身份，避免窗格复用时读取其他进程的内容。回答仍通过 `agent.control` 限定终端。接管时从快照发现的请求可能没有对应的日志事件。接管的 Agent 有待答请求时，读完日志后会重新核对待答列表，包括长等待返回空页时。用户在终端里处理过、已经不在列表里的请求按 `withdrawn` 关闭。
 
 日志状态通过机器事件流中的 `journal` 事件传递，`reason` 为诊断码，`recovery` 表示恢复方式。健康进程重试不会虚构恢复事件。机器报告 Herdr 断开连接时（见本节最后「Herdr 断开连接」），通过 `runtimeStatus.unavailableMs` 带上从上次成功联系 Herdr 起已经过去的毫秒数，客户端在当前 WebSocket 连接上原样转发这个时长，控制面将其计入 30 秒宽限。
 

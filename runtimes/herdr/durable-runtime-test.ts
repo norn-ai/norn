@@ -8015,3 +8015,25 @@ test('a session that took over an agent keeps it across restarts of herdr: every
   await taken(sessions);
   assert.equal((await sessions.get(session)).status, 'closed');
 });
+
+test('a permission seen at takeover closes after a terminal answer without a journal event', async (t) => {
+  const f = await setup(t);
+  const a = { ...agent(1), request_ids: [3, 4], agent_status: 'working' };
+  f.state.agents.push(a);
+  for (const id of a.request_ids)
+    f.state.requests.push({ kind: 'permission', id, tool_name: 'Run', input_preview: '', decisions: ['allow'] });
+  const { process } = await f.runtime.attach(await select(f.runtime, a.pane_id), 'takeover');
+  assert.deepEqual(f.runtime.store.get('process', process)?.requests, ['3', '4']);
+  a.request_ids = [4];
+  f.state.requests.shift();
+  await f.runtime.collect();
+  await f.runtime.collect();
+  assert.deepEqual(f.runtime.store.get('process', process)?.requests, ['4']);
+  assert.deepEqual(
+    f.runtime.store
+      .read()
+      .filter((e) => e.type === 'request.closed')
+      .map((e) => [e.request, e.how]),
+    [['3', 'withdrawn']],
+  );
+});
