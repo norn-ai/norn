@@ -74,10 +74,6 @@ export type SessionRecord = {
   replies?: { source?: string; seq: number; progress?: number }[];
   inTurn: boolean;
 
-  // A request token belongs to exactly one active turn. Once that turn
-  // ends, only its deferred outcome can still carry the token.
-  interrupt?: string;
-  pendingEnds?: { token: string; event: Extract<SessionEventBody, { type: 'turn.ended' }> }[];
   turnInterrupted?: true;
   lastTurnError?: TurnError;
   requests: WaitingRequest[];

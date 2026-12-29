@@ -1255,7 +1255,7 @@ test('a nested turn error can reach a private background asker', async (t) => {
   assert.match(f.prompts('a2').at(-1)!, new RegExp('ask --topic ' + helper.topicId + '.*private error'));
 });
 
-test('a late interrupt sends no empty reply notice to the asker', async (t) => {
+test('an asker gets the ordinary no-reply notice before interrupt confirmation', async (t) => {
   const f = await askFixture();
   t.after(() => f.close());
   const id = await askAway(f);
@@ -1265,9 +1265,11 @@ test('a late interrupt sends no empty reply notice to the asker', async (t) => {
   const log = f.rt.log(f.m.id);
   log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'quota', category: 'quota' } });
   await f.commit();
-  assert.deepEqual(handedOver(f), []);
+  assert.equal(handedOver(f).length, 1);
+  assert.match(handedOver(f)[0], /这一轮没有最终回复。$/);
   ack.resolve();
   await stop;
   await f.commit();
-  assert.deepEqual(handedOver(f), []);
+  assert.equal(handedOver(f).length, 1);
+  assert.match(handedOver(f)[0], /这一轮没有最终回复。$/);
 });

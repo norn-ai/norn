@@ -115,7 +115,7 @@ export type TurnError = UpstreamError & { id: string };
 //   Then what it said meanwhile comes too.
 // - stuck: the inputs wait on the session's own agent (see AgentWaitReason); what they wait on of the machine is no event of the session.
 // - turn.ended: the turn of inputs ended; replied and interrupted tell whether the turn had a final reply, final its seq, and whether the turn
-//   was interrupted. Its inputs are those that the machine counted with the turn (see AgentRuntime.deliver); a turn that has a final reply
+//   received an interrupt request or ended unconfirmed. Its inputs are those that the machine counted with the turn (see AgentRuntime.deliver); a turn that has a final reply
 //   wrote it after each of them was typed. The consumers of the inputs get the end with the text of the final reply (see handoffText); a
 //   consumer that only subscribed gets the ends of the turns that have one.
 // - failed: inputs that will not be answered (see FailureReason).
@@ -130,7 +130,7 @@ export type TurnError = UpstreamError & { id: string };
 //   event tells that a session waits for an adopted agent that a restart of the runtime ended, or that it has it back.
 export type SessionEventBody =
   | { type: 'input'; input: string; text: string }
-  | { type: 'turn.started'; afterPendingInterrupt?: true; inputs: string[]; turnId?: string; continuesTurnId?: string }
+  | { type: 'turn.started'; inputs: string[]; turnId?: string; continuesTurnId?: string }
   | {
       type: 'reply';
       text: string;
@@ -151,7 +151,6 @@ export type SessionEventBody =
       replied: boolean;
       error?: TurnError;
       interrupted: boolean;
-      superseded?: true;
       unconfirmed?: true;
       reason: 'completed' | 'cancelled' | 'unconfirmed';
       turnId?: string;

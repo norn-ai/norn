@@ -582,27 +582,45 @@ test('group diagnostic hides the cause from the initiator', async (t) => {
   assert.doesNotMatch(handedOver(f).join(' '), /private/);
 });
 
-test('a failed late interrupt still delivers the first error after the next delegation reported', async (t) => {
-  const f = await askFixture();
-  t.after(() => f.close());
-  const id = await delegateAway(f);
-  const ack = Promise.withResolvers<void>();
-  f.rt.on.interrupt = () => ack.promise;
-  const stop = f.sessions.interrupt(id);
-  const log = f.rt.log(f.m.id);
-  log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'quota', category: 'quota' } });
-  await f.commit();
-  assert.deepEqual(handedOver(f), []);
-  await delegate(f, { topic: id, text: '继续', title: undefined });
-  await f.settle();
-  await as(f, 'a2', 'end', { outcome: 'achieved', reason: '完成' });
-  f.endTurn('a2', '已验证');
-  await f.commit();
-  assert.deepEqual(handedOver(f), [report(id, '已完成。完成', '已验证')]);
-  ack.reject(Error('failed'));
-  await assert.rejects(stop);
-  await f.commit();
-  assert.equal(handedOver(f).length, 2);
-  assert.match(handedOver(f)[1], /额度用完.*delegate --topic/);
-  assert.equal(askOf(f, id).delegation!.owed, false);
-});
+for (const success of [true, false])
+  for (const second of ['report', 'answer', 'network'])
+    test(`a late interrupt preserves delegation reports on ${success ? 'success' : 'failure'} with second ${second}`, async (t) => {
+      const f = await askFixture();
+      t.after(() => f.close());
+      const id = await delegateAway(f);
+      const ack = Promise.withResolvers<void>();
+      f.rt.on.interrupt = () => ack.promise;
+      await as(f, 'a2', 'end', { outcome: 'achieved', reason: 'FIRST_REPORT' });
+      const stop = f.sessions.interrupt(id);
+      const log = f.rt.log(f.m.id);
+      log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'quota', category: 'quota' } });
+      await f.commit();
+      const first = handedOver(f);
+      await delegate(f, { topic: id, text: '继续', title: undefined });
+      await f.settle();
+      if (second === 'report') await as(f, 'a2', 'end', { outcome: 'achieved', reason: 'SECOND_REPORT' });
+      if (second === 'network')
+        log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'offline', category: 'network' } });
+      else f.endTurn('a2', 'SECOND_ANSWER');
+      await f.commit();
+      const both = handedOver(f);
+      if (success) {
+        ack.resolve();
+        await stop;
+      } else {
+        ack.reject(Error('failed'));
+        await assert.rejects(stop, /failed/);
+      }
+      await f.commit();
+      await f.restartAsks();
+      await f.commit();
+      const expected = [report(id, '已完成。FIRST_REPORT')];
+      assert.deepEqual(first, expected);
+      if (second === 'report') expected.push(report(id, '已完成。SECOND_REPORT', 'SECOND_ANSWER'));
+      if (second === 'network') {
+        assert.match(both[1], /网络错误.*delegate --topic/);
+        expected.push(both[1]);
+      }
+      assert.deepEqual(both, expected);
+      assert.deepEqual(handedOver(f), expected);
+    });
