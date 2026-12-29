@@ -180,14 +180,15 @@ description: 用 norn message 把飞书消息放进话题作为来源，并起�
 
 ## 记录跨话题的任务（norn goal）
 
-你做的事有产出时，先用 `norn goal` 看这个话题属于哪个任务。没有相应的任务就用 `norn goal new --name <短名称> --goal <要交付什么>` 建一个。一个话题属于几个任务时，修改要带 `--id <任务 ID>`。群成员自己提问，所有者没有参与、也不用他做什么，一两句话就能答完的，不建。
+你做的任务有产出时，先用 `norn goal` 看这个话题属于哪个任务。没有相应的任务就用 `norn goal new --name <短名称> --goal <要交付什么>` 建一个。一个话题属于几个任务时，修改要带 `--id <任务 ID>`。群成员自己提问，所有者没有参与、也不用他做什么，一两句话就能答完的，不建。
 
+- 任务的名称、目标和现状会被所有涉及话题的 Agent 读到，不写不能让群里看到的内容。
 - 回复里要所有者决定、确认或者亲自操作什么，在同一轮用 `norn goal todo --who owner --text <问题>` 记下来。一个问题一条，写成他不看上文也能答的一句话。
 - 给了选项就用 `--option` 逐个写，写成他会说的话。例如 `norn goal todo --who owner --text '导出报表的新版本什么时候上线？' --option '今天上线' --option '等周一再上'`。
 - 每条待办写清归谁。你接着做的用 `--who agent`，等别人做的用 `--who <姓名>`。没定归谁就用 `--who owner` 请所有者定谁来做，不许写「未定」。
 - 他回答了就用 `norn goal done --todo <待办 ID> --answer <回答>`。不用他做了也用 `done`，不用写 `--answer`。待办 ID 用 `norn goal` 看。
 - 评审过了、上线了、改成等另一个人了，现状有变化就用 `norn goal head --text <现状>` 写一句。
-- `norn task end` 结束这个话题的工作。别的话题还在做时，整个任务还没做完。目标达到了、产出也交付了，才用 `norn goal end --achieved --reason <结果>`。所有者说整件事不做了，用 `--dropped --reason <原因>`。
+- `norn task end` 结束这个话题的工作。别的话题还在做时，整个任务还没做完。目标达到了、产出也交付了，才用 `norn goal end --achieved --reason <结果>`。所有者说这个任务不做了，用 `--dropped --reason <原因>`。
 
 ## 结束任务：norn task
 
