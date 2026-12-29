@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { openDatabase } from '../store/sqlite.ts';
-import { uuid } from '../store/core.ts';
+import { isRecord, oneOf, uuid } from '../store/core.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
 export type Actor = { owner: true } | { session: string };
@@ -37,7 +37,8 @@ type Row = Record<string, any>;
 const week = 7 * 86400000;
 
 function rank(todo: Todo) {
-  return todo.done ? 2 : todo.who.kind === 'owner' ? 0 : 1;
+  if (todo.done) return 2;
+  return todo.who.kind === 'owner' ? 0 : 1;
 }
 function groupOf(state: State, todos: Todo[]): Goal['group'] {
   if (state !== 'open') return 'done';
@@ -47,14 +48,41 @@ function groupOf(state: State, todos: Todo[]): Goal['group'] {
   return 'in_progress';
 }
 
+// No row means the agent is free to join or leave. An owner addition pins a topic,
+// an owner removal blocks agents from joining it again. A move records both decisions.
+type Membership = 'owner_added' | 'owner_removed' | 'agent_added';
+function addition(actor: Actor): Membership {
+  return 'owner' in actor ? 'owner_added' : 'agent_added';
+}
+function mergedMembership(a: Membership, b: Membership | null): Membership {
+  if (a === 'owner_added' || b === 'owner_added') return 'owner_added';
+  if (a === 'owner_removed' || b === 'owner_removed') return 'owner_removed';
+  return 'agent_added';
+}
+
+function validTodo(value: unknown, id: string): value is Todo {
+  if (!isRecord(value) || value.id !== id || !Number.isSafeInteger(value.askedAt)) return false;
+  const { who, text, options, url, topicId, done } = value;
+  if (!isRecord(who) || !oneOf(['agent', 'owner', 'person'], who.kind)) return false;
+  if (who.kind === 'person' && typeof who.name !== 'string') return false;
+  if (typeof text !== 'string' || !text.trim()) return false;
+  if (options !== undefined && (!Array.isArray(options) || options.some((x) => typeof x !== 'string'))) return false;
+  if (url !== undefined && typeof url !== 'string') return false;
+  if (topicId !== undefined && typeof topicId !== 'string') return false;
+  if (done === undefined) return true;
+  return (
+    isRecord(done) && Number.isSafeInteger(done.at) && (done.answer === undefined || typeof done.answer === 'string')
+  );
+}
+
 const schema = `
 create table if not exists goals(
  id text primary key,name text not null,goal text not null,head text not null,state text not null,
- updatedAt integer not null, endedAt integer, merged text, creationKey text unique);
-create table if not exists goal_todos(id text primary key,goalId text not null,data text not null);
+ updatedAt integer not null, endedAt integer, endedByOwner integer not null default 0, merged text, creationKey text unique);
+create table if not exists goal_todos(id text primary key,goalId text not null,data text not null,session text);
 create index if not exists goal_todos_by_goal on goal_todos(goalId);
 create table if not exists goal_links(goalId text,url text,title text not null,primary key(goalId,url));
-create table if not exists goal_places(goalId text,topicId text,excluded integer not null,primary key(goalId,topicId));
+create table if not exists goal_places(goalId text,topicId text,membership text not null,primary key(goalId,topicId));
 create index if not exists goal_places_by_topic on goal_places(topicId);
 create table if not exists goal_history(at integer not null,actor text not null,changes text not null);
 `;
@@ -64,7 +92,9 @@ create table if not exists goal_history(at integer not null,actor text not null,
 export class GoalStore {
   #db: DatabaseSync;
   #now: () => number;
-  constructor(path: string, now = Date.now) {
+  #log: (message: string) => void;
+  constructor(path: string, now = Date.now, log: (message: string) => void = console.error) {
+    this.#log = log;
     this.#db = openDatabase(path);
     this.#db.exec(schema);
     this.#now = now;
@@ -114,21 +144,31 @@ export class GoalStore {
   }
   ids(topicId: string) {
     return this.#db
-      .prepare('select goalId from goal_places where topicId=? and excluded=0')
+      .prepare("select goalId from goal_places where topicId=? and membership!='owner_removed'")
       .all(topicId)
       .map((r) => String(r.goalId));
   }
+  #decode(row: Row): Todo | undefined {
+    let value: unknown;
+    try {
+      value = JSON.parse(String(row.data));
+    } catch {
+      /* Report malformed JSON and invalid fields alike. */
+    }
+    if (validTodo(value, String(row.id))) return value;
+    this.#log('待办 ' + row.id + ' 的记录损坏，已跳过');
+  }
   #todos(id: string): Todo[] {
     return this.#db
-      .prepare('select data from goal_todos where goalId=? order by rowid')
+      .prepare('select id,data from goal_todos where goalId=? order by rowid')
       .all(id)
-      .map((r) => JSON.parse(String(r.data)));
+      .flatMap((row) => this.#decode(row) ?? []);
   }
   read(key: string, pending: Todo[] = []): Goal {
     const id = this.resolve(key);
     const row: Row = this.#db.prepare('select name,goal,head,state,updatedAt from goals where id=?').get(id)!;
     const topicIds = this.#db
-      .prepare('select topicId from goal_places where goalId=? and excluded=0')
+      .prepare("select topicId from goal_places where goalId=? and membership!='owner_removed'")
       .all(id)
       .map((r) => String(r.topicId));
     const links = this.#db
@@ -163,7 +203,7 @@ export class GoalStore {
         return old;
       }
       const id = this.#create(w, key, fields);
-      if (topicId) this.#place(w, id, topicId, true);
+      if (topicId) this.#place(w, id, topicId, addition(w.actor));
       return id;
     });
   }
@@ -178,7 +218,7 @@ export class GoalStore {
         id = this.#byKey(creationKey) ?? this.#create(w, creationKey, input.fields);
       }
       this.#edit(w, id, fields);
-      for (const topicId of topicIds) this.#place(w, id, topicId, true);
+      for (const topicId of topicIds) this.#place(w, id, topicId, addition(w.actor));
       for (const link of links) this.#link(w, id, link);
       for (const todo of todos) {
         if (todo.topicId && !this.ids(todo.topicId).includes(id)) throw Error('待办的话题不属于这个任务');
@@ -186,7 +226,7 @@ export class GoalStore {
           const before = this.#todo(id, todo.id);
           const after = { ...before, ...todo };
           if (!isDeepStrictEqual(before, after)) this.#updateTodo(w, id, before, after);
-        } else this.#add(w, id, todo);
+        } else this.#add(w, id, todo, 'key' in input ? 'import' : 'add');
       }
       return id;
     });
@@ -216,33 +256,61 @@ export class GoalStore {
     }
   }
   state(actor: Actor, id: string, state: State, reason?: string) {
-    this.#write(actor, (w) => this.#state(w, this.resolve(id), state, reason));
+    return this.#write(actor, (w) => this.#state(w, this.resolve(id), state, reason));
   }
   #state(w: Write, id: string, state: State, reason?: string) {
-    const before = this.#db.prepare('select state from goals where id=?').get(id)!.state;
-    if (before === state) return;
-    this.#db.prepare('update goals set state=?,endedAt=? where id=?').run(state, state === 'open' ? null : w.at, id);
-    w.changes.push({ goalId: id, kind: 'state', item: id, before, after: { state, reason } });
+    const row = this.#db.prepare('select state,endedByOwner from goals where id=?').get(id)!;
+    if (row.endedByOwner && state !== 'open' && 'session' in w.actor) return 'owner_decided';
+    const endedByOwner = state !== 'open' && 'owner' in w.actor;
+    const before = { state: row.state, endedByOwner: Boolean(row.endedByOwner) };
+    if (before.state === state && before.endedByOwner === endedByOwner) return;
+    this.#db
+      .prepare('update goals set state=?,endedAt=?,endedByOwner=? where id=?')
+      .run(state, state === 'open' ? null : w.at, Number(endedByOwner), id);
+    w.changes.push({ goalId: id, kind: 'state', item: id, before, after: { state, reason, endedByOwner } });
   }
 
-  add(actor: Actor, id: string, todo: NewTodo) {
-    this.#write(actor, (w) => this.#add(w, this.resolve(id), todo));
+  add(actor: Actor, id: string, todo: NewTodo, member = false) {
+    this.#write(actor, (w) => this.#add(w, this.resolve(id), todo, member ? 'member' : 'add'));
   }
-  #add(w: Write, id: string, todo: NewTodo & { askedAt?: number }) {
-    const same = this.#todos(id).find(
-      (t) => t.text === todo.text && t.topicId === todo.topicId && JSON.stringify(t.who) === JSON.stringify(todo.who),
-    );
-    if (same) return;
+  #duplicate(w: Write, id: string, todo: NewTodo, importing: boolean) {
+    for (const previous of this.#todos(id)) {
+      if (
+        previous.text !== todo.text ||
+        previous.topicId !== todo.topicId ||
+        !isDeepStrictEqual(previous.who, todo.who)
+      )
+        continue;
+      if (!previous.done || importing) return true;
+      // Commands have no stable request ID. Treat a repeat from the same session within
+      // one second of submission (not completion) as a transport retry.
+      const elapsed = w.at - previous.askedAt;
+      if (
+        'session' in w.actor &&
+        elapsed >= 0 &&
+        elapsed < 1000 &&
+        this.#db.prepare('select session from goal_todos where id=?').get(previous.id)?.session === w.actor.session
+      )
+        return true;
+    }
+    return false;
+  }
+  #add(w: Write, id: string, todo: NewTodo & { askedAt?: number }, mode: 'import' | 'member' | 'add') {
+    if (this.#duplicate(w, id, todo, mode === 'import')) return;
+    if (mode === 'member' && this.#db.prepare('select state from goals where id=?').get(id)!.state !== 'open')
+      throw Error('替群成员做事时不能重新打开已结束的任务');
     const item = uuid();
     const after = { ...todo, id: item, askedAt: todo.askedAt ?? w.at };
-    this.#db.prepare('insert into goal_todos values(?,?,?)').run(item, id, JSON.stringify(after));
+    const session = 'session' in w.actor ? w.actor.session : null;
+    this.#db.prepare('insert into goal_todos values(?,?,?,?)').run(item, id, JSON.stringify(after), session);
     w.changes.push({ goalId: id, kind: 'todo', item, before: null, after });
     this.#state(w, id, 'open');
   }
   #todo(id: string, item: string): Todo {
-    const row = this.#db.prepare('select data from goal_todos where id=? and goalId=?').get(item, id);
-    if (!row) throw Error('待办不存在，待处理项请在原处处理');
-    return JSON.parse(String(row.data));
+    const row = this.#db.prepare('select id,data from goal_todos where id=? and goalId=?').get(item, id);
+    const todo = row && this.#decode(row);
+    if (!todo) throw Error('待办不存在，待处理项请在原处处理');
+    return todo;
   }
   #updateTodo(w: Write, id: string, before: Todo, after: Todo) {
     this.#db.prepare('update goal_todos set data=? where id=?').run(JSON.stringify(after), before.id);
@@ -269,25 +337,35 @@ export class GoalStore {
     w.changes.push({ goalId: id, kind: 'link', item: url, before, after: title });
   }
   join(actor: Actor, id: string, topic: string) {
-    this.#write(actor, (w) => this.#place(w, this.resolve(id), topic, true));
+    this.#write(actor, (w) => this.#place(w, this.resolve(id), topic, addition(actor)));
   }
   move(actor: Actor, key: string, topic: string, into: string | null) {
     this.#write(actor, (w) => {
       const id = this.resolve(key);
       const target = into === null ? null : this.resolve(into);
       if (target === id || !this.ids(topic).includes(id)) return;
-      this.#place(w, id, topic, false);
-      if (target) this.#place(w, target, topic, true);
+      this.#place(w, id, topic, 'owner' in actor ? 'owner_removed' : null);
+      if (target) this.#place(w, target, topic, addition(actor));
     });
   }
-  // Keep owner removals as exclusions. Neither a new parent nor an alias can bypass them.
-  #place(w: Write, id: string, topic: string, join: boolean) {
-    const old = this.#db.prepare('select excluded from goal_places where goalId=? and topicId=?').get(id, topic);
-    const before = old ? (old.excluded ? 'excluded' : 'joined') : null;
-    const after = join ? 'joined' : 'owner' in w.actor ? 'excluded' : null;
+  #membership(id: string, topic: string): Membership | null {
+    const row = this.#db.prepare('select membership from goal_places where goalId=? and topicId=?').get(id, topic);
+    return row ? (row.membership as Membership) : null;
+  }
+  #place(w: Write, id: string, topic: string, after: Membership | null) {
+    const before = this.#membership(id, topic);
     if (before === after) return;
-    if (before === 'excluded' && !('owner' in w.actor)) throw Error('所有者已移走这个话题，只有所有者可以加回');
-    if (after) this.#db.prepare('insert or replace into goal_places values(?,?,?)').run(id, topic, join ? 0 : 1);
+    if ('session' in w.actor) {
+      if (before === 'owner_removed') throw Error('所有者已移走这个话题，只有所有者可以加回');
+      if (before === 'owner_added') {
+        if (after === null) throw Error('所有者加入的话题只有所有者可以移走');
+        return;
+      }
+    }
+    this.#setMembership(w, id, topic, before, after);
+  }
+  #setMembership(w: Write, id: string, topic: string, before: Membership | null, after: Membership | null) {
+    if (after) this.#db.prepare('insert or replace into goal_places values(?,?,?)').run(id, topic, after);
     else this.#db.prepare('delete from goal_places where goalId=? and topicId=?').run(id, topic);
     w.changes.push({ goalId: id, kind: 'place', item: topic, before, after });
   }
@@ -296,13 +374,12 @@ export class GoalStore {
     this.#write(actor, (w) => {
       const rows = this.#db
         .prepare(
-          "select goalId from goal_places join goals on goalId=id where topicId=? and excluded=0 and state='open'",
+          "select goalId from goal_places join goals on goalId=id where topicId=? and membership!='owner_removed' and state='open'",
         )
         .all(parent);
       if (rows.length !== 1) return;
       const id = String(rows[0].goalId);
-      if (!this.#db.prepare('select 1 from goal_places where goalId=? and topicId=?').get(id, child))
-        this.#place(w, id, child, true);
+      if (!this.#membership(id, child)) this.#place(w, id, child, 'agent_added');
     });
   }
 
@@ -313,13 +390,15 @@ export class GoalStore {
       if (id === target) return;
       const before = this.read(id);
       const db = this.#db;
-      // Retain every todo ID, and let exclusions on either side win over membership.
+      // Retain every todo ID, including completed questions asked again later.
       db.prepare('update goal_todos set goalId=? where goalId=?').run(target, id);
       db.prepare('insert or ignore into goal_links select ?,url,title from goal_links where goalId=?').run(target, id);
-      db.prepare(
-        `insert into goal_places select ?,topicId,excluded from goal_places where goalId=?
- on conflict(goalId,topicId) do update set excluded=max(goal_places.excluded,excluded.excluded)`,
-      ).run(target, id);
+      for (const row of db.prepare('select topicId,membership from goal_places where goalId=?').all(id)) {
+        const topic = String(row.topicId);
+        const old = this.#membership(target, topic);
+        const membership = mergedMembership(row.membership as Membership, old);
+        if (old !== membership) this.#setMembership(w, target, topic, old, membership);
+      }
       db.prepare('delete from goal_places where goalId=?').run(id);
       db.prepare('delete from goal_links where goalId=?').run(id);
       db.prepare('update goals set merged=? where id=? or merged=?').run(target, id, id);

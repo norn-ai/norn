@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -129,4 +130,69 @@ test('only one open goal of a non-resident topic is inherited, even with closed 
   open();
   assert.deepEqual(s.ids('child'), [a]);
   assert.deepEqual(s.list(false), [a]);
+});
+
+for (const direction of ['forward', 'reverse']) {
+  test('owner move beats removal on merge ' + direction, () => {
+    const s = new GoalStore(':memory:');
+    const a = s.create(first, spec, 'T');
+    const b = s.create(second, spec, 'U');
+    s.join(second, b, 'T');
+    s.move(owner, a, 'T', b);
+    if (direction === 'forward') s.merge(first, a, b);
+    else s.merge(first, b, a);
+    assert.deepEqual(s.ids('T'), [s.resolve(a)]);
+    s.join(second, b, 'T');
+    assert.throws(() => s.move(first, a, 'T', null));
+    assert.deepEqual(s.ids('T'), [s.resolve(a)]);
+    s.move(owner, b, 'T', null);
+    assert.throws(() => s.join(first, a, 'T'));
+  });
+}
+
+test('an owner import protects membership even after an agent join', () => {
+  const s = new GoalStore(':memory:');
+  const id = s.save({ key: 'import', fields: spec, topicIds: ['T'], todos: [], links: [] });
+  s.join(first, id, 'T');
+  assert.throws(() => s.move(second, id, 'T', null));
+  assert.deepEqual(s.ids('T'), [id]);
+});
+
+test('ask again after completion keeps the first answer and deduplicates retries', () => {
+  let now = 0;
+  const s = new GoalStore(':memory:', () => now);
+  const id = s.create(first, spec, 'T');
+  const ask = () => s.add(first, id, todo('owner'));
+  ask();
+  const original = s.read(id).todos[0];
+  s.finish(second, id, original.id, '一次');
+  ask();
+  assert.equal(s.read(id).todos.length, 1);
+  now += 5000;
+  ask();
+  now += 5000;
+  ask();
+  const [next, previous] = s.read(id).todos;
+  assert.notEqual(next.id, original.id);
+  assert.equal(next.done, undefined);
+  assert.equal(previous.done?.answer, '一次');
+  assert.equal(s.history().length, 4);
+});
+
+test('one malformed todo is logged and skipped without losing the other todos', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'goal-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'tasks.db');
+  const logged: string[] = [];
+  const s = new GoalStore(path, Date.now, (message) => logged.push(message));
+  const id = s.create(first, spec, 'T');
+  s.add(first, id, todo('agent'));
+  const db = new DatabaseSync(path);
+  const insert = db.prepare('insert into goal_todos(id,goalId,data) values(?,?,?)');
+  for (const data of ['{', '{}', 'null', '{"who":{"kind":"person"}}']) insert.run(data, id, data);
+  db.close();
+  assert.equal(s.read(id).todos.length, 1);
+  assert.equal(logged.length, 4);
+  s.add(second, id, todo('owner'));
+  assert.equal(s.read(id).todos.length, 2);
 });
