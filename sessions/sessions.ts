@@ -3,7 +3,7 @@ import { enqueue, uuid } from '../store/core.ts';
 import { SessionStore } from './session-store.ts';
 import { handoffText, renewedText } from './handoff.ts';
 import { sameRequest } from './requests.ts';
-import type { AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
+import type { AgentRef, AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
 import type { InputRecord, InputState, SessionOutline, SessionRecord } from './session-store.ts';
 import type {
   Answer,
@@ -59,6 +59,11 @@ const readLimit = 100;
 const firstRetryMs = 1000;
 const longestRetryMs = 60000;
 // How many events of a process that no session holds yet are kept in memory (see keep).
+
+// How long an adopted session waits for its agent once the runtime that restarted under it is reachable (see reattach). The agents are back
+// within seconds of the runtime, and within a minute or so when a machine that just booted reads long conversations; an agent that is not
+// there after this long is not coming back by itself, and the conversation of whoever writes to it should not hang on any longer.
+const reattachMs = 5 * 60000;
 
 // What joins the texts of inputs that go to the agent together.
 const inputSeparator = '\n\n';
@@ -143,12 +148,22 @@ export function waitsOnAgent(state: Pick<SessionState, 'status' | 'stuck' | 'jou
 export const mayHaveTakenEffect = (e: Error & { code?: string; timedOut?: boolean; notSent?: boolean }) =>
   e.timedOut === true || e.code === 'runtime_unreachable' || (e.code === 'machine_offline' && e.notSent === false);
 
+// Whether a start or a takeover of an agent that failed with e is tried again under its operation, which starts or takes over at most one
+// agent: the machine was out of reach or did not answer in time, or its integration cannot take the agent just now. Any other failure is
+// what became of the operation.
+const triesAgain = (e: { code?: string }) =>
+  ['machine_offline', 'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code ?? '');
+
+// Whether session s ended or is to end (see close): it takes nothing any more, and its agent gets nothing from it.
+const ending = (s: Pick<SessionRecord, 'closedAt' | 'closeReason'>) =>
+  s.closedAt !== undefined || s.closeReason !== undefined;
+
 // The status of session s, for showing; what happens in it is told by its events. delivered says whether an input of it is in the turn under
 // way (state current).
 function statusOf(s: SessionOutline, delivered: boolean): SessionStatus {
   if (s.closedAt !== undefined) return 'closed';
   if (s.outage?.notified) return 'stuck';
-  if (s.starting) return 'starting';
+  if (s.starting || s.reattach) return 'starting';
   if (s.stuck || s.journal) return 'stuck';
   if (!s.process) return 'suspended';
   if (s.requests.length) return 'waiting';
@@ -298,7 +313,7 @@ function checkedSpec(spec: SessionSpec) {
     isDuration(spec.idleExitAfter) &&
     isDuration(spec.startRetryAfter);
   if (!valid) throw coded('invalid_params', '会话的参数不完整');
-  // An adopted agent that exits cannot be started again, so it cannot be closed for sitting idle, or have its start tried again, either.
+  // Nobody but its owner starts an adopted agent, so it cannot be closed for sitting idle, or have its start tried again, either.
   if (adopting && spec.idleExitAfter !== undefined) throw coded('invalid_params', '接管的 Agent 不能空闲退出');
   if (adopting && spec.startRetryAfter !== undefined) throw coded('invalid_params', '接管的 Agent 不能重新启动');
   return spec;
@@ -380,8 +395,9 @@ export class Sessions {
   start() {
     for (const machine of this.#store.machinesInUse()) this.#follow(machine);
     for (const s of this.#store.sessions()) {
-      if (s.drainUntil !== undefined) this.#track(this.close(s.id, s.closeReason));
-      else if (s.closedAt === undefined && !this.#paused.has(s.spec.agent.machine)) this.#schedule(s.id);
+      if (s.closedAt !== undefined) continue;
+      if (ending(s)) this.#track(this.close(s.id, s.closeReason));
+      else if (!this.#paused.has(s.spec.agent.machine)) this.#schedule(s.id);
     }
   }
 
@@ -511,6 +527,14 @@ export class Sessions {
     return { session: s.id };
   }
 
+  // Undoes the starts and the takeovers that no session goes on with and that may have reached the runtime all the same.
+  #cancelOpenings() {
+    for (const { machine, operation } of this.#store.openings()) {
+      if (this.#paused.has(machine) || this.#opening.has(operation)) continue;
+      this.#track(this.#cancelOpening(machine, operation).catch((e) => this.#log(e.message)));
+    }
+  }
+
   async #cancelOpening(machine: string, operation: string) {
     for (const key of [operation, operation + '/fresh']) {
       if (this.#stopped || this.#paused.has(machine)) throw coded('machine_offline', '等待机器恢复');
@@ -522,8 +546,13 @@ export class Sessions {
   // Starts the agent of start on runtime. A start that resumes a conversation and fails starts on a new conversation, unless the machine is
   // offline, which a start without it would meet too: lost names the conversation then. Otherwise resuming names it, since the runtime may
   // still start the agent on a new one, which the started event of the process tells (see apply). A start that fails both ways rejects with
-  // the failure of the second.
-  async #startResuming(runtime: AgentRuntime, start: StartSpec, operation: string): Promise<StartedProcess> {
+  // the failure of the second. It fails with that of the first when wanted says that nobody needs the agent any more.
+  async #startResuming(
+    runtime: AgentRuntime,
+    start: StartSpec,
+    operation: string,
+    wanted = () => true,
+  ): Promise<StartedProcess> {
     const conversation = start.resume;
     if (conversation === undefined) return runtime.start(start, operation);
     try {
@@ -531,7 +560,7 @@ export class Sessions {
       return { process, resuming: conversation };
     } catch (e) {
       if (e.code === 'kind_unsupported') throw e;
-      if (['machine_offline', 'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code)) throw e;
+      if (triesAgain(e) || !wanted()) throw e;
       this.#log(`没能接着对话 ${conversation} 启动 Agent，改为新的对话：${e.message}`);
     }
     const { process } = await runtime.start(withoutResume(start), operation + '/fresh');
@@ -561,7 +590,7 @@ export class Sessions {
     const replyTo = options.replyTo === undefined ? undefined : checkedConsumer(options.replyTo, id);
     const added = this.#change(() => {
       const s = this.#session(id);
-      if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      if (ending(s)) throw coded('closed', `会话已经结束：${id}`);
       if (this.#store.input(id, input.id)) return false;
       const now = this.#now();
       this.#addInput(s, {
@@ -613,7 +642,7 @@ export class Sessions {
   // with closed.
   async answer(id: SessionId, request: RequestIdentity, answer: Answer) {
     const s = this.#session(id);
-    if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
+    if (ending(s)) throw coded('closed', `会话已经结束：${id}`);
     const asked = unanswered(s).find((r) => sameRequest(r, request));
     if (!s.process || !asked) throw coded('request_not_found', `Agent 没有在等这个请求：${request.id}`);
     const key = answerKey(id, request);
@@ -645,7 +674,7 @@ export class Sessions {
   // interrupt; a session that ended rejects with closed.
   async interrupt(id: SessionId) {
     const s = this.#session(id);
-    if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
+    if (ending(s)) throw coded('closed', `会话已经结束：${id}`);
     if (!s.process) return;
     await this.#deps.runtime(s.spec.agent.machine).interrupt(s.process);
     // Esc can also reach a stuck prompt between turns. Only record a successful interrupt of a running turn.
@@ -685,7 +714,7 @@ export class Sessions {
   // closed.
   #openConsumer(id: SessionId) {
     const target = this.#session(id);
-    if (target.closedAt !== undefined || target.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
+    if (ending(target)) throw coded('closed', `会话已经结束：${id}`);
     return target;
   }
 
@@ -727,7 +756,7 @@ export class Sessions {
       throw coded('invalid_params', '交接要有 id 和 text');
     const renewing = this.#change(() => {
       const s = this.#session(id);
-      if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      if (ending(s)) throw coded('closed', `会话已经结束：${id}`);
       if (adopted(s)) throw coded('invalid_params', '接管的 Agent 不能换新的上下文');
       if (handoff) {
         if (this.#store.input(id, handoff.id)) return false;
@@ -768,7 +797,7 @@ export class Sessions {
     const defaultConsumer = changes.defaultConsumer && checkedConsumer(changes.defaultConsumer, id);
     this.#store.tx(() => {
       const s = this.#session(id);
-      if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      if (ending(s)) throw coded('closed', `会话已经结束：${id}`);
       if (adopted(s) && (agent || idleExitAfter !== undefined))
         throw coded('invalid_params', '接管的 Agent 不能重新启动，也不能空闲退出');
       s.spec = {
@@ -818,7 +847,7 @@ export class Sessions {
     const { achieved, summary } = report;
     this.#change(() => {
       const s = this.#session(id);
-      if (s.closedAt !== undefined || s.drainUntil !== undefined) throw coded('closed', `会话已经结束：${id}`);
+      if (ending(s)) throw coded('closed', `会话已经结束：${id}`);
       s.report = { achieved, summary };
       s.lastActiveAt = this.#now();
       this.#emit(s, { type: 'ended', achieved, summary });
@@ -829,9 +858,15 @@ export class Sessions {
   // Ends session id: every input without an outcome fails as closed, and the session is closed. how says what becomes of its agent: close
   // closes it, release lets it go on in its terminal (see AgentRuntime.detach). When the runtime does not let the process go now, as when the
   // machine is offline, the session holds the process until a tick does it. Closing a closed session does nothing.
+  //
+  // That the session is to end is recorded at once, before what its queue is at: that can be a start or a takeover that takes a while, and
+  // the agent must not get what waited for it any more, also when the control plane stops meanwhile.
   async close(id: SessionId, how: CloseHow = 'close') {
-    this.#session(id);
-    await this.#track(enqueue(this.#queues, id, () => this.#closeNow(id, how)));
+    if (!ending(this.#session(id)) && !this.#stopped)
+      this.#update(id, (s) => {
+        s.closeReason = how;
+      });
+    await this.#track(enqueue(this.#queues, id, () => this.#closeNow(id)));
   }
 
   // Reads for external consumer consumer: hands its events (the events of the types it subscribed to since it subscribed, and the outcomes
@@ -1158,14 +1193,19 @@ export class Sessions {
       if (this.#stopped || this.#heads.get(machine) !== current) return;
       this.#store.opened(operation);
     }
-    for (const s of this.#store.sessionsOn(machine, { open: true })) {
-      if (s.drainUntil !== undefined) continue;
+    for (const { id } of this.#store.sessionsOn(machine, { open: true })) {
       if (this.#stopped || this.#heads.get(machine) !== current) return;
-      if (s.operation && !s.process) await this.#startAgain(s);
+      // The session can have ended while the ones before it were recovered.
+      const s = this.#store.session(id);
+      if (!s || ending(s)) continue;
+      // The inbox asks again for a takeover once the machine is resumed (see reattach); the agent may still take a while to be back.
+      if (s.operation && !s.process && !s.reattach) await this.#startAgain(s);
       if (this.#heads.get(machine) !== current || this.#stopped) return;
       const deliveries = new Set(this.#store.inputs(s.id, ['delivering']).map((input) => input.delivery!));
       for (const delivery of s.journal ? [] : deliveries) {
-        await this.#deliver(this.#session(s.id), delivery);
+        const now = this.#session(s.id);
+        if (ending(now)) break;
+        await this.#deliver(now, delivery);
         if (this.#heads.get(machine) !== current || this.#stopped) return;
       }
       if (this.#heads.get(machine) !== current || this.#stopped) return;
@@ -1193,6 +1233,10 @@ export class Sessions {
           if (s.journal) s.retryJournal = { at: 0, delay: 0 };
           this.#store.saveSession(s);
         }
+        if (s.reattach) {
+          s.reattach.since = this.#now();
+          this.#store.saveSession(s);
+        }
         if (s.closedAt === undefined) open.push(s.id);
         else if (s.closing && s.process) closing.push(s.id);
       }
@@ -1202,28 +1246,26 @@ export class Sessions {
   }
   // Every 10 seconds (see server.ts): reads again the stream of every machine in use whose reading stopped, as on an error; gives the agents
   // the inputs that wait, as for a machine that was offline, and starts again at its time an agent that could not be started (see
-  // startFailed); closes the agents that sat idle for the idleExitAfter of their session (see suspend); closes the processes that closed
-  // sessions still hold; and removes the sessions that closed more than 7 days ago, with their events. Never rejects.
+  // startFailed); takes over again the agents that a restart of their runtime ended (see reattach); closes the agents that sat idle for the
+  // idleExitAfter of their session (see suspend); closes the processes that closed sessions still hold; and removes the sessions that closed
+  // more than 7 days ago, with their events. Never rejects.
   async tick() {
     if (this.#stopped) return;
     for (const machine of this.#paused.keys()) this.#notify(machine);
-    for (const { machine, operation } of this.#store.openings()) {
-      if (this.#paused.has(machine) || this.#opening.has(operation)) continue;
-      this.#track(this.#cancelOpening(machine, operation).catch((e) => this.#log(e.message)));
-    }
+    this.#cancelOpenings();
     for (const machine of new Set([...this.#store.machinesInUse(), ...this.#paused.keys()])) this.#follow(machine);
     for (const s of this.#store.sessions()) {
       // Deliveries that failed end once no input waits for one, which a failed delivery ending its inputs does not tell by itself.
       if (s.deliveryFailure && (s.closedAt !== undefined || !this.#waitsForDelivery(s.id)))
         this.#deliveryFailureOver(s.id, '没有在等投递的输入了，不再记投递失败');
       if (this.#paused.has(s.spec.agent.machine)) continue;
-      if (s.drainUntil !== undefined) continue;
       if (s.closedAt === undefined) {
+        if (ending(s)) continue;
         // A close of an idle agent that a stop cut short is done again before the inputs that wait, which it holds back.
         if (s.suspending || this.#idleTooLong(s)) this.#track(enqueue(this.#queues, s.id, () => this.#suspend(s.id)));
         // A close for a renew that a stop cut short is done again, as the close of an idle agent is.
         else if (s.renewing) this.#track(enqueue(this.#queues, s.id, () => this.#replace(s.id)));
-        else if (s.journal || s.renew || this.#store.inputs(s.id, ['queued', 'delivering']).length)
+        else if (s.journal || s.renew || s.reattach || this.#store.inputs(s.id, ['queued', 'delivering']).length)
           this.#schedule(s.id);
       } else if (s.closing && s.process) {
         this.#track(enqueue(this.#queues, s.id, () => this.#closeProcess(s.id)));
@@ -1436,7 +1478,7 @@ export class Sessions {
     const text = handoffText({ title: s.spec.title, id: s.id }, event, { brief: brief === true, final });
     if (text === undefined) return;
     const target = this.#store.session(consumer);
-    if (!target || target.closedAt !== undefined || target.drainUntil !== undefined) {
+    if (!target || ending(target)) {
       this.#log(`会话 ${s.id.slice(0, 8)} 的 ${event.type} 没有交给会话 ${consumer.slice(0, 8)}：它已经结束`, 'info');
       return;
     }
@@ -1815,7 +1857,7 @@ export class Sessions {
           break;
         }
         const suspending = s.suspending;
-        this.#gone(s, event.deliveries);
+        this.#gone(s, event);
         if (suspending) this.#emit(s, { type: 'suspended' });
         mayBeFree = true;
         break;
@@ -1827,11 +1869,15 @@ export class Sessions {
     return mayBeFree;
   }
 
-  // An adopted process cannot be restarted. Keep its session open only while a delivery still needs
-  // reconciliation, so that closing cannot overwrite the result of a delivery that reached the agent.
-  #gone(s: SessionRecord, deliveries?: string[]) {
-    this.#lose(s, 'exited', deliveries);
-    if (adopted(s) && !this.#store.inputs(s.id, ['delivering']).length) this.#closeRecord(s, 'exited');
+  // The process of session s is gone, as exited says when the runtime reported it, within a change. The session layer does not start an agent
+  // that it took over, so the session ends with it, once no delivery needs reconciliation any more: closing must not overwrite the result
+  // of a delivery that reached the agent. But when the runtime restarted under the agent and may bring it back, the session waits for it
+  // (see reattach).
+  #gone(s: SessionRecord, exited: { deliveries?: string[]; restored?: AgentRef } = {}) {
+    this.#lose(s, 'exited', exited.deliveries);
+    if (!adopted(s)) return;
+    if (exited.restored) s.reattach = { agent: exited.restored, since: this.#now() };
+    else if (!this.#store.inputs(s.id, ['delivering']).length) this.#closeRecord(s, s.closeReason ?? 'exited');
   }
 
   // The process of session s is gone: the requests of its agent close (see withdrawRequests), the inputs of its turn fail with reason, and
@@ -1936,7 +1982,7 @@ export class Sessions {
     for (;;) {
       const s = this.#store.session(id);
       // A session that closes its agent, idle or to be replaced, gives nothing to it; the exit runs this again, which starts the agent again.
-      if (!s || s.closedAt !== undefined || s.drainUntil !== undefined || s.suspending || s.renewing) return;
+      if (!s || ending(s) || s.suspending || s.renewing) return;
       if (this.#paused.has(s.spec.agent.machine)) {
         this.#notify(s.spec.agent.machine);
         return;
@@ -1984,10 +2030,9 @@ export class Sessions {
         continue;
       }
       if (adopted(s) && !s.process) {
-        this.#change(() => {
-          this.#closeRecord(s, 'exited');
-          this.#store.saveSession(s);
-        });
+        const agent = s.reattach ? await this.#reattach(s) : 'gone';
+        if (agent === 'back') continue;
+        if (agent === 'gone') this.#endExited(id);
         return;
       }
       if (this.#replaceDue(s)) {
@@ -2191,9 +2236,16 @@ export class Sessions {
     });
   }
 
+  // Whether session id still goes on with the start or takeover operation, which it waited for. A session that ended meanwhile or is to end
+  // does not take the process: the operation is undone, whatever became of it (see closeRecord).
+  #goesOnWith(id: string, operation: string) {
+    const s = this.#store.session(id);
+    return s !== undefined && !ending(s) && s.operation === operation;
+  }
+
   // Starts the agent of session s again, on its conversation when it has one and on a new one when that fails (see startResuming), and says
   // whether it runs (started), waits for its machine, which is offline, (waiting), or could not be started (failed, see startFailed). An
-  // adopted session never gets here: it ends when its agent exits.
+  // adopted session never gets here: the session layer does not start its agent (see gone).
   async #startAgain(s: SessionRecord): Promise<'started' | 'waiting' | 'failed'> {
     this.#update(s.id, (x) => {
       this.#takeNextAgent(x);
@@ -2202,6 +2254,7 @@ export class Sessions {
       x.operation ??= uuid();
     });
     const starting = this.#session(s.id);
+    const operation = starting.operation!;
     const agent = starting.spec.agent;
     if (!('start' in agent)) return 'waiting';
     // The agent that configure gave may be on a machine whose events the session layer does not read yet.
@@ -2210,9 +2263,10 @@ export class Sessions {
     const start = starting.conversation ? { ...agent.start, resume: starting.conversation } : agent.start;
     let started: StartedProcess;
     try {
-      started = await this.#startResuming(runtime, start, starting.operation!);
+      started = await this.#startResuming(runtime, start, operation, () => this.#goesOnWith(s.id, operation));
     } catch (e) {
-      if (['machine_offline', 'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code)) {
+      if (!this.#goesOnWith(s.id, operation)) return 'waiting';
+      if (triesAgain(e)) {
         this.#change(() => {
           const x = this.#session(s.id);
           x.starting = false;
@@ -2239,6 +2293,7 @@ export class Sessions {
       }
       return this.#startFailed(s.id, e);
     }
+    if (!this.#goesOnWith(s.id, operation)) return 'waiting';
     this.#change(() => {
       const x = this.#session(s.id);
       delete x.operation;
@@ -2254,7 +2309,77 @@ export class Sessions {
     return 'started';
   }
 
-  // A delivery or a start of session id failed on the machine with a failure of its own (e), as a pane whose herdr answers
+  // Takes over again the agent of adopted session s, whose process ended because the runtime restarted under it, and says whether the session
+  // has it (back), waits for it further (waiting), or cannot have it any more (gone). It may take the runtime a while to bring the agent
+  // back, or the agent to be ready, so until reattachMs passed every tick and every new input tries again. That wait counts from when the
+  // machine was last back (see resume), since nothing brings the agent back while the machine or its runtime is away.
+  //
+  // The runtime knows which agent it brought back for which, and that nobody else holds it: it refuses for good when someone else took the
+  // agent over meanwhile. Every try goes under the same operation until the runtime took the agent over or the session ends, so that an
+  // answer that was lost is asked for again, also by a control plane that restarted, and the agent is taken over once.
+  async #reattach(s: SessionRecord): Promise<'back' | 'waiting' | 'gone'> {
+    // The inbox asked about every delivery to the process that ended (see pump). Nobody can say of those that are left whether the agent got
+    // them, so they fail like the rest of its turn, rather than go to the agent that is back.
+    const unsettled = this.#store.inputs(s.id, ['delivering']);
+    if (unsettled.length)
+      this.#change(() => {
+        const x = this.#session(s.id);
+        this.#fail(x, unsettled, 'exited');
+        this.#store.saveSession(x);
+      });
+    const { agent, since } = s.reattach!;
+    const name = s.id.slice(0, 8);
+    if (this.#now() - since >= reattachMs) {
+      this.#log(`会话 ${name} 的 Agent 在运行时重启后没有恢复，会话结束`);
+      return 'gone';
+    }
+    const operation = s.operation ?? uuid();
+    if (!s.operation)
+      this.#update(s.id, (x) => {
+        x.operation = operation;
+      });
+    const machine = s.spec.agent.machine;
+    let taken: StartedProcess;
+    try {
+      taken = await this.#deps.runtime(machine).attach(agent, operation);
+    } catch (e) {
+      if (!this.#goesOnWith(s.id, operation)) return 'waiting';
+      if (!triesAgain(e)) {
+        this.#log(`会话 ${name} 没能在运行时重启后重新接管 Agent，会话结束，${e.message}`);
+        return 'gone';
+      }
+      if (e.superseded) return 'waiting';
+      if (e.code === 'machine_offline') this.unavailable(machine, e.code, e.message);
+      // A session without inputs records nothing: nobody waits for its agent, and every tick would drop the record again.
+      else if (this.#waitsForDelivery(s.id)) this.#deliveryFailed(s.id, e, '还没能重新接管 Agent');
+      return 'waiting';
+    }
+    if (!this.#goesOnWith(s.id, operation)) return 'waiting';
+    this.#change(() => {
+      const x = this.#session(s.id);
+      delete x.operation;
+      delete x.reattach;
+      x.process = taken.process;
+      if (taken.repliesIncomplete) x.repliesIncomplete = true;
+      this.#store.saveSession(x);
+      this.#applyKept(x);
+    });
+    this.#log(`会话 ${name} 在运行时重启后重新接管了 Agent`, 'info');
+    this.#deliveryFailureOver(s.id, '的输入又能交给 Agent 了');
+    return 'back';
+  }
+
+  // Ends adopted session id, whose agent is gone for good.
+  #endExited(id: string) {
+    this.#change(() => {
+      const s = this.#session(id);
+      this.#closeRecord(s, 'exited');
+      this.#store.saveSession(s);
+    });
+    this.#cancelOpenings();
+  }
+
+  // A delivery, a start or a takeover of session id failed on the machine with a failure of its own (e), as a pane whose herdr answers
   // server_unavailable, and the next tick tries it again with the same ID. The session records since when and with what failure (see
   // SessionRecord.deliveryFailure) as it begins to fail and as the failure changes, which is when it is logged; a try that fails the same
   // way again writes nothing, neither the record nor the log, whose every line writes the state file. The owner hears of it once it went on
@@ -2268,8 +2393,9 @@ export class Sessions {
       x.deliveryFailure = { since: x.deliveryFailure?.since ?? this.#now(), detail };
     });
   }
-  // The deliveries or the starts of session id no longer fail, as why says: the machine answered one, or no input of the session waits for
-  // one any more, as when the inputs failed because their agent was gone or the session closed. The record goes, and with it the wait.
+  // The deliveries, the starts or the takeovers of session id no longer fail, as why says: the machine answered one, or no input of the
+  // session waits for one any more, as when the inputs failed because their agent was gone or the session closed. The record goes, and with
+  // it the wait.
   #deliveryFailureOver(id: string, why: string) {
     if (!this.#store.session(id)?.deliveryFailure) return;
     this.#log(`会话 ${id.slice(0, 8)} ${why}`);
@@ -2345,11 +2471,10 @@ export class Sessions {
     });
   }
 
-  async #closeNow(id: string, how: CloseHow) {
+  async #closeNow(id: string) {
     const s = this.#session(id);
     if (s.closedAt !== undefined || this.#stopped) return;
     if (s.drainUntil === undefined && s.process) {
-      s.closeReason = how;
       s.drainUntil = this.#now() + 30_000;
       this.#store.saveSession(s);
     }
@@ -2376,9 +2501,10 @@ export class Sessions {
     this.#change(() => {
       const x = this.#session(id);
       if (x.closedAt !== undefined) return;
-      this.#closeRecord(x, x.closeReason ?? how);
+      this.#closeRecord(x, x.closeReason!);
       this.#store.saveSession(x);
     });
+    this.#cancelOpenings();
   }
 
   // Ends session s within a change, for reason: every input without an outcome fails as closed, and the session is closed. closeReason controls
@@ -2399,6 +2525,13 @@ export class Sessions {
     delete s.suspending;
     delete s.renew;
     delete s.renewing;
+    // The start or takeover that the session waited for may have reached the runtime unseen (see startAgain and reattach). It is undone, so
+    // that no agent is left running or held that no session has.
+    if (s.operation) {
+      this.#store.opening(s.spec.agent.machine, s.id, s.operation, true);
+      delete s.operation;
+    }
+    delete s.reattach;
   }
 
   // Closes the process that closed session id still holds, or lets it go when the session was released. The exit that the runtime then

@@ -250,12 +250,16 @@ export async function journalServer(env: NodeJS.ProcessEnv, session = 'default')
     // conversation (see pane_restore_startup), becomes a nameless shell, which is no agent.
     // While the agent starts there, the detection of the server may find neither the conversation nor the kind for a while; the name stays
     // until the agent exits (see reconcile_managed_agent_at in src/terminal/state.rs). A test changes the restored agent itself for that.
+    // The replies that agent.replies keeps are gone with the server before, and the new one numbers those that agents report from 1 again
+    // (next_agent_reply_seq in src/app/state.rs).
     restart() {
       state.succeed('+');
       delete (state.info.journal as Json).transfer;
       const conversations = new Set<string>();
       restarts++;
-      state.agents = state.layout.flatMap(({ launch_pending, ...a }) => {
+      replySeq = 0;
+      state.replies = [];
+      state.agents = state.layout.flatMap(({ launch_pending, reply_seq, ...a }) => {
         const conversation = a.agent_session?.value;
         if (!conversation || conversations.has(conversation)) return [];
         conversations.add(conversation);

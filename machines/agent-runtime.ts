@@ -159,6 +159,10 @@ export type EventTimes = { sourceAt?: number | null; observedAt?: number | null;
 //   said meanwhile.
 // - exited: the process ended: closed by norn, let go of (detached), or gone. An observed exit can lack
 //   a reason. It still closes outstanding requests and the process, even if the last turn never settled.
+//   restarted: the runtime under the agents started anew, as after a reboot of the machine, and an agent that norn had taken over (see
+//   attach) went with it. The runtime may bring an agent back on the same conversation by itself; restored is what attach takes to go on
+//   with that one. Only this exit has it: an agent that ended in any other way, or of which the runtime cannot tell, is gone for good, and
+//   the agents that norn started are started again on their conversation.
 //   An exit ends all unsettled deliveries of this process exactly once, even when no turnId is available.
 //   The list is for attribution only. Never wait for another turn.ended or end a settled delivery again.
 export type RuntimeEventBody = EventTimes & {
@@ -193,7 +197,7 @@ export type RuntimeEventBody = EventTimes & {
         evidence?: string;
         final?: SourceId | null;
       }
-    | { type: 'exited'; reason?: string }
+    | { type: 'exited'; reason?: string; restored?: AgentRef }
   );
 export type RuntimeEvent = { process: ProcessId; at: number; cursor: Cursor } & RuntimeEventBody;
 
@@ -262,6 +266,11 @@ export type AgentRuntime = {
   // missing or the retention limit was reached. Earlier tool calls are not replayed. Pending requests remain answerable. Delivery stays busy
   // until the journal confirms a clean takeover boundary. A definite agent_busy refusal permits retry with the same
   // input ID after another read. An agent that cannot be taken over rejects with start_failed and is left as it was.
+  // With the restored of an exited event as ref it takes over the agent of the same kind that the runtime brought back on the conversation of
+  // that process, wherever it runs now, and nothing else: every final reply since the restart comes once, and none from before. While that
+  // agent is not there, not ready, or cannot be told from another one on the same conversation, it rejects with runtime_unreachable, and
+  // the caller tries the same operation again for as long as it waits. It rejects with start_failed once another process went on with the
+  // conversation, also when that one let the agent go: two never hold one agent, and none is taken away.
   attach(ref: AgentRef, operationId: string): Promise<{ process: ProcessId; repliesIncomplete?: true }>;
   // Recheck a paused process or a gap reported by its reader.
   retry(process: ProcessId): Promise<void>;

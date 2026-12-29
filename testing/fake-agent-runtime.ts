@@ -19,7 +19,8 @@ import type {
 // - start gives the processes p1, p2… (with the prefix that the constructor names, p by default) with the agent references r1, r2…, and
 //   reports each started; a start that asks to resume a conversation resumes it, which started says, unless the conversation is among
 //   unresumable, when it starts a new one. A start takes the next of startFailures instead while there are any, rejecting with it. attach takes over an agent under the reference that it is given, as the next process,
-//   and reports it started; the next of attachFailures, while there are any, is the error it rejects with.
+//   and reports it started; the next of attachFailures, while there are any, is the error it rejects with, and the next of lostAttaches the
+//   error it rejects with after it took the agent over, as when its answer is lost.
 // - deliver delivers an input to a running process, which starts its turn (turn.started); one already delivered answers as the first time
 //   did. While a turn of the process is under way (from its turn.started to its turn.ended) the input is typed too and joins the turn, which
 //   endTurn reports in joined; only a command (text that starts with /) is refused as busy then. The next of deliverAnswers, while there
@@ -45,6 +46,7 @@ export class FakeAgentRuntime implements AgentRuntime {
   detaches: ProcessId[] = [];
   startFailures: Error[] = [];
   attachFailures: Error[] = [];
+  lostAttaches: Error[] = [];
   deliverAnswers: (DeliverResult | Error | 'hang')[] = [];
   closeFailures: (Error | 'hang')[] = [];
   detachFailures: Error[] = [];
@@ -100,6 +102,8 @@ export class FakeAgentRuntime implements AgentRuntime {
     this.#refs.set(process, ref);
     this.#operations.set(operationId, { process, attached: true });
     this.emit(process, { type: 'started', operationId, kind: 'claude', cwd: '' });
+    const lost = this.lostAttaches.shift();
+    if (lost) throw lost;
     return { process };
   }
 
@@ -273,6 +277,15 @@ export class FakeAgentRuntime implements AgentRuntime {
   exit(process: ProcessId, reason = 'gone') {
     this.#exited.add(process);
     this.emit(process, { type: 'exited', reason });
+  }
+
+  // The runtime under the agents restarts, which ends process, a takeover. Attaching the reference that this returns takes over the agent
+  // that the runtime brings back on its conversation.
+  restart(process: ProcessId): AgentRef {
+    const restored = `restored ${process}`;
+    this.#exited.add(process);
+    this.emit(process, { type: 'exited', reason: 'restarted', restored });
+    return restored;
   }
 
   // The runtime input of the latest input that reached the agent of process.

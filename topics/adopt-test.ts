@@ -957,6 +957,124 @@ test('an adopted topic ends with its own notice when its agent exits or another 
     }
   }
 });
+// An adopted topic whose runtime restarted under its agent, as herdr does when its machine reboots: the session layer waits for the agent
+// that herdr restores and takes it over again (see Sessions).
+async function restartedUnder(f: Awaited<ReturnType<typeof adopting>>) {
+  const t = (await adoptTopic(f, 'om_cmd', claudeChoice))!;
+  f.replies.length = 0;
+  f.updated.length = 0;
+  f.rt.calls.length = 0;
+  const bringBack = f.rt.stream('w2:p1').restart();
+  await f.commit();
+  return { t, session: t.session, bringBack };
+}
+test('an adopted topic goes on with its agent after the runtime restarted and brought it back: nothing is said in the thread, and what came meanwhile reaches the agent', async () => {
+  const f = await adopting();
+  try {
+    const { t, session, bringBack } = await restartedUnder(f);
+    await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '继续' });
+    await f.settle();
+    await f.tick();
+    assert.deepEqual([t.state, t.session, f.replies, f.updated], ['open', session, [], []]);
+    bringBack();
+    await f.tick();
+    assert.deepEqual([t.state, t.session, f.replies, f.updated], ['open', session, [], []]);
+    assert.deepEqual([f.prompts('w2:p1'), f.prompts('w2:p1+')], [[], ['继续']]);
+    f.says('w2:p1+', '接着做完了');
+    f.endTurn('w2:p1+');
+    await f.commit();
+    assert.deepEqual(
+      f.replies.map((r) => r.slice(2)),
+      [['om_cmd', replyOf('接着做完了')]],
+    );
+    // The agent that is back is let go like any other.
+    await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '/release' });
+    await f.settle();
+    assert.deepEqual([t.state, f.agentOf('w2:p1+').claimed], ['closed', false]);
+  } finally {
+    f.close();
+  }
+});
+test('an adopted topic whose agent does not come back after the runtime restarted ends with the notice of an agent that exited', async () => {
+  const f = await adopting();
+  try {
+    const { t } = await restartedUnder(f);
+    for (let waited = 0; waited < 5 * 60000; waited += 30000) {
+      assert.deepEqual([t.state, f.replies], ['open', []]);
+      await f.waitForNotice();
+    }
+    assert.equal(t.state, 'closed');
+    assert.deepEqual(
+      f.replies.map((r) => r.slice(2)),
+      [['om_cmd', adoptedGone]],
+    );
+  } finally {
+    f.close();
+  }
+});
+test('while an adopted topic waits for its agent after the runtime restarted, /release, a withdrawn root message and removing its binding end it at once, and the agent that comes back is left alone', async () => {
+  const ends = {
+    release: (f: Awaited<ReturnType<typeof adopting>>) =>
+      f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '/release' }),
+    withdrawn: (f: Awaited<ReturnType<typeof adopting>>, t: Topic) => f.topics.lifecycle.abandonWithdrawnRoot(t),
+    unbound: (f: Awaited<ReturnType<typeof adopting>>) => f.topics.lifecycle.unbind('b'),
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const f = await adopting();
+    try {
+      const { t, session, bringBack } = await restartedUnder(f);
+      await end(f, t);
+      await f.settle();
+      assert.equal((await f.sessions.get(session!)).status, 'closed', name);
+      bringBack();
+      await f.tick();
+      assert.equal(f.agentOf('w2:p1+').claimed, false, name);
+      assert.deepEqual(
+        f.rt.calls.filter(([operation]) => operation === 'claim' || operation === 'close'),
+        [],
+        name,
+      );
+    } finally {
+      f.close();
+    }
+  }
+});
+test('/stop in an adopted topic that waits for its agent after the runtime restarted is answered, and the topic goes on once the agent is back', async () => {
+  const f = await adopting();
+  try {
+    const { t, bringBack } = await restartedUnder(f);
+    await f.send({ messageId: 'om_2', rootId: 'om_cmd', content: '/stop' });
+    await f.settle();
+    assert.equal(f.replies.length, 1);
+    bringBack();
+    await f.tick();
+    await f.send({ messageId: 'om_3', rootId: 'om_cmd', content: '继续' });
+    await f.settle();
+    assert.deepEqual([t.state, f.prompts('w2:p1+')], ['open', ['继续']]);
+  } finally {
+    f.close();
+  }
+});
+test('an agent that another topic takes over while the topic that had it waits for it after the runtime restarted stays with the other one, and the first ends as when its agent exits', async () => {
+  const f = await adopting();
+  try {
+    const { t, bringBack } = await restartedUnder(f);
+    bringBack();
+    const second = await adoptTopic(f, 'om_again', { ...claudeChoice, agent: 'w2:p1+' });
+    f.replies.length = 0;
+    await f.tick();
+    assert.deepEqual([t.state, second!.state], ['closed', 'open']);
+    assert.deepEqual(
+      f.replies.map((r) => r.slice(2)),
+      [['om_cmd', adoptedGone]],
+    );
+    await f.send({ messageId: 'om_3', rootId: 'om_again', content: '继续' });
+    await f.settle();
+    assert.deepEqual(f.prompts('w2:p1+'), ['继续']);
+  } finally {
+    f.close();
+  }
+});
 test('removing a binding drops its topics and lets go of the agents of those linked to an agent, bridge-started or adopted, shows their open COT failed, and keeps the topics of other bindings; an agent that cannot be let go at once is let go on a later tick', async () => {
   const f = await adopting();
   try {

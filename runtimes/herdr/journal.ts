@@ -137,7 +137,17 @@ export function finishRetired(store: RuntimeStore, p: Registration) {
   delete p.continuation;
 }
 
+// What attach takes over the agent with that goes on with ended process process, once herdr restored it (see the exited event of
+// RuntimeEventBody). It is no selector, whose first part is a hash.
+const restoredPrefix = 'restored:';
+export const restoredRef = (process: string) => restoredPrefix + process;
+// The process that ref names so, or undefined for the reference of an agent.
+export const succeededBy = (ref: string) =>
+  ref.startsWith(restoredPrefix) ? ref.slice(restoredPrefix.length) : undefined;
+
 export function exit(store: RuntimeStore, p: Registration, reason?: string, times?: EventTimes, turnId?: string) {
+  // A process that was closed or let go of ended so, also when herdr restarted meanwhile.
+  const restarted = p.restarted && (reason ?? 'gone') === 'gone';
   for (const id of p.requests) withdraw(store, p, id);
   const deliveries = outstanding(p);
   p.state = 'exited';
@@ -149,7 +159,7 @@ export function exit(store: RuntimeStore, p: Registration, reason?: string, time
   delete p.continuation;
   store.append(p, {
     type: 'exited',
-    reason,
+    ...(restarted ? { reason: 'restarted', restored: restoredRef(p.process) } : { reason }),
     ...times,
     turnId,
     deliveries: turnId || deliveries.length ? deliveries : undefined,
@@ -215,6 +225,8 @@ function apply(
     if (!p.cleanup && (e.reason === 'binding_changed' || (e.reason === 'detached' && p.replacement))) {
       p.retired = true;
       delete p.unverified;
+      // The agent goes on in another conversation. The runtime may have taken it for gone, since it no longer found the one that it knew.
+      delete p.ending;
       if (!p.replacement) {
         p.recovery = 'new_binding';
         p.streamPause = 'binding_changed';

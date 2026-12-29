@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
+import type { AgentRef } from '../machines/agent-runtime.ts';
 import type {
   CloseHow,
   Consumer,
@@ -37,7 +38,11 @@ import type {
 //   the agent replied in that turn, carriedInput the input that took that to the new agent once the turn ended, and now that the agent is
 //   replaced without waiting (a later renew, or a handoff that failed). renewing: the session closes the agent to replace it, and takes no
 //   input until the process exits.
-// - closedAt and closeReason: when and how the session ended (close or release); closing while its process is still to be closed or let go.
+// - reattach: the runtime restarted, which ended the process of the agent that the session took over, and the session waits for that agent to
+//   be back: agent names it for the runtime (see the exited event), and since is when the wait began to count, which is again each time the
+//   machine is back (see Sessions.reattach). operation is that of the takeover then, once it was asked for.
+// - closeReason: how the session is to end (close or release), from when that was asked for (see Sessions.close). closedAt: when it ended;
+//   closing while its process is still to be closed or let go.
 export type SessionRecord = {
   id: string;
   spec: SessionSpec;
@@ -56,8 +61,8 @@ export type SessionRecord = {
   journal?: 'journal_gap' | 'journal_paused';
   journalReason?: string;
   journalSince?: number;
-  // Since when the deliveries or the starts of the session have failed on the machine with a failure of its own (detail), which the session
-  // layer tries again at every tick; recorded as they begin to fail and as the failure changes, and gone once one goes through.
+  // Since when the deliveries, the starts or the takeovers of the session have failed on the machine with a failure of its own (detail), which
+  // the session layer tries again at every tick; recorded as they begin to fail and as the failure changes, and gone once one goes through.
   deliveryFailure?: { since: number; detail: string };
   retryJournal?: { at: number; delay: number };
   parent?: string;
@@ -78,6 +83,7 @@ export type SessionRecord = {
   suspending?: boolean;
   renew?: { handoff?: string; carriedInput?: string; now?: true };
   renewing?: boolean;
+  reattach?: { agent: AgentRef; since: number };
   closing: boolean;
   createdAt: number;
   lastActiveAt: number;

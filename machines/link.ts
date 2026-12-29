@@ -90,6 +90,10 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // journal event of a pause that a new stream does not end has the recovery unreadable. A control plane of 23 from before takes the first
 // for any other failed takeover, and the second, which has the reason of the pause before it, changes nothing for it. A client of 23 from
 // before takes such an agent over and sends neither, so the topic hears nothing of it, as before.
+// Still 23: the exited event of an agent that norn took over and that a restart of herdr ended has the reason restarted and names in
+// restored what attach takes to go on with the agent that herdr restored. attach keeps its shape. A client of 23 from before sends neither,
+// so the session ends when herdr restarts, as before. A control plane of 23 from before ignores both and ends the session too, and never
+// attaches what restored names. So either side may be updated first.
 export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.

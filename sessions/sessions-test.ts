@@ -15,7 +15,8 @@ import type { SessionEvent, SessionEventType, SessionSpec } from './session-type
 // Sessions over the in-memory runtime of machine m (see FakeAgentRuntime), with their records in a database of a temporary directory and
 // a clock that the test moves; machine n has a runtime of its own (other), whose processes are q1, q2… restart(between) stops them and
 // makes new Sessions over the same database, as a restart of the control plane does, running between while none runs; the runtimes go on
-// meanwhile. settle() waits until the Sessions have taken every event of the runtimes and done what follows from them.
+// meanwhile. Its beforeStart gets the new Sessions before they start, as the control plane pauses its machines then. settle() waits until
+// the Sessions have taken every event of the runtimes and done what follows from them.
 //
 // The waits of the Sessions before they read again for an external consumer (see Sessions.consume) are in waits, in milliseconds, and last
 // until endWaits() ends those under way. events(consumer) reads what external consumer consumer has now with consume, and returns all that
@@ -36,7 +37,7 @@ function sessionFixture() {
       underWay.push(resolve);
       signal.addEventListener('abort', () => resolve(), { once: true });
     });
-  const make = () => {
+  const make = (beforeStart?: (made: Sessions) => void) => {
     const made = new Sessions({
       runtime: (machine) => {
         if (machine === 'm') return runtime;
@@ -48,6 +49,7 @@ function sessionFixture() {
       sleep,
       readsFull: ({ session }) => fullReaders.has(session),
     });
+    beforeStart?.(made);
     made.start();
     return made;
   };
@@ -61,10 +63,10 @@ function sessionFixture() {
     waits,
     fullReaders,
     sessions: () => sessions,
-    async restart(between?: () => void) {
+    async restart(between?: () => void, beforeStart?: (made: Sessions) => void) {
       await sessions.stop();
       between?.();
-      sessions = make();
+      sessions = make(beforeStart);
     },
     settle: () => sessions.settled(),
     fireTimers() {
@@ -1943,6 +1945,705 @@ test('an adopted session takes over a running agent and closes when the agent ex
     f.runtime.attachFailures.push(startFailed());
     await assert.rejects(f.sessions().open(adoptSpec), { code: 'start_failed' });
     assert.equal((await f.sessions().list()).length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+// An adopted session whose runtime restarted under its agent (see AgentRuntime.attach and the exited event).
+
+// Opens a session that takes over an agent of machine m, whose every event consumer run gets.
+async function takenOver(f: Fixture) {
+  const agent = { machine: 'm', adopt: 'pane-7' };
+  const { session } = await f.sessions().open({ title: '接管的 Agent', labels: { plugin: 'topic' }, agent });
+  await f.sessions().subscribe(session, { external: 'run' }, allTypes);
+  return session;
+}
+// How the runtime refuses to take over an agent that it has not brought back yet.
+const notRestored = () => coded('runtime_unreachable', 'agent_not_restored');
+// The runtime does not bring back the agents until the function that this returns is called.
+function nothingRestored(f: Fixture) {
+  f.runtime.attachFailures = Array.from({ length: 1000 }, notRestored);
+  return () => {
+    f.runtime.attachFailures = [];
+  };
+}
+async function tick(f: Fixture, passed = 10000) {
+  f.clock.now += passed;
+  await f.sessions().tick();
+  await f.settle();
+}
+const minutes = (n: number) => n * 60000;
+
+test('an adopted session goes on with its agent when the runtime restarted and brought it back, and nobody hears of it', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    endTurn(f, 'p1', '回复一');
+    await f.settle();
+    const before = await f.events('run');
+    const restored = f.runtime.restart('p1');
+    await f.settle();
+    assert.equal((await f.sessions().get(session)).status, 'idle');
+    assert.deepEqual(f.runtime.attaches, ['pane-7', restored]);
+    assert.deepEqual(f.sessions().caller('m', 'p2'), { session, labels: { plugin: 'topic' } });
+    assert.deepEqual(await f.events('run'), before);
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    endTurn(f, 'p2', '回复二');
+    await f.settle();
+    assert.deepEqual(outcomes(await f.events('run')), [
+      ['i1', 'ended with a reply'],
+      ['i2', 'ended with a reply'],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an adopted session says that replies may be missing when the runtime could not bring all of them since its restart', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    assert.equal((await f.sessions().get(session)).repliesIncomplete, undefined);
+    const attach = f.runtime.attach.bind(f.runtime);
+    f.runtime.attach = async (ref, operation) => ({ ...(await attach(ref, operation)), repliesIncomplete: true });
+    f.runtime.restart('p1');
+    await f.settle();
+    assert.equal((await f.sessions().get(session)).repliesIncomplete, true);
+  } finally {
+    f.close();
+  }
+});
+
+test('an adopted session waits for the agent that a restart of the runtime ended: the inputs of its turn fail as exited, and those that come meanwhile reach the agent that is back in order, once each', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    f.runtime.emit('p1', { type: 'request.opened', request: openRequest });
+    await f.settle();
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    const bringBack = nothingRestored(f);
+    const restored = f.runtime.restart('p1');
+    await f.settle();
+    await f.sessions().send(session, { id: 'i3', text: '第三条' });
+    await f.settle();
+    const state = await f.sessions().get(session);
+    assert.deepEqual([state.status, state.queued, state.requests], ['starting', ['i2', 'i3'], []]);
+    await tick(f);
+    assert.deepEqual(
+      f.runtime.typed.map(([process, input]) => [process, input.text]),
+      [['p1', '第一条']],
+    );
+    bringBack();
+    await tick(f);
+    assert.deepEqual(new Set(f.runtime.attaches.slice(1)), new Set([restored]));
+    assert.deepEqual(
+      f.runtime.typed.map(([process, input]) => [process, input.text]),
+      [
+        ['p1', '第一条'],
+        ['p2', '第二条\n\n第三条'],
+      ],
+    );
+    endTurn(f, 'p2', '回复');
+    await f.settle();
+    const events = await f.events('run');
+    assert.deepEqual(outcomes(events), [
+      ['i1', 'failed: exited'],
+      ['i2', 'ended with a reply'],
+      ['i3', 'ended with a reply'],
+    ]);
+    assert.deepEqual(
+      events.map((e) => e.type),
+      ['turn.started', 'request.opened', 'request.closed', 'failed', 'turn.started', 'reply', 'turn.ended'],
+    );
+    await tick(f);
+    assert.equal(f.runtime.typed.length, 2);
+  } finally {
+    f.close();
+  }
+});
+
+test('an adopted session whose agent does not come back within 5 minutes after a restart of the runtime closes as when its agent exits', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    nothingRestored(f);
+    f.runtime.restart('p1');
+    await f.settle();
+    await f.sessions().send(session, { id: 'i1', text: '还在吗' });
+    await f.settle();
+    await tick(f, minutes(5) - 1);
+    assert.equal((await f.sessions().get(session)).status, 'starting');
+    await tick(f, 1);
+    assert.equal((await f.sessions().get(session)).status, 'closed');
+    assert.deepEqual((await f.events('run')).map(body), [
+      { type: 'failed', inputs: ['i1'], reason: 'closed' },
+      { type: 'closed', reason: 'exited' },
+    ]);
+    const attaches = f.runtime.attaches.length;
+    await tick(f);
+    assert.equal(f.runtime.attaches.length, attaches);
+  } finally {
+    f.close();
+  }
+});
+
+test('the time that the machine or the control plane is away does not count for the wait of an adopted session, which goes on after either', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    const bringBack = nothingRestored(f);
+    f.runtime.restart('p1');
+    await f.settle();
+    await tick(f, minutes(4));
+    f.sessions().unavailable('m', 'runtime_unreachable', 'Herdr 没有在运行');
+    await tick(f, minutes(90));
+    assert.equal((await f.sessions().get(session)).status, 'starting');
+    await back(f);
+    await tick(f, minutes(4));
+    assert.equal((await f.sessions().get(session)).status, 'starting');
+    // The control plane pauses its machines before it starts, until their clients connect again.
+    await f.restart(
+      () => (f.clock.now += minutes(90)),
+      (made) => made.unavailable('m', 'machine_offline', '机器的客户端不在线'),
+    );
+    await f.settle();
+    await back(f);
+    await tick(f, minutes(4));
+    assert.equal((await f.sessions().get(session)).status, 'starting');
+    bringBack();
+    await tick(f);
+    assert.equal((await f.sessions().get(session)).status, 'idle');
+    assert.deepEqual(await f.events('run'), []);
+  } finally {
+    f.close();
+  }
+});
+
+test('the wait of an adopted session ends 5 minutes after the machine came back, also when the control plane restarts meanwhile', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    nothingRestored(f);
+    f.runtime.restart('p1');
+    await f.settle();
+    f.sessions().unavailable('m', 'machine_offline', '机器的客户端不在线');
+    f.clock.now += minutes(90);
+    await back(f);
+    await tick(f, minutes(3));
+    await f.restart();
+    await f.settle();
+    assert.equal((await f.sessions().get(session)).status, 'starting');
+    await tick(f, minutes(2));
+    assert.equal((await f.sessions().get(session)).status, 'closed');
+  } finally {
+    f.close();
+  }
+});
+
+for (const code of ['start_failed', 'kind_unsupported'])
+  test(`an adopted session closes at once when the runtime refuses with ${code} to take the restored agent over, as when another session took it over`, async () => {
+    const f = sessionFixture();
+    try {
+      const session = await takenOver(f);
+      f.runtime.attachFailures.push(notRestored(), notRestored(), coded(code, 'Agent 已被接管'));
+      f.runtime.restart('p1');
+      await f.settle();
+      await f.sessions().send(session, { id: 'i1', text: '还在吗' });
+      await f.settle();
+      await tick(f);
+      assert.equal((await f.sessions().get(session)).status, 'closed');
+      assert.deepEqual((await f.events('run')).map(body), [
+        { type: 'failed', inputs: ['i1'], reason: 'closed' },
+        { type: 'closed', reason: 'exited' },
+      ]);
+      await tick(f);
+      assert.equal(f.runtime.attaches.length, 4);
+    } finally {
+      f.close();
+    }
+  });
+
+const lostAnswers: Record<string, [error: Error, paused?: string]> = {
+  'as timed_out': [coded('timed_out', '没有收到回答')],
+  'as machine_offline': [coded('machine_offline', '没有收到回答'), 'machine_offline'],
+  // The client dialed again before the control plane noticed that the old connection was gone, so the machine is not away.
+  'with a connection that another one replaced': [
+    Object.assign(coded('machine_offline', '没有收到回答'), { superseded: true }),
+  ],
+};
+for (const [lost, [error, paused]] of Object.entries(lostAnswers))
+  test(`a takeover of a restored agent whose answer was lost ${lost} is confirmed under the same operation, also by a control plane that restarted, and what the agent did meanwhile is not lost`, async () => {
+    const f = sessionFixture();
+    try {
+      const session = await takenOver(f);
+      f.runtime.lostAttaches.push(error);
+      f.runtime.restart('p1');
+      await f.settle();
+      assert.equal(f.sessions().pause('m')?.reason, paused);
+      f.runtime.emit('p2', { type: 'turn.started' });
+      f.runtime.emit('p2', { type: 'reply', text: '重启后的回复' });
+      f.runtime.emit('p2', { type: 'turn.ended' });
+      await f.restart();
+      await f.settle();
+      await back(f);
+      await tick(f);
+      assert.deepEqual(f.sessions().caller('m', 'p2').session, session);
+      assert.deepEqual([f.runtime.attaches.length, f.runtime.detaches], [2, []]);
+      const events = await f.events('run');
+      assert.deepEqual(
+        events.map((e) => (e.type === 'reply' ? e.text : e.type)),
+        ['turn.started', '重启后的回复', 'turn.ended'],
+      );
+      await f.sessions().send(session, { id: 'i1', text: '接着做' });
+      await f.settle();
+      assert.deepEqual(
+        f.runtime.typed.map(([process]) => process),
+        ['p2'],
+      );
+    } finally {
+      f.close();
+    }
+  });
+
+for (const how of ['close', 'release'] as const)
+  test(`an adopted session that waits for its agent after a restart of the runtime ends at once on ${how}, and leaves the agent alone`, async () => {
+    const f = sessionFixture();
+    try {
+      const session = await takenOver(f);
+      const bringBack = nothingRestored(f);
+      f.runtime.restart('p1');
+      await f.settle();
+      await f.sessions().send(session, { id: 'i1', text: '还在吗' });
+      await f.settle();
+      await f.sessions().close(session, how);
+      assert.equal((await f.sessions().get(session)).status, 'closed');
+      assert.deepEqual((await f.events('run')).map(body), [
+        { type: 'failed', inputs: ['i1'], reason: 'closed' },
+        { type: 'closed', reason: how },
+      ]);
+      bringBack();
+      const attaches = f.runtime.attaches.length;
+      await tick(f);
+      assert.deepEqual([f.runtime.attaches.length, f.runtime.closes, f.runtime.detaches], [attaches, [], []]);
+    } finally {
+      f.close();
+    }
+  });
+
+for (const how of ['close', 'release'] as const)
+  test(`an adopted session that ends on ${how} while nobody knows whether its restored agent was taken over lets go of the agent, also when the machine and the control plane are away meanwhile`, async () => {
+    const f = sessionFixture();
+    try {
+      const session = await takenOver(f);
+      f.runtime.lostAttaches.push(coded('timed_out', '没有收到回答'));
+      f.runtime.restart('p1');
+      await f.settle();
+      await f.sessions().close(session, how);
+      await f.settle();
+      assert.deepEqual([f.runtime.detaches, f.runtime.closes], [['p2'], []]);
+
+      const second = await takenOver(f);
+      f.runtime.lostAttaches.push(coded('timed_out', '没有收到回答'));
+      f.runtime.restart('p3');
+      await f.settle();
+      f.sessions().unavailable('m', 'machine_offline', '机器的客户端不在线');
+      await f.sessions().close(second, how);
+      assert.equal((await f.sessions().get(second)).status, 'closed');
+      await f.restart(undefined, (made) => made.unavailable('m', 'machine_offline', '机器的客户端不在线'));
+      await f.settle();
+      assert.deepEqual(f.runtime.detaches, ['p2']);
+      await back(f);
+      await tick(f);
+      assert.deepEqual([f.runtime.detaches, f.runtime.closes], [['p2', 'p4'], []]);
+    } finally {
+      f.close();
+    }
+  });
+
+// What the runtime answers to method from now on is held back until the function that this returns is called. What it did stands.
+function holdAnswers(f: Fixture, method: 'start' | 'attach' | 'deliver') {
+  const call = f.runtime[method].bind(f.runtime) as (...params: unknown[]) => Promise<never>;
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  f.runtime[method] = async (...params: unknown[]) => {
+    const answer = await call(...params);
+    await released;
+    return answer;
+  };
+  return release;
+}
+for (const how of ['close', 'release'] as const) {
+  test(`an adopted session that is to end on ${how} while the answer to its takeover is on its way gives the agent nothing and lets go of it`, async () => {
+    const f = sessionFixture();
+    try {
+      const session = await takenOver(f);
+      const answer = holdAnswers(f, 'attach');
+      f.runtime.restart('p1');
+      await until(() => f.runtime.attaches.length === 2);
+      await f.sessions().send(session, { id: 'i1', text: '接着做' });
+      const closed = f.sessions().close(session, how);
+      await assert.rejects(f.sessions().send(session, { id: 'i2', text: '再看看' }), { code: 'closed' });
+      answer();
+      await closed;
+      await f.settle();
+      assert.deepEqual(f.runtime.typed, []);
+      assert.deepEqual([f.runtime.detaches, f.runtime.closes], [['p2'], []]);
+      assert.deepEqual((await f.events('run')).map(body), [
+        { type: 'failed', inputs: ['i1'], reason: 'closed' },
+        { type: 'closed', reason: how },
+      ]);
+    } finally {
+      f.close();
+    }
+  });
+  test(`an adopted session that is to end on ${how} ends so although the control plane stops before the answer to its takeover`, async () => {
+    const f = sessionFixture();
+    try {
+      const session = await takenOver(f);
+      holdAnswers(f, 'attach');
+      f.runtime.restart('p1');
+      await until(() => f.runtime.attaches.length === 2);
+      await f.sessions().send(session, { id: 'i1', text: '接着做' });
+      void f.sessions().close(session, how);
+      await f.restart();
+      await f.settle();
+      assert.deepEqual(f.runtime.typed, []);
+      assert.deepEqual([f.runtime.detaches, f.runtime.closes], [['p2'], []]);
+      assert.deepEqual((await f.events('run')).map(body), [
+        { type: 'failed', inputs: ['i1'], reason: 'closed' },
+        { type: 'closed', reason: how },
+      ]);
+    } finally {
+      f.close();
+    }
+  });
+}
+test('an adopted session that is to end while its takeover is refused ends as asked, not as when its agent exits', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    let refuse = () => {};
+    f.runtime.attach = () =>
+      new Promise((_resolve, reject) => (refuse = () => reject(coded('start_failed', 'Agent 已被接管'))));
+    f.runtime.restart('p1');
+    await new Promise((resolve) => setImmediate(resolve));
+    const closed = f.sessions().close(session, 'release');
+    refuse();
+    await closed;
+    await f.settle();
+    assert.deepEqual((await f.events('run')).map(body), [{ type: 'closed', reason: 'release' }]);
+  } finally {
+    f.close();
+  }
+});
+for (const stops of [false, true])
+  test(`a session that is to close while its agent starts again gives the agent nothing and closes it${stops ? ', also when the control plane stops before the agent runs' : ''}`, async () => {
+    const f = sessionFixture();
+    try {
+      const session = await opened(f);
+      f.runtime.exit('p1');
+      await f.settle();
+      const answer = holdAnswers(f, 'start');
+      await f.sessions().send(session, { id: 'i1', text: '接着做' });
+      await until(() => f.runtime.starts.length === 2);
+      const closed = f.sessions().close(session);
+      if (stops) await f.restart();
+      else {
+        answer();
+        await closed;
+      }
+      await f.settle();
+      assert.deepEqual(f.runtime.typed, []);
+      assert.deepEqual(f.runtime.closes, ['p2']);
+      assert.deepEqual((await f.events('run')).map(body), [
+        { type: 'failed', inputs: ['i1'], reason: 'closed' },
+        { type: 'closed', reason: 'close' },
+      ]);
+    } finally {
+      f.close();
+    }
+  });
+test('a session that closes while the reconnection of its machine starts its agent again closes that agent, and gives it nothing', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.exit('p1');
+    await f.settle();
+    f.runtime.startFailures.push(coded('machine_offline', '没有收到回答'));
+    await f.sessions().send(session, { id: 'i1', text: '接着做' });
+    await f.settle();
+    const answer = holdAnswers(f, 'start');
+    f.sessions().reconnect('m', f.runtime.head(), () => {});
+    await until(() => f.runtime.starts.length === 3);
+    await f.sessions().close(session);
+    answer();
+    await f.settle();
+    await tick(f);
+    assert.deepEqual(f.runtime.typed, []);
+    assert.deepEqual(f.runtime.closes, ['p2']);
+    assert.deepEqual((await f.events('run')).map(body), [
+      { type: 'failed', inputs: ['i1'], reason: 'closed' },
+      { type: 'closed', reason: 'close' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('a session that is to close gives its agent no more of the inputs that wait behind the one on its way', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    const answer = holdAnswers(f, 'deliver');
+    await f.sessions().send(session, { id: 'i1', text: '先做这个' });
+    await until(() => f.runtime.typed.length === 1);
+    await f.sessions().send(session, { id: 'i2', text: '再做这个' });
+    const closed = f.sessions().close(session);
+    answer();
+    await closed;
+    await f.settle();
+    assert.deepEqual(
+      f.runtime.typed.map(([, input]) => input.text),
+      ['先做这个'],
+    );
+    assert.deepEqual(f.runtime.closes, ['p1']);
+  } finally {
+    f.close();
+  }
+});
+
+test('an adopted session that is to be released when its agent exits ends as asked', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    const answer = holdAnswers(f, 'deliver');
+    await f.sessions().send(session, { id: 'i1', text: '接着做' });
+    await until(() => f.runtime.typed.length === 1);
+    const closed = f.sessions().close(session, 'release');
+    f.runtime.exit('p1');
+    answer();
+    await closed;
+    await f.settle();
+    assert.deepEqual((await f.events('run')).map(body).slice(-2), [
+      { type: 'failed', inputs: ['i1'], reason: 'exited' },
+      { type: 'closed', reason: 'release' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('the inputs of a session that is to close while its agent cannot be started again fail as closed', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    f.runtime.exit('p1');
+    await f.settle();
+    let refuse = () => {};
+    f.runtime.start = () => new Promise((_resolve, reject) => (refuse = () => reject(startFailed())));
+    await f.sessions().send(session, { id: 'i1', text: '接着做' });
+    await new Promise((resolve) => setImmediate(resolve));
+    const closed = f.sessions().close(session);
+    refuse();
+    await closed;
+    await f.settle();
+    assert.deepEqual((await f.events('run')).map(body), [
+      { type: 'failed', inputs: ['i1'], reason: 'closed' },
+      { type: 'closed', reason: 'close' },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+test('a session that is to close while its agent cannot go on with its conversation starts none on a new one', async () => {
+  const f = sessionFixture();
+  try {
+    const { session } = await f.sessions().open(resuming('conv-a'));
+    f.runtime.exit('p1');
+    await f.settle();
+    let refuse = () => {};
+    const operations: string[] = [];
+    f.runtime.start = async (_spec, operation) => {
+      operations.push(operation);
+      if (operations.length > 1) throw startFailed();
+      return new Promise((_resolve, reject) => (refuse = () => reject(startFailed())));
+    };
+    await f.sessions().send(session, { id: 'i1', text: '接着做' });
+    await until(() => operations.length === 1);
+    const closed = f.sessions().close(session);
+    refuse();
+    await closed;
+    await f.settle();
+    assert.equal(operations.length, 1);
+  } finally {
+    f.close();
+  }
+});
+for (const when of ['before', 'while'] as const)
+  test(`a session that is to close ${when} its machine reconnects does not give the agent the inputs that may not have reached it`, async () => {
+    const f = sessionFixture();
+    try {
+      const session = await opened(f);
+      const lost = coded('machine_offline', '没有收到回答');
+      f.runtime.deliverAnswers.push({ delivered: false, reason: 'uncertain' }, lost);
+      await f.sessions().send(session, { id: 'i1', text: '先做这个' });
+      await f.settle();
+      await f.sessions().send(session, { id: 'i2', text: '再做这个' });
+      await f.settle();
+      f.runtime.closeFailures.push(offline());
+      let closed: Promise<void> | undefined;
+      if (when === 'before') closed = f.sessions().close(session);
+      const ask = f.runtime.deliver.bind(f.runtime);
+      f.runtime.deliver = (process, input) => {
+        closed ??= f.sessions().close(session);
+        return ask(process, input);
+      };
+      let ready = false;
+      f.sessions().reconnect('m', f.runtime.head(), () => (ready = true));
+      await until(() => ready);
+      f.fireTimers();
+      await closed;
+      await tick(f);
+      assert.deepEqual(f.runtime.typed, []);
+      assert.deepEqual(f.runtime.closes, ['p1', 'p1']);
+      assert.deepEqual((await f.events('run')).map(body), [
+        { type: 'failed', inputs: ['i1', 'i2'], reason: 'closed' },
+        { type: 'closed', reason: 'close' },
+      ]);
+    } finally {
+      f.close();
+    }
+  });
+
+test('an adopted session gives up the wait for its agent while nobody knows whether it was taken over, and lets go of the agent', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    f.runtime.lostAttaches.push(coded('timed_out', '没有收到回答'));
+    f.runtime.restart('p1');
+    await f.settle();
+    await tick(f, minutes(5));
+    assert.equal((await f.sessions().get(session)).status, 'closed');
+    await f.settle();
+    assert.deepEqual(f.runtime.detaches, ['p2']);
+  } finally {
+    f.close();
+  }
+});
+
+test('an adopted session that waits for its agent after a restart of the runtime takes back inputs, takes a report and an interrupt, and refuses what an adopted session refuses', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    const bringBack = nothingRestored(f);
+    f.runtime.restart('p1');
+    await f.settle();
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    assert.deepEqual(await f.sessions().withdraw(session, ['i1']), ['i1']);
+    await f.sessions().interrupt(session);
+    await f.sessions().end(session, { achieved: true, summary: '做完了' });
+    await assert.rejects(f.sessions().answer(session, { id: 'r1' }, { choice: 'allow' } as never), {
+      code: 'request_not_found',
+    });
+    await assert.rejects(f.sessions().renew(session), { code: 'invalid_params' });
+    await assert.rejects(f.sessions().configure(session, { idleExitAfter: hours(2) }), { code: 'invalid_params' });
+    const started = { machine: 'm', start: { kind: 'claude' as const, cwd: '/w/run', title: '修复登录' } };
+    await assert.rejects(f.sessions().configure(session, { agent: started }), { code: 'invalid_params' });
+    bringBack();
+    await tick(f);
+    assert.deepEqual(
+      f.runtime.typed.map(([process, input]) => [process, input.text]),
+      [['p2', '第二条']],
+    );
+    assert.deepEqual([f.runtime.interrupts, f.runtime.starts], [[], []]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an adopted session follows its agent through several restarts of the runtime, also one that comes before it knows that it has the agent back', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    const first = f.runtime.restart('p1');
+    await f.settle();
+    f.runtime.lostAttaches.push(coded('timed_out', '没有收到回答'));
+    const second = f.runtime.restart('p2');
+    await f.settle();
+    const third = f.runtime.restart('p3');
+    await f.settle();
+    assert.equal((await f.sessions().get(session)).status, 'starting');
+    await tick(f);
+    assert.equal((await f.sessions().get(session)).status, 'idle');
+    assert.deepEqual(f.runtime.attaches, ['pane-7', first, second, third]);
+    assert.equal(f.sessions().caller('m', 'p4').session, session);
+    assert.deepEqual(await f.events('run'), []);
+    // It is an adopted session as before: it ends when its agent exits.
+    f.runtime.exit('p4');
+    await f.settle();
+    assert.deepEqual((await f.events('run')).map(body), [{ type: 'closed', reason: 'exited' }]);
+  } finally {
+    f.close();
+  }
+});
+
+test('an input that may have reached the agent before the runtime restarted fails as exited and is not typed into the agent that is back', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    const bringBack = nothingRestored(f);
+    f.runtime.deliverAnswers.push({ delivered: false, reason: 'uncertain' });
+    await f.sessions().send(session, { id: 'i1', text: '第一条' });
+    await f.settle();
+    f.runtime.restart('p1');
+    await f.settle();
+    assert.deepEqual(outcomes(await f.events('run')), [['i1', 'failed: exited']]);
+    bringBack();
+    await f.sessions().send(session, { id: 'i2', text: '第二条' });
+    await f.settle();
+    await tick(f);
+    assert.deepEqual(
+      f.runtime.typed.map(([process, input]) => [process, input.text]),
+      [['p2', '第二条']],
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test('the owner hears of the wait of an adopted session for its agent only when an input waited for 30 seconds', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await takenOver(f);
+    const bringBack = nothingRestored(f);
+    f.runtime.restart('p1');
+    await f.settle();
+    await tick(f, minutes(2));
+    assert.deepEqual(f.sessions().machineWaits(), []);
+    await f.sessions().send(session, { id: 'i1', text: '还在吗' });
+    await f.settle();
+    const since = f.clock.now;
+    await tick(f, 29999);
+    assert.deepEqual(f.sessions().machineWaits(), []);
+    await tick(f, 1);
+    assert.deepEqual(
+      f
+        .sessions()
+        .machineWaits()
+        .map((wait) => [wait.reason, wait.since, wait.sessions.map((s) => s.session)]),
+      [['delivery_failed', since, [session]]],
+    );
+    assert.deepEqual(await f.events('run'), []);
+    bringBack();
+    await tick(f);
+    assert.deepEqual(f.sessions().machineWaits(), []);
   } finally {
     f.close();
   }

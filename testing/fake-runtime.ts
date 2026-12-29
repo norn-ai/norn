@@ -53,6 +53,9 @@ export function fakeRuntimeConfig() {
 //   release drops the claim.
 // - an attach of an agent that has no session is refused before the claim, as the client of a machine refuses it (see DurableRuntime.attach).
 // - on[operation] replaces the next call of that operation: it gets the params and run, which does what the runtime does otherwise.
+// - stream(ref).restart() restarts the runtime under adopted agent ref once committed: the agent is gone, and attaching what its exit names
+//   (see the exited event) finds none until the function that it returns brings the agent back, under the reference <ref>+, since a
+//   reference names one process here.
 // - with closesLate set, a runtime that took an answer does not say yet that the request closed: a test says it with stream(ref).emit.
 // - a runtime with down rejects every operation with that message, or with down itself when it is an Error, such as the error of a client
 //   that is offline.
@@ -245,6 +248,8 @@ export function fakeRuntimes() {
     const log = new FakeAgentRuntime(id);
     const tracked = new Map<string, { blocked: boolean; requests: Set<number> }>();
     const operations = new Map<string, string>();
+    // What an attach finds the agent of a process that a restart ended with, and the reference that the agent has once it is back.
+    const restored = new Map<string, string>();
     const current = () => terminal(id);
     async function register(target: StartSpec | string, operationId: string = crypto.randomUUID()) {
       const prior = operations.get(operationId);
@@ -253,8 +258,10 @@ export function fakeRuntimes() {
       let resume: string | undefined;
       const attach = typeof target === 'string';
       if (attach) {
-        ref = target;
+        ref = restored.get(target) ?? target;
         const taken = host(id).agents.find((a) => a.ref === ref);
+        if (restored.has(target) && !taken) throw coded('runtime_unreachable', 'agent_not_restored');
+        if (restored.has(target) && taken?.claimed) throw coded('start_failed', 'Agent 已被接管');
         if (taken && !taken.session) throw coded('start_failed', conversationRequired);
       } else {
         if (fake.started > 0 && host(id).agents.length === 0)
@@ -392,6 +399,18 @@ export function fakeRuntimes() {
             tracked.delete(ref);
             log.exit(ref);
           });
+        },
+        restart() {
+          const h = host(id);
+          const agent = h.agents.find((a) => a.ref === ref)!;
+          h.agents = h.agents.filter((a) => a !== agent);
+          facts.push(() => {
+            tracked.delete(ref);
+            restored.set(log.restart(ref), ref + '+');
+          });
+          return () => {
+            h.agents.push({ ...agent, ref: ref + '+', status: 'idle', claimed: false });
+          };
         },
         open(n: number) {
           const r = host(id).requests[ref]?.find((r) => r.id === n);

@@ -27,7 +27,9 @@ import {
   finishRetired,
   opened,
   outstanding,
+  restoredRef,
   streamFault,
+  succeededBy,
   withdraw,
 } from './journal.ts';
 import type { RetainedReply } from './journal.ts';
@@ -67,6 +69,8 @@ const instance = (a: Agent) =>
     .digest('base64url');
 const selector = (a: Agent, server: string) =>
   instance(a) + ':' + (a.reply_seq ?? 0) + ':' + encodeURIComponent(server);
+// Whether server is the one of herdr that listed the agent which selector ref names.
+const listedOn = (server: string, ref: string) => ref.split(':')[2] === encodeURIComponent(server);
 function registration(p: Registration) {
   return { process: p.process, ...(p.repliesIncomplete && { repliesIncomplete: true as const }) };
 }
@@ -92,8 +96,10 @@ const unreachable = (message: string) => failure('runtime_unreachable', message)
 const sameTerminal = (p: Registration, a: Agent) => a.terminal_id === p.terminal && a.agent === p.kind;
 const same = (p: Registration, a: Agent) =>
   sameTerminal(p, a) && (!p.session || !a.agent_session?.value || a.agent_session.value === p.session);
+// Whether process p is over.
+const ended = (p: Registration) => p.state === 'exited' || p.state === 'failed';
 // Whether the runtime has recorded that process p is over. Its last records may still have to be read then (see #retire).
-const over = (p: Registration) => p.state === 'exited' || p.state === 'failed' || p.ending !== undefined;
+const over = (p: Registration) => ended(p) || p.ending !== undefined;
 const transient = (e: Error & { code?: string }) => e.code === 'runtime_unreachable' || e.code === 'timed_out';
 // Whether the terminal of agent a, whose process is p, has no work left, for
 // the quiet window of #reconcile. herdr reports an idle agent as done until
@@ -246,6 +252,8 @@ export class DurableRuntime implements AgentRuntime {
     if (this.#troubleSince !== undefined) this.#troubleSince = Date.now();
   }
   #transferring = false;
+  // The claim of a process that is over could not be released at the last try (see #releaseEnded).
+  #claimsLeft = false;
   #stopped = false;
   #waiters = new Set<() => void>();
   private constructor(options: Options, create: boolean) {
@@ -271,7 +279,7 @@ export class DurableRuntime implements AgentRuntime {
     if (this.#stopped || this.store.failed || this.#options.automatic === false) return;
     const active = new Set<string>();
     for (const p of this.store.records()) {
-      if (p.paused && !p.closePending && !p.replacement) continue;
+      if (p.paused && !p.closePending && !p.replacement && !(ended(p) && p.claim)) continue;
       active.add(p.process);
       if (this.#readers.has(p.process)) continue;
       const controller = new AbortController();
@@ -317,6 +325,11 @@ export class DurableRuntime implements AgentRuntime {
   }
   async #listen(previous: Registration, signal: AbortSignal) {
     try {
+      if (ended(previous) && previous.claim) {
+        await delay(backoff, undefined, { signal, ref: false });
+        if (!signal.aborted) await this.#run(() => this.#releaseEnded());
+        return;
+      }
       if ((previous.replacement || previous.retired) && !previous.cleanup) {
         await delay(backoff, undefined, { signal, ref: false });
         await this.#run(async () => {
@@ -442,7 +455,12 @@ export class DurableRuntime implements AgentRuntime {
     const next = this.#queue
       .then(async () => {
         this.#checkOpen();
-        return work();
+        try {
+          return await work();
+        } finally {
+          // A herdr that did not do it before is asked again later, rather than by everyone who wants something of the runtime.
+          if (!this.#claimsLeft) await this.#releaseEnded();
+        }
       })
       .catch((e) => {
         if (e.code === 'ERR_SQLITE_ERROR' || this.store.failed) {
@@ -957,6 +975,8 @@ export class DurableRuntime implements AgentRuntime {
             })
           : [];
         const retained = await this.#replyBeforeTakeover(p, page);
+        const exited = Array.isArray(page.events) && page.events.find((i) => i?.event?.type === 'exited')?.event;
+        if (exited && exited.reason !== 'binding_changed') await this.#noteRestart(p);
         more = commitPage(this.store, p, page, { waiting, retained });
         if (!more && p.state === 'live') {
           if (
@@ -1075,10 +1095,38 @@ export class DurableRuntime implements AgentRuntime {
   // exit and keep its normal reader alive without holding the operation queue.
   async #retire(p: Registration) {
     if (!p.ending) {
+      await this.#noteRestart(p);
       p.ending = Date.now();
       this.#save(p);
     }
     await this.#drain(p);
+  }
+  // Notes on takeover p, which is over, whether a restart of herdr ended it. That is asked as soon as the runtime learns that p is over: a
+  // process whose terminal was gone before herdr restarted did not end with the restart. Neither did one that had left its conversation, or
+  // whose terminal another agent had taken, which its stream tells with binding_changed.
+  async #noteRestart(p: Registration) {
+    if (p.ending || p.streamPause === 'binding_changed') return;
+    p.restarted = await this.#restoredOn(p);
+  }
+  // The server of herdr that restored the agent of takeover p, which is over, because the one before went away with it, as at a reboot. herdr
+  // restores such an agent in its pane, on its conversation, under a new terminal ID. The runtime starts the agents that are its own anew
+  // itself (see #restored), so this is only about those that it took over, which have a selector. Whenever it cannot tell, it returns
+  // undefined, and the takeover ends as when its agent exits.
+  //
+  // The pane of the agent on another terminal is what proves it. A pane keeps its terminal as long as a server and those that it hands over
+  // to run, and herdr has restored its panes before it answers anything. That another server runs and does not have the terminal proves
+  // nothing: the agent can have exited, or its pane can have been closed, before that server started. On the server on which the runtime saw
+  // the agent last, the agent ended without a restart, whatever became of its pane.
+  //
+  // Only its ID says which pane it is. A name can be given again, also to a pane in which someone goes on with the same conversation. A pane
+  // that moves to another workspace gets another ID, though, and the runtime sees that only when it looks at the agent again (see #verify).
+  // When herdr restarts before that, the takeover ends as when its agent exits.
+  async #restoredOn(p: Registration) {
+    if (!p.selector) return;
+    const { server } = await this.#info(true);
+    if (server === p.seenOn) return;
+    const pane = (await this.#snapshot()).panes.find((pane) => pane.pane_id === p.ref);
+    if (pane && pane.terminal_id !== p.terminal) return server;
   }
   async #verifyHandoff(p: Registration, server: string) {
     // A suspended agent may be absent from the snapshot. A takeover waiting
@@ -1095,8 +1143,9 @@ export class DurableRuntime implements AgentRuntime {
       await this.#retire(p);
       return;
     }
-    if (p.ref !== agent.pane_id) {
+    if (p.ref !== agent.pane_id || p.seenOn !== this.#server) {
       p.ref = agent.pane_id;
+      p.seenOn = this.#server;
       this.#save(p);
     }
     const requested = p.features;
@@ -1157,8 +1206,8 @@ export class DurableRuntime implements AgentRuntime {
       for (const p of records) {
         try {
           if (p.state === 'cleanup' || (p.state === 'live' && p.cleanup && !p.ending)) await this.#cleanup(p);
-          else if (p.replacement || p.retired) await this.#replaceStream(p);
-          else if (p.paused) continue;
+          else if (!ended(p) && (p.replacement || p.retired)) await this.#replaceStream(p);
+          else if (p.paused || p.state === 'failed') continue;
           else if (p.state === 'live' || p.state === 'exited') {
             if (health && !health.bootstrap && p.state === 'live') {
               this.#checkStream(p, health.streams);
@@ -1175,6 +1224,7 @@ export class DurableRuntime implements AgentRuntime {
           error = e;
         }
       }
+      await this.#releaseEnded();
       if (error && !recovering) throw unreachable(error.message);
     });
   }
@@ -1186,6 +1236,7 @@ export class DurableRuntime implements AgentRuntime {
     if (!a) {
       if (p.position > p.ack && !p.paused) await this.#drain(p, undefined, true);
       if (p.state !== 'live') return;
+      await this.#noteRestart(p);
       this.store.tx(() => {
         exit(this.store, p, 'gone');
         this.store.save(p);
@@ -1328,7 +1379,8 @@ export class DurableRuntime implements AgentRuntime {
       const old = this.store.get('operation', operation);
       if (old) {
         if (old.paused) throw unreachable(old.paused);
-        if (!!old.name === (typeof target === 'string') || (typeof target === 'string' && old.selector !== target))
+        const taken = old.succeeds ? restoredRef(old.succeeds) : old.selector;
+        if (!!old.name === (typeof target === 'string') || (typeof target === 'string' && taken !== target))
           throw failure('invalid_params', 'operation already used');
         if (old.state === 'failed' || old.state === 'cleanup')
           throw failure(old.failureCode ?? 'start_failed', old.failure ?? 'operation failed');
@@ -1337,14 +1389,12 @@ export class DurableRuntime implements AgentRuntime {
       }
       const health = await this.#info(true, true);
       const agents = (await this.#snapshot()).agents;
-      const manual = typeof target === 'string' ? agents.find((a) => boundary(target, a) !== undefined) : undefined;
-      if (
-        typeof target === 'string' &&
-        (!manual ||
-          manual.remote_answers ||
-          this.store.records().some((p) => p.ref === manual.pane_id && p.state !== 'exited'))
-      )
-        throw failure('start_failed', 'Agent 已更换或已被接管');
+      const ended = typeof target === 'string' ? this.#endedTakeover(target) : undefined;
+      const manual = ended
+        ? this.#broughtBack(ended, agents)
+        : typeof target === 'string'
+          ? this.#unheld(target, agents)
+          : undefined;
       const kind = (typeof target === 'string' ? manual?.agent : target.kind) as Kind;
       requireIntegration(health, kind);
       if (manual && !manual.agent_session?.value) throw failure('start_failed', conversationRequired);
@@ -1352,7 +1402,8 @@ export class DurableRuntime implements AgentRuntime {
       // same expanded path for launch preparation, the socket and replay.
       let cwd: string;
       try {
-        cwd = local(typeof target === 'string' ? (manual?.foreground_cwd ?? manual?.cwd) : target.cwd, 'cwd');
+        const listed = manual?.foreground_cwd ?? manual?.cwd ?? ended?.cwd;
+        cwd = local(typeof target === 'string' ? listed : target.cwd, 'cwd');
         if (!(await stat(cwd)).isDirectory()) throw Error('not a directory');
       } catch {
         throw failure('start_failed', 'working directory unavailable');
@@ -1368,11 +1419,15 @@ export class DurableRuntime implements AgentRuntime {
         requests: [],
       };
       if (typeof target === 'string') {
-        p.selector = target;
+        // The server that restored an agent counts the replies of its agents from 1. Every one of them came after the restart, and nobody
+        // had it yet. Those of a server that went away since are lost, which this selector tells as well (see #finish).
+        p.selector = ended ? selector({ ...manual!, reply_seq: 0 }, ended.restarted!) : target;
+        p.succeeds = ended?.process;
         p.ref = manual!.pane_id;
         p.terminal = manual!.terminal_id;
         p.session = manual!.agent_session?.value;
         p.paneName = manual!.name;
+        p.seenOn = health.server;
         this.#save(p);
       } else {
         // Herdr accepts a unique agent name of at most 32 bytes. Persist the entire random name before starting.
@@ -1442,6 +1497,45 @@ export class DurableRuntime implements AgentRuntime {
       await this.#finish(p, health);
       return registration(p);
     });
+  }
+  // Whether the terminal or the pane of agent a has a process of the runtime that is not over. Its agent may have exited already, and a may
+  // be the next one there. a is not taken over before the runtime has read that: two processes would have a claim in one terminal then, and
+  // nothing would tell whose the remote answers there are.
+  #unfinishedAt(a: Agent) {
+    return this.store.records().some((p) => (p.ref === a.pane_id || p.terminal === a.terminal_id) && !ended(p));
+  }
+  // The agent among agents that ref names, as the list of the agents gave it, while nobody holds it. Nothing is saved when it is refused, so
+  // that the same operation can be tried again.
+  #unheld(ref: string, agents: Agent[]) {
+    const a = agents.find((a) => boundary(ref, a) !== undefined);
+    if (!a || a.remote_answers || this.#unfinishedAt(a)) throw failure('start_failed', 'Agent 已更换或已被接管');
+    return a;
+  }
+  // The takeover that a restart of herdr ended and whose agent ref asks for, or undefined when ref names an agent of the list.
+  #endedTakeover(ref: string) {
+    const process = succeededBy(ref);
+    if (process === undefined) return;
+    const p = this.store.get('process', process);
+    if (!p?.restarted || p.state !== 'exited') throw failure('start_failed', 'unknown process');
+    return p;
+  }
+  // The agent among agents that herdr restored from ended takeover p: the one of its kind on its conversation in the pane that p had, which
+  // nobody holds. One that someone started on the conversation in another pane is theirs. While it is not there, this rejects as unreachable,
+  // and the operation is tried again: herdr lists a restored pane before its agent is up, and may lose its conversation or its kind for a
+  // moment while the agent starts.
+  //
+  // An agent that another process of the runtime went on with since is not taken away from it, nor taken once that process let it go: whoever
+  // took it over decided what becomes of it.
+  #broughtBack(p: Registration, agents: Agent[]) {
+    const since = this.store.successorsOf(p);
+    if (since.some((x) => x.state === 'live' || x.state === 'exited')) throw failure('start_failed', 'Agent 已被接管');
+    // An earlier try still has to let go of the agent, or a takeover under way to go through.
+    if (since.length) throw unreachable('takeover_pending');
+    const a = agents.find((a) => a.pane_id === p.ref && a.agent === p.kind && a.agent_session?.value === p.session);
+    if (!a) throw unreachable('agent_not_restored');
+    if (a.remote_answers) throw failure('start_failed', 'Agent 已被接管');
+    if (this.#unfinishedAt(a)) throw unreachable('takeover_pending');
+    return a;
   }
   // Saves the terminal of start p as soon as herdr lists its agent. herdr answers launching only once the agent is ready, up to a minute
   // later. A live handoff before that ends the request without an answer and takes the name from the agent, which goes on: herdr carries
@@ -1520,8 +1614,14 @@ export class DurableRuntime implements AgentRuntime {
     p.failure = 'launch_timeout';
   }
   // Gives up registration p, which failed for good. A lost answer of the cleanup cannot change why it failed: the registration keeps the
-  // intent to clean up, which is tried again on its own.
+  // intent to clean up, which is tried again on its own. A takeover that has not claimed the agent yet has nothing to clean up. One that
+  // asked for it may have it, although the answer was lost and also when the agent is no longer the one that it asked for.
   async #giveUp(p: Registration) {
+    if (!p.name && p.state === 'creating') {
+      p.state = 'failed';
+      this.#save(p);
+      return;
+    }
     p.state = 'cleanup';
     this.#save(p);
     try {
@@ -1541,8 +1641,12 @@ export class DurableRuntime implements AgentRuntime {
       p.name ? this.#paneOfStart(p, snapshot)?.agent : snapshot.agents.find((a) => same(p, a));
     const snapshot = await this.#snapshot();
     const listed = listedIn(snapshot);
-    if (!listed && p.state === 'claimed' && p.log) {
+    // The agent of a takeover went on to another conversation, so it is not the one that was asked for any more, and it is let go of. When
+    // the agent is gone, its last records may still come in the log that was opened.
+    const moved = !p.name && !listed && snapshot.agents.some((a) => sameTerminal(p, a));
+    if (!listed && !moved && p.state === 'claimed' && p.log) {
       p.state = 'live';
+      await this.#noteRestart(p);
       p.ending = Date.now();
       this.store.tx(() => {
         this.store.append(p, {
@@ -1563,11 +1667,9 @@ export class DurableRuntime implements AgentRuntime {
       // Without a log or a started event there is no published process.
       // Retries must observe the original failure, never a successful exit.
       p.failure ??= 'gone_before_registration';
-      if (p.name) await this.#giveUp(p);
-      else {
-        p.state = 'failed';
-        this.#save(p);
-      }
+      if (p.succeeds) p.operation = p.process;
+      await this.#giveUp(p);
+      if (p.succeeds) throw unreachable(p.failure);
       throw failure('start_failed', p.failure);
     }
     // A retry by operation ID can reach this path outside collect().
@@ -1585,6 +1687,7 @@ export class DurableRuntime implements AgentRuntime {
       if (p.state === 'creating') {
         if (a.remote_answers) throw Error('already claimed');
         p.state = 'claiming';
+        p.claim = true;
         this.#save(p);
       }
       if (p.state === 'claiming') {
@@ -1620,7 +1723,7 @@ export class DurableRuntime implements AgentRuntime {
         const after = current && boundary(p.selector!, current);
         if (!current || after === undefined) throw Error('Agent 已更换');
         const through = p.takeover!.through;
-        const changed = p.selector!.split(':')[2] !== encodeURIComponent(health.server);
+        const changed = !listedOn(health.server, p.selector!);
         if (changed || through < after) p.repliesIncomplete = true;
         if (through > after) {
           const replies = await this.#retained(p, current.pane_id, after);
@@ -1632,6 +1735,7 @@ export class DurableRuntime implements AgentRuntime {
       const pending = current?.request_ids?.length ? await this.#requests(p, current.pane_id) : [];
       this.store.tx(() => {
         p.state = 'live';
+        p.seenOn = health!.server;
         const resume = p.resume === p.session ? p.resume : undefined;
         this.store.append(p, { type: 'started', operationId: p.operation, kind: p.kind, cwd: p.cwd, resume });
         if (!resume && p.session) this.store.append(p, { type: 'resume', resume: p.session });
@@ -1658,10 +1762,16 @@ export class DurableRuntime implements AgentRuntime {
         p.failure = p.name
           ? 'instance_conflict'
           : 'instance_conflict：Herdr 已有未关闭的实例，本机缺少可用的接管记录，runtime.db 可能已丢失';
-      if (!p.name && (e.code === 'process_not_found' || p.state !== 'claimed')) {
-        p.state = 'failed';
-        this.#save(p);
-      } else await this.#giveUp(p);
+      // herdr lists a restored agent before it is up, and refuses to follow it until then. So its takeover fails for good only when the
+      // reason will not pass, and otherwise a retry of the operation begins anew once this try has let go of the agent.
+      const passes =
+        p.succeeds !== undefined &&
+        p.failureCode !== 'kind_unsupported' &&
+        p.failure !== conversationUnreadable &&
+        p.failure !== 'history_conflict';
+      if (passes) p.operation = p.process;
+      await this.#giveUp(p);
+      if (passes) throw unreachable(diagnostic(e.refusal ?? e.message));
       throw failure(p.failureCode ?? 'start_failed', p.failure ?? 'registration failed');
     }
     await this.#drain(p, first, true);
@@ -1729,45 +1839,86 @@ export class DurableRuntime implements AgentRuntime {
     p.state = 'failed';
     this.#save(p);
   }
-  // Lets go of the agent of takeover p, which was refused or cancelled. The agent runs on.
-  async #releaseTakeover(p: Registration) {
-    const a = (await this.#snapshot()).agents.find((a) => same(p, a));
-    if (a?.remote_answers) {
-      p.ref = a.pane_id;
-      await this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: false }).catch((e) => {
-        if (e.code !== 'process_not_found') throw e;
-      });
-    }
-    // Its stream would be in the way of the next takeover (instance_conflict). A stream that herdr refuses to close is none that this
-    // registration holds.
-    if (p.log)
-      await this.#seal(p).catch((e) => {
-        if (!e.refusal) throw e;
-      });
-    p.state = 'failed';
+  // Turns off the remote answers that process p asked for. herdr keeps them for as long as the agent runs in the terminal, also when it went
+  // on to another conversation, so the terminal alone says whose they are. When another process of the runtime asked for those of the agent
+  // that runs there now, they are that one's.
+  //
+  // Once this is done, p has nothing to do with them any more, whoever turns them on: herdr does so by itself for the time of an agent call
+  // (see turns_remote_answers_off in src/app/agent_calls.rs of herdr).
+  async #releaseClaim(p: Registration, again = false): Promise<void> {
+    if (!p.claim) return;
+    const { agents, panes } = await this.#snapshot();
+    const pane = panes.find((pane) => pane.terminal_id === p.terminal);
+    // herdr can list a terminal without its agent, as right after a live handoff, and keeps the remote answers then. So only an agent that is
+    // listed without them says that they are off, as when the answer to an earlier try was lost.
+    const off = !pane || agents.some((a) => a.terminal_id === p.terminal && !a.remote_answers);
+    const others = this.store.records().filter((x) => x.process !== p.process && x.terminal === p.terminal);
+    if (!off && !others.some((x) => ['claiming', 'claimed', 'live'].includes(x.state)))
+      try {
+        const params = { pane_id: pane.pane_id, enabled: false };
+        await this.#call('agent.control', { terminal_id: p.terminal, operation: 'pane.set_remote_answers', params });
+      } catch (e) {
+        // The terminal has gone or moved to another pane since the snapshot. The next one tells.
+        if (again || !['instance_mismatch', 'pane_not_found'].includes(e.refusal)) throw e;
+        return this.#releaseClaim(p, true);
+      }
+    p.claim = false;
     this.#save(p);
+  }
+  // Releases the claims of the processes that are over. A process can end in many ways while its agent goes on in the terminal, and no agent
+  // may stay claimed that no process holds: nobody would answer its requests, and nobody could take it over. So this does not depend on how
+  // they end. Every operation of the runtime ends with it (see run). What herdr does not do now is left to the readers of these processes,
+  // which try again every few seconds (see listen), and to collect.
+  async #releaseEnded() {
+    this.#claimsLeft = false;
+    for (const p of this.store.records().filter((p) => ended(p) && p.claim))
+      try {
+        await this.#releaseClaim(p);
+      } catch (e) {
+        if (this.store.failed) throw e;
+        this.#claimsLeft = true;
+        this.#interrupted(p.process, e);
+        if (transient(e)) return;
+      }
+  }
+  // Closes the pane of p while its agent runs there and the runtime holds it.
+  async #closePane(p: Registration) {
+    const a = (await this.#snapshot()).agents.find((a) => same(p, a));
+    if (!a?.remote_answers) return;
+    p.ref = a.pane_id;
+    await this.#control(p, 'pane.close', { pane_id: p.ref });
   }
   async #cleanup(p: Registration) {
     if (p.closePending) return this.#closeStream(p);
-    if (p.state === 'cleanup') return p.name ? this.#closeStart(p) : this.#releaseTakeover(p);
-    const a = (await this.#snapshot()).agents.find((a) => same(p, a));
-    if (a) {
-      p.ref = a.pane_id;
+    if (p.state === 'cleanup' && p.name) return this.#closeStart(p);
+    // The agent goes on without the runtime. Whoever uses it in its terminal gets its requests there at once, however long the journal takes
+    // for the rest. The records that herdr publishes for that are read below.
+    if (p.cleanup !== 'closed') await this.#releaseClaim(p);
+    if (p.state === 'cleanup') {
+      // A takeover that was refused or cancelled. Its stream would be in the way of the next takeover (instance_conflict). A stream that
+      // herdr refuses to close is none that this registration holds.
+      if (p.log)
+        await this.#seal(p).catch((e) => {
+          if (!e.refusal) throw e;
+        });
+      p.state = 'failed';
+      this.#save(p);
+      return;
+    }
+    // Its stream is over, so there is nothing left to read.
+    if (p.retired || p.replacement) {
+      await this.#seal(p);
+      return this.#exitWithGap(p);
+    }
+    if (p.cleanup === 'closed') {
       try {
-        if (a.remote_answers && p.cleanup === 'closed') await this.#control(p, 'pane.close', { pane_id: p.ref });
-        else if (a.remote_answers)
-          await this.#control(p, 'pane.set_remote_answers', { pane_id: p.ref, enabled: false });
+        await this.#closePane(p);
       } catch (e) {
         if (e.code !== 'process_not_found') throw e;
         if (!p.paused) return;
       }
+      return p.paused ? this.#exitWithGap(p) : this.#retire(p);
     }
-    if (!p.paused && p.cleanup === 'closed') {
-      await this.#retire(p);
-      return;
-    }
-    if (p.cleanup !== 'detached') return this.#exitWithGap(p);
-    // Include records published while remote answers were being released.
     // Freeze the remaining delivery set before attempting the remote close.
     if (!p.paused) {
       await this.#drain(p, undefined, true);
@@ -1787,16 +1938,7 @@ export class DurableRuntime implements AgentRuntime {
     }
     if (p.state === 'failed') return;
     if (p.state === 'live') {
-      if (p.retired || p.replacement) {
-        p.cleanup = how;
-        this.#save(p);
-        const a = (await this.#snapshot()).agents.find((a) => sameTerminal(p, a));
-        if (a?.remote_answers)
-          await this.#control(p, 'pane.set_remote_answers', { pane_id: a.pane_id, enabled: false });
-        await this.#seal(p);
-        return this.#exitWithGap(p);
-      }
-      if (!p.paused && !p.ending) {
+      if (!p.retired && !p.replacement && !p.paused && !p.ending) {
         try {
           await this.#drain(p, undefined, how === 'detached');
           if (how === 'detached' && p.unverified) throw unreachable('continuity_unverified');
@@ -1999,8 +2141,7 @@ export class DurableRuntime implements AgentRuntime {
       if (!a || a.remote_answers) throw failure('invalid_params', 'Agent 已更换');
       const seq = boundary(ref, a)!;
       if (!seq) return null;
-      if (ref.split(':')[2] !== encodeURIComponent((await this.#info(true)).server))
-        throw unreachable('preview expired');
+      if (!listedOn((await this.#info(true)).server, ref)) throw unreachable('preview expired');
       const reply = await this.#options.preview?.(a.terminal_id, seq);
       if (!reply) throw unreachable('preview expired');
       return reply;
@@ -2024,7 +2165,8 @@ export class DurableRuntime implements AgentRuntime {
         cwd: a.cwd,
         status: a.status,
         labels: a.labels,
-        hidden: !!a.hidden || (!p && (a.claimed || records.some((x) => x.ref === a.ref))),
+        hidden:
+          !!a.hidden || (!p && (a.claimed || records.some((x) => x.ref === a.ref || x.terminal === raw.terminal_id))),
         resume: a.session,
       };
       return p

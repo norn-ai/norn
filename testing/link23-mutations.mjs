@@ -140,8 +140,8 @@ const rows = [
   [
     4,
     sessions,
-    "'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code)) {",
-    "'runtime_unreachable', 'timed_out'].includes(e.code)) {",
+    "'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(",
+    "'runtime_unreachable', 'timed_out'].includes(",
     'a blocked kind preserves',
   ],
   [
@@ -299,7 +299,7 @@ const rows = [
     'continuation replies stay',
   ],
   [4, proxy, "notSent: e.code === 'client_offline'", 'notSent: false', 'machine proxy distinguishes'],
-  [8, sessions, 'this.#gone(s, event.deliveries);', 'this.#gone(s);', 'exit settles confirmed inputs'],
+  [8, sessions, 'this.#gone(s, event);', 'this.#gone(s);', 'exit settles confirmed inputs'],
   [8, sessions, 'if (event.metadataTruncated) {', 'if (false) {', 'truncated metadata cannot'],
   [8, sessions, "event = { process, at, cursor, type: 'exited' };", '', 'truncated metadata cannot'],
   [
@@ -319,8 +319,8 @@ const rows = [
   [
     1,
     sessions,
-    "if (adopted(s) && !this.#store.inputs(s.id, ['delivering']).length)",
-    'if (adopted(s))',
+    "else if (!this.#store.inputs(s.id, ['delivering']).length)",
+    'else',
     'exit replay reconciles all unsettled deliveries',
   ],
   [
@@ -406,7 +406,12 @@ const rows = [
     "if(optional && p?.state==='claiming')return {reason:'shell'}; if (!p || p.state !== 'live' || p.ending",
     'caller checks a live',
   ),
-  runtime(8, 'agents.find((a) => boundary(target, a) !== undefined)', 'agents[0]', 'takeover refuses an instance'),
+  runtime(
+    8,
+    'const a = agents.find((a) => boundary(ref, a) !== undefined);\n    if (!a ||',
+    'const a = agents[0];\n    if (!a ||',
+    'takeover refuses an instance',
+  ),
   [6, client, '.then(checked)', '', 'client rejects an incomplete', clientTest],
   [
     8,
@@ -457,13 +462,7 @@ const rows = [
     "s.turnInterrupted === true || event.reason === 'unconfirmed' || event.reason==='cancelled'",
     'terminal cancellation',
   ],
-  [
-    8,
-    sessions,
-    "if (['machine_offline', 'runtime_unreachable', 'kind_unavailable', 'timed_out'].includes(e.code)) throw e;",
-    "if(e.code!=='timed_out')throw e;",
-    'a timed out resume',
-  ],
+  [8, sessions, 'if (triesAgain(e)) throw e;', "if(e.code!=='timed_out')throw e;", 'a timed out resume'],
   [8, sessions, 'this.#session(s.id).exitedProcess === target', '!s.process', 'an exit during a delivery'],
   [
     4,

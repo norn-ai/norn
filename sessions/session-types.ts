@@ -15,7 +15,8 @@ export type { AgentRef, AgentRequest, Answer, Cursor, Input, StartSpec };
 // What a session is for and where it runs: its title, the labels that the layers above give it (kept and filtered on, never read here), and
 // the machine and its agent: the start of an agent, kept as it is given and used again whenever the agent starts again, or adopt, an agent
 // that runs and that the session takes over (see Sessions.open). An adopted agent has no start to go on with, so the session closes when it
-// exits. idleExitAfter (ms), when it is given, closes the agent once it has sat idle that long, and the next input starts it again on its
+// exits, unless the runtime restarted under it and brings it back, when the session takes it over again (see Sessions.reattach).
+// idleExitAfter (ms), when it is given, closes the agent once it has sat idle that long, and the next input starts it again on its
 // conversation (see Sessions.tick); an adopted session has none. startRetryAfter (ms), when it is given, keeps the inputs that wait when the
 // agent cannot be started again, and tries again after that long or at the next input (see Sessions.send); without it they fail as
 // start_failed. An adopted session has none either.
@@ -57,9 +58,9 @@ export type StuckReason = 'terminal' | 'start_failed' | Exclude<MachineWaitReaso
 export type PauseReason = 'machine_offline' | 'runtime_unreachable' | 'sync_failed';
 // What keeps the inputs of the sessions of a machine waiting when the fault is the machine's, not any one agent's: a pause of the whole
 // machine (see PauseReason), the journal of an agent that paused or has a gap (journal_paused, journal_gap), a kind of agent that the
-// runtime cannot run for now (kind_unavailable), or a delivery or a start that the machine keeps failing with a failure of its own, which
-// the session layer tries again at every tick (delivery_failed, see SessionRecord.deliveryFailure). The owner decided on 2026-12-23 that
-// these are told to the owner in person, by the machine (see Sessions.machineWaits), never to the consumers of the sessions.
+// runtime cannot run for now (kind_unavailable), or a delivery, a start or a takeover that the machine keeps failing with a failure of its
+// own, which the session layer tries again at every tick (delivery_failed, see SessionRecord.deliveryFailure). The owner decided on
+// 2026-12-23 that these are told to the owner in person, by the machine (see Sessions.machineWaits), never to the consumers of the sessions.
 export type MachineWaitReason = PauseReason | 'journal_gap' | 'journal_paused' | 'kind_unavailable' | 'delivery_failed';
 // The waits that a stuck event tells (see StuckReason): those of the session's own agent. journal_paused is one only with journalReason
 // agent_busy.
@@ -110,7 +111,8 @@ export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_fa
 //   follows once the agent reports it.
 // - renewed: a renew finished: the agent was replaced, and carried says whether what the old one handed over goes to the new one (see
 //   Sessions.renew).
-// - closed: the session ended, closed or released (see Sessions.close); nothing comes after it.
+// - closed: the session ended, closed or released (see Sessions.close), or its adopted agent is gone (exited); nothing comes after it. No
+//   event tells that a session waits for an adopted agent that a restart of the runtime ended, or that it has it back.
 export type SessionEventBody =
   | { type: 'input'; input: string; text: string }
   | { type: 'turn.started'; inputs: string[]; turnId?: string; continuesTurnId?: string }
@@ -154,9 +156,9 @@ export type FinalReply = { text: string; truncated?: true };
 // answers.
 export type SessionEvent = { session: SessionId; at: number; cursor: Cursor; for?: string[] } & SessionEventBody;
 
-// starting: the agent starts or starts again; working: it works on a turn; idle: it runs and has nothing to do; waiting: it waits on a
-// request; stuck: its inputs wait (see StuckReason); suspended: its process exited, and the next input starts it again; closed: the session
-// ended.
+// starting: the agent starts or starts again, or the session waits for an adopted one that a restart of the runtime ended; working: it works
+// on a turn; idle: it runs and has nothing to do; waiting: it waits on a request; stuck: its inputs wait (see StuckReason); suspended: its
+// process exited, and the next input starts it again; closed: the session ended.
 export type SessionStatus = 'starting' | 'working' | 'idle' | 'waiting' | 'stuck' | 'suspended' | 'closed';
 
 // A request that the agent of a session waits on, and when it opened; without a time one that opened before the session layer kept it.

@@ -46,7 +46,8 @@ export type Registration = {
   // The random name under which the runtime started the agent. A takeover has none.
   name?: string;
   // The name that the pane of a takeover had. It can be one that the runtime gave, when herdr restored the pane and someone took it over
-  // since. The name stays with the pane wherever it moves, so it says also later that the pane is no longer the runtime's.
+  // since. The name stays with the pane wherever it moves, so it says also later that the pane is no longer the runtime's. It does not say
+  // that a pane is the one from before, since anyone can give a name again.
   paneName?: string;
   ref?: string;
   repliesIncomplete?: true;
@@ -54,6 +55,17 @@ export type Registration = {
   launchUntil?: number;
   // The server of herdr that got the launch request (see #ended in durable-runtime.ts).
   server?: string;
+  // The server of herdr on which the runtime saw the agent last in its terminal (see #restoredOn in durable-runtime.ts).
+  seenOn?: string;
+  // Whether herdr may keep the remote answers of the agent in the terminal because this process asked for them, which is its claim on the
+  // agent. It is true from before the request until they are off again or another process of the runtime has them. So a process that is over
+  // and still has its claim may have left its agent claimed (see #releaseClaim in durable-runtime.ts).
+  claim?: boolean;
+  // The process of a takeover is over because herdr's server started anew, which its exited event says (see exit in journal.ts): the server
+  // that restored its agent (see #restoredOn in durable-runtime.ts).
+  restarted?: string;
+  // The process that ended so and whose agent this takeover goes on with (see #broughtBack in durable-runtime.ts).
+  succeeds?: string;
   // No matching terminal appeared during the bounded cleanup period.
   cleanupAbandonedAt?: number;
   ending?: number;
@@ -264,6 +276,11 @@ export class RuntimeStore {
       // cutover is done on every machine and nothing reads it any more (see docs/releases.md, 「最早能更新上来的发布版」).
       db.exec('drop table if exists cutover');
       db.exec("update deliveries set status='unknown' where status='sending'");
+      // A client up to 8ea1a12 did not save the claims of its processes. Each of these had asked for one.
+      db.exec(`
+        update processes set record=json_set(record,'$.claim',json('true'))
+        where json_extract(record,'$.state') in ('claiming','claimed','live','cleanup') and json_type(record,'$.claim') is null
+      `);
       // The events are kept forever, and exitReason looks for the end of single processes among them.
       db.exec("create index if not exists exits on events(process) where json_extract(body,'$.type')='exited'");
     } catch (error) {
@@ -309,10 +326,13 @@ export class RuntimeStore {
       });
     else if (saved !== id) throw Error('journal identity changed');
   }
+  // The processes that the runtime still has something to do for: those that are not over, and those that are but whose last records herdr
+  // does not know to be read, or whose agent may still be claimed.
   records(): Registration[] {
     return this.db
       .prepare(
-        "select record from processes where json_extract(record,'$.state') not in ('failed','exited') or json_extract(record,'$.ack') < json_extract(record,'$.position')",
+        `select record from processes where json_extract(record,'$.state') not in ('failed','exited')
+        or json_extract(record,'$.ack') < json_extract(record,'$.position') or json_extract(record,'$.claim')`,
       )
       .all()
       .map((r) => JSON.parse(String(r.record)));
@@ -333,6 +353,19 @@ export class RuntimeStore {
         order by rowid`,
       )
       .all(list, list)
+      .map((row) => JSON.parse(String(row.record)));
+  }
+  // The later processes on the conversation of p, the oldest first, whoever asked for them. A takeover or start that failed left the agent
+  // as it was and does not count.
+  successorsOf(p: Registration): Registration[] {
+    return this.db
+      .prepare(
+        `select record from processes
+        where rowid > (select rowid from processes where process=?) and json_extract(record,'$.kind')=?
+        and json_extract(record,'$.session')=? and json_extract(record,'$.state')<>'failed'
+        order by rowid`,
+      )
+      .all(p.process, p.kind, p.session ?? null)
       .map((row) => JSON.parse(String(row.record)));
   }
   // Why process ended, as its exited event says (see RuntimeEventBody); undefined when it has none or did not say.
