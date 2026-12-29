@@ -14,6 +14,7 @@ import {
   configName,
   formatDuration,
   metrics,
+  nodeStates,
   nodeStatus,
   onlineMachines,
   parseAllowedCommands,
@@ -86,14 +87,14 @@ test('an agent on the page of its machine is called as its session is', () => {
   ]);
 });
 
-test('an automation task is green only while a run of it is under way, paused or not, and tells of a last run that failed', () => {
+test('an automation task that is enabled is green, one that is paused is not, and one whose last run failed says so', () => {
   const idle = { paused: false, active: false };
   expect(badge(scheduleStatus({ ...idle, active: true }))).toEqual(['ok', '运行中']);
   expect(badge(scheduleStatus({ paused: true, active: true }))).toEqual(['ok', '运行中']);
   expect(badge(scheduleStatus({ ...idle, paused: true, lastOutcome: 'failed' }))).toEqual(['neutral', '已暂停']);
   expect(badge(scheduleStatus({ ...idle, lastOutcome: 'failed' }))).toEqual(['error', '上次运行失败']);
-  expect(badge(scheduleStatus({ ...idle, lastOutcome: 'done' }))).toEqual(['neutral', '启用']);
-  expect(badge(scheduleStatus(idle))).toEqual(['neutral', '启用']);
+  expect(badge(scheduleStatus({ ...idle, lastOutcome: 'done' }))).toEqual(['ok', '启用']);
+  expect(badge(scheduleStatus(idle))).toEqual(['ok', '启用']);
 });
 
 test('a node of the relation graph has the state of its session or of its automation task', () => {
@@ -118,6 +119,10 @@ test('a node of the relation graph has the state of its session or of its automa
   expect(nodeStatus({ ...schedule, live: undefined, outcome: 'failed' })).toEqual(
     scheduleStatus({ paused: false, active: false, lastOutcome: 'failed' }),
   );
+  // Green says on the graph that something is at work now, which a task that waits for its time is not.
+  const enabled = nodeStatus({ ...schedule, live: undefined });
+  expect(badge(enabled)).toEqual(['neutral', '启用']);
+  expect(nodeStates).toContain(enabled);
 });
 
 test('taskStatus maps task states independently from sessionStatus', () => {

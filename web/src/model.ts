@@ -54,9 +54,9 @@ export function statusTone(status: string) {
 }
 
 // How a state of a session or of an automation task reads on every page: its label, its tone, and what the legend of the relation graph
-// says of it. The tone answers what the owner looks for: ok is only for what is at work now, warn only for what waits for the owner, error
-// for what failed, and neutral for all that needs nothing now, whether it is over or goes on with the next message. faded marks what does
-// nothing more until the owner takes it up again, which the relation graph draws faded.
+// says of it. The tone answers what the owner looks for: ok is only for a session at work now and an automation task that is on, warn
+// only for what waits for the owner, error for what failed, and neutral for all that needs nothing now, whether it is over or goes on with
+// the next message. faded marks what does nothing more until the owner takes it up again, which the relation graph draws faded.
 export type StateDisplay = { tone: Tone; label: string; description: string; faded?: true };
 
 // What a session is doing, by its status while it is open and by the state of its topic or background ask otherwise. unknown is an open
@@ -76,13 +76,20 @@ const sessionStates = {
 
 const scheduleStates = {
   running: { tone: 'ok', label: '运行中', description: '有一次运行正在进行' },
-  enabled: { tone: 'neutral', label: '启用', description: '到了时间或者收到消息、事件时运行' },
+  enabled: { tone: 'ok', label: '启用', description: '到了时间或者收到消息、事件时运行' },
   paused: { tone: 'neutral', label: '已暂停', description: '恢复之前不会自动运行', faded: true },
   lastFailed: { tone: 'error', label: '上次运行失败', description: '最近一次运行没有成功' },
 } satisfies Record<string, StateDisplay>;
 
+// The list of automation tasks tells by green which of them are on. On the relation graph green says that something is at work now, so an
+// enabled task that waits for its time is neutral there.
+const nodeScheduleStates = {
+  ...scheduleStates,
+  enabled: { ...scheduleStates.enabled, tone: 'neutral' },
+} satisfies Record<string, StateDisplay>;
+
 // Every state that a node of the relation graph can have, in the order of its legend.
-export const nodeStates: StateDisplay[] = [...Object.values(sessionStates), ...Object.values(scheduleStates)];
+export const nodeStates: StateDisplay[] = [...Object.values(sessionStates), ...Object.values(nodeScheduleStates)];
 
 // The state of a session, by the state and the status of its topic or background ask.
 export function sessionStatus({ state, status }: { state: string; status?: SessionStatus }): StateDisplay {
@@ -102,7 +109,12 @@ export function scheduleStatus(s: Pick<ConsoleSchedule, 'paused' | 'active'> & {
 // The state of a node of the relation graph, which is that of its session or of its automation task.
 export function nodeStatus(node: GraphNode): StateDisplay {
   if (node.kind !== 'schedule') return sessionStatus(node);
-  return scheduleStatus({ paused: node.state === 'paused', active: node.live === true, lastOutcome: node.outcome });
+  const state = scheduleStatus({
+    paused: node.state === 'paused',
+    active: node.live === true,
+    lastOutcome: node.outcome,
+  });
+  return state === scheduleStates.enabled ? nodeScheduleStates.enabled : state;
 }
 
 // The state of an agent on its machine, as the runtime reports it, in the words for the session that it runs. done is an agent that
