@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import shutil
@@ -91,6 +92,27 @@ def cgroup(pid):
     return group
 
 
+def check_launchd(pid):
+    # PPID 1 also covers orphaned processes. Only the first column in services
+    # names a job's main PID. launchd can restart that job when the PID exits.
+    for domain in ("system", f"user/{os.getuid()}", f"gui/{os.getuid()}"):
+        error = f"无法核实 launchd 的 {domain} 服务列表，拒绝交接"
+        try:
+            output = subprocess.check_output(["launchctl", "print", domain], text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError, UnicodeError) as cause:
+            raise RuntimeError(f"{error}（{cause}）") from cause
+        lines = [line.strip() for line in output.splitlines()]
+        require(lines.count("services = {") == 1, error)
+        for line in lines[lines.index("services = {") + 1:]:
+            if line == "}":
+                break
+            fields = line.split(maxsplit=2)
+            require(len(fields) == 3 and fields[0].isdigit(), error)
+            require(int(fields[0]) != pid, f"Herdr 是 launchd 任务 {domain}/{fields[2]} 的主进程，拒绝交接")
+        else:
+            raise RuntimeError(error)
+
+
 def wrapper(path, binary, parent, group):
     # Herdr starts its successor itself. A delegated server may import only in its own scope.
     path.write_text(f"""#!/bin/bash
@@ -141,14 +163,17 @@ class Session:
         return reply["result"]
 
     def scope(self, pid):
-        group = cgroup(pid)
-        if not group or ".scope" not in group:
+        if MAC:
+            check_launchd(pid)
             return None
+        group = cgroup(pid)
         path = Path(group)
         unit = path.name
-        require(unit.endswith(".scope"), "服务不在 scope 的根目录")
+        require(not unit.endswith(".service"), f"Herdr 位于 {unit}，主进程退出可能清除整个 cgroup，拒绝交接")
+        require(unit.endswith(".scope"), f"无法确认 Herdr 位于安全的 scope，拒绝交接（{group}）")
         # A login scope belongs to the system manager and can outlive the login.
-        if path.parent.match("user-*.slice") and unit.startswith("session-"):
+        if (path.parent == Path(f"/user.slice/user-{os.getuid()}.slice")
+                and re.fullmatch(r"session-[A-Za-z0-9]+\.scope", unit)):
             return None
         standard = unit.startswith("herdr-server-")
         if standard:

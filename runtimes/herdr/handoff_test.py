@@ -3,7 +3,10 @@
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
+import subprocess
+import time
 import sys
 import tempfile
 import unittest
@@ -52,6 +55,7 @@ class Guards(unittest.TestCase):
     def test_unconfirmed_result_never_repeats_or_reverses(self):
         self.session.pid = Mock(return_value=42)
         self.session.ask = Mock(side_effect=TimeoutError("unknown"))
+        self.session.scope = Mock(return_value=None)
         with patch("handoff.image", return_value=h.identity(self.session.bin)), patch("handoff.cgroup", return_value=None):
             with self.assertRaises(h.Unknown):
                 self.session.switch(42, self.old, self.new, 22, Mock())
@@ -63,6 +67,7 @@ class Guards(unittest.TestCase):
         self.session.pid = Mock(return_value=42)
         self.session.ask = Mock(side_effect=h.Rejected("rejected"))
         inode = self.session.bin.stat().st_ino
+        self.session.scope = Mock(return_value=None)
         with patch("handoff.image", return_value=h.identity(self.session.bin)), patch("handoff.cgroup", return_value=None):
             with self.assertRaises(h.Rejected):
                 self.session.switch(42, self.old, self.new, 22, Mock())
@@ -89,6 +94,48 @@ class Guards(unittest.TestCase):
             self.new.check()
         self.assertEqual(self.session.bin.read_bytes(), b"old")
 
+    @patch("handoff.MAC", False)
+    def test_rejects_service_or_unknown_cgroup_before_installing(self):
+        base = f"/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice/"
+        for group in (base + "herdr.service", base + "herdr.service/workers", "/", base + "workers"):
+            with self.subTest(group=group), patch("handoff.cgroup", return_value=group):
+                with self.assertRaisesRegex(RuntimeError, "service|scope"):
+                    self.session.scope(42)
+        with patch("handoff.cgroup", return_value=f"/user.slice/user-{os.getuid()}.slice/session-3.scope"):
+            self.assertIsNone(self.session.scope(42))
+        for delegated in ("yes", "no"):
+            group = base + "safe.scope"
+            props = f"ActiveState=active\nSubState=running\nDelegate={delegated}\nControlGroup={group}"
+            with patch("handoff.cgroup", return_value=group), patch("handoff.subprocess.check_output", return_value=props):
+                self.assertEqual(self.session.scope(42), group if delegated == "yes" else None)
+
+    @patch("handoff.MAC", True)
+    @patch("handoff.subprocess.check_output")
+    def test_refuses_launchd_job_main_pid_in_any_domain(self, command):
+        domains = ["system", f"user/{os.getuid()}", f"gui/{os.getuid()}"]
+        unmanaged = ("services = {\n  142 - org.example.other\n  0 42 org.example.idle\n}\n"
+                     "unmanaged processes = {\n  42 herdr\n}\n")
+        managed = "services = {\n  42 - org.example.server\n}\n"
+        command.return_value = unmanaged
+        self.assertIsNone(self.session.scope(42))
+        self.assertEqual([call.args[0][-1] for call in command.call_args_list], domains)
+        for domain in domains:
+            command.side_effect = lambda args, **kw: managed if args[-1] == domain else unmanaged
+            with self.assertRaisesRegex(RuntimeError, "launchd"):
+                self.session.scope(42)
+        command.side_effect = None
+        for output in ("", "services = {\n invalid\n}", "services = {\n  142 - org.example.other"):
+            command.return_value = output
+            with self.assertRaisesRegex(RuntimeError, "launchd"):
+                self.session.scope(42)
+
+    @patch("handoff.MAC", True)
+    @patch("handoff.subprocess.check_output", side_effect=PermissionError("denied"))
+    def test_refuses_inaccessible_launchd_domain(self, command):
+        with self.assertRaisesRegex(RuntimeError, "launchd.*system"):
+            self.session.scope(42)
+
+    @patch("handoff.MAC", False)
     def test_scope_mismatch(self):
         with patch("handoff.cgroup", return_value="/app.slice/herdr-server-other.scope"):
             with self.assertRaisesRegex(RuntimeError, "scope"):
@@ -99,6 +146,7 @@ class Guards(unittest.TestCase):
         with patch.object(Path, "read_text", return_value="0::/\n1:name=systemd:/app.slice/work.scope\n"):
             self.assertEqual(h.cgroup(42), "/app.slice/work.scope")
 
+    @patch("handoff.MAC", False)
     def test_delegated_scope_with_a_custom_name_needs_wrapper(self):
         group = "/app.slice/work.scope"
         output = "ActiveState=active\nSubState=running\nDelegate=yes\nControlGroup=" + group
@@ -116,6 +164,53 @@ class Guards(unittest.TestCase):
             h.started(42)
         command.return_value = "p42\nftxt\ni321\ni654\n"
         self.assertEqual(h.image(42), 321)
+
+
+def managed_server(previous, target):
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        home = Path(directory)
+        job = home / "job"
+        job.mkdir()
+        name = "dry" + secrets.token_hex(6)
+        unit = f"norn-herdr-{name}.service"
+        session = h.Session(home / "herdr", name, home / ".config")
+        session.config.mkdir(parents=True)
+        (session.config / "config.toml").write_text("onboarding = false\n[update]\nmanifest_check = false\n")
+        shutil.copy(previous, session.bin)
+        shutil.copyfile(previous, job / "old")
+        shutil.copyfile(target, job / "new")
+        request = dict(bin=str(session.bin), session=name, protocol=22,
+                       previous=h.digest(previous), sha256=h.digest(target))
+        (job / "request.json").write_text(json.dumps(request))
+        subprocess.run(["systemd-run", "--user", "--collect", "--unit=" + unit, "--property=Type=exec",
+                        "--working-directory=" + directory, "/usr/bin/env", "-i", "HOME=" + directory,
+                        "PATH=/usr/bin:/bin", "SHELL=/bin/sh", "TERM=xterm-256color",
+                        str(session.bin), "--session", name, "server"], check=True)
+        try:
+            for _ in range(150):
+                if Path(session.socket).is_socket():
+                    break
+                time.sleep(0.1)
+            pid = session.pid()
+            main_pid = subprocess.check_output(["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"])
+            assert pid == int(main_pid)
+            pane = session.ask(pid, "workspace.create", focus=True)["root_pane"]["pane_id"]
+
+            def identity():
+                shell = session.ask(pid, "pane.process_info", pane_id=pane)["process_info"]["shell_pid"]
+                return session.bin.stat().st_ino, h.image(pid), shell, h.started(shell)
+
+            before = identity()
+            with patch.dict(os.environ, HOME=directory, XDG_CONFIG_HOME=str(home / ".config")):
+                h.main(job)
+            status = json.loads((job / "status.json").read_text())
+            print(status, flush=True)
+            assert status["state"] == "failed" and unit in status["message"]
+            assert not (job / "panes.json").exists()
+            assert session.pid() == pid and identity() == before
+        finally:
+            # This is the unique transient test service just created by this function.
+            subprocess.run(["systemctl", "--user", "stop", unit], check=True, timeout=30)
 
 
 def real_server(previous, target, delegated):
@@ -142,6 +237,7 @@ def real_server(previous, target, delegated):
                     status = json.loads((job / "status.json").read_text())
                     print(status, flush=True)
                     assert status["state"] == expected
+
 
                 run(old, new, "done")
                 second = session.pid()
@@ -173,6 +269,7 @@ def real_server(previous, target, delegated):
 if __name__ == "__main__":
     if len(sys.argv) == 3:
         assert sys.platform == "linux" and __debug__
+        managed_server(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
         for delegated in (True, False):
             real_server(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), delegated)
     else:

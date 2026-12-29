@@ -182,11 +182,16 @@ Herdr 遇到不存在的 `--cwd` 会退回 home 目录，所以话题的工作�
 - `start` 接收操作 ID 和统一的目标。模块通过客户端下载函数取文件，无需接触 token。返回 `running` 后，控制面按 ID 调用 `status`。查询不会启动任务。
 - 客户端报告 `skipped`、`done`、`failed` 或 `unknown` 和原因。任务不在运行且没有可信的结束记录时报告 `unknown`。运行时的故障通知与更新进度分开。
 
+Herdr 交接要求旧服务退出后，管理器不会连同窗格和接管进程一起清理。独立任务在演练和安装前先检查托管方式。
+
+- Linux 按 cgroup 的末级单元判断。允许当前用户的登录会话 scope，或经用户管理器确认活动状态、路径和委派属性的 scope。委派 scope 使用包装程序。末级是 `.service`、无法识别或无法核实时拒绝。路径中间的 `user@<uid>.service` 不影响判断。
+- macOS 拒绝由 launchd 直接托管的 job 主进程。[Apple 的 launchd.plist 手册](https://github.com/apple-oss-distributions/launchd/blob/main/man/launchd.plist.5) 说明，job 退出时默认清理同进程组的剩余进程，`KeepAlive` 还可能触发重启。父 PID 为 1 的进程也可能是被收养的孤儿进程。任务用 `launchctl print` 分别检查 `system`、`user/<uid>` 和 `gui/<uid>` 域的服务主 PID。该命令的[输出格式没有兼容性保证](https://manp.gs/mac/1/launchctl)，任何域不可读或格式无法识别时都会拒绝交接。
+
 Herdr 模块保留安装程序副本。Linux 用 `systemd-run --user` 启动独立服务，macOS 用 launchd 一次性任务。Python 程序先在临时 HOME 和命名会话中从旧版切到新版再交回。随后等到没有待回答请求、阻塞或未完成的启动，并拿到间隔五秒的两份相同快照。Agent 工作中可以继续。等待上限三十分钟，超时保留原安装。
 
 独立任务在安装目录内原子替换程序，只用 `server.live_handoff` 切换。委派 scope 通过包装程序导入，核对父进程和 scope。通过 socket 对端核实服务 PID 和运行映像，按窗格 ID、shell PID 和启动时间核对原窗格。确认接管后若窗格核对失败，执行反向交接并再次核对。无法确认归属时停止，不停止或重启正式服务。交接前最后一次检查后仍可能出现新请求，窗格身份检查无法证明每条消息都已交付。
 
-在 Linux 上用 `python3 -B runtimes/herdr/handoff_test.py <旧版程序> <新版程序>` 验证两种 scope。它在临时会话创建三个窗格，使用两个程序的副本执行交接，再注入核对失败并检查自动退回。普通 `npm test` 使用替身测试保护条件，不需要本机安装 Herdr。
+在 Linux 上用 `python3 -B runtimes/herdr/handoff_test.py <旧版程序> <新版程序>` 验证两种 scope 和直接托管的用户服务。测试确认临时 `.service` 被拒绝，服务、安装文件和窗格未变。随后在各个 scope 的临时会话创建三个窗格，使用两个程序的副本执行交接，再注入核对失败并检查自动退回。普通 `npm test` 使用替身测试保护条件，不需要本机安装 Herdr。
 
 ### 客户端连接
 
