@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../store/sqlite.ts';
+import type { DatabaseSync } from 'node:sqlite';
 
 // How long after a message Feishu may still push its event again, and so how long Bridge takes a pushed message and remembers that it
 // took it. Feishu pushes an event again when the app has not acknowledged it within 3 seconds, over HTTP and over the long connection
@@ -24,7 +25,7 @@ export class ReceivedMessages {
   // Opens the database at path, the one of the task core (':memory:' for tests). Every write is one synchronous call, so the other
   // stores that open the same file never hold it at the same time.
   constructor(path: string) {
-    this.#db = new DatabaseSync(path);
+    this.#db = openDatabase(path);
     this.#db.exec(schema);
   }
   // Records that app appId took message messageId at now, and says whether this is the first time within retryWindowMs. Records older

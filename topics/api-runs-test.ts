@@ -697,21 +697,21 @@ for (const mode of ['arrives', 'permission', 'question', 'terminal', 'timeout', 
 
 test('locked run records defer pruning until the next tick without stopping the control plane', async () => {
   const f = runFixture();
-  const reader = new DatabaseSync(f.database, { readOnly: true });
+  const writer = new DatabaseSync(f.database);
   try {
     const { id } = await submit(f);
     f.finish('done');
     await f.commit();
     f.advance(retentionMs + 1);
-    reader.exec('begin; select * from api_runs');
+    writer.exec('begin immediate');
     await f.runs.tick();
     assert.equal(f.records().find(id)?.id, id);
     assert.match(JSON.stringify(f.store.data.logs), /database is locked/);
-    reader.exec('rollback');
+    writer.exec('rollback');
     await f.runs.tick();
     assert.equal(f.records().find(id), undefined);
   } finally {
-    reader.close();
+    writer.close();
     f.close();
   }
 });

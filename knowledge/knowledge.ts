@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../store/sqlite.ts';
+import type { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import { isRecord, oneOf, text, uuid } from '../store/core.ts';
 import type { Project } from '../capabilities/contracts.ts';
@@ -446,7 +447,7 @@ export class KnowledgeStore {
   #now: () => number;
 
   constructor(dbPath: string, now: () => number = Date.now) {
-    this.#db = new DatabaseSync(dbPath);
+    this.#db = openDatabase(dbPath);
     this.#now = now;
     this.#db.exec(schema);
     // A database of a release before preload has no column for it, and its bases all load on demand.

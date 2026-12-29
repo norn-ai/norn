@@ -29,17 +29,27 @@ function restartFixture() {
   return { database, runtime, make, close: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
-// The transactions that wrote to the database file so far: SQLite raises the change counter in the header of the file (4 bytes at offset 24)
-// once for each of them, and each waits for the disk.
-function commitsOf(database: string) {
-  const header = Buffer.alloc(4);
-  const fd = fs.openSync(database, 'r');
+// The database header no longer changes on every commit in WAL mode. Start with an empty log so
+// reusing space after a checkpoint cannot make an older transaction count towards the reconnect.
+function resetWal(database: string) {
+  const db = new DatabaseSync(database);
   try {
-    fs.readSync(fd, header, 0, 4, 24);
+    assert.equal(db.prepare('pragma wal_checkpoint(truncate)').get()?.busy, 0);
   } finally {
-    fs.closeSync(fd);
+    db.close();
   }
-  return header.readUInt32BE(0);
+}
+
+// Each WAL frame has a 24-byte header and one page. Only the last frame of a transaction gives
+// the new database size in the second word of its header.
+function commitsOf(database: string) {
+  const wal = fs.readFileSync(database + '-wal');
+  const pageSize = wal.readUInt32BE(8);
+  let commits = 0;
+  for (let offset = 32; offset < wal.length; offset += 24 + pageSize) {
+    if (wal.readUInt32BE(offset + 4) !== 0) commits++;
+  }
+  return commits;
 }
 
 // Copies the record of session id count times, in one transaction, under the ids prefix1, prefix2… and without a process, as the sessions
@@ -71,14 +81,14 @@ test('a machine that comes back costs one commit, however many sessions it ever 
   sessions.unavailable('m', 'machine_offline', offline);
   await sessions.settled();
 
-  const before = commitsOf(f.database);
+  resetWal(f.database);
   let ready = false;
   sessions.reconnect('m', f.runtime.head(), () => {
     ready = true;
   });
   await sessions.settled();
   assert.equal(ready, true);
-  assert.equal(commitsOf(f.database) - before, 1);
+  assert.equal(commitsOf(f.database), 1);
   // The machine is back for its open session: what comes for it goes to its agent.
   await sessions.send(open, { id: 'i1', text: '在吗' });
   await sessions.settled();

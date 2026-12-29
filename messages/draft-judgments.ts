@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../store/sqlite.ts';
+import type { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 
 // What Bridge knows about the judgment of each draft that is made while the judgment is on (see Messages.hold): that it waits for one,
@@ -53,7 +54,7 @@ export class Judgments {
   // Opens the database at path, the one of the task core (':memory:' for tests). Both open the same file, and each of them writes in
   // one synchronous call, so they never hold it at the same time.
   constructor(path: string) {
-    this.#db = new DatabaseSync(path);
+    this.#db = openDatabase(path);
     this.#db.exec(schema);
   }
   #all(sql: string, ...params: SQLInputValue[]): Row[] {

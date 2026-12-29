@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../store/sqlite.ts';
+import type { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import type { ApiRun } from './contracts.ts';
 
@@ -114,7 +115,7 @@ export class ApiRunRecords {
   // the column cursor, how far a run read the events of its session before the session layer read for the runs; no release reads it any
   // more, and it goes.
   constructor(path: string) {
-    this.#db = new DatabaseSync(path);
+    this.#db = openDatabase(path);
     if (this.#columns().includes('cursor')) this.#db.exec('alter table api_runs drop column cursor');
     this.#db.exec(`create table if not exists api_runs${shape};${indexes}`);
     for (const column of ['background', 'denials'])

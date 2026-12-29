@@ -8,7 +8,7 @@ import { importTopicTasks } from '../tasks/upgrade.ts';
 import { position } from '../machines/agent-runtime.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../store/sqlite.ts';
 import { isRecord } from '../store/core.ts';
 import type { WorkspaceEntry } from '../capabilities/workspaces.ts';
 import type { Store } from './storage.ts';
@@ -103,14 +103,14 @@ function olderState(saved: Record<string, unknown>): string[] {
 // Permit only that recovery, then reopen the database read-only for inspection.
 function inspection(file: string) {
   if (fs.existsSync(file + '-journal')) {
-    const recovery = new DatabaseSync(file);
+    const recovery = openDatabase(file, 'preserve');
     try {
       recovery.exec('pragma query_only=on; select 1 from sqlite_schema limit 1');
     } finally {
       recovery.close();
     }
   }
-  return new DatabaseSync(file, { readOnly: true });
+  return openDatabase(file, 'readOnly');
 }
 
 // Whether cursor is a position in the event stream of a machine (see position), which the polled runtime of 6A had none of: its positions
@@ -172,7 +172,7 @@ export function dropCutoverRecords(dir: string) {
   fs.rmSync(path.join(dir, 'runtime-seal.json'), { force: true });
   const file = path.join(dir, 'tasks.db');
   if (!fs.existsSync(file)) return;
-  const db = new DatabaseSync(file);
+  const db = openDatabase(file, 'preserve');
   try {
     db.exec('begin immediate; drop table if exists runtime_imports; drop table if exists runtime_migration; commit');
   } finally {

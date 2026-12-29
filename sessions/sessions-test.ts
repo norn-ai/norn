@@ -3599,16 +3599,16 @@ test('a reading of the records that fails is read again from where the consumer 
   const f = sessionFixture();
   try {
     await oneTurn(f);
-    // Another connection holds the database, so the reading of the records fails.
+    // A writer no longer blocks reads in WAL mode. Hide the table until the consumer retries.
     const holder = new DatabaseSync(f.database);
-    holder.exec('begin exclusive');
+    holder.exec('alter table session_events rename to unavailable');
     const handled: string[] = [];
     f.sessions().consume('run', (event) => {
       handled.push(event.type);
     });
     await f.settle();
     assert.deepEqual([handled, f.waits], [[], [1000]]);
-    holder.exec('rollback');
+    holder.exec('alter table unavailable rename to session_events');
     holder.close();
     await f.endWaits();
     assert.deepEqual(handled, ['turn.started', 'reply', 'turn.ended']);

@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../store/sqlite.ts';
+import type { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import type { Task, Input, Output, Delivery, DeliveryState, JournalRecord, TaskState } from './task-types.ts';
 // The SQLite storage of the task core: tasks, inputs, outputs, deliveries, the journal and observer cursors. Content is stored as JSON text.
@@ -65,7 +66,7 @@ create table if not exists cursors(name text primary key,seq integer not null);`
 export class TaskStore {
   #db: DatabaseSync;
   constructor(path: string) {
-    this.#db = new DatabaseSync(path);
+    this.#db = openDatabase(path);
     this.#db.exec(schema);
   }
   // Run fn in one transaction: all its writes land together or not at all. Transactions do not nest.

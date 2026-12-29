@@ -373,6 +373,8 @@ Bridge 在飞书里发的消息都是卡片：
 
 状态目录（按发布版安装的控制面是 `~/apps/norn/state`，从检出目录运行时是其中的 `state/`，`BRIDGE_STATE` 可以另外指定）保存机器、应用、项目、Agent 配置、默认的 Agent 配置、绑定、话题、定时任务（见 [自动化任务](automation.md)的「存储」，包括任务文字）、后台会话（`state.json` 的 `asks`：`norn task ask` 不写聊天的请求的记录，请求的文字只留到会话收下它为止；会话本身在 `tasks.db` 里，见 [任务](tasks.md) 的「后台会话」和 [会话层](sessions.md) 的「记录和重启」）、skill(`skills/` 下的文件和状态文件里的索引，见 [Skill 平台](skills.md)的「存储」)、各飞书应用最近 8 小时收到的消息 ID（`tasks.db`，见上面「飞书应用」）、连接日志和机器人头像。
 
+控制面共用的 `tasks.db` 由 `store/sqlite.ts` 打开。每个连接遇到锁竞争时最多等待 1 秒，避免长时间阻塞事件循环。常规读写连接启用 WAL，读事务不阻塞写入。启动前的只读检查和回滚日志恢复保留原日志模式。备份时须包含日志和共享内存文件，见[发布版](releases.md)。机器端的 `runtime.db` 仍使用独占锁和回滚日志，第二个客户端立即失败。
+
 消息插件在 `messageCards` 中保存草稿卡片及副本的消息 ID 和私聊投递记录。任务插件在 `topicTasks` 中按话题 ID 保存任务 ID 和待生效的结束报告。两者都没有时不需要记录。
 
 定时任务模块分别按话题保存待确认的提交（`scheduleProposals`，含修改前的快照、卡片字段、消息 ID 和过期时间）和最近 50 条所有者通知的消息 ID（`scheduleNotices`）。

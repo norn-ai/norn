@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../store/sqlite.ts';
+import type { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
 import type { AgentRef } from '../machines/agent-runtime.ts';
 import type {
@@ -262,7 +263,7 @@ export class SessionStore {
 
   // Opens the database at path, the one of the state directory (a file of a temporary directory for tests).
   constructor(path: string) {
-    this.#db = new DatabaseSync(path);
+    this.#db = openDatabase(path);
     this.#db.exec(schema);
     this.#addInputColumns();
     this.#addEventColumns();
