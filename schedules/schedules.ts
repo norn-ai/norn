@@ -341,7 +341,17 @@ type Deps = {
   topics: Pick<Topics, 'find' | 'openedByRuns' | 'sessionOf' | 'takesInput' | 'promptRun' | 'notify' | 'post'>;
   sessions: Pick<
     Sessions,
-    'answer' | 'finalReply' | 'open' | 'subscribe' | 'send' | 'close' | 'consume' | 'forget' | 'list' | 'settled'
+    | 'answer'
+    | 'finalReply'
+    | 'open'
+    | 'subscribe'
+    | 'send'
+    | 'close'
+    | 'consume'
+    | 'forget'
+    | 'list'
+    | 'settled'
+    | 'suspendedAndDrained'
   >;
   agents: Pick<AgentSpecs, 'agentSpec' | 'releaseWorkspace'>;
   // The record of the workspaces of the capability layer, where routing reserves the branch of a run.
@@ -845,8 +855,8 @@ export class Schedules {
         void this.release(s);
         continue;
       }
-      if (s.active && now - s.active.startedAt >= this.runTimeoutMs) {
-        tasks.push(enqueue(this.queues, s.id, () => this.timeOut(s)));
+      if (s.active && (s.active.background || now - s.active.startedAt >= this.runTimeoutMs)) {
+        tasks.push(enqueue(this.queues, s.id, () => this.#checkRun(s)));
       }
       void this.release(s);
     }
@@ -1157,7 +1167,7 @@ export class Schedules {
       this.log(s, `定时任务 ${short(s)} 的会话绑定已移除，已暂停`);
       return;
     }
-    await this.timeOut(s);
+    await this.#checkRun(s);
     if (s.active) {
       this.record(s, { due, at, outcome: 'skipped', reason: busyReason });
       return;
@@ -1342,8 +1352,17 @@ export class Schedules {
     await this.endRun(s, { ...result, conclusion: reply });
   }
 
-  // In the queue of schedule s: ends its active run when it took too long.
-  async timeOut(s: Schedule) {
+  // A continuation has no input to fail when the process exits. Check for that exit before applying the deadline.
+  async #checkRun(s: Schedule) {
+    const active = s.active;
+    if (
+      active?.background &&
+      !active.denials?.input &&
+      active.session &&
+      this.sessions.suspendedAndDrained(active.session, runIdOf(s, active.n))
+    ) {
+      return this.endRun(s, { outcome: 'failed', reason: runExitedReason, conclusion: active.background.original });
+    }
     if (s.active && this.now() - s.active.startedAt >= this.runTimeoutMs) {
       if (s.active.background) return this.finishRun(s, s.active, backgroundFallback(s.active.background, 'timeout'));
       await this.endRun(s, { outcome: 'failed', reason: runTimeoutReason });

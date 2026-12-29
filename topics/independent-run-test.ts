@@ -921,7 +921,14 @@ async function randomCase(t: test.TestContext, start: () => Promise<Started>, se
     if (reason === blocked) assert.ok(asked > 3, `stopped for a request that it could deny, ${about}`);
     if (reply) assert.ok(finals.includes(reply), `a reply that is no final one, ${about}`);
     if (kept) assert.ok(reply, `a final reply lost, ${about}`);
-    if (kept?.reported) assert.equal(state, 'done', about);
+    if (kept?.reported) {
+      // A report before background work cannot make a scheduled run succeed after the agent exits.
+      if (start === scheduleRun && reason === 'Agent 会话意外退出') {
+        assert.ok(gone.has(agent()), about);
+        assert.equal(reply, kept.text, about);
+        assert.equal(state, 'failed', about);
+      } else assert.equal(state, 'done', about);
+    }
   }
 
   try {

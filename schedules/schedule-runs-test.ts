@@ -1928,3 +1928,50 @@ test('the detail of a schedule that goes into a topic names that topic with each
     f.close();
   }
 });
+
+for (const restart of [false, true]) {
+  test('an exit while waiting for background work fails the run on the next tick, restart=' + restart, async (t) => {
+    const f = scheduleFixture();
+    t.after(f.close);
+    const s = f.schedules.add(daily);
+    f.at('2026-11-06T09:00:05+08:00');
+    await f.tick();
+    await endAs(f, 'a1', 'achieved', 'done');
+    const log = f.rt.log(f.m.id);
+    log.endTurn('a1', log.turnInput('a1'), 'original', { backgroundPending: true });
+    await f.settle();
+    assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+    f.rt.stream('a1').exit();
+    await f.commit();
+    if (restart) await f.restartRuns();
+    await f.tick();
+    const [run] = f.schedules.runs(s.id);
+    assert.deepEqual(
+      [run.outcome, run.reason, run.originalConclusion, run.conclusion],
+      ['failed', 'Agent 会话意外退出', 'original', 'original'],
+    );
+    assert.equal(f.posted.length, 1);
+  });
+}
+
+test('a continuation already recorded before exit wins over a check while its consumer is behind', async (t) => {
+  const f = scheduleFixture();
+  t.after(f.close);
+  const s = f.schedules.add(daily);
+  f.at('2026-11-06T09:00:05+08:00');
+  await f.tick();
+  await endAs(f, 'a1', 'achieved', 'done');
+  const log = f.rt.log(f.m.id);
+  const parent = log.log.at(-1)!.turnId!;
+  log.endTurn('a1', log.turnInput('a1'), 'original', { backgroundPending: true });
+  await f.settle();
+  f.schedules.stop();
+  log.emit('a1', { type: 'turn.started', continuesTurnId: parent, deliveries: [] });
+  log.endTurn('a1', undefined, 'final');
+  f.rt.stream('a1').exit();
+  await f.commit();
+  await f.tick();
+  assert.equal(f.schedules.runs(s.id)[0].outcome, 'running');
+  await f.restartRuns();
+  assert.equal(f.schedules.runs(s.id)[0].conclusion, 'final');
+});

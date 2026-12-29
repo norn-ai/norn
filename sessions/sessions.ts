@@ -920,6 +920,15 @@ export class Sessions {
     }
   }
 
+  // An exit can follow a final reply before the consumer reads it. Check both in one synchronous call so the
+  // consumer never takes the absence of a process for the absence of its last result.
+  suspendedAndDrained(id: SessionId, consumer: string) {
+    const s = this.#session(id);
+    if (s.process || !s.exitedProcess || s.starting || s.reattach || ending(s)) return false;
+    if (this.#store.inputs(id, ['queued', 'delivering', 'current']).length) return false;
+    return this.#store.consumerEvents(consumer, this.#store.consumerCursor(consumer), 1).length === 0;
+  }
+
   async get(id: SessionId): Promise<SessionState> {
     return this.#stateOf(this.#session(id));
   }

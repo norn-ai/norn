@@ -173,6 +173,8 @@ Claude、Antigravity 这类 Agent 把说的每段话先当作进展报上来，�
 
 进程意外退出时，Agent 在等的请求先以 `request.closed`（`withdrawn`）结束：没有人能再回答它们，把它们显示成在等的上层要知道它们结束了。进程退出会终止该进程上全部未结算的投递。`exited.deliveries` 只用于确认归属。正在处理的输入和完整列表明确列出的投递立即以 `failed`（`exited`）结束。列表缺失、未列出或带有 `metadataTruncated` 时，保留待确认输入的原进程和投递 ID，等待原答复，答复丢失时用这两个 ID 向机器核对。暂时不可用就继续等待。已交付或返回 `timed_out` 的按「Agent 退出」终止，只有明确返回 `gone` 才可以重新排队。重复 ID、重放和迟到的答复不会再次结算。会话变成 `suspended`，仍然开着，但不报 `suspended` 事件（这个事件只在会话自己关掉空闲的 Agent 时报，见下一节）。
 
+外部消费方需要判断进程退出后是否还有结果可读时，用 `Sessions.suspendedAndDrained` 同时检查进程已经退出、没有在启动或重新接管、没有待处理输入，而且消费方已读完事件。这样不会漏掉进程退出前已经写下的结果。
+
 下一条输入来了，会话层先接着原来的对话重新启动 Agent（对话 ID 是运行时报上来的）。没能启动就开一个新对话，报 `resume.failed`；运行时启动了 Agent 却没有接着这个对话（`started` 不带 `resume`）时也一样。之后会话跟着新的 Agent 报上来的对话 ID，不再回到没能接着的那个对话。
 
 两次都没能启动时，会话没有 `startRetryAfter` 的，排着的输入以 `failed`（`start_failed`）结束。有 `startRetryAfter` 的，输入继续排着，什么都不失败：会话报一次 `stuck`（`start_failed`），过 `startRetryAfter` 之后的 `tick` 再试，期间来了新的输入（包括会话层转交来的）就马上再试；再试还是失败时不再报 `stuck`，直到启动成功或者等的原因变了。这样排着的输入里上层补不回来的（例如 renew 带到新上下文的回复，见下面「换新的上下文」）不会因为一次启动失败就丢掉；不设 `startRetryAfter` 的上层照旧在 `failed` 里拿到结果，自己决定怎么办。
