@@ -78,7 +78,9 @@ export class TurnReplies {
     if (final && final.shown !== 'thread') await this.#show(t, final, event.inputs);
     if (event.final === undefined) {
       const held = this.#held(t);
-      if (held) await this.#show(t, held, event.inputs);
+      // An upstream error supplies the answer itself. A progress marker
+      // must not add a second, contradictory answer to the thread.
+      if (held) await this.#show(t, held, event.error ? undefined : event.inputs);
     } else await this.goesOn(t);
     this.#forget(t);
   }

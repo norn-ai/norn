@@ -249,3 +249,14 @@ test('group diagnostics use fixed categories even in owner-only groups', async (
     }
   }
 });
+
+test('a silent progress segment before an upstream error does not replace or duplicate its notice', async (t) => {
+  const f = await readyTopic({ binding: direct });
+  t.after(() => f.close());
+  const log = f.rt.log(f.m.id);
+  log.emit('a1', { type: 'reply', phase: 'progress', text: '[[NORN_SILENT]]' });
+  log.endTurn('a1', log.turnInput('a1'), undefined, { error: { message: 'Quota exhausted', category: 'quota' } });
+  await f.commit();
+  assert.equal(cards(f).length, 1);
+  assert.ok(JSON.stringify(cards(f)).includes('Quota exhausted'));
+});
