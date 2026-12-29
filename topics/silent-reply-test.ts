@@ -112,3 +112,24 @@ test('a silent continuation leaves a completed topic task closed', async (t) => 
   assert.equal(f.tasks.state(task), 'achieved');
   assert.equal(f.replies.length, 0);
 });
+
+for (const kind of ['claude', 'codex', 'agy'] as const) {
+  test(kind + ' answers a person who joined after a silent segment on a completed task', async (t) => {
+    const f = await start(t, kind);
+    f.tasks.end(f.topics.task(f.t), 'achieved', '交付');
+    const log = f.rt.log(f.m.id);
+    const parent = log.log.find((e) => e.type === 'turn.started')!.turnId!;
+    log.emit('a1', { type: 'turn.started', continuesTurnId: parent, deliveries: [] });
+    const sourceId = ['file', kind, 's', 'reply', null, 'silent', 0];
+    log.emit('a1', { type: 'reply', phase: kind === 'codex' ? 'final' : 'progress', sourceId, text: silentReply });
+    await f.commit();
+    assert.equal(f.replies.length, 0);
+    await f.send({ messageId: 'om_more', rootId: 'om_1', content: '请确认' });
+    await f.settle();
+    log.emit('a1', { type: 'turn.ended', reason: 'completed', joined: [log.lastInput('a1')!.id], final: sourceId });
+    await f.commit();
+    assert.equal(f.replies.length, 1);
+    assert.ok(!JSON.stringify(f.replies).includes(silentReply));
+    assert.ok(!f.t.awaitingReply?.length);
+  });
+}

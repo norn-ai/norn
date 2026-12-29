@@ -103,18 +103,25 @@ export class TurnReplies {
     return tasks.addOutput(task, { text, ...(truncated && { truncated }) }).id;
   }
 
+  // The turn may have started while the task was closed. Both a deferred
+  // segment and a recorded output answer the people this turn actually took.
+  #waiting(t: Topic, inputs?: string[]) {
+    if (!inputs) return false;
+    if (t.awaitingReply?.some((id) => inputs.includes(id))) return true;
+    return (
+      this.#store.residents.has(t.id) &&
+      inputs.some((id) => messageOfInput(id) !== undefined && !t.residentCommands?.includes(id))
+    );
+  }
+
   async #show(t: Topic, s: Segment, inputs?: string[]) {
-    let output: string;
-    if ('output' in s) {
-      output = s.output;
-      // A pause can precede confirmation of the final reply and its inputs.
-      if (!inputs && isSilentReply(this.#topics.tasks.output(output).body as ReplyBody)) return;
-    } else {
-      const reply = this.#topics.sessions.replyAt(s.session, s.cursor);
-      if (!reply || isSilentReply(reply)) return;
-      output = this.#record(t, reply);
-    }
-    await this.#post(t, output, inputs);
+    const reply =
+      'output' in s
+        ? (this.#topics.tasks.output(s.output).body as ReplyBody)
+        : this.#topics.sessions.replyAt(s.session, s.cursor);
+    if (!reply || (isSilentReply(reply) && !this.#waiting(t, inputs))) return;
+    const output = 'output' in s ? s.output : this.#record(t, reply);
+    await this.#post(t, output);
     this.#mark(t, s, 'thread');
   }
 
@@ -122,17 +129,9 @@ export class TurnReplies {
   // runtime cut it when it did. The cards show the text alone: whether it was a segment held until the end of the turn, the final reply or
   // a report of background work tells the owner nothing to do. An output posted before is not posted again (see Tasks.deliver), and a task
   // that ended since the output was recorded is open again for it (see record).
-  async #post(t: Topic, output: string, inputs?: string[]) {
+  async #post(t: Topic, output: string) {
     const tasks = this.#topics.tasks;
-    const { task, body } = tasks.output(output);
-    if (isSilentReply(body as ReplyBody)) {
-      if (!inputs || tasks.state(task) !== 'open') return;
-      const waiting = t.awaitingReply?.some((id) => inputs.includes(id));
-      const resident =
-        this.#store.residents.has(t.id) &&
-        inputs.some((id) => messageOfInput(id) !== undefined && !t.residentCommands?.includes(id));
-      if (!waiting && !resident) return;
-    }
+    const { task } = tasks.output(output);
     if (tasks.state(task) !== 'open') tasks.reopen(task, 'the agent replied again');
     const d = await tasks.deliver(output, { sink: threadSinkName, to: task });
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
