@@ -3228,10 +3228,14 @@ test('handoff background reader backs off', async (t) => {
   const n = f.api.requests.length;
   await f.restart();
   await delay(150);
+  // Each is asked once, in no order: the reader and the look for panes that herdr restored, which is the snapshot and comes once for each
+  // server of herdr that the runtime meets, run side by side.
   assert.deepEqual(
-    f.api.requests.slice(n).map((r) => r.method),
-    // The snapshot is the look for panes that herdr restored, once for each server of herdr that the runtime meets.
-    ['agent.events.info', 'agent.events', 'session.snapshot'],
+    f.api.requests
+      .slice(n)
+      .map((r) => r.method)
+      .sort(),
+    ['agent.events', 'agent.events.info', 'session.snapshot'],
   );
 });
 test('per log failures and raw isolation reasons', async (t) => {
