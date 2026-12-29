@@ -160,7 +160,7 @@ export function methods({
   env: NodeJS.ProcessEnv;
   ownerChannel?: OwnerChannel;
   services?: Record<string, Service>;
-}): Omit<Methods<ClientApi>, 'ping' | 'prepareRelease' | keyof RuntimeMethods> {
+}): Omit<Methods<ClientApi>, 'ping' | 'runtimeUpdate' | 'prepareRelease' | keyof RuntimeMethods> {
   const git = gitRunner(env);
   return {
     // Writes body (base64) as <root>/<dir>/<name> and resolves to the absolute path of the file. root is a .herdr-bridge directory: it gets a

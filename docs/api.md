@@ -627,7 +627,13 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 控制面在 GitHub 上找到要更新到的发布版后，回答 200 和 `{release, from}`：要更新到的发布版 ID 和现在运行的发布版 ID。之后的步骤在后台进行：控制面下载安装包并检查它能加载（可能要几分钟），再请客户端准备，然后重启一次；进展和结果看 `/api/state` 的 `update`。
 
-拒绝时是 400 和 `{error}`：控制面不是按发布版安装的、另一次更新还没结束、已经在运行这个发布版、GitHub 上找不到这个发布版或者它缺少 `.sha256`、GitHub 拒绝了请求。回答之后安装包下载失败、校验不一致、新的发布版在控制面上加载不了时，这次更新以失败结束（`update` 的 `state` 是 `failed`，`error` 写明原因）。这些情况下都没有任何客户端收到请求。
+不带 `to` 且已是最新发布版时，回答 200 和 `{release, from, unchanged: true}`，不启动切换。
+
+拒绝时是 400 和 `{error}`：控制面不是按发布版安装的、另一次更新还没结束、已经在运行显式指定的发布版、GitHub 上找不到这个发布版或者它缺少 `.sha256`、GitHub 拒绝了请求。回答之后安装包下载失败、校验不一致、新的发布版在控制面上加载不了时，这次更新以失败结束（`update` 的 `state` 是 `failed`，`error` 写明原因）。这些情况下都没有任何客户端收到请求。
+
+`POST /api/runtime-update` 使用相同的所有者鉴权。请求体为 `{runtime?, to?}`，默认选内置运行时的最新正式版。接受时返回 `{id}`，不支持的运行时、无效提交格式或有更新正在进行时返回 400。普通 `norn update` 在 norn 更新成功或同版跳过后调用它。两个接口可独立使用。
+
+`/api/state` 的可选字段 `runtimeUpdate` 保存操作 ID、运行时名、状态（`preparing`、`running`、`done`、`failed`）、机器进度、已确定的目标和失败原因。`done` 时可能还有离线机器处于 `pending`，见[运行时更新](releases.md#运行时更新)。`GET /api/client/runtime-assets/<SHA-256>` 只接受机器 token，只为执行中的机器提供本次目标的文件。
 
 客户端还用两个只认机器 token 的接口取控制面运行的发布版和它的安装包（`GET /api/client/release`、`GET /api/client/release/<ID>`），它们不随版本变化，见 [发布和更新](releases.md)的「不随版本变化的部分」。
 

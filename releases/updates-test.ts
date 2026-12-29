@@ -177,7 +177,8 @@ test('one update runs at a time, the control plane does not update to the releas
     await updates.start();
     await assert.rejects(updates.start(), new RegExp(`正在更新到 ${x}`));
     await until(() => cp.restarts.length, 'the first update switches');
-    await assert.rejects(cp.updates(x).start(), new RegExp(`控制面已经在运行 ${x}`));
+    assert.deepEqual(await cp.updates(x).start(), { release: x, from: x, unchanged: true });
+    await assert.rejects(cp.updates(x).start(x), new RegExp(`控制面已经在运行 ${x}`));
     const checkout = new Updates({ ...cp.updates().deps, installed: null });
     await assert.rejects(checkout.start(), /控制面不是按发布版安装的/);
     assert.equal(checkout.running(), null);

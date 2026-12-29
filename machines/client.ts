@@ -16,7 +16,7 @@ import type { RuntimeConfig } from './runtime-client.ts';
 import { parseServices } from './services.ts';
 import type { Service } from './services.ts';
 import { ClientRelease, releaseUrl } from '../releases/follow.ts';
-import { installation, releaseOf } from '../releases/release.ts';
+import { installation, releaseOf, saveBody } from '../releases/release.ts';
 import { keepNornWrapper } from '../releases/norn-wrapper.ts';
 // The Bridge client of a machine (bin/bridge-client.ts runs it, one per machine, as a user service). It dials the control plane at
 // the url of its config with the machine's token and stays connected over one WebSocket (see link.ts and clients.ts), does on this
@@ -319,7 +319,8 @@ export function run(
     services = {},
     ownerChannel,
     runtime,
-  }: Pick<Config, 'url' | 'token' | 'services'> & { ownerChannel?: string; runtime: string },
+    runtimeUpdate,
+  }: Pick<Config, 'url' | 'token' | 'services'> & { ownerChannel?: string; runtime: string; runtimeUpdate?: boolean },
   log: (s: string) => void,
   methods: (signal: AbortSignal) => Methods<ClientApi>,
   release: Pick<ClientRelease, 'hello' | 'connected' | 'refused'>,
@@ -365,6 +366,7 @@ export function run(
             services: Object.keys(services),
             ...(ownerChannel && { ownerChannel }),
             runtime,
+            ...(runtimeUpdate && { runtimeUpdate: true }),
             ...release.hello(),
           },
           { timeoutMs: 10000 },
@@ -538,12 +540,26 @@ export async function main(argv: string[], env = process.env) {
     ),
   );
   peer = run(
-    { ...config, ownerChannel: ownerChannel?.name, runtime: runtime.name },
+    { ...config, ownerChannel: ownerChannel?.name, runtime: runtime.name, runtimeUpdate: !!runtime.updater },
     log,
     (signal) => ({
       ping: () => ({}),
       ...methods({ env: shellEnv, ownerChannel, services: config.services }),
       ...runtimeMethods(runtime, local, signal),
+      runtimeUpdate: ({ runtime: name, request }) => {
+        if (name !== runtime.name || !runtime.updater) throw Error('运行时不支持更新');
+        return runtime.updater(request, async (sha256, file) => {
+          if (!/^[0-9a-f]{64}$/.test(sha256)) throw Error('无效的 SHA-256');
+          const url = new URL('runtime-assets/' + sha256, releaseUrl(config.url));
+          const response = await fetch(url, {
+            headers: { authorization: 'Bearer ' + config.token },
+            redirect: 'error',
+            signal: AbortSignal.timeout(600000),
+          });
+          if (!response.ok) throw Error('下载运行时失败，控制面回答 ' + response.status);
+          await saveBody(response, file);
+        });
+      },
       prepareRelease: ({ release: named }) => {
         const valid = releaseOf(named);
         if (!valid) throw Object.assign(Error('发布版无效'), { code: 'invalid_params' });

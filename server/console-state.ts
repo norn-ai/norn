@@ -63,6 +63,7 @@ export type ConsoleState = {
   release: { id: string; commit: string } | null;
   // The latest update to a release and how it went, null before the first (see updates.ts).
   update: UpdateRecord | null;
+  runtimeUpdate?: import('../releases/runtime-updates.ts').RuntimePlan;
   registration: ReturnType<Registrations['status']>;
   machines: ConsoleMachine[];
   apps: ReturnType<Platforms['status']>[];

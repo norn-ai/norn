@@ -1,3 +1,5 @@
+import { RuntimeUpdates } from '../releases/runtime-updates.ts';
+import { runtimeReleases } from '../runtimes/index.ts';
 import { skillFiles } from '../capabilities/machine-files.ts';
 import { ownerChannel } from '../capabilities/owner-channel.ts';
 import http from 'node:http';
@@ -486,6 +488,7 @@ async function state(): Promise<ConsoleState> {
     version: '0.1.0',
     release: installed && { id: installed.release, commit: installed.commit },
     update: updates.status(),
+    runtimeUpdate: runtimeUpdates.plan,
     registration: registrations.status(),
     machines: store.data.machines.map(({ tokenHash, ...m }) => ({
       ...m,
@@ -649,6 +652,21 @@ const clients = new Clients(store.machines, {
     notice: (m, params) => network.notice(m, params),
   },
 });
+const runtimeUpdates = new RuntimeUpdates({
+  dir,
+  source: releases,
+  sources: runtimeReleases,
+  machines: () => store.data.machines,
+  connection: (id) => {
+    const client = clients.live.get(id);
+    if (!store.data.machines.some((m) => m.id === id && m.enabled)) return;
+    // A returning client follows norn first. Its next hello will announce the current release.
+    if (installed && client?.release && client.release !== installed.release) return;
+    return client;
+  },
+  call: (id, runtime, request) => clients.call(machine(id), 'runtimeUpdate', { runtime, request }),
+});
+const runtimeAssets = '/api/client/runtime-assets/';
 function equal(a: string | undefined, b: string) {
   const x = Buffer.from(a || ''),
     y = Buffer.from(b || '');
@@ -730,6 +748,21 @@ const server = http.createServer(async (req, res) => {
       if (!clients.machineOf(req.headers.authorization?.replace(/^Bearer /, '') || ''))
         return json(res, 401, { error: 'token 无效' });
       return updates.answerRelease(p, res);
+    }
+    if (req.method === 'GET' && p.startsWith(runtimeAssets)) {
+      const m = clients.machineOf(req.headers.authorization?.replace(/^Bearer /, '') || '');
+      if (!m) return json(res, 401, { error: 'token 无效' });
+      const file = runtimeUpdates.asset(m.id, p.slice(runtimeAssets.length));
+      if (!file || !fs.existsSync(file)) return json(res, 404, { error: '没有这个运行时文件' });
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': fs.statSync(file).size,
+        'cache-control': 'no-store',
+      });
+      fs.createReadStream(file)
+        .on('error', () => res.destroy())
+        .pipe(res);
+      return;
     }
     // An event for an automation task triggered by external events. The secret of the task is all that lets it in, so it comes before the
     // check of cross-site requests and the login: a sender is no browser, and has neither an Origin of this site nor a session of the
@@ -927,7 +960,11 @@ const server = http.createServer(async (req, res) => {
     // token of a machine or an agent (see updates.ts). It answers once the control plane staged the release; the rest goes on after.
     else if (p === '/api/update') {
       if (b.to != null && typeof b.to !== 'string') throw Error('to 应为提交哈希');
+      if (runtimeUpdates.active()) throw Error('正在更新运行时');
       result = await updates.start(b.to ?? undefined);
+    } else if (p === '/api/runtime-update') {
+      if (updates.busy || updates.status()?.state === 'switching') throw Error('正在更新 norn');
+      result = runtimeUpdates.start(b.runtime, b.to);
     } else if (p === '/api/apps/registration/start') {
       result = registrations.start(b);
     } else if (p === '/api/apps/registration/cancel') {
@@ -1054,6 +1091,10 @@ const server = http.createServer(async (req, res) => {
 const settling = setInterval(() => {
   if (updates.status()?.state !== 'switching') clearInterval(settling);
 }, 5000);
+const updatingRuntime = setInterval(() => {
+  if (runtimeUpdates.plan && !updates.busy && updates.status()?.state !== 'switching')
+    void runtimeUpdates.tick().catch((e) => store.log('更新', e.message, 'error'));
+}, 2000);
 const judging = setInterval(() => void messages.sweep(), 5000);
 // Every 10 seconds: the sessions give inputs that wait to agents that were not reached, close what closed sessions hold and drop the old ones
 // (see Sessions.tick), the runs through the interface that took too long
@@ -1095,6 +1136,7 @@ function stop() {
   clearInterval(settling);
   clearInterval(sweeping);
   clearInterval(judging);
+  clearInterval(updatingRuntime);
   clearInterval(runTicking);
   clearTimeout(firstSweep);
   scheduleEvents.stop();

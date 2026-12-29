@@ -1,3 +1,4 @@
+import type { RuntimeRequest, RuntimeResult } from './runtime-update.ts';
 // The one WebSocket between the control plane and the client of a machine (see clients.ts and client.ts) carries requests both ways,
 // several at a time, each a JSON text frame. A request is {id, method, params}; its answer has the same id and {result} or
 // {error:{message, code}}. Each side numbers its own requests, so a frame with a method is a request of the other side and one without
@@ -94,6 +95,8 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // restored what attach takes to go on with the agent that herdr restored. attach keeps its shape. A client of 23 from before sends neither,
 // so the session ends when herdr restarts, as before. A control plane of 23 from before ignores both and ends the session too, and never
 // attaches what restored names. So either side may be updated first.
+// Still 23: only clients that advertise runtimeUpdate in hello receive the optional runtimeUpdate request.
+// Older clients omit it and continue to follow norn. Older control planes ignore the flag.
 export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
@@ -275,6 +278,8 @@ export type ClientApi = OwnerApi & {
   deliverNotice: { params: Timed<{ notice: CallNotice }>; result: { response: object } };
   // networkAgents: the agents of the runtime as the network lists them to other machines (see AgentNetwork.agents), with the same codes.
   networkAgents: { params: Timed<{}>; result: { agents: object[] } };
+  // Only clients that advertise this method can be asked to probe, start or report a runtime update.
+  runtimeUpdate: { params: Timed<{ runtime: string; request: RuntimeRequest }>; result: RuntimeResult };
   // prepareRelease: stages release on this machine from the control plane and checks that it loads (see ClientRelease.prepare in
   // follow.ts), without switching to it: the client switches once the control plane runs it. A release that did not come up here before is
   // tried again, since the owner asked for the update. It rejects with code not_installed on a machine that does not run an installed
@@ -299,6 +304,7 @@ export type ControlApi = {
       services: string[];
       ownerChannel?: string;
       runtime: string;
+      runtimeUpdate?: boolean;
       release: string | null;
       failedReleases: string[];
     };

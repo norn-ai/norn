@@ -35,6 +35,7 @@ const layers = [
     'bin',
     'releases/norn-command.ts',
     'releases/updates.ts',
+    'releases/runtime-updates.ts',
     'releases/github.ts',
     'releases/pack.ts',
   ],

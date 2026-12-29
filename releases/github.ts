@@ -43,7 +43,7 @@ const maxRedirects = 20;
 // GETs url, through proxy when one is given, following its redirects unless redirect is manual. timeoutMs bounds all of it, reading the
 // body of the answer included. An answer of 400 or more rejects with its status, and the page that comes with it is left out: GitHub
 // answers with HTML.
-async function get(url: string, { proxy, timeoutMs = 30000, redirect = 'follow' }: Options = {}) {
+export async function get(url: string, { proxy, timeoutMs = 30000, redirect = 'follow' }: Options = {}) {
   const signal = AbortSignal.timeout(timeoutMs);
   let at = url;
   let res = await request(at, proxy, signal);
@@ -113,7 +113,7 @@ export async function findRelease(source: Source, to?: string): Promise<Publishe
 
 // The id of the latest release. github.com answers /releases/latest with a redirect to the page of the tag of the latest release, which
 // names it, so the redirect is read and not followed; a repository without releases redirects to its list of releases instead.
-async function latestRelease(source: Source) {
+export async function latestTag(source: Source) {
   const url = `${source.site}/${source.repo}/releases/latest`;
   const res = await get(url, { proxy: source.proxy, redirect: 'manual' });
   res.destroy();
@@ -121,7 +121,10 @@ async function latestRelease(source: Source) {
   if (res.statusCode! < 300 || !location) throw Error(`GitHub 对 ${url} 回答 ${res.statusCode}，没有指向最新的发布版`);
   const tag = /\/releases\/tag\/([^/]+)$/.exec(new URL(location, url).pathname)?.[1];
   if (!tag) throw Error(`仓库 ${source.repo} 还没有发布版`);
-  const name = decodeURIComponent(tag),
+  return decodeURIComponent(tag);
+}
+async function latestRelease(source: Source) {
+  const name = await latestTag(source),
     id = name.replace(/^norn-/, '');
   if (!name.startsWith('norn-') || !isReleaseId(id)) throw Error(`最新的发布版 ${name} 不是 norn 的发布版`);
   return id;

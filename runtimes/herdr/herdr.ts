@@ -8,12 +8,13 @@ import type { Queries, RuntimeErrorCode } from './terminal.ts';
 import { herdrResult, runHerdr } from './program.ts';
 import { listedAgents, reply, request, toolCall } from './mapping.ts';
 import type { HerdrReply, HerdrRequest, HerdrSnapshot, HerdrToolCall } from './mapping.ts';
+import { herdrUpdater } from './update.ts';
 import { Relay, relayMethods } from './relay.ts';
 
 // The settings of the herdr runtime in the client's config: bin, the path of the herdr program (absolute, or under the home directory
-// with ~/), and session, the herdr session whose agents the runtime runs.
-export type HerdrSettings = { bin: string; session: string };
-const defaultSettings: HerdrSettings = { bin: '~/.local/bin/herdr', session: 'default' };
+// with ~/), session, the herdr session whose agents the runtime runs, and update, whether norn may update that installation.
+export type HerdrSettings = { bin: string; session: string; update: boolean };
+const defaultSettings: HerdrSettings = { bin: '~/.local/bin/herdr', session: 'default', update: false };
 const sessionName = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/;
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -22,12 +23,13 @@ export function herdrSettings(settings: unknown): HerdrSettings {
   if (settings === undefined) return defaultSettings;
   if (!isObject(settings))
     throw Error('herdr 运行时的 settings 必须是对象：{"bin": Herdr 程序的路径, "session": Herdr session 名称}');
-  const { bin = defaultSettings.bin, session = defaultSettings.session } = settings;
+  const { bin = defaultSettings.bin, session = defaultSettings.session, update = defaultSettings.update } = settings;
   if (typeof bin !== 'string' || !/^(~\/|\/)/.test(bin))
     throw Error('herdr 运行时的 settings.bin 必须是 Herdr 程序的绝对路径或 ~/ 开头的路径');
   if (typeof session !== 'string' || !sessionName.test(session))
     throw Error('herdr 运行时的 settings.session 必须是 Herdr session 名称：英文字母、数字、- 和 _，字母或数字开头');
-  return { bin, session };
+  if (typeof update !== 'boolean') throw Error('herdr 运行时的 settings.update 必须为布尔值');
+  return { bin, session, update };
 }
 
 export default function herdr(settings: unknown, context: RuntimeContext): Runtime {
@@ -37,6 +39,7 @@ export default function herdr(settings: unknown, context: RuntimeContext): Runti
     name: 'herdr',
     fields: ['HERDR_PANE_ID', 'HERDR_SESSION'],
     network: terminal.network,
+    updater: herdrUpdater(options),
     open: async ({ create, ...scope }) => {
       const { DurableRuntime } = await import('./durable-runtime.ts');
       const { databasePath } = await import('./runtime-store.ts');
@@ -55,7 +58,7 @@ export default function herdr(settings: unknown, context: RuntimeContext): Runti
   };
 }
 
-export type HerdrOptions = HerdrSettings & RuntimeContext;
+export type HerdrOptions = Pick<HerdrSettings, 'bin' | 'session'> & RuntimeContext;
 // herdr's result for args, or a rejection with herdr's own code.
 type HerdrCommand = <T>(args: string[], timeoutMs?: number) => Promise<T>;
 export function herdrQueries({ bin, session, env, log }: HerdrOptions): Queries {

@@ -71,7 +71,7 @@ export class Updates {
   // Starts an update to the latest release, or to that of commit to, and resolves once the control plane found the release on GitHub: to
   // the release and the one that the control plane runs now. The rest goes on after it answered (see finish), and the record of the update
   // tells how it goes, since downloading the release can take minutes, longer than a request should wait. It rejects, having told no one,
-  // when the control plane is not installed from releases, updates already, runs that release, or cannot find it.
+  // when the control plane is not installed from releases, updates already, runs the explicitly requested release, or cannot find it.
   async start(to?: string) {
     const { installed, find, log, now } = this.deps;
     if (!installed) throw Error('控制面不是按发布版安装的（见 docs/releases.md），不能自己更新');
@@ -80,6 +80,10 @@ export class Updates {
     let release: Published;
     try {
       release = await find(to);
+      if (release.id === installed.release && to === undefined) {
+        this.busy = null;
+        return { release: release.id, from: installed.release, unchanged: true };
+      }
       if (release.id === installed.release) throw Error(`控制面已经在运行 ${release.id}`);
     } catch (e) {
       this.busy = null;

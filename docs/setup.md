@@ -156,7 +156,9 @@ Bridge 在机器上做的每件事（调用 Herdr CLI、建目录、写入和删
 
    运行这台机器上 Agent 的是配置里的 `runtime` 项：`module` 是运行时模块文件的绝对路径或 `~/` 开头的路径（`~/` 是这台机器的 home 目录），`settings` 是原样交给模块的对象，两项都可以省略；整个 `runtime` 省略时用自带的 Herdr 运行时（`runtimes/herdr/`）。
 
-   Herdr 运行时的 `settings` 有两项：`bin` 是 Herdr 程序的路径，默认 `~/.local/bin/herdr`，装在别处时写绝对路径或 `~/` 开头的路径；`session` 是它连接的 Herdr session，默认 `default`，例如 `"runtime": {"settings": {"bin": "~/bin/herdr", "session": "work"}}`。Herdr 的路径和 session 只写在这台机器自己的配置里，管理台不再设置 session。
+   Herdr 运行时的 `settings.bin` 是 Herdr 程序的路径，默认 `~/.local/bin/herdr`，装在别处时写绝对路径或 `~/` 开头的路径；`session` 是它连接的 Herdr session，默认 `default`，例如 `"runtime": {"settings": {"bin": "~/bin/herdr", "session": "work"}}`。Herdr 的路径和 session 只写在这台机器自己的配置里，管理台不再设置 session。
+
+   `runtime.settings.update` 是布尔值，默认 `false`。确认这台机器只运行一个 Herdr 会话、`bin` 是可替换的普通文件且与运行中的服务一致后，可在原有设置中加上 `"update": true`。保留原来的 `bin` 和 `session`。重新启动 norn 客户端读取配置，保持 Herdr 服务运行。依赖和首次启用步骤见[运行时更新](releases.md#运行时更新)。
 
    配置里旧的顶层 `herdr` 项已经不用，客户端遇到它拒绝启动，并说明怎样改成 `runtime.settings.bin`。
 

@@ -42,11 +42,13 @@ const defaultCommands: Deps['commands'] = {
 
 const usage = `用法：
   norn update [--to <提交>]
+  norn update --runtime <名称> [--to <提交>]
   norn client update
   norn task | message | schedule | skill | knowledge | call ...
   norn -h | --help
 
-norn update         在控制面所在的机器上运行：让控制面和所有机器更新到最新的发布版，或者 --to 给出的提交的发布版
+norn update         在控制面所在的机器上运行。先更新 norn，成功后更新已开启的运行时。--to 单独使用时只更新 norn
+                    到指定提交。--runtime 只更新指定运行时。两者一起使用时将该运行时切换到指定提交
                     （完整的提交哈希或者至少前 12 位），回滚也用它。它用本机状态目录里的访问密钥请本机的控制面
                     （http://127.0.0.1:$PORT，PORT 不设时是 8080）更新，然后跟到更新结束，写出每台机器的情况。
 norn client update  让这台机器的客户端跟上控制面运行的发布版，不管客户端是否在运行、是否连着控制面，也包括以前在这台
@@ -98,7 +100,11 @@ export async function main(argv: string[], given: Partial<Deps> = {}) {
     return 2;
   }
   try {
-    return command.client ? await updateClient(deps) : await update(command.to, deps);
+    if (command.client) return await updateClient(deps);
+    if (command.runtime) return await updateRuntime(command.runtime, command.to, deps);
+    const status = await update(command.to, deps);
+    if (status !== 0 || command.to) return status;
+    return await updateRuntime(undefined, undefined, deps);
   } catch (e) {
     deps.err.write(`norn: ${e.message}\n`);
     return 1;
@@ -109,7 +115,9 @@ function parse(argv: string[]) {
   if (argv.length === 2 && argv[0] === 'client' && argv[1] === 'update') return { client: true };
   if (argv[0] !== 'update') return null;
   if (argv.length === 1) return { client: false };
-  if (argv.length === 3 && argv[1] === '--to') return { client: false, to: argv[2] };
+  if (argv[1] === '--runtime' && argv[2] && (argv.length === 3 || (argv.length === 5 && argv[3] === '--to' && argv[4])))
+    return { client: false, runtime: argv[2], to: argv[4] };
+  if (argv.length === 3 && argv[1] === '--to' && argv[2]) return { client: false, to: argv[2] };
   return null;
 }
 
@@ -155,8 +163,8 @@ function controlPlane(deps: Deps) {
 }
 type ControlPlane = ReturnType<typeof controlPlane>;
 // What norn reads of the answers of the control plane: the update that it started, and the state (see ConsoleState).
-type Started = { release: string; from: string };
-type State = Pick<ConsoleState, 'update' | 'machines'>;
+type Started = { release: string; from: string; unchanged?: boolean };
+type State = Pick<ConsoleState, 'update' | 'machines' | 'runtimeUpdate'>;
 
 // What a machine answered when it was asked to prepare (see MachineUpdate in updates.ts), once it answered.
 const prepared = (m: MachineUpdate) =>
@@ -172,12 +180,48 @@ const prepared = (m: MachineUpdate) =>
 // the switch, and whether the machines run the release once the control plane does. Resolves to 1 when a machine could not run it.
 async function update(to: string | undefined, deps: Deps) {
   const call = controlPlane(deps),
-    { release, from } = await call<Started>('/api/update', to ? { to } : {});
+    { release, from, unchanged } = await call<Started>('/api/update', to ? { to } : {});
+  if (unchanged) {
+    deps.out.write(`norn 已运行 ${release}，跳过\n`);
+    return 0;
+  }
   deps.out.write(`开始更新到 ${release}（控制面现在运行 ${from}）\n`);
   const done = await followUpdate(release, call, deps);
   deps.out.write(`控制面已运行 ${release}\n`);
   const ready = done.machines.filter((m) => m.state === 'ready').map((m) => m.name);
   return followMachines(release, new Set(ready), call, deps);
+}
+
+async function updateRuntime(runtime: string | undefined, to: string | undefined, deps: Deps) {
+  const call = controlPlane(deps);
+  const { id } = await call<{ id: string }>('/api/runtime-update', { runtime, to });
+  const reported = new Map<string, string>();
+  const labels = {
+    pending: '待更新',
+    ready: '已就绪',
+    running: '更新中',
+    done: '已更新',
+    skipped: '跳过',
+    failed: '失败',
+    unknown: '结果不明',
+  };
+  let target: string | undefined;
+  for (;;) {
+    const plan = (await readState(call, deps)).runtimeUpdate;
+    if (!plan || plan.id !== id) throw Error('控制面没有这次运行时更新的记录，结果不明');
+    if (plan.target && !target) {
+      target = plan.target.commit;
+      deps.out.write(`${plan.runtime} 目标提交 ${target}\n`);
+    }
+    for (const m of plan.machines) {
+      const line = `${m.name}：${labels[m.state]}（${m.message}）\n`;
+      if (line !== reported.get(m.name)) deps.out.write(line);
+      reported.set(m.name, line);
+    }
+    if (plan.state === 'failed') throw Error(plan.error ?? '运行时更新失败');
+    if (plan.state === 'done') return 0;
+    await deps.sleep(pollMs);
+  }
 }
 
 // Follows the update to release until the control plane says that it is done, and resolves to its record; rejects with why when it

@@ -34,6 +34,7 @@ export type Runtime = {
   name: string;
   fields: string[];
   network?: AgentNetwork;
+  updater?: import('./runtime-update.ts').RuntimeUpdater;
   open(scope: {
     address: string;
     machine: string;

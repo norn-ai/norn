@@ -53,6 +53,7 @@ type Live = {
   services: string[];
   ownerChannel?: string;
   runtime?: string;
+  runtimeUpdate?: boolean;
   release: string | null;
   failedReleases: string[];
 };
@@ -284,6 +285,7 @@ export class Clients {
       services,
       ownerChannel,
       runtime,
+      runtimeUpdate,
       release,
       failedReleases,
     }: ControlApi['hello']['params'],
@@ -313,6 +315,7 @@ export class Clients {
         services: announced(services),
         ownerChannel: announcedChannel(ownerChannel),
         runtime: announcedRuntime(runtime),
+        runtimeUpdate: runtimeUpdate === true,
         release: announcedRelease(release),
         failedReleases: announcedFailures(failedReleases),
       };

@@ -1622,6 +1622,11 @@ test("an update is the owner's alone: the access key or the console may ask for 
         assert.deepEqual(await call(p, who), { status: 401, body: { error: 'token 无效' } }, `${p} ${who}`);
     assert.equal((await call('/api/client/release', token)).status, 404);
     assert.equal((await call('/api/client/release/0f9e8d7c6b5a', token)).status, 404);
+    assert.equal((await call('/api/runtime-update', token, {})).status, 401);
+    assert.equal((await call('/api/runtime-update', key, { runtime: 'missing' })).status, 400);
+    const asset = '/api/client/runtime-assets/' + 'a'.repeat(64);
+    assert.equal((await call(asset, key)).status, 401);
+    assert.equal((await call(asset, token)).status, 404);
     const { release, update } = (await call('/api/state', key)).body;
     assert.deepEqual([release, update], [null, null]);
   } finally {

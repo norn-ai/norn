@@ -147,6 +147,7 @@ Bridge 在机器上做的事都经那台机器的客户端完成，客户端的�
 | `placeSkills` | 放置 skill，见 [Skill](skills.md) 的「放置 skill」 |
 | `stockSkill` | 把一个 skill 放进存放目录：Agent 用 `norn skill read` 读的，或者对齐时缺的、变了的 |
 | `compareSkills`、`pruneSkills` | 对齐存放目录，见 [Skill](skills.md) 的「和平台对齐」 |
+| `runtimeUpdate` | 检查资格、开始或查询运行时更新，见下文 |
 | `prepareRelease` | 从控制面准备一个发布版并检查它能加载，不切换，见 [发布和更新](releases.md) 的「更新」 |
 
 Bridge 给的路径是绝对路径或 `~/` 开头，`~/` 由客户端按它所在机器的 home 展开。运行命令的方法返回原始结果（退出码、标准输出和标准错误的最后 2000 个字符），解析运行时的错误码（`agent_blocked`、`agent_not_ready`、`dirty_worktree_requires_force` 等）、决定什么时候做什么，都只在 Bridge 里（`machines/operations.ts` 的 `operations`、`topics/topics.ts`、`capabilities/task-routing.ts`）。
@@ -172,6 +173,20 @@ Bridge 给的路径是绝对路径或 `~/` 开头，`~/` 由客户端按它所�
     - `--dangerously-bypass-hook-trust` 让 Codex 不经确认就运行 `~/.codex/hooks.json` 里启用的 hook（hooks.json 里有新增或改动的 hook 时，例如 Herdr 更新了它的集成之后，Codex 启动时停在「Hooks need review」界面等人确认，飞书话题回答不了这个界面，话题就一直不能就绪；在 Codex 0.159.2 上实测；这些 hook 是所有者自己的）。
   - Herdr 原样传递只含字母、数字和 `@%_+=:,./-` 的参数，这些参数不需要加引号。
 Herdr 遇到不存在的 `--cwd` 会退回 home 目录，所以话题的工作目录一定是 `prepareWorkspace` 返回的、已经存在的目录；保存绑定时不创建目录。
+
+### 运行时更新
+
+协议仍为 23。提供 `Runtime.updater` 的模块让客户端在 `hello` 中声明 `runtimeUpdate: true`。旧控制面忽略它，旧客户端不声明，仍可照常跟随 norn。只有声明能力且运行时名称匹配的客户端才会收到 `runtimeUpdate`。控制面从 `runtimes/index.ts` 取发布源。通用接口见 `machines/runtime-update.ts`。
+
+- `probe` 检查本机是否参加。开关只在客户端生效。
+- `start` 接收操作 ID 和统一的目标。模块通过客户端下载函数取文件，无需接触 token。返回 `running` 后，控制面按 ID 调用 `status`。查询不会启动任务。
+- 客户端报告 `skipped`、`done`、`failed` 或 `unknown` 和原因。任务不在运行且没有可信的结束记录时报告 `unknown`。运行时的故障通知与更新进度分开。
+
+Herdr 模块保留安装程序副本。Linux 用 `systemd-run --user` 启动独立服务，macOS 用 launchd 一次性任务。Python 程序先在临时 HOME 和命名会话中从旧版切到新版再交回。随后等到没有待回答请求、阻塞或未完成的启动，并拿到间隔五秒的两份相同快照。Agent 工作中可以继续。等待上限三十分钟，超时保留原安装。
+
+独立任务在安装目录内原子替换程序，只用 `server.live_handoff` 切换。委派 scope 通过包装程序导入，核对父进程和 scope。通过 socket 对端核实服务 PID 和运行映像，按窗格 ID、shell PID 和启动时间核对原窗格。确认接管后若窗格核对失败，执行反向交接并再次核对。无法确认归属时停止，不停止或重启正式服务。交接前最后一次检查后仍可能出现新请求，窗格身份检查无法证明每条消息都已交付。
+
+在 Linux 上用 `python3 -B runtimes/herdr/handoff_test.py <旧版程序> <新版程序>` 验证两种 scope。它在临时会话创建三个窗格，使用两个程序的副本执行交接，再注入核对失败并检查自动退回。普通 `npm test` 使用替身测试保护条件，不需要本机安装 Herdr。
 
 ### 客户端连接
 

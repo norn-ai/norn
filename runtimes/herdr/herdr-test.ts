@@ -81,13 +81,14 @@ const older = {
 };
 
 test('the settings take the program and the session of herdr, by default ~/.local/bin/herdr and default, and refuse what is not a path or a session name', () => {
-  assert.deepEqual(herdrSettings(undefined), { bin: '~/.local/bin/herdr', session: 'default' });
-  assert.deepEqual(herdrSettings({}), { bin: '~/.local/bin/herdr', session: 'default' });
+  assert.deepEqual(herdrSettings(undefined), { bin: '~/.local/bin/herdr', session: 'default', update: false });
+  assert.deepEqual(herdrSettings({}), { bin: '~/.local/bin/herdr', session: 'default', update: false });
   assert.deepEqual(herdrSettings({ bin: '/opt/herdr/bin/herdr', session: 'work_2' }), {
     bin: '/opt/herdr/bin/herdr',
     session: 'work_2',
+    update: false,
   });
-  assert.deepEqual(herdrSettings({ bin: '~/bin/herdr' }), { bin: '~/bin/herdr', session: 'default' });
+  assert.deepEqual(herdrSettings({ bin: '~/bin/herdr' }), { bin: '~/bin/herdr', session: 'default', update: false });
   for (const settings of ['herdr', [], null, { bin: 'herdr' }, { bin: 3 }, { session: '' }, { session: '../x' }])
     assert.throws(() => herdrSettings(settings), /herdr 运行时的 settings/, JSON.stringify(settings));
 });

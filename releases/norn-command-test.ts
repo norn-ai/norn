@@ -97,8 +97,11 @@ async function updatingServer(steps: [number, Json | typeof down][]) {
   const looks = steps.flatMap(([times, step]) => Array<Json | typeof down>(times).fill(step));
   return fakeServer((method, p) => {
     if (method === 'POST' && p === '/api/update') return [200, { release: x, from: w }];
+    if (p === '/api/runtime-update') return [200, { id: 'run' }];
     const step = looks.length > 1 ? looks.shift() : looks[0];
-    return step === down ? down : [200, step];
+    return step === down
+      ? down
+      : [200, { ...step, runtimeUpdate: { id: 'run', runtime: 'demo', state: 'done', machines: [] } }];
   });
 }
 // The access key of a control plane in a new state directory, with what norn needs to reach the control plane on port.
@@ -184,8 +187,9 @@ test('norn update follows the update for as long as the control plane says that 
           run.out,
           new RegExp(`^开始更新到 ${x}（控制面现在运行 ${w}）\n控制面准备好了 ${x}，请 machine-a、machine-b 准备\n`),
         );
+        assert.equal(cp.requests.filter((r) => r.path === '/api/runtime-update').length, status === 0 ? 1 : 0);
         if (status === 0)
-          assert.match(run.out, new RegExp(`控制面已运行 ${x}\nmachine-a：已运行 ${x}\nmachine-b：已运行 ${x}\n$`));
+          assert.match(run.out, new RegExp(`控制面已运行 ${x}\nmachine-a：已运行 ${x}\nmachine-b：已运行 ${x}\n`));
       } finally {
         cp.close();
       }
@@ -365,4 +369,49 @@ test('norn client update ends with status 1 when the release does not come up an
   } finally {
     m.close();
   }
+});
+test('a default update skips unchanged norn before updating the runtime, while --runtime alone passes the requested commit and reports failures', async () => {
+  const key = accessKey();
+  for (const explicit of [false, true]) {
+    const cp = await fakeServer((_method, p) => {
+      if (p === '/api/update') return [200, { release: x, from: x, unchanged: true }];
+      if (p === '/api/runtime-update') return [200, { id: 'run' }];
+      return [
+        200,
+        {
+          runtimeUpdate: {
+            id: 'run',
+            runtime: 'demo',
+            state: explicit ? 'failed' : 'done',
+            error: 'failed verification',
+            machines: [
+              { name: 'a', state: 'skipped', message: 'disabled' },
+              { name: 'b', state: 'pending', message: 'offline' },
+            ],
+          },
+        },
+      ];
+    });
+    try {
+      const result = await norn(explicit ? ['update', '--runtime', 'demo', '--to', x] : ['update'], {
+        env: key.env(cp.port),
+      });
+      assert.equal(result.status, explicit ? 1 : 0, result.err);
+      assert.deepEqual(
+        cp.requests.filter((r) => r.method === 'POST').map((r) => [r.path, r.body]),
+        explicit
+          ? [['/api/runtime-update', { runtime: 'demo', to: x }]]
+          : [
+              ['/api/update', {}],
+              ['/api/runtime-update', {}],
+            ],
+      );
+      assert.match(result.out, /a.*跳过.*disabled/);
+      assert.match(result.out, /b.*待更新/);
+      if (explicit) assert.match(result.err, /failed verification/);
+    } finally {
+      cp.close();
+    }
+  }
+  key.remove();
 });

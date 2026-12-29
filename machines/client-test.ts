@@ -101,6 +101,7 @@ test('the client loads the owner channel module of its config, names the channel
       services: [],
       ownerChannel: 'fake-chat',
       runtime: 'herdr',
+      runtimeUpdate: true,
       release: null,
       failedReleases: [],
     });
@@ -124,6 +125,7 @@ test('the client loads the owner channel module of its config, names the channel
       host: os.hostname(),
       services: [],
       runtime: 'herdr',
+      runtimeUpdate: true,
       release: null,
       failedReleases: [],
     });
@@ -188,6 +190,7 @@ test('the client announces the names of the services of its config in its hello 
       host: os.hostname(),
       services: ['notes'],
       runtime: 'herdr',
+      runtimeUpdate: true,
       release: null,
       failedReleases: [],
     });
@@ -251,6 +254,7 @@ test('the client dials the URL of its config with its token, says hello with its
       host: os.hostname(),
       services: [],
       runtime: 'herdr',
+      runtimeUpdate: true,
       release: null,
       failedReleases: [],
     });
@@ -663,6 +667,8 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'releases/norn-wrapper.ts',
       'releases/release.ts',
       'runtimes/herdr/herdr.ts',
+      'runtimes/herdr/platform.ts',
+      'runtimes/herdr/update.ts',
       'runtimes/herdr/mapping.ts',
       'runtimes/herdr/program.ts',
       'runtimes/herdr/relay.ts',

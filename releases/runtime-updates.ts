@@ -1,0 +1,190 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { digestOf } from './release.ts';
+import { buffer } from 'node:stream/consumers';
+import { get, latestTag, downloadTo, type Source } from './github.ts';
+import type { Machine } from '../machines/contracts.ts';
+import type {
+  RuntimeSource,
+  RuntimeRequest,
+  RuntimeResult,
+  RuntimeAsset,
+  RuntimeTarget,
+} from '../machines/runtime-update.ts';
+
+type Deps = {
+  dir: string;
+  source: Source;
+  sources: RuntimeSource[];
+  machines: () => Machine[];
+  connection: (id: string) => { runtime?: string; runtimeUpdate?: boolean } | undefined;
+  call: (id: string, runtime: string, request: RuntimeRequest) => Promise<RuntimeResult>;
+};
+type Progress = { id: string; name: string; state: RuntimeResult['state'] | 'pending'; message: string };
+const executing = (m: Progress) => m.state === 'running';
+export type RuntimePlan = {
+  id: string;
+  runtime: string;
+  to?: string;
+  state: 'preparing' | 'running' | 'done' | 'failed';
+  target?: RuntimeTarget;
+  machines: Progress[];
+  error?: string;
+};
+
+// Only the current plan survives. A completed plan can still have offline machines to catch up.
+export class RuntimeUpdates {
+  deps: Deps;
+  file: string;
+  plan?: RuntimePlan;
+  busy = false;
+  constructor(deps: Deps) {
+    this.deps = deps;
+    this.file = path.join(deps.dir, 'runtime-update.json');
+    if (fs.existsSync(this.file)) this.plan = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+  }
+  save() {
+    fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.plan), { mode: 0o600 });
+    fs.renameSync(this.file + '.tmp', this.file);
+  }
+  active() {
+    return this.busy || this.plan?.state === 'running' || this.plan?.state === 'preparing';
+  }
+  start(runtime = this.deps.sources[0].name, to?: string) {
+    if (this.active()) throw Error('正在更新运行时');
+    if (!this.deps.sources.some((s) => s.name === runtime)) throw Error('运行时不支持更新');
+    if (to !== undefined && (typeof to !== 'string' || !/^[0-9a-f]{12,40}$/.test(to)))
+      throw Error('--to 应为至少 12 位小写十六进制提交哈希');
+    const id = randomUUID();
+    this.plan = {
+      id,
+      runtime,
+      to,
+      state: 'preparing',
+      machines: this.deps
+        .machines()
+        .filter((m) => m.enabled)
+        .map(({ id, name }) => ({ id, name, state: 'pending', message: '等待连接' })),
+    };
+    this.save();
+    return { id };
+  }
+  asset(machine: string, sha: string) {
+    const p = this.plan;
+    if (
+      !p?.machines.some((m) => m.id === machine && m.state === 'running') ||
+      !/^[a-f0-9]{64}$/.test(sha) ||
+      !Object.values(p.target!.assets).some((a) => a.sha256 === sha)
+    )
+      return;
+    return path.join(this.deps.dir, 'runtime-assets', sha);
+  }
+  async resolve(plan: RuntimePlan) {
+    const source = this.deps.sources.find((s) => s.name === plan.runtime);
+    if (!source) throw Error('没有该运行时的发布源');
+    const github = { ...this.deps.source, repo: source.repo };
+    const url = (tag: string, name: string) => [github.site, github.repo, 'releases/download', tag, name].join('/');
+    return source.resolve(
+      {
+        latest: () => latestTag(github),
+        read: async (tag, name) => buffer(await get(url(tag, name), github)),
+        cache: (tag, name, asset) => this.cache(asset, url(tag, name)),
+      },
+      plan.to,
+    );
+  }
+  async cache(asset: RuntimeAsset, url: string) {
+    const dir = path.join(this.deps.dir, 'runtime-assets');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, asset.sha256);
+    const matches = async (f: string) => fs.statSync(f).size === asset.size && (await digestOf(f)) === asset.sha256;
+    if (fs.existsSync(file) && (await matches(file))) return;
+    try {
+      await downloadTo(this.deps.source, url, file + '.part');
+      if (!(await matches(file + '.part'))) throw Error('运行时文件大小或 SHA-256 不匹配');
+      fs.renameSync(file + '.part', file);
+    } finally {
+      fs.rmSync(file + '.part', { force: true });
+    }
+  }
+  // A lost start reply is indistinguishable from a lost connection during the operation.
+  // Persist running before sending it, then only ever ask for status, even after a restart.
+  async request(plan: RuntimePlan, m: Progress, request: RuntimeRequest) {
+    const client = this.deps.connection(m.id);
+    if (!client) {
+      if (request.action !== 'status') m.state = 'pending';
+      m.message = request.action === 'status' ? '交接中断线，等待客户端报告结果' : '等待连接';
+      return;
+    }
+    if (client.runtime !== plan.runtime || !client.runtimeUpdate) {
+      if (request.action === 'status') {
+        m.state = 'unknown';
+        m.message = '当前客户端无法核实上次交接结果';
+        throw Error(m.name + '：' + m.message);
+      }
+      m.state = 'skipped';
+      m.message = '客户端未提供该运行时的更新功能';
+      return;
+    }
+    if (request.action === 'start') {
+      plan.state = 'running';
+      m.state = 'running';
+      m.message = '正在启动';
+      this.save();
+    }
+    try {
+      const result = await this.deps.call(m.id, plan.runtime, request);
+      if (
+        request.action === 'probe'
+          ? !['ready', 'skipped', 'failed', 'unknown'].includes(result.state)
+          : !['running', 'done', 'skipped', 'failed', 'unknown'].includes(result.state)
+      )
+        throw Error('运行时更新回答无效');
+      m.state = result.state;
+      m.message = result.message;
+    } catch (e) {
+      if (e.code === 'disconnected' || e.code === 'client_offline' || e.timedOut) {
+        m.message = '等待客户端报告结果';
+        if (request.action === 'probe') m.state = 'pending';
+        return;
+      }
+      m.state = request.action === 'probe' ? 'failed' : 'unknown';
+      m.message = e.message;
+    }
+    if (m.state === 'unknown' || m.state === 'failed') throw Error(m.name + '：' + m.message);
+  }
+  async tick() {
+    const p = this.plan;
+    if (this.busy || !p || p.state === 'failed') return;
+    const connected = (m: Progress) => this.deps.connection(m.id);
+    if (p.state === 'done' && !p.machines.some((m) => m.state === 'pending' && connected(m))) return;
+    const before = JSON.stringify(p);
+    this.busy = true;
+    try {
+      const running = p.machines.find(executing);
+      if (running) {
+        await this.request(p, running, { action: 'status', id: p.id, target: p.target! });
+        if (executing(running)) return;
+      }
+      for (const m of p.machines) {
+        if (m.state === 'pending') await this.request(p, m, { action: 'probe' });
+      }
+      if (!p.target && p.machines.some((m) => m.state === 'ready' || m.state === 'pending')) {
+        p.target = await this.resolve(p);
+      }
+      for (const m of p.machines) {
+        if (m.state !== 'ready') continue;
+        await this.request(p, m, { action: 'start', id: p.id, target: p.target! });
+        if (executing(m)) return;
+      }
+      p.state = 'done';
+    } catch (e) {
+      p.state = 'failed';
+      p.error = e.message;
+    } finally {
+      this.busy = false;
+      if (JSON.stringify(p) !== before) this.save();
+    }
+  }
+}

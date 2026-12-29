@@ -100,6 +100,7 @@ function flaw(runtime: Partial<Runtime>) {
   if (typeof runtime.open !== 'function') return '模块的运行时缺少 open 方法';
   if (!Array.isArray(runtime.fields) || runtime.fields.some((x) => typeof x !== 'string' || !x))
     return '模块的运行时缺少 fields';
+  if (runtime.updater !== undefined && typeof runtime.updater !== 'function') return '模块的运行时 updater 应为函数';
   const network = runtime.network;
   if (network === undefined) return null;
   if (!isObject(network)) return '模块的运行时的 network 必须是对象';
