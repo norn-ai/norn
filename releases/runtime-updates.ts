@@ -16,13 +16,22 @@ import type {
 type Deps = {
   dir: string;
   source: Source;
+  release?: string;
+  now?: () => number;
   sources: RuntimeSource[];
   machines: () => Machine[];
-  connection: (id: string) => { runtime?: string; runtimeUpdate?: boolean } | undefined;
+  connection: (id: string) => { runtime?: string; runtimeUpdate?: boolean; release?: string | null } | undefined;
   call: (id: string, runtime: string, request: RuntimeRequest) => Promise<RuntimeResult>;
 };
-type Progress = { id: string; name: string; state: RuntimeResult['state'] | 'pending'; message: string };
+type Progress = {
+  id: string;
+  name: string;
+  state: RuntimeResult['state'] | 'pending';
+  message: string;
+  reportedAt?: number;
+};
 const executing = (m: Progress) => m.state === 'running';
+const stopped = (plan: RuntimePlan) => plan.state === 'failed';
 export type RuntimePlan = {
   id: string;
   runtime: string;
@@ -115,27 +124,53 @@ export class RuntimeUpdates {
       fs.rmSync(file + '.part', { force: true });
     }
   }
+  now() {
+    return this.deps.now?.() ?? Date.now();
+  }
   // A lost start reply is indistinguishable from a lost connection during the operation.
-  // Persist running before sending it, then only ever ask for status, even after a restart.
-  async request(plan: RuntimePlan, m: Progress, request: RuntimeRequest) {
-    const client = this.deps.connection(m.id);
-    if (!client) {
-      if (request.action !== 'status') m.state = 'pending';
-      m.message = request.action === 'status' ? '交接中断线，等待客户端报告结果' : '等待连接';
-      return;
+  // Only a report from the client resets this clock. A restart or a new connection cannot.
+  waitForReport(m: Progress) {
+    const minutes = Math.max(0, Math.floor((this.now() - m.reportedAt!) / 60000));
+    if (!Number.isFinite(m.reportedAt) || minutes >= 120) {
+      m.state = 'unknown';
+      m.message = Number.isFinite(m.reportedAt)
+        ? '连续 2 小时未收到客户端报告，交接结果不明'
+        : '缺少有效的上次报告时间，交接结果不明';
+      throw Error(m.name + '：' + m.message);
     }
-    if (client.runtime !== plan.runtime || !client.runtimeUpdate) {
-      if (request.action === 'status') {
-        m.state = 'unknown';
-        m.message = '当前客户端无法核实上次交接结果';
-        throw Error(m.name + '：' + m.message);
+    m.message = `等待客户端报告结果，已等待 ${minutes} 分钟`;
+  }
+  eligible(m: Progress) {
+    const client = this.deps.connection(m.id);
+    if (this.deps.release && client?.release && client.release !== this.deps.release) return;
+    return client;
+  }
+  async request(plan: RuntimePlan, m: Progress, request: RuntimeRequest) {
+    const machine = this.deps.machines().find((item) => item.id === m.id);
+    if (request.action === 'status') {
+      // A client following a different release can still read its local record.
+      const client = this.deps.connection(m.id);
+      if (client?.runtime !== plan.runtime || !client.runtimeUpdate) return this.waitForReport(m);
+    } else {
+      if (!machine?.enabled || machine.updateRuntime !== plan.runtime) {
+        m.state = 'skipped';
+        m.message = '机器或运行时更新已停用';
+        return;
       }
-      m.state = 'skipped';
-      m.message = '客户端未提供该运行时的更新功能';
-      return;
+      const client = this.eligible(m);
+      if (!client) {
+        m.state = 'pending';
+        m.message = '等待客户端连接并跟上 norn';
+        return;
+      }
+      if (client.runtime !== plan.runtime || !client.runtimeUpdate) {
+        m.state = 'skipped';
+        m.message = '客户端未提供该运行时的更新功能';
+        return;
+      }
     }
     if (request.action === 'start') {
-      const starting: Progress = { ...m, state: 'running', message: '正在启动' };
+      const starting: Progress = { ...m, state: 'running', message: '正在启动', reportedAt: this.now() };
       try {
         this.save({ ...plan, state: 'running', machines: plan.machines.map((item) => (item === m ? starting : item)) });
       } catch (error) {
@@ -148,6 +183,7 @@ export class RuntimeUpdates {
     }
     try {
       const result = await this.deps.call(m.id, plan.runtime, request);
+      if (plan.state === 'failed') return;
       if (
         request.action === 'probe'
           ? !['ready', 'skipped', 'failed', 'unknown'].includes(result.state)
@@ -156,10 +192,13 @@ export class RuntimeUpdates {
         throw Error('运行时更新回答无效');
       m.state = result.state;
       m.message = result.message;
+      if (result.state === 'running') m.reportedAt = this.now();
     } catch (e) {
+      if (plan.state === 'failed') return;
       if (e.code === 'disconnected' || e.code === 'client_offline' || e.timedOut) {
-        m.message = '等待客户端报告结果';
-        if (request.action === 'probe') m.state = 'pending';
+        if (request.action !== 'probe') return this.waitForReport(m);
+        m.message = '等待客户端连接';
+        m.state = 'pending';
         return;
       }
       m.state = request.action === 'probe' ? 'failed' : 'unknown';
@@ -167,22 +206,36 @@ export class RuntimeUpdates {
     }
     if (m.state === 'unknown' || m.state === 'failed') throw Error(m.name + '：' + m.message);
   }
+  // Machine removal may race an outstanding status RPC. End that plan synchronously
+  // and let a late answer observe the failure without writing over a newer plan.
+  checkMachine() {
+    const plan = this.plan;
+    const running = plan?.machines.find(executing);
+    if (!plan || !running || this.deps.machines().some((m) => m.id === running.id && m.enabled)) return;
+    running.state = 'unknown';
+    running.message = '机器已停用或移除，交接结果不明';
+    plan.state = 'failed';
+    plan.error = running.name + '：' + running.message;
+    this.busy = false;
+    this.dirty = true;
+    this.save(plan);
+  }
   async tick() {
     const p = this.plan;
+    this.checkMachine();
     if (this.busy || !p) return;
     // Retry writes even when a completed or failed plan has no more RPCs to make.
     // A failed progress write must not prevent the next status check or its deadline.
     if (this.dirty && p.state !== 'running') this.save(p);
     if (p.state === 'failed') return;
-    const connected = (m: Progress) => this.deps.connection(m.id);
-    if (p.state === 'done' && !p.machines.some((m) => m.state === 'pending' && connected(m))) return;
+    if (p.state === 'done' && !p.machines.some((m) => m.state === 'pending' && this.eligible(m))) return;
     const before = JSON.stringify(p);
     this.busy = true;
     try {
       const running = p.machines.find(executing);
       if (running) {
         await this.request(p, running, { action: 'status', id: p.id, target: p.target! });
-        if (executing(running)) return;
+        if (stopped(p) || executing(running)) return;
       }
       for (const m of p.machines) {
         if (m.state === 'pending') await this.request(p, m, { action: 'probe' });
@@ -193,17 +246,19 @@ export class RuntimeUpdates {
       for (const m of p.machines) {
         if (m.state !== 'ready') continue;
         await this.request(p, m, { action: 'start', id: p.id, target: p.target! });
-        if (executing(m)) return;
+        if (stopped(p) || executing(m)) return;
       }
       p.state = 'done';
     } catch (e) {
       p.state = 'failed';
       p.error = e.message;
     } finally {
-      this.busy = false;
-      if (this.dirty || JSON.stringify(p) !== before) {
-        this.dirty = true;
-        this.save(p);
+      if (this.plan === p) {
+        this.busy = false;
+        if (this.dirty || JSON.stringify(p) !== before) {
+          this.dirty = true;
+          this.save(p);
+        }
       }
     }
   }

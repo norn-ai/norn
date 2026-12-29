@@ -633,7 +633,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 
 `POST /api/runtime-update` 使用相同的所有者鉴权。请求体为 `{runtime?, to?}`，默认选内置运行时的最新正式版。接受时返回 `{id}`，不支持的运行时、无效提交格式或有更新正在进行时返回 400。普通 `norn update` 在 norn 更新成功或同版跳过后调用它。两个接口可独立使用。
 
-`/api/state` 的可选字段 `runtimeUpdate` 保存操作 ID、运行时名、状态（`preparing`、`running`、`done`、`failed`）、机器进度、已确定的目标和失败原因。`done` 时可能还有离线机器处于 `pending`，见[运行时更新](releases.md#运行时更新)。`GET /api/client/runtime-assets/<SHA-256>` 只接受机器 token，只为执行中的机器提供本次目标的文件。
+`/api/state` 的可选字段 `runtimeUpdate` 保存操作 ID、运行时名、状态（`preparing`、`running`、`done`、`failed`）、机器进度、已确定的目标和失败原因。机器进度中的 `reportedAt` 为控制面收到最近一次执行中报告的时间（毫秒），初值为发出请求前的记录时间。停用、移除或连续两小时收不到报告时，该机器为 `unknown`，本计划为 `failed`，允许再次发起更新。`done` 时可能还有离线机器处于 `pending`，见[运行时更新](releases.md#运行时更新)。`GET /api/client/runtime-assets/<SHA-256>` 只接受机器 token，只为执行中的机器提供本次目标的文件。
 
 客户端还用两个只认机器 token 的接口取控制面运行的发布版和它的安装包（`GET /api/client/release`、`GET /api/client/release/<ID>`），它们不随版本变化，见 [发布和更新](releases.md)的「不随版本变化的部分」。
 

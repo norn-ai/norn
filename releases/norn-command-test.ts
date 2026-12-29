@@ -456,3 +456,33 @@ test('norn update succeeds with runtime updates disabled, an offline machine and
     key.remove();
   }
 });
+
+test('runtime update names the machine and elapsed wait while disconnected, then exits on the two-hour deadline', async () => {
+  const { RuntimeUpdates } = await import('./runtime-updates.ts');
+  const key = accessKey();
+  let now = 0;
+  const plans = new RuntimeUpdates({
+    dir: key.env(0).BRIDGE_STATE,
+    now: () => now,
+    machines: () => [{ id: 'a', name: 'machine-a', enabled: true, updateRuntime: 'demo' }],
+    connection: () => (now === 0 ? { runtime: 'demo', runtimeUpdate: true } : undefined),
+    call: async (_id, _name, request) => ({ state: request.action === 'probe' ? 'ready' : 'running', message: 'ok' }),
+    source: { repo: '', site: '' },
+    sources: [{ name: 'demo', repo: 'example/demo', resolve: async () => ({ commit: x, metadata: {}, assets: {} }) }],
+  });
+  const cp = await fakeServer(async (_, p) => {
+    if (p === '/api/runtime-update') return [200, plans.start()];
+    await plans.tick();
+    now += 60 * 60000;
+    return [200, { runtimeUpdate: plans.plan }];
+  });
+  try {
+    const result = await norn(['update', '--runtime', 'demo'], { env: key.env(cp.port) });
+    assert.equal(result.status, 1);
+    assert.match(result.out, /machine-a.*已等待 60 分钟/);
+    assert.match(result.err, /machine-a.*2 小时/);
+  } finally {
+    cp.close();
+    key.remove();
+  }
+});

@@ -657,13 +657,8 @@ const runtimeUpdates = new RuntimeUpdates({
   source: releases,
   sources: runtimeReleases,
   machines: () => store.data.machines,
-  connection: (id) => {
-    const client = clients.live.get(id);
-    if (!store.data.machines.some((m) => m.id === id && m.enabled)) return;
-    // A returning client follows norn first. Its next hello will announce the current release.
-    if (installed && client?.release && client.release !== installed.release) return;
-    return client;
-  },
+  release: installed?.release,
+  connection: (id) => clients.live.get(id),
   call: (id, runtime, request) => clients.call(machine(id), 'runtimeUpdate', { runtime, request }),
 });
 const runtimeAssets = '/api/client/runtime-assets/';
@@ -945,12 +940,14 @@ const server = http.createServer(async (req, res) => {
       const m = machine(b.id);
       setEnabled(store.machines, m, false);
       offline(m.id);
+      runtimeUpdates.checkMachine();
     } else if (p === '/api/machines/remove') {
       checkMachine(store.capabilities.data, b.id);
       removeMachine(store.machines, machine(b.id), () => {
         live.delete(b.id);
         clients.remove(b.id);
       });
+      runtimeUpdates.checkMachine();
     }
     // The config of the machine's client with a new token, shown once: for the control plane at BRIDGE_URL, else where the browser reached it.
     else if (p === '/api/machines/token') {

@@ -94,10 +94,14 @@ test('no network access when all skip, including clients with no update capabili
 });
 test('a replacement without the capability gets no RPC and cannot authorize the next machine', async (t) => {
   const { deps, calls } = setup(t);
-  const cp = new RuntimeUpdates(deps);
+  let now = 0;
+  const cp = new RuntimeUpdates({ ...deps, now: () => now });
   cp.start();
   await cp.tick();
-  deps.connection = () => ({ runtime: 'demo', runtimeUpdate: false });
+  cp.deps.connection = () => ({ runtime: 'demo', runtimeUpdate: false });
+  await cp.tick();
+  assert.equal(cp.plan?.state, 'running');
+  now = 7200000;
   await cp.tick();
   assert.equal(cp.plan?.state, 'failed');
   assert.equal(cp.plan?.machines[0].state, 'unknown');
@@ -184,3 +188,158 @@ for (const terminal of ['done', 'failed'] as const)
     assert.equal(new RuntimeUpdates(deps).plan?.state, terminal);
     assert.equal(calls.length, sent);
   });
+
+for (const removed of [true, false])
+  test(
+    'a running machine that is ' + (removed ? 'deleted' : 'disabled') + ' immediately releases the plan',
+    async (t) => {
+      const { deps, online, calls } = setup(t);
+      const cp = new RuntimeUpdates(deps);
+      cp.start();
+      await cp.tick();
+      online.delete('a');
+      const machines = deps.machines();
+      if (removed) machines.shift();
+      else machines[0].enabled = false;
+      deps.machines = () => machines;
+      await cp.tick();
+      assert.equal(cp.plan?.state, 'failed');
+      assert.equal(cp.plan?.machines[0].state, 'unknown');
+      assert.equal(cp.active(), false);
+      assert.deepEqual(
+        calls.filter((c) => c.includes('start')),
+        ['a/start/latest'],
+      );
+      assert.doesNotThrow(() => cp.start());
+    },
+  );
+test('disable during a status RPC ends the plan immediately and a late answer cannot replace the next plan', async (t) => {
+  const { deps } = setup(t);
+  const cp = new RuntimeUpdates(deps);
+  cp.start();
+  await cp.tick();
+  const pending = Promise.withResolvers<RuntimeResult>();
+  deps.call = () => pending.promise;
+  const tick = cp.tick();
+  const machines = deps.machines();
+  machines[0].enabled = false;
+  deps.machines = () => machines;
+  await cp.tick();
+  assert.equal(cp.plan?.state, 'failed');
+  assert.equal(cp.active(), false);
+  const next = cp.start();
+  pending.resolve({ state: 'done', message: 'late' });
+  await tick;
+  assert.equal(cp.plan?.id, next.id);
+  assert.equal(new RuntimeUpdates(deps).plan?.id, next.id);
+});
+test('the two-hour reporting deadline survives a restart and a real report resets it', async (t) => {
+  const { deps, online, calls } = setup(t);
+  let now = 10000;
+  const options = { ...deps, now: () => now };
+  const cp = new RuntimeUpdates(options);
+  cp.start();
+  await cp.tick();
+  online.delete('a');
+  now += 60 * 60000;
+  await cp.tick();
+  assert.match(cp.plan!.machines[0].message, /等待.*60 分钟/);
+  online.add('a');
+  await cp.tick();
+  online.delete('a');
+  now += 90 * 60000;
+  await cp.tick();
+  assert.equal(cp.plan?.state, 'running');
+  const next = new RuntimeUpdates(options);
+  now += 30 * 60000;
+  await next.tick();
+  assert.equal(next.plan?.state, 'failed');
+  assert.match(next.plan?.error ?? '', /a.*2 小时/);
+  assert.equal(next.active(), false);
+  next.start();
+  assert.deepEqual(
+    calls.filter((c) => c.includes('start')),
+    ['a/start/latest'],
+  );
+});
+test('a lost start and repeated RPC timeouts use the dispatch time, with no replay', async (t) => {
+  const { deps, calls } = setup(t);
+  let now = 1;
+  const original = deps.call;
+  deps.call = async (...args) => {
+    const result = await original(...args);
+    if (args[2].action !== 'probe') throw Object.assign(Error('timeout'), { timedOut: true });
+    return result;
+  };
+  const options = { ...deps, now: () => now };
+  const cp = new RuntimeUpdates(options);
+  cp.start();
+  await cp.tick();
+  now += 7200000;
+  const next = new RuntimeUpdates(options);
+  await next.tick();
+  assert.equal(next.plan?.state, 'failed');
+  assert.equal(next.plan?.machines[0].state, 'unknown');
+  assert.deepEqual(
+    calls.filter((c) => c.includes('start')),
+    ['a/start/latest'],
+  );
+});
+test('only a status request can cross releases, even if opt-in changed since dispatch', async (t) => {
+  const { deps, calls, set } = setup(t);
+  let release = 'current';
+  const cp = new RuntimeUpdates({
+    ...deps,
+    release: 'current',
+    connection: () => ({ runtime: 'demo', runtimeUpdate: true, release }),
+  });
+  cp.start();
+  await cp.tick();
+  release = 'older';
+  set('done');
+  const machines = deps.machines();
+  machines[0].updateRuntime = '';
+  deps.machines = () => machines;
+  await cp.tick();
+  assert.equal(cp.plan?.machines[0].state, 'done');
+  assert.ok(calls.includes('a/status/latest'));
+  assert.equal(cp.plan?.machines[1].state, 'pending');
+  assert.deepEqual(
+    calls.filter((c) => c.includes('start')),
+    ['a/start/latest'],
+  );
+});
+
+test('a lost connection still times out while writes of progress are failing', async (t) => {
+  const { deps, online } = setup(t);
+  let now = 0;
+  const cp = new RuntimeUpdates({ ...deps, now: () => now });
+  cp.start();
+  await cp.tick();
+  online.delete('a');
+  const hook = failWrites(t, cp, () => true);
+  now += 60000;
+  await assert.rejects(cp.tick(), /ENOSPC/);
+  now += 7200000;
+  await assert.rejects(cp.tick(), /ENOSPC/);
+  assert.equal(cp.active(), false);
+  assert.equal(cp.plan?.machines[0].state, 'unknown');
+  hook.mock.restore();
+  await cp.tick();
+  assert.equal(new RuntimeUpdates(deps).plan?.state, 'failed');
+});
+
+test('a running record without a usable deadline cannot hold subsequent updates forever', async (t) => {
+  const { deps, online } = setup(t);
+  const cp = new RuntimeUpdates(deps);
+  cp.start();
+  await cp.tick();
+  const disk = JSON.parse(fs.readFileSync(cp.file, 'utf8'));
+  delete disk.machines[0].reportedAt;
+  fs.writeFileSync(cp.file, JSON.stringify(disk));
+  online.delete('a');
+  const restarted = new RuntimeUpdates(deps);
+  await restarted.tick();
+  assert.equal(restarted.plan?.machines[0].state, 'unknown');
+  assert.equal(restarted.active(), false);
+});
