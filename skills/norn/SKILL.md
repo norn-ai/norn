@@ -190,6 +190,16 @@ description: 用 norn message 把飞书消息放进话题作为来源，并起�
 - 评审过了、上线了、改成等另一个人了，现状有变化就用 `norn goal head --text <现状>` 写一句。
 - `norn task end` 结束这个话题的工作。别的话题还在做时，整个任务还没做完。目标达到了、产出也交付了，才用 `norn goal end --achieved --reason <结果>`。所有者说这个任务不做了，用 `--dropped --reason <原因>`。
 
+### 负责推进任务
+
+所有者在单聊话题里明确要你负责时，用 `norn goal lead --id <任务 ID>` 接手。所有者要你不再负责时，用 `norn goal unlead --id <任务 ID>`。
+
+- 先用 `norn goal` 看待办和各话题，再用 `norn goal topics --since <时间>` 看进展。能直接做的下一步就做，或者用 `norn task ask --topic <话题 ID> --text <要求>` 请对应的话题继续。
+- 下一步记成 `norn goal todo --who agent --text <要做什么>`，做完用 `norn goal done --todo <待办 ID>` 关掉，否则后面会叫得慢。
+- 要所有者决定的，先记所有者待办，再在话题里说一次。同一个问题不重复说。
+- 没有所有者同意，不合并、不上线、不对外发消息、不做会写线上数据的验证。
+- 没有要让所有者知道的，最终回复只写 `[[NORN_SILENT]]`。
+
 ## 结束任务：norn task
 
 每个飞书话题有一个任务：目标是话题开头所有者交代的事，输入是所有者在话题里发的消息，输出是你的回复和起草的消息。任务做完了，由你用 `norn task end` 结束它。
