@@ -1,3 +1,4 @@
+import { isSilentReply } from '../sessions/silent-reply.ts';
 import { readInput } from './inbound.ts';
 import { feishuLink } from './feishu-links.ts';
 import type { FeishuLinks } from './feishu-links.ts';
@@ -23,6 +24,15 @@ import type { Found } from '../tasks/owner-waits.ts';
 import type { BlockedWait, OpenTopic, RequestWait, UnansweredAsk } from '../tasks/waiting.ts';
 import type { OpenedTopic } from './opened-topics.ts';
 import type { Topics } from './topics.ts';
+
+function visibleOutput(body: unknown): body is { text: string } {
+  return (
+    isRecord(body) &&
+    !('mentions' in body) &&
+    typeof body.text === 'string' &&
+    !isSilentReply({ text: body.text, truncated: body.truncated === true })
+  );
+}
 
 // How long norn task list keeps showing an opened topic whose task ended.
 const listedAfterEndMs = 7 * 24 * 60 * 60 * 1000;
@@ -196,8 +206,7 @@ export class TopicViews {
         let lastMessage: { senderName?: string; text: string } | undefined;
         if (entry) {
           if ((entry.outputAt ?? -1) >= (entry.inputAt ?? 0)) {
-            if (isRecord(entry.output) && typeof entry.output.text === 'string' && !('mentions' in entry.output))
-              lastMessage = { senderName: 'Agent', text: entry.output.text };
+            if (visibleOutput(entry.output)) lastMessage = { senderName: 'Agent', text: entry.output.text };
           } else if (entry.ref?.startsWith('feishu:')) {
             const input = readInput(entry.input);
             if (input) lastMessage = { text: input.text, ...(input.senderName && { senderName: input.senderName }) };
@@ -241,8 +250,7 @@ export class TopicViews {
         messages.push({ role: input.role, text: shortened(input.text), at });
       } else if (type === 'output.added' && typeof data.output === 'string') {
         const body = tasks.output(data.output).body;
-        if (isRecord(body) && !('mentions' in body) && typeof body.text === 'string')
-          messages.push({ role: 'agent', text: shortened(body.text), at });
+        if (visibleOutput(body)) messages.push({ role: 'agent', text: shortened(body.text), at });
       }
       if (messages.length === 6) break;
     }

@@ -111,9 +111,9 @@ export type SessionRef = { topic: string } | { ask: string };
 // Who opened a topic for an agent (see Topic.openedBy): a session, or the run with number run of a schedule.
 export type OpenedBy = SessionRef | { schedule: string; run: number };
 // A progress segment of a turn of the agent of a topic (see TurnReplies): the cursor of its session event, which tells the same event read
-// again after a restart, the task output that keeps its text, and where it went. A segment that went nowhere yet is the newest of the
-// turn, held until the topic knows what it is; then it goes into the COT of the turn (cot) or into the thread (thread).
-export type Segment = { cursor: string; output: string; shown?: 'cot' | 'thread' };
+// again after a restart, the task output or the session holding it while the task is closed, and where it went. The newest waits
+// until the topic knows whether it belongs in the COT of the turn (cot) or in the thread (thread).
+export type Segment = { cursor: string; shown?: 'cot' | 'thread' } & ({ output: string } | { session: string });
 // A message that waits for the session of its topic, with the consumer that gets what comes of it (see Topics.deliver).
 export type Pending = Message & { replyTo?: Consumer };
 // Who follows a topic, the consumer that each session of the topic has, for events of types: a topic, under the external consumer under

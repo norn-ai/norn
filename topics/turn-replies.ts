@@ -1,16 +1,17 @@
+import { isSilentReply } from '../sessions/silent-reply.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { agentNameOf } from './agent-name.ts';
 import type { Store } from './storage.ts';
 import type { Segment, Topic } from './contracts.ts';
 import type { SessionEvent } from '../sessions/session-types.ts';
-import type { Topics } from './topics.ts';
+import { messageOfInput, type Topics } from './topics.ts';
 
 type Reply = Extract<SessionEvent, { type: 'reply' }>;
 type TurnEnded = Extract<SessionEvent, { type: 'turn.ended' }>;
 // What a task output of a reply holds, as the thread sink takes it (see threadSink).
 type ReplyBody = { text: string; truncated?: true };
 
-// What a topic shows of what its agent says in a turn (see docs/topics.md, 「回复转发」). Every reply is an output of the topic's task, which
+// What a topic shows of what its agent says in a turn (see docs/topics.md, 「回复转发」). An open task records every reply and
 // keeps its whole text. The thread gets a card only for the final reply of a turn, since the owner and the colleagues who read the thread
 // want the answer, not every step on the way to it; how the turn goes shows in its COT.
 //
@@ -19,7 +20,7 @@ type ReplyBody = { text: string; truncated?: true };
 // goes into the COT; when the end of the turn names it the final reply, into the thread. A turn that waits or stops without naming its
 // final reply (a request, the terminal, the machine, a cancel, an exit, the end of the session) posts the held segment into the thread,
 // since it may be the agent's last words or its question, which the owner must see. A reply that the agent marks final as it comes, as
-// Codex does, goes into the thread at once.
+// Codex does, goes into the thread at once unless delivery needs the exact inputs known only at turn end.
 //
 // The segments of the turn under way are on the topic record (see Topic.segments), so that a restart in the middle of a turn still shows
 // each segment once, where it belongs.
@@ -38,9 +39,15 @@ export class TurnReplies {
     // The same event read again after a restart (see Sessions.consume) was taken already.
     if (t.segments?.some((s) => s.cursor === event.cursor)) return;
     await this.goesOn(t);
-    const output = this.#record(t, event);
-    if (event.phase === 'final') return this.#post(t, output);
-    this.#topics.update(t, { segments: [...(t.segments ?? []), { cursor: event.cursor, output }] });
+    const immediate = event.phase === 'final' && !isSilentReply(event);
+    if (immediate) return this.#post(t, this.#record(t, event));
+    // Progress can precede a silent final. Leave it in the session until
+    // the thread needs it, since adding an output would reopen a closed task.
+    const segment: Segment =
+      this.#topics.tasks.state(this.#topics.task(t)) === 'open'
+        ? { cursor: event.cursor, output: this.#record(t, event) }
+        : { cursor: event.cursor, session: event.session };
+    this.#topics.update(t, { segments: [...(t.segments ?? []), segment] });
   }
 
   // The agent of topic t goes on in its turn, as with a tool call, so the segment that it held was said on the way: it goes into the COT.
@@ -50,15 +57,17 @@ export class TurnReplies {
     if (!held) return;
     // Marked before the COT is called, as the COT shows anything at most once (see Cot).
     this.#mark(t, held, 'cot');
+    if (!('output' in held)) return;
     const { body } = this.#topics.tasks.output(held.output);
-    await this.#topics.cot.said(t, held.output, (body as ReplyBody).text);
+    if (!isSilentReply(body as ReplyBody)) await this.#topics.cot.said(t, held.output, (body as ReplyBody).text);
   }
 
   // The turn of the agent of topic t waits, on a request, its terminal or its machine, or stopped without naming its final reply: the held
   // segment goes into the thread, as the agent's last words or its question.
   async stopped(t: Topic) {
     const held = this.#held(t);
-    if (held) await this.#show(t, held);
+    if (!held) return;
+    await this.#show(t, held);
   }
 
   // The turn of the agent of topic t ended (event). The segment that it names the final reply goes into the thread, unless the thread has
@@ -66,9 +75,11 @@ export class TurnReplies {
   // final reply, and into the thread when it named none (see stopped). The segments of the turn are forgotten.
   async ended(t: Topic, event: TurnEnded) {
     const final = event.final === undefined ? undefined : t.segments?.find((s) => s.cursor === event.final);
-    if (final && final.shown !== 'thread') await this.#show(t, final);
-    if (event.final === undefined) await this.stopped(t);
-    else await this.goesOn(t);
+    if (final && final.shown !== 'thread') await this.#show(t, final, event.inputs);
+    if (event.final === undefined) {
+      const held = this.#held(t);
+      if (held) await this.#show(t, held, event.inputs);
+    } else await this.goesOn(t);
     this.#forget(t);
   }
 
@@ -85,20 +96,25 @@ export class TurnReplies {
     return newest && !newest.shown ? newest : undefined;
   }
 
-  // Records reply event of the agent of topic t as an output of its task, and resolves to the id of the output. What the session hands the
-  // agent after its task ended, such as how a topic that it opened went, may have it reply again; the reply goes out all the same, so the
-  // task is open again, as a message of the owner opens it (see Topics.record).
-  #record(t: Topic, event: Reply) {
+  #record(t: Topic, { text, truncated }: ReplyBody) {
     const tasks = this.#topics.tasks;
     const task = this.#topics.task(t);
     if (tasks.state(task) !== 'open') tasks.reopen(task, 'the agent replied again');
-    const { text, truncated } = event;
     return tasks.addOutput(task, { text, ...(truncated && { truncated }) }).id;
   }
 
-  // Posts segment s of the turn of topic t into the thread as a reply, and marks it so.
-  async #show(t: Topic, s: Segment) {
-    await this.#post(t, s.output);
+  async #show(t: Topic, s: Segment, inputs?: string[]) {
+    let output: string;
+    if ('output' in s) {
+      output = s.output;
+      // A pause can precede confirmation of the final reply and its inputs.
+      if (!inputs && isSilentReply(this.#topics.tasks.output(output).body as ReplyBody)) return;
+    } else {
+      const reply = this.#topics.sessions.replyAt(s.session, s.cursor);
+      if (!reply || isSilentReply(reply)) return;
+      output = this.#record(t, reply);
+    }
+    await this.#post(t, output, inputs);
     this.#mark(t, s, 'thread');
   }
 
@@ -106,9 +122,17 @@ export class TurnReplies {
   // runtime cut it when it did. The cards show the text alone: whether it was a segment held until the end of the turn, the final reply or
   // a report of background work tells the owner nothing to do. An output posted before is not posted again (see Tasks.deliver), and a task
   // that ended since the output was recorded is open again for it (see record).
-  async #post(t: Topic, output: string) {
+  async #post(t: Topic, output: string, inputs?: string[]) {
     const tasks = this.#topics.tasks;
-    const { task } = tasks.output(output);
+    const { task, body } = tasks.output(output);
+    if (isSilentReply(body as ReplyBody)) {
+      if (!inputs || tasks.state(task) !== 'open') return;
+      const waiting = t.awaitingReply?.some((id) => inputs.includes(id));
+      const resident =
+        this.#store.residents.has(t.id) &&
+        inputs.some((id) => messageOfInput(id) !== undefined && !t.residentCommands?.includes(id));
+      if (!waiting && !resident) return;
+    }
     if (tasks.state(task) !== 'open') tasks.reopen(task, 'the agent replied again');
     const d = await tasks.deliver(output, { sink: threadSinkName, to: task });
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);

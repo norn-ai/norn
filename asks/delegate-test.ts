@@ -624,3 +624,47 @@ for (const success of [true, false])
       assert.deepEqual(both, expected);
       assert.deepEqual(handedOver(f), expected);
     });
+
+test('delegation delivers a report with a plain answer for a silent final', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  await delegateAway(f);
+  await as(f, 'a2', 'end', { outcome: 'achieved', reason: '完成' });
+  f.endTurn('a2', ' [[NORN_SILENT]] ');
+  await f.commit();
+  await free(f);
+  const prompts = handedOver(f);
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0].includes('完成') && prompts[0].includes('没有要补充'));
+  assert.ok(!prompts[0].includes('[[NORN_SILENT]]'));
+});
+
+for (const background of [true, false]) {
+  test('a silent answer only goes to an explicit asker, never to a subscriber, background=' + background, async (t) => {
+    const f = await askFixture();
+    t.after(() => f.close());
+    const caller = background ? 'a2' : 'a1';
+    if (background) await delegateAway(f);
+    await as(f, caller, 'ask', { chat: '评审群', title: '检查', text: '检查' });
+    const child = await f.asked();
+    const agent = background ? 'a3' : 'a2';
+    f.endTurn(agent, '完成');
+    await f.commit();
+    const before = f.prompts(caller).length;
+    f.endTurn(caller);
+    await f.commit();
+    await f.topics.relay(child, { id: 'wake', text: '检查' });
+    await f.settle();
+    f.endTurn(agent, '[[NORN_SILENT]]');
+    await f.commit();
+    assert.equal(f.prompts(caller).length, before);
+    await as(f, caller, 'continue', { topic: child.id, text: '还有吗' });
+    await f.settle();
+    f.endTurn(agent, '[[NORN_SILENT]]');
+    await f.commit();
+    const answer = f.prompts(caller).slice(before);
+    assert.equal(answer.length, 1);
+    assert.ok(answer[0].includes('没有要补充'));
+    assert.ok(!answer[0].includes('[[NORN_SILENT]]'));
+  });
+}

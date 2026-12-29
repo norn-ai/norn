@@ -170,6 +170,7 @@ export type TopicSessions = Pick<
   | 'renew'
   | 'withdraw'
   | 'settled'
+  | 'replyAt'
   | 'finalReply'
   | 'machineWaits'
   | 'pause'

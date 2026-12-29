@@ -1,5 +1,6 @@
 import { enqueue, publicText, uuid } from '../store/core.ts';
 import { handoffInput, handoffText, replyText } from '../sessions/handoff.ts';
+import { isSilentReply, noSupplement } from '../sessions/silent-reply.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import { chosenConfig, chosenConfigText, startableConfigs, whereItRunsNow } from '../capabilities/agent-configs.ts';
 import { withoutAttachments } from '../feishu/attachments.ts';
@@ -884,7 +885,10 @@ export class Asks {
         if (!event.inputs.length || !event.inputs.every(isReminder)) d.idleSince = event.at;
         if (event.backgroundPending) d.background = true;
         else delete d.background;
-        if (d.report) return told(takeReport(d, source, this.#deps.sessions.finalReply(event)?.text));
+        if (d.report) {
+          const final = this.#deps.sessions.finalReply(event);
+          return told(takeReport(d, source, final && isSilentReply(final) ? noSupplement : final?.text));
+        }
         if (!d.owed || !event.error) return;
         const retryHint = `可以用 norn task delegate --topic ${ask.id} --text <内容> 再说一次。`;
         return { id: event.error.id, ...handoffInput(source, event, { retryHint })! };

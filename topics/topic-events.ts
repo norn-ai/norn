@@ -199,6 +199,7 @@ export class TopicEvents {
     const content = handoffInput({ title: source.spec.title, id: event.session }, event, {
       brief: isBrief,
       final,
+      requested: !opened,
       retryHint,
     });
     if (!content) return;

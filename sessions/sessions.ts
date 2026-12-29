@@ -625,11 +625,12 @@ export class Sessions {
 
   // The final reply of the turn that event ended, which the event names by its seq only; nothing for a turn without one.
   finalReply(event: Extract<SessionEvent, { type: 'turn.ended' }>): FinalReply | undefined {
-    return event.final ? this.#finalReply(event.session, event.final) : undefined;
+    return event.final ? this.replyAt(event.session, event.final) : undefined;
   }
 
-  #finalReply(session: string, final: string): FinalReply | undefined {
-    const reply = this.#store.reply(session, Number(final));
+  // A previously recorded segment, including one still awaiting confirmation.
+  replyAt(session: string, cursor: string): FinalReply | undefined {
+    const reply = this.#store.reply(session, Number(cursor));
     return reply && { text: reply.text, ...(reply.truncated && { truncated: true as const }) };
   }
 
@@ -1448,7 +1449,7 @@ export class Sessions {
   #handToRecipients(s: SessionRecord, event: SessionEventBody, seq: number, recipients: Recipient[]) {
     for (const { consumer, inputs } of recipients) {
       if ('external' in consumer) this.#store.addReply(consumer.external, seq, s.id, inputs);
-      else this.#handToSession(s, event, seq, consumer);
+      else this.#handToSession(s, event, seq, consumer, inputs.length > 0);
     }
   }
 
@@ -1492,11 +1493,17 @@ export class Sessions {
     event: SessionEventBody,
     seq: number,
     { session: consumer, brief }: SessionConsumer,
+    requested: boolean,
   ) {
-    const final = event.type === 'turn.ended' && event.final ? this.#finalReply(s.id, event.final) : undefined;
+    const final = event.type === 'turn.ended' && event.final ? this.replyAt(s.id, event.final) : undefined;
     const error = event.type === 'turn.ended' ? event.error : undefined;
     const retryHint = error && this.#deps.retryHint?.(s.id);
-    const input = handoffInput({ title: s.spec.title, id: s.id }, event, { brief: brief === true, final, retryHint });
+    const input = handoffInput({ title: s.spec.title, id: s.id }, event, {
+      brief: brief === true,
+      final,
+      retryHint,
+      requested,
+    });
     if (!input) return;
     const target = this.#store.session(consumer);
     if (!target || ending(target)) {
@@ -1567,7 +1574,7 @@ export class Sessions {
     let retelling: number | undefined;
     for (const { consumer, inputs } of recipients) {
       if ('session' in consumer) {
-        this.#handToSession(s, event, seq, consumer);
+        this.#handToSession(s, event, seq, consumer, inputs.length > 0);
         continue;
       }
       if (this.#store.heard(consumer.external, s.id, seq)) continue;

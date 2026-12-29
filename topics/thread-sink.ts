@@ -1,3 +1,4 @@
+import { isSilentReply, noSupplement } from '../sessions/silent-reply.ts';
 import { visibleTopics } from './storage.ts';
 import { brief } from './notices.ts';
 import { latestForTask } from './task-routing.ts';
@@ -52,7 +53,11 @@ export function threadSink({
       try {
         const t = latestForTask(visibleTopics(store.data), store.links, String(to));
         if (!t) throw Error('没有这个任务的话题：' + String(to));
-        const { text, truncated } = body as { text: string; truncated?: boolean };
+        const replyBody = body as { text: string; truncated?: boolean };
+        const { truncated } = replyBody;
+        // TurnReplies delivers the marker only when a person expects an answer.
+        // Change only the card, leaving the recorded message intact.
+        const text = isSilentReply(replyBody) ? noSupplement : replyBody.text;
         const binding = store.data.bindings.find((b) => b.id === t.bindingId);
         // Only a reply with an @ in a binding open to its members asks for the members.
         const mentions = Boolean(binding && openToMembers(binding)) && text.includes('@');

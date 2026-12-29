@@ -1,3 +1,4 @@
+import { isSilentReply, noSupplement } from './silent-reply.ts';
 import type { AgentRequest, FailureReason, FinalReply, SessionEventBody } from './session-types.ts';
 
 // The text that a session reads when something of another session is handed to it: an outcome of an input that it named as its consumer
@@ -30,6 +31,7 @@ const draftWords = '的终端拒绝输入，输入框里可能有一段没发出
 // that has one (see Sessions.finalReply), which the event names by its seq only. brief leaves out everything that the source
 // session's content is: its title, the reply, what a request asks, the summary of a report and the detail of a failure.
 export type HandoffOptions = {
+  requested?: boolean;
   diagnostic?: boolean;
   detail?: string;
   final?: FinalReply;
@@ -57,7 +59,7 @@ function requestText(request: AgentRequest, brief: boolean) {
 // turn is for the readers of the session's own events, and its consumers get the final reply with the end of the turn.
 function happened(
   event: SessionEventBody,
-  { detail, final, brief = false, retryHint, diagnostic }: HandoffOptions,
+  { detail, final, brief = false, retryHint, diagnostic, requested }: HandoffOptions,
 ): string | undefined {
   switch (event.type) {
     case 'turn.ended': {
@@ -69,6 +71,12 @@ function happened(
       if (event.unconfirmed) return '结束了这一轮，无法确认是否完成。';
       if (event.reason === 'cancelled') return '这一轮已取消。';
       if (!event.replied) return '这一轮没有最终回复。';
+      // Only a consumer named by an input of this turn expects an answer.
+      // Subscribers and default consumers must not start another turn for it.
+      if (final && isSilentReply(final)) {
+        if (!requested) return;
+        final = { text: noSupplement };
+      }
       const label = (event.continuesTurnId ? '后台工作完成后的汇报 · ' : '') + '最终回复';
       if (brief || final === undefined) return label + '。';
       return label + '：\n' + replyText(final.text) + (final.truncated ? '\n（回复已截断）' : '');

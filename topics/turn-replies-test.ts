@@ -279,3 +279,26 @@ test('the resident shows its progress in the COT of the main flow of the direct 
   assert.deepEqual(f.quotes, [['a', 'oc_1', 'om_2', replyOf('今天下午三点有评审会')]]);
   assert.deepEqual(f.posted, []);
 });
+
+for (const silent of [true, false]) {
+  test('progress after task end waits for a visible reply before reopening, silent=' + silent, async (t) => {
+    const f = await readyTopic({ config: { kind: 'claude' } });
+    t.after(f.close);
+    f.endTurn('a1', '完成');
+    await f.commit();
+    f.replies.length = 0;
+    const task = f.topics.task(f.t);
+    f.tasks.end(task, 'achieved', '已交付');
+    await f.topics.relay(f.t, { id: 'wake', text: '检查' });
+    await f.settle();
+    progress(f, '核对中');
+    tool(f, 'read', 'Read');
+    await f.commit();
+    assert.equal(f.tasks.state(task), 'achieved');
+    const final = progress(f, silent ? '[[NORN_SILENT]]' : '需要处理');
+    endTurn(f, { final });
+    await f.commit();
+    assert.equal(f.tasks.state(task), silent ? 'achieved' : 'open');
+    assert.deepEqual(threadTexts(f), silent ? [] : ['需要处理']);
+  });
+}
