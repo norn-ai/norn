@@ -467,7 +467,12 @@ const agentSchedules = new AgentSchedules(store.schedules, {
 const logWaits = (line: string) => store.log('等所有者处理的事', line, 'error');
 const ownerWaits = new OwnerWaits({ topicViews, asks, messages, agentSchedules, log: logWaits });
 const waiting = new Waiting({ waits: ownerWaits, topics, runs: schedules, apiRuns, asks });
-const goalStore = new GoalStore(path.join(dir, 'tasks.db'), Date.now, (message) => store.log('任务', message, 'error'));
+const goalStore = new GoalStore(
+  path.join(dir, 'tasks.db'),
+  Date.now,
+  (message) => store.log('任务', message, 'error'),
+  (session, input) => sessions.inputAcceptedAt(session, input),
+);
 const leadMonitor = new LeadMonitor(goalStore, {
   topics,
   asks,

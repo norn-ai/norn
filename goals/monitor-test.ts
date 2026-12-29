@@ -9,8 +9,8 @@ async function setup(t: test.TestContext) {
   const f = await askFixture();
   t.after(() => f.close());
   f.store.data.bindings[0].chatType = 'p2p';
-  let now = Date.now();
-  const db = new GoalStore(':memory:', () => now);
+  const now = () => f.topics.now();
+  const db = new GoalStore(':memory:', now, undefined, (session, input) => f.sessions.inputAcceptedAt(session, input));
   const a = { session: 'A', topicId: f.t.id };
   const id = db.create(a, { name: '交付', goal: '完成' }, f.t.id);
   const monitor = new LeadMonitor(db, {
@@ -21,12 +21,12 @@ async function setup(t: test.TestContext) {
   });
   db.assign(a, id, f.t.id);
   const tick = async (minutes: number) => {
-    now += minutes * 60000;
+    f.later(minutes * 60000);
     await monitor.tick();
     await f.settle();
   };
   const update = (head: string) => db.edit({ session: 'other' }, id, { head });
-  return { db, id, f, tick, update, now: () => now };
+  return { db, id, f, tick, update, now };
 }
 
 test('busy, owner request and offline defer a wake, recovered updates arrive once without a COT', async (t) => {
@@ -191,4 +191,21 @@ test('idle ticks check for work before reading any session', async (t) => {
   assert.equal(session.mock.callCount(), 0);
   await tick(1);
   assert.ok(session.mock.callCount() > 0);
+});
+
+test('the durable session inbox prevents redelivery after a lost acknowledgement', async (t) => {
+  const { f, db, update, tick } = await setup(t);
+  const ack = t.mock.method(db, 'ackWake', () => {});
+  const sends = t.mock.method(f.sessions, 'send');
+  update('第一次');
+  await tick(3);
+  ack.mock.restore();
+  f.endTurn('a1', '完成');
+  await f.commit();
+  await tick(60);
+  assert.equal(sends.mock.callCount(), 1);
+  update('后续');
+  await tick(3);
+  assert.equal(f.prompts('a1').length, 2);
+  assert.ok(!f.prompts('a1')[1].includes('第一次'));
 });

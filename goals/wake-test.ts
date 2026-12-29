@@ -446,3 +446,150 @@ test('ending a goal releases its lead even if new work reopens it immediately', 
   f.add('新问题');
   assert.equal(f.store.read(f.id).leadTopicId, undefined);
 });
+
+test('six hours offline rebuilds one unsent digest and starts backoff at delivery', (t) => {
+  const { f } = database(t);
+  f.lead();
+  f.change();
+  f.at(2);
+  const draft = f.store.prepareWake(f.id, 'A')!;
+  f.at(360);
+  f.store.edit(b, f.id, { name: '新名称', head: '新进展' });
+  f.restart();
+  assert.equal(f.wake(361), undefined);
+  f.at(362);
+  const sent = f.store.prepareWake(f.id, 'A')!;
+  assert.equal(sent.id, draft.id);
+  assert.ok(sent.text.includes('新名称') && sent.text.includes('新进展'));
+  f.store.ackWake(f.id, sent.id);
+  f.restart();
+  assert.equal(f.wake(362 + 1 / 6), undefined);
+  f.change();
+  assert.equal(f.wake(381), undefined);
+  assert.ok(f.wake(382));
+});
+
+test('a late acknowledgement starts the interval at acceptance, not preparation', (t) => {
+  const { f } = database(t);
+  f.lead();
+  f.change();
+  f.at(2);
+  const draft = f.store.prepareWake(f.id, 'A')!;
+  f.at(300);
+  f.store.ackWake(f.id, draft.id);
+  f.change();
+  f.restart();
+  assert.equal(f.wake(319), undefined);
+  assert.ok(f.wake(320));
+});
+
+test('a pending digest transferred by merge uses only the current name and ID', (t) => {
+  const { f } = database(t);
+  f.lead();
+  f.change();
+  f.at(2);
+  const old = f.store.prepareWake(f.id, 'A')!;
+  const target = f.store.create(b, { name: '新的任务', goal: '合并' }, 'B');
+  f.store.merge(owner, f.id, target);
+  f.restart();
+  f.at(4);
+  const next = f.store.prepareWake(target, 'A')!;
+  assert.ok(next.text.startsWith('[Bridge] 任务「新的任务」'));
+  assert.ok(next.text.includes('norn goal --id ' + target));
+  assert.notEqual(next.text, old.text);
+});
+
+for (const mode of ['replace', 'release', 'merge source', 'merge target', 'end and reopen']) {
+  test('last delivery limits the next wake after ' + mode, (t) => {
+    const { f } = database(t);
+    f.lead();
+    f.change();
+    assert.ok(f.wake(2));
+    f.at(3);
+    let goal = f.id;
+    if (mode.startsWith('merge')) {
+      const other = f.store.create(b, { name: '另一个', goal: '上线' }, 'B');
+      f.store.assign(b, other, 'B');
+      if (mode === 'merge source') {
+        f.store.merge(owner, f.id, other);
+        goal = other;
+      } else f.store.merge(owner, other, f.id);
+    } else {
+      if (mode === 'release') f.store.assign(a, f.id, null);
+      if (mode === 'end and reopen') {
+        f.store.state(owner, f.id, 'done');
+        f.add('新工作');
+      }
+      f.store.assign(b, f.id, 'B');
+    }
+    f.store.edit(owner, goal, { head: '新进展' });
+    f.restart();
+    const topic = f.store.read(goal).leadTopicId!;
+    f.at(11);
+    assert.equal(f.store.prepareWake(goal, topic), undefined);
+    f.at(12);
+    assert.ok(f.store.prepareWake(goal, topic));
+  });
+}
+
+test('restart recognizes an accepted input before acknowledgement and keeps subsequent changes', (t) => {
+  const { f, db } = database(t);
+  f.lead();
+  f.change();
+  f.at(2);
+  const input = f.store.prepareWake(f.id, 'A', undefined, 'session')!;
+  f.at(70);
+  f.change();
+  const store = new GoalStore(db.location()!, f.now, undefined, (session, key) => {
+    assert.equal(session, 'session');
+    assert.equal(key, input.id);
+    return 68 * minute;
+  });
+  f.at(71);
+  assert.equal(store.prepareWake(f.id, 'A'), undefined);
+  f.at(88);
+  const next = store.prepareWake(f.id, 'A')!;
+  assert.notEqual(next.id, input.id);
+  assert.ok(next.text.includes('进度70') && !next.text.includes('进度0'));
+});
+
+for (const action of ['replace', 'merge']) {
+  test('an accepted wake survives immediate ' + action + ' before acknowledgement', (t) => {
+    const { f, db } = database(t);
+    let receipt: number | null = null;
+    const store = new GoalStore(db.location()!, f.now, undefined, () => receipt);
+    store.assign(a, f.id, 'A');
+    store.edit(b, f.id, { head: '进度' });
+    f.at(2);
+    assert.ok(store.prepareWake(f.id, 'A', undefined, 'session'));
+    receipt = f.now();
+    f.at(3);
+    let goal = f.id;
+    if (action === 'replace') store.assign(b, goal, 'B');
+    else {
+      goal = store.create(b, { name: '新任务', goal: '验收' }, 'B');
+      store.assign(b, goal, 'B');
+      store.merge(owner, f.id, goal);
+    }
+    store.edit(owner, goal, { head: '检查结果' });
+    f.at(11);
+    assert.equal(store.prepareWake(goal, 'B'), undefined);
+    f.at(12);
+    assert.ok(store.prepareWake(goal, 'B'));
+  });
+}
+test('an unavailable delivery record suppresses a retry until the next change', (t) => {
+  const { f, db } = database(t);
+  f.lead();
+  f.change();
+  f.at(2);
+  const draft = f.store.prepareWake(f.id, 'A', undefined, 'gone')!;
+  f.at(300);
+  const s = new GoalStore(db.location()!, f.now, undefined, () => undefined);
+  assert.equal(s.prepareWake(f.id, 'A'), undefined);
+  s.edit(b, f.id, { head: '重新检查' });
+  f.at(319);
+  assert.equal(s.prepareWake(f.id, 'A'), undefined);
+  f.at(320);
+  assert.notEqual(s.prepareWake(f.id, 'A')!.id, draft.id);
+});

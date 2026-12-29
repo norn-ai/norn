@@ -92,10 +92,19 @@ export class LeadMonitor {
     const { agent } = session.spec;
     const kind = 'start' in agent ? agent.start.kind : undefined;
     if (!topics.deps.online(topics.machineOf(topic), kind)) return;
-    const input = this.#db.prepareWake(id, topic.id, (key) => {
-      const other = topics.find(key);
-      return other ? other.title + '（' + key + '）' : key;
-    });
-    if (input && (await topics.relay(topic, input))) this.#db.ackWake(id, input.id);
+    const input = this.#db.prepareWake(
+      id,
+      topic.id,
+      (key) => {
+        const other = topics.find(key);
+        return other ? other.title + '（' + key + '）' : key;
+      },
+      session.session,
+    );
+    if (!input) return;
+    // Already inside the topic queue, with a live session. Avoid a second
+    // durable copy in the topic carry that could outlive this assignment.
+    await topics.sessions.send(session.session, input);
+    this.#db.ackWake(id, input.id);
   }
 }

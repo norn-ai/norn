@@ -587,6 +587,15 @@ export class Sessions {
     this.#emit(s, { type: 'resume.failed', conversation });
   }
 
+  // The durable inbox receipt, also for an input whose turn has ended.
+  // Null means this session never took it. Once the session is gone its
+  // input history is unavailable, so absence cannot be established.
+  inputAcceptedAt(session: string, input: string) {
+    const row = this.#store.input(session, input);
+    if (row) return row.at;
+    return this.#store.session(session) ? null : undefined;
+  }
+
   // Takes input into the inbox of session id, on disk, and resolves to true; the agent gets it at once (see pump). An input whose id
   // the session has had before is left as it is, and resolves to false. replyTo names the consumer that gets the outcomes of the input (see
   // handOn): another session, which gets each as an input of its own, or an external consumer, which reads each in its stream with the ids

@@ -1,4 +1,4 @@
-import { WakeRecords, type Activity } from './wakes.ts';
+import { WakeRecords, type Activity, type AcceptedAt } from './wakes.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { openDatabase } from '../store/sqlite.ts';
 import { isRecord, oneOf, uuid } from '../store/core.ts';
@@ -97,12 +97,13 @@ export class GoalStore {
   #now: () => number;
   #log: (message: string) => void;
   #reportedDamage = new Set<string>();
-  constructor(path: string, now = Date.now, log: (message: string) => void = console.error) {
+  constructor(path: string, now = Date.now, log: (message: string) => void = console.error, acceptedAt?: AcceptedAt) {
     this.#log = log;
     this.#db = openDatabase(path);
     this.#db.exec(schema);
-    this.#wakes = new WakeRecords(this.#db, (id) => this.#todos(id));
+    this.#wakes = new WakeRecords(this.#db, (id) => this.#todos(id), acceptedAt);
     this.#now = now;
+    this.#wakes.recover(now());
     this.#recover();
   }
 
@@ -465,6 +466,7 @@ export class GoalStore {
   #setLead(w: Write, id: string, topic: string | null) {
     const before = this.#lead(id);
     if (before === topic) return false;
+    if (before) this.#wakes.recover(w.at, id);
     this.#db.prepare('update goals set leadTopicId=? where id=?').run(topic, id);
     if (!topic) this.#wakes.stop(id);
     w.changes.push({ goalId: id, kind: 'lead', item: id, before, after: topic });
@@ -505,18 +507,22 @@ export class GoalStore {
   activity(topicId: string, event: Activity) {
     this.#wakes.record(topicId, event);
   }
-  prepareWake(id: string, topic: string, title = (key: string) => key) {
+  prepareWake(id: string, topic: string, title = (key: string) => key, session?: string) {
     this.#checkLeads(id);
-    return this.#wakes.prepare(id, topic, this.#now(), title);
+    this.#wakes.recover(this.#now(), id);
+    return this.#wakes.prepare(id, topic, this.#now(), title, session);
   }
   wakesDue(leads: { id: string; topicId: string }[]) {
     this.#checkLeads();
+    this.#wakes.recover(this.#now());
     return this.#wakes.due(leads, this.#now());
   }
   ackWake(id: string, input: string) {
-    this.#wakes.acknowledge(id, input);
+    this.#wakes.acknowledge(id, input, this.#now());
   }
   #mergeLead(w: Write, id: string, target: string) {
+    this.#wakes.recover(w.at, id);
+    this.#wakes.recover(w.at, target);
     const source = this.#lead(id);
     if (source && !this.#lead(target) && this.ids(source).includes(this.resolve(target))) {
       this.#setLead(w, target, source);

@@ -10,6 +10,7 @@ const maxEntries = 30;
 const visible = "kind not in ('owner','repair') and (topicId is not ? or kind='link')";
 const progressCandidate = "kind in ('owner','ownerEdit','link') or completed is not null";
 export type Activity = { kind: 'turn' | 'link' | 'owner'; at: number; key: string; text?: string };
+export type AcceptedAt = (session: string, input: string) => number | null | undefined;
 type Title = (id: string) => string;
 type Work = 'none' | 'owner' | 'active';
 type Watch = {
@@ -27,8 +28,6 @@ type Watch = {
   changedAt: number | null;
   progress: number;
   previous: string | null;
-  pendingId: string | null;
-  pendingText: string | null;
 };
 
 function workOf(todos: Todo[]): Work {
@@ -44,13 +43,14 @@ function completed(change: Change) {
 
 function intervalFor(w: Watch, now: number) {
   if (w.work === 'owner') return;
-  if (w.pendingId) return w.interval;
   const changed = w.changedAt !== null;
   if (!changed && (w.work === 'none' || (w.reminders >= 2 && !w.progress))) return;
   if (w.changedAt !== null && now - w.changedAt < 2 * minute) return;
   const initial = w.previous === null;
   const cap = (changed ? 60 : 240) * minute;
-  const interval = initial || w.progress ? minimum : Math.min(w.interval * 2, cap);
+  let interval = w.interval;
+  if (w.progress) interval = minimum;
+  else if (!initial) interval = Math.min(w.interval * 2, cap);
   if ((!initial || !changed) && now - w.at < interval) return;
   return interval;
 }
@@ -61,7 +61,9 @@ function intervalFor(w: Watch, now: number) {
 export class WakeRecords {
   #db: DatabaseSync;
   #todos: (id: string) => Todo[];
-  constructor(db: DatabaseSync, todos: (id: string) => Todo[]) {
+  #acceptedAt?: AcceptedAt;
+  constructor(db: DatabaseSync, todos: (id: string) => Todo[], acceptedAt?: AcceptedAt) {
+    this.#acceptedAt = acceptedAt;
     this.#db = db;
     this.#todos = todos;
     if (
@@ -85,8 +87,12 @@ export class WakeRecords {
       create table if not exists goal_watches(
         goalId text primary key, at integer not null, interval integer not null,
         cursor integer not null, checked integer not null, work text not null,
-        changedAt integer, progress integer not null default 0, reminders integer not null default 0,
-        previous text, pendingId text, pendingText text)`);
+        changedAt integer, progress integer not null default 0, reminders integer not null default 0);
+      create table if not exists goal_wake_attempts(
+        goalId text primary key, input text not null, session text, position integer not null,
+        interval integer not null, reminders integer not null, todos text not null);
+      create table if not exists goal_wake_receipts(
+        goalId text primary key, at integer not null, interval integer not null, previous text not null)`);
   }
 
   modified(historyId: number | bigint, at: number, actor: Actor, changes: Change[]) {
@@ -115,12 +121,16 @@ export class WakeRecords {
       .run(event.kind, event.key, event.at, event.text ?? null, topicId);
   }
   start(id: string, at: number) {
+    this.stop(id);
     const position = Number(this.#db.prepare('select max(id) as n from goal_changes').get()!.n);
     this.#db
-      .prepare('insert or replace into goal_watches(goalId,at,interval,cursor,checked,work) values(?,?,?,?,?,?)')
+      .prepare('insert into goal_watches(goalId,at,interval,cursor,checked,work) values(?,?,?,?,?,?)')
       .run(id, at, minimum, position, position, workOf(this.#todos(id)));
   }
+  // Stopping or replacing the lead invalidates a draft, but does not
+  // let the new lead bypass the interval of a delivered wake.
   stop(id: string) {
+    this.#db.prepare('delete from goal_wake_attempts where goalId=?').run(id);
     this.#db.prepare('delete from goal_watches where goalId=?').run(id);
   }
   merge(source: string, target: string) {
@@ -130,6 +140,17 @@ export class WakeRecords {
     this.#db.prepare('delete from goal_changes where goalId=?').run(source);
     this.#db.prepare('update or ignore goal_watches set goalId=? where goalId=?').run(target, source);
     this.stop(source);
+    this.#db.prepare('delete from goal_wake_attempts where goalId=?').run(target);
+    // The kept lead may not have been the one most recently notified.
+    this.#db
+      .prepare(
+        `insert into goal_wake_receipts
+      select ?,at,interval,previous from goal_wake_receipts where goalId=?
+      on conflict(goalId) do update set at=excluded.at, interval=excluded.interval, previous=excluded.previous
+        where excluded.at>goal_wake_receipts.at`,
+      )
+      .run(target, source);
+    this.#db.prepare('delete from goal_wake_receipts where goalId=?').run(source);
     this.#db.prepare('update goal_watches set checked=cursor where goalId=?').run(target);
   }
 
@@ -174,8 +195,10 @@ export class WakeRecords {
   #review(id: string, topic: string, now: number, updates: Array<() => void>) {
     const w = this.#db
       .prepare(
-        `select goal_watches.*,name,leadTopicId from goal_watches join goals on goalId=id
-      where goalId=? and leadTopicId=? and merged is null and state='open'`,
+        `select w.goalId,w.cursor,w.checked,w.work,w.changedAt,w.progress,w.reminders,
+            name,leadTopicId,coalesce(r.at,w.at) as at,coalesce(r.interval,w.interval) as interval,r.previous
+          from goal_watches w join goals on w.goalId=id left join goal_wake_receipts r on w.goalId=r.goalId
+          where w.goalId=? and leadTopicId=? and merged is null and state='open'`,
       )
       .get(id, topic) as Watch | undefined;
     if (!w) return;
@@ -187,12 +210,19 @@ export class WakeRecords {
     this.#advance(w, now);
     if (w.checked !== checked || w.at !== at || w.changedAt !== changedAt) {
       updates.push(() => {
+        if (w.at !== at) {
+          const clamp =
+            w.previous === null
+              ? 'update goal_watches set at=? where goalId=? and at=?'
+              : 'update goal_wake_receipts set at=? where goalId=? and at=?';
+          this.#db.prepare(clamp).run(now, id, at);
+        }
         this.#db
           .prepare(
-            `update goal_watches set checked=?,at=?,changedAt=?,progress=?,work=?
-          where goalId=? and checked=? and cursor=? and at=?`,
+            `update goal_watches set checked=?,changedAt=?,progress=?,work=?
+          where goalId=? and checked=? and cursor=?`,
           )
-          .run(w.checked, w.at, w.changedAt, w.progress, w.work, id, checked, w.cursor, at);
+          .run(w.checked, w.changedAt, w.progress, w.work, id, checked, w.cursor);
       });
     }
     return w;
@@ -207,16 +237,23 @@ export class WakeRecords {
       const watch = this.#review(id, topicId, now, updates);
       if (watch && intervalFor(watch, now)) due.add(id);
     }
-    if (!updates.length) return due;
+    if (updates.length)
+      this.#commit(() => {
+        for (const update of updates) update();
+      });
+    return due;
+  }
+
+  #commit(write: () => void) {
+    if (this.#db.isTransaction) return write();
     this.#db.exec('begin immediate');
     try {
-      for (const update of updates) update();
+      write();
       this.#db.exec('commit');
     } catch (e) {
       this.#db.exec('rollback');
       throw e;
     }
-    return due;
   }
   #lines(w: Watch, title: Title) {
     const lines: string[] = [];
@@ -233,42 +270,80 @@ export class WakeRecords {
     if (total === maxEntries) total = Number(this.#db.prepare('select count(*) as n ' + range).get(...args)!.n);
     return { lines, total };
   }
-  prepare(id: string, topic: string, now: number, title: Title) {
+  prepare(id: string, topic: string, now: number, title: Title, session?: string) {
     const updates: Array<() => void> = [];
     const w = this.#review(id, topic, now, updates);
     for (const update of updates) update();
     if (!w) return;
     const interval = intervalFor(w, now);
     if (!interval) return;
-    if (w.pendingId) return { id: w.pendingId, text: w.pendingText! };
     const todos = this.#todos(id).filter((t) => !t.done);
-    const pending = { id: 'goal:' + uuid(), text: prompt(id, w.name, this.#lines(w, title), todos) };
+    const text = prompt(id, w.name, this.#lines(w, title), todos);
     let reminders = 0;
     if (w.changedAt === null) reminders = w.progress ? 1 : w.reminders + 1;
-    // A single conditional update checkpoints the digest and its stable
-    // input ID. Retry the same input if relay failed or the process stopped.
-    const saved = this.#db
+
+    // Keep the idempotency key, never the text. Until the inbox accepts
+    // this attempt, every check uses today's facts and the old cursor.
+    const draft = this.#db
       .prepare(
-        `update goal_watches set cursor=checked,at=?,interval=?,reminders=?,
-      previous=?,pendingId=?,pendingText=?,changedAt=null,progress=0
-      where goalId=? and cursor=? and checked=? and pendingId is null`,
+        `insert into goal_wake_attempts(goalId,input,session,position,interval,reminders,todos)
+        select goalId,?,?,checked,?,?,? from goal_watches where goalId=? and cursor=? and checked=?
+        on conflict(goalId) do update set session=excluded.session,position=excluded.position,
+          interval=excluded.interval,reminders=excluded.reminders,todos=excluded.todos
+        returning input`,
       )
-      .run(
-        now,
+      .get(
+        'goal:' + uuid(),
+        session ?? null,
         interval,
         reminders,
         JSON.stringify(todos.map((t) => t.id)),
-        pending.id,
-        pending.text,
         id,
         w.cursor,
         w.checked,
       );
-    if (saved.changes) return pending;
+    if (draft) return { id: String(draft.input), text };
   }
-  acknowledge(id: string, input: string) {
-    this.#db
-      .prepare('update goal_watches set pendingId=null,pendingText=null where goalId=? and pendingId=?')
-      .run(id, input);
+
+  // A crash can leave a committed session input without a receipt. A
+  // missing session has lost its deduplication record: skip this attempt
+  // and start the interval now instead of replaying it to a new session.
+  recover(now: number, goal?: string) {
+    if (!this.#acceptedAt) return;
+    const sql = 'select goalId,input,session from goal_wake_attempts where session is not null';
+    const attempts =
+      goal === undefined ? this.#db.prepare(sql).all() : this.#db.prepare(sql + ' and goalId=?').all(goal);
+    for (const { goalId, input, session } of attempts) {
+      const at = this.#acceptedAt(String(session), String(input));
+      if (at !== null) this.#receipt(String(goalId), String(input), at ?? now);
+    }
+  }
+
+  acknowledge(id: string, input: string, now: number) {
+    const attempt = this.#db
+      .prepare('select session from goal_wake_attempts where goalId=? and input=?')
+      .get(id, input);
+    if (!attempt) return;
+    const at = attempt.session && this.#acceptedAt ? this.#acceptedAt(String(attempt.session), input) : now;
+    this.#receipt(id, input, at ?? now);
+  }
+
+  #receipt(id: string, input: string, at: number) {
+    this.#commit(() => {
+      const draft = this.#db
+        .prepare('delete from goal_wake_attempts where goalId=? and input=? returning *')
+        .get(id, input);
+      if (!draft) return;
+      this.#db
+        .prepare('insert or replace into goal_wake_receipts(goalId,at,interval,previous) values(?,?,?,?)')
+        .run(id, at, draft.interval, draft.todos);
+      // Updates between preparation and delivery belong to the next digest.
+      this.#db
+        .prepare(
+          `update goal_watches set cursor=?,checked=?,reminders=?,changedAt=null,progress=0
+          where goalId=?`,
+        )
+        .run(draft.position, draft.position, draft.reminders, id);
+    });
   }
 }
