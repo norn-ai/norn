@@ -13,6 +13,7 @@ export type Todo = NewTodo & {
   pendingId?: string;
   done?: { at: number; answer?: string };
 };
+export class TodoChanged extends Error {}
 export type SavedTodo = NewTodo & { id?: string; askedAt?: number };
 type Save = ({ key: string; fields: Fields } | { goalId: string; fields: Partial<Fields> }) & {
   topicIds: string[];
@@ -394,13 +395,16 @@ export class GoalStore {
     key: string,
     item: string,
     answer?: string,
-    access: { member: boolean; visibleTopic?: string } = { member: false },
+    access: { member: boolean; visibleTopic?: string; expect?: { text: string; topicId: string } } = { member: false },
   ) {
     this.#write(actor, (w) => {
       const id = this.resolve(key);
       const before = this.#todo(id, item, access.visibleTopic);
       if (access.member && before.who.kind === 'owner') throw Error('替群成员做事时不能完成所有者的待办');
       if (before.done) return;
+      const { expect } = access;
+      if (expect && (before.text !== expect.text || before.topicId !== expect.topicId))
+        throw new TodoChanged('待办的问题或提问话题已更改，未标记完成。请刷新后核对，已发出的回答无需重发。');
       const after = { ...before, done: { at: w.at, answer } };
       this.#updateTodo(w, id, before, after);
     });

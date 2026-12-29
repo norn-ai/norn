@@ -147,6 +147,35 @@ test('goals HTTP requires bearer for every operation, keyed imports, retries, un
   assert.equal((await call('/state', { goalId, state: 'achieved' })).status, 400);
   assert.equal((await call('/move', { goalId, topicId: 't' })).status, 400);
   assert.equal((await call('/todos/done', { goalId, todoId: 'missing' })).status, 400);
+
+  for (const field of ['text', 'topicId']) {
+    await t.test('todos/done rejects a changed ' + field + ' and preserves retries through a merge', async () => {
+      const initial = await repeat('/save', { ...input, key: field, topicIds: ['t', 'other'] });
+      const { id: todoId, text, topicId, who } = initial.todos[0];
+      const goalId = initial.id;
+      const expect = { text, topicId };
+      const updated = { ...expect, [field]: field === 'text' ? '现在发布吗' : 'other' };
+      await repeat('/save', { goalId, todos: [{ id: todoId, who, ...updated }] });
+      await repeat('/merge', { goalId, into: other.id });
+      const body = { goalId, todoId, answer: '继续' };
+      const before = store.history().length;
+      for (const stale of [expect, { ...updated, text: updated.text + ' ' }]) {
+        const conflict = await call('/todos/done', { ...body, expect: stale });
+        assert.equal(conflict.status, 409);
+        assert.ok(conflict.data.error);
+      }
+      for (const invalid of [null, { text }, { topicId }, { text, topicId: 1 }])
+        assert.equal((await call('/todos/done', { ...body, expect: invalid })).status, 400);
+      assert.equal(store.history().length, before);
+      assert.equal(store.read(goalId).todos.find((x) => x.id === todoId)?.done, undefined);
+      const result = await repeat('/todos/done', { ...body, expect: updated });
+      assert.equal(result.id, other.id);
+      const retried = await call('/todos/done', { ...body, expect, answer: '暂停' });
+      assert.equal(retried.status, 200);
+      assert.deepEqual(retried.data, result);
+      assert.equal(store.history().length, before + 1);
+    });
+  }
 });
 
 test('polling uses cached locations, batch message previews and ephemeral pending todos including background requests', async (t) => {

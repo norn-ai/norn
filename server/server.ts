@@ -1,7 +1,7 @@
 import { privateOutput, readsDiagnostic } from '../tasks/upstream.ts';
 import { LeadMonitor } from '../goals/monitor.ts';
 import { ApiGoals } from './api-goals.ts';
-import { GoalStore } from '../goals/store.ts';
+import { GoalStore, TodoChanged } from '../goals/store.ts';
 import { AgentGoals } from '../goals/agent-goals.ts';
 import { RuntimeUpdates } from '../releases/runtime-updates.ts';
 import { runtimeReleases } from '../runtimes/index.ts';
@@ -1107,7 +1107,7 @@ const server = http.createServer(async (req, res) => {
     } else return json(res, 404, { error: '接口不存在' });
     return json(res, 200, result);
   } catch (e) {
-    json(res, 400, { error: publicText(e.message).slice(0, 1200) });
+    json(res, e instanceof TodoChanged ? 409 : 400, { error: publicText(e.message).slice(0, 1200) });
   }
 });
 

@@ -32,6 +32,12 @@ function listOf<T>(value: unknown, parse: (v: unknown) => T) {
   if (!Array.isArray(value)) throw Error('待办、话题和链接各自要用数组');
   return value.map(parse);
 }
+function expectedQuestion(v: unknown) {
+  if (v === undefined) return;
+  if (!isRecord(v) || typeof v.text !== 'string' || typeof v.topicId !== 'string')
+    throw Error('expect 需要问题原文 text 和提问话题 ID topicId');
+  return { text: v.text, topicId: v.topicId };
+}
 function importedTodo(v: unknown) {
   if (!isRecord(v) || !isRecord(v.who)) throw Error('请指定待办负责人');
   const kind = v.who.kind;
@@ -127,7 +133,10 @@ export class ApiGoals {
       id = idOf(b.goalId);
       switch (op) {
         case 'todos/done':
-          db.finish(owner, id, idOf(b.todoId), answerOf(b.answer));
+          db.finish(owner, id, idOf(b.todoId), answerOf(b.answer), {
+            member: false,
+            expect: expectedQuestion(b.expect),
+          });
           break;
         case 'state':
           if (!oneOf(['open', 'done', 'dropped'], b.state)) throw Error('任务状态无效');
