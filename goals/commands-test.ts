@@ -253,6 +253,21 @@ test('a legacy input without provenance is unknown even with an owner opener', a
   );
 });
 
+test('a long message keeps its end, where an agent asks its question', async (t) => {
+  const { f } = await setup(t);
+  const views = topicViewsOf(f);
+  const task = f.topics.task(f.t);
+  const long = '开头。' + '过程。'.repeat(2000) + '要不要现在上线？';
+  f.tasks.addOutput(task, { text: long });
+  f.tasks.addOutput(task, { text: '完'.repeat(2000) });
+  const [shortened, whole] = views.recentMessages(f.t).slice(-2);
+  assert.ok(shortened.text.length <= 2000);
+  assert.ok(shortened.text.startsWith('开头。'));
+  assert.ok(shortened.text.endsWith('要不要现在上线？'));
+  assert.match(shortened.text, /（中间省略 \d+ 个字符）/);
+  assert.equal(whole.text, '完'.repeat(2000));
+});
+
 test('only explicit owner input counts as owner, including after member history expires', async (t) => {
   const { f } = await setup(t);
   const views = topicViewsOf(f);

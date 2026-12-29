@@ -27,6 +27,17 @@ import type { Topics } from './topics.ts';
 // How long norn task list keeps showing an opened topic whose task ended.
 const listedAfterEndMs = 7 * 24 * 60 * 60 * 1000;
 
+// A recent message is shown in at most 2000 characters. Its end is kept with its beginning, because an agent usually
+// asks the owner at the end of a long reply.
+const messageLimit = 2000;
+const messageEnd = 1400;
+function shortened(text: string) {
+  if (text.length <= messageLimit) return text;
+  const start = text.slice(0, 500);
+  const end = text.slice(-messageEnd);
+  return `${start}\n（中间省略 ${text.length - start.length - end.length} 个字符）\n${end}`;
+}
+
 // What the topics tell the views of what waits on the owner and what the owner waits on (see tasks/waiting.ts), and norn task list: read
 // from the records of the topics and the state of their sessions.
 export class TopicViews {
@@ -227,11 +238,11 @@ export class TopicViews {
           const id = data.ref.slice('feishu:'.length);
           if (!topic.messageIds.includes(id) || topic.memberMessages?.some((m) => m.messageId === id)) continue;
         } else if (input.topicId !== topic.id) continue;
-        messages.push({ role: input.role, text: input.text.slice(0, 2000), at });
+        messages.push({ role: input.role, text: shortened(input.text), at });
       } else if (type === 'output.added' && typeof data.output === 'string') {
         const body = tasks.output(data.output).body;
         if (isRecord(body) && !('mentions' in body) && typeof body.text === 'string')
-          messages.push({ role: 'agent', text: body.text.slice(0, 2000), at });
+          messages.push({ role: 'agent', text: shortened(body.text), at });
       }
       if (messages.length === 6) break;
     }
