@@ -316,6 +316,9 @@ export class Tasks {
   inputByRef(id: string, ref: string): Input | undefined {
     return this.#store.inputByRef(id, ref);
   }
+  latestEntries(ids: string[]) {
+    return this.#store.latestEntries(ids);
+  }
   // The latest input of a task, or nothing when it has none.
   lastInput(id: string): Input | undefined {
     return this.#store.lastInput(id);

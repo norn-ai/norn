@@ -138,6 +138,28 @@ export class TaskStore {
     const r = this.#one('select * from inputs where task=? order by rowid desc limit 1', taskId);
     return r && input(r);
   }
+  // Two indexed lookups per requested task in one batch, independent of the length of its history.
+  latestEntries(ids: string[]) {
+    const rows = this.#all(
+      `select t.value as id,i.ref,i.body as input,i.at as inputAt,o.body as output,o.at as outputAt
+    from json_each(?) t
+    left join inputs i on i.rowid=(select rowid from inputs where task=t.value order by rowid desc limit 1)
+    left join outputs o on o.rowid=(select rowid from outputs where task=t.value order by rowid desc limit 1)`,
+      json(ids),
+    );
+    return new Map(
+      rows.map((r) => [
+        String(r.id),
+        {
+          input: r.input && (JSON.parse(r.input) as unknown),
+          ref: r.ref as string | null,
+          inputAt: r.inputAt as number | null,
+          output: r.output && (JSON.parse(r.output) as unknown),
+          outputAt: r.outputAt as number | null,
+        },
+      ]),
+    );
+  }
   // The inputs of a task.
   inputs(taskId: string): Input[] {
     return this.#all('select * from inputs where task=? order by rowid', taskId).map(input);

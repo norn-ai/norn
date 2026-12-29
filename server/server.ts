@@ -1,3 +1,4 @@
+import { ApiGoals } from './api-goals.ts';
 import { GoalStore } from '../goals/store.ts';
 import { AgentGoals } from '../goals/agent-goals.ts';
 import { RuntimeUpdates } from '../releases/runtime-updates.ts';
@@ -488,6 +489,7 @@ const apiPending = new ApiPending(store, {
   agentSchedules,
   asks,
 });
+const apiGoals = new ApiGoals(goalStore, { views: topicViews, links: feishuLinks, pending: apiPending, asks });
 async function state(): Promise<ConsoleState> {
   return {
     host: os.hostname(),
@@ -774,8 +776,11 @@ const server = http.createServer(async (req, res) => {
     // What waits on the owner, for the web page on which they decide it, and their decisions (see ApiPending), with the access key only: a
     // decision sends messages in the owner's name and lets agents go on. It comes before the check of cross-site requests, so that a request
     // without the key hears that the key is what it lacks, whatever else it is.
-    if (p === '/api/pending' || p === '/api/pending/decide') {
+    if (p === '/api/pending' || p === '/api/pending/decide' || p === '/api/goals' || p.startsWith('/api/goals/')) {
       if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
+      if (p === '/api/goals' && req.method === 'GET') return json(res, 200, await apiGoals.list());
+      if (req.method === 'POST' && /^\/api\/goals\/(save|todos\/done|state|move|merge)$/.test(p))
+        return json(res, 200, await apiGoals.change(p.slice('/api/goals/'.length), await body(req)));
       if (p === '/api/pending' && req.method === 'GET') return json(res, 200, await apiPending.list());
       if (p === '/api/pending/decide' && req.method === 'POST') {
         const { status, body: answer } = await apiPending.decide(await body(req));

@@ -1,3 +1,6 @@
+import { feishuLink } from './feishu-links.ts';
+import type { FeishuLinks } from './feishu-links.ts';
+import { isRecord } from '../store/core.ts';
 import { visibleTopics } from './storage.ts';
 import { consoleState } from './console-topics.ts';
 import { whereItRunsNow } from '../capabilities/agent-configs.ts';
@@ -154,6 +157,68 @@ export class TopicViews {
     return visibleTopics(this.#store.data).map((topic) => ({ topic, lastAt: activeAt(topic) }));
   }
 
+  // A polling view built entirely from local indexes. A shared task's output does not identify
+  // which topic received it, so leave the preview out in that case.
+  places(ids: Set<string>, links: Pick<FeishuLinks, 'cached'>) {
+    const taskIds = this.#store.links.taskIds();
+    const shared = new Set<string>();
+    const unique = new Set<string>();
+    for (const task of taskIds.values()) {
+      if (unique.has(task)) shared.add(task);
+      unique.add(task);
+    }
+    const selected = visibleTopics(this.#store.data).filter((t) => ids.has(t.id));
+    const requested = selected.flatMap((t) => taskIds.get(t.id) ?? []);
+    const entries = this.#topics.tasks.latestEntries(requested);
+    const times = this.#topics.tasks.lastRecordTimes();
+    const bindings = new Map(this.#store.data.bindings.map((b) => [b.id, b]));
+    const apps = new Map(this.#store.data.apps.map((a) => [a.id, a]));
+    return new Map(
+      selected.map((topic) => {
+        const task = taskIds.get(topic.id);
+        const binding = bindings.get(topic.bindingId);
+        const app = apps.get(topic.appId);
+        const root = links.cached(topic);
+        const link = feishuLink(app, topic, root);
+        const entry = task && !shared.has(task) ? entries.get(task) : undefined;
+        let lastMessage: { senderName?: string; text: string } | undefined;
+        if (entry) {
+          if ((entry.outputAt ?? -1) >= (entry.inputAt ?? 0)) {
+            if (isRecord(entry.output) && typeof entry.output.text === 'string' && !('mentions' in entry.output))
+              lastMessage = { senderName: 'Agent', text: entry.output.text };
+          } else if (
+            entry.ref?.startsWith('feishu:') &&
+            isRecord(entry.input) &&
+            typeof entry.input.text === 'string'
+          ) {
+            const message = entry.ref.slice('feishu:'.length);
+            const sender =
+              topic.memberMessages?.find((m) => m.messageId === message)?.sender ??
+              (message === topic.rootId ? topic.opener : undefined);
+            lastMessage = { ...(sender?.name && { senderName: sender.name }), text: entry.input.text };
+          }
+        }
+        return [
+          topic.id,
+          {
+            topicId: topic.id,
+            title: topic.title,
+            chatId: topic.chatId,
+            chatName: binding?.name ?? '',
+            chatType: binding?.chatType,
+            requiresMention: binding?.requireMention ?? false,
+            ...root,
+            ...(app && { appId: app.appId }),
+            ...(link && { feishuUrl: link.url, feishuUrlKind: link.kind }),
+            ...(this.#store.residents.has(topic.id) && { resident: true }),
+            lastAt: Math.max(topic.createdAt, task ? (times.get(task) ?? 0) : 0),
+            ...(lastMessage && { lastMessage }),
+          },
+        ];
+      }),
+    );
+  }
+
   // Only inputs whose sender we can still identify as the owner and replies of the agent.
   recentMessages(topic: Topic) {
     const messages: { role: 'owner' | 'agent'; text: string; at: number }[] = [];
@@ -169,7 +234,7 @@ export class TopicViews {
       } else if (type === 'output.added' && typeof data.output === 'string') {
         body = tasks.output(data.output).body;
       }
-      if (body && typeof body === 'object' && 'text' in body && typeof body.text === 'string') {
+      if (isRecord(body) && !('mentions' in body) && typeof body.text === 'string') {
         messages.push({ role: type === 'input.added' ? 'owner' : 'agent', text: body.text.slice(0, 2000), at });
         if (messages.length === 6) break;
       }

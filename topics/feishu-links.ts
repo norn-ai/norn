@@ -64,6 +64,11 @@ export class FeishuLinks {
     this.#deps = deps;
   }
 
+  // Polling views never populate the cache or contact the platform.
+  cached(topic: Topic): RootPlace {
+    return this.#places.get(topic.appId + '/' + topic.rootId) ?? {};
+  }
+
   // Where the root message of topic is, with nothing in it when the message cannot be read. Only a place with all three parts is kept: a
   // failed read and a message that lacks one, as that of a topic that just opened lacks a thread, are read again the next time. The topic of
   // a resident agent is the whole chat: its root is an id that Bridge made up (see ResidentSessions), which Feishu knows nothing of.

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { openDatabase } from '../store/sqlite.ts';
 import { uuid } from '../store/core.ts';
 import type { DatabaseSync } from 'node:sqlite';
@@ -10,6 +11,12 @@ export type Todo = NewTodo & {
   askedAt: number;
   pendingId?: string;
   done?: { at: number; answer?: string };
+};
+export type SavedTodo = NewTodo & { id?: string; askedAt?: number };
+type Save = ({ key: string; fields: Fields } | { goalId: string; fields: Partial<Fields> }) & {
+  topicIds: string[];
+  links: Link[];
+  todos: SavedTodo[];
 };
 export type Link = { title: string; url: string };
 export type State = 'open' | 'done' | 'dropped';
@@ -160,6 +167,30 @@ export class GoalStore {
       return id;
     });
   }
+  // Import is a patch. An omitted collection cannot erase work recorded by another session.
+  save(input: Save) {
+    return this.#write({ owner: true }, (w) => {
+      const { fields, topicIds, links, todos } = input;
+      let id: string;
+      if ('goalId' in input) id = this.resolve(input.goalId);
+      else {
+        const creationKey = JSON.stringify(['save', input.key]);
+        id = this.#byKey(creationKey) ?? this.#create(w, creationKey, input.fields);
+      }
+      this.#edit(w, id, fields);
+      for (const topicId of topicIds) this.#place(w, id, topicId, true);
+      for (const link of links) this.#link(w, id, link);
+      for (const todo of todos) {
+        if (todo.topicId && !this.ids(todo.topicId).includes(id)) throw Error('待办的话题不属于这个任务');
+        if (todo.id) {
+          const before = this.#todo(id, todo.id);
+          const after = { ...before, ...todo };
+          if (!isDeepStrictEqual(before, after)) this.#updateTodo(w, id, before, after);
+        } else this.#add(w, id, todo);
+      }
+      return id;
+    });
+  }
   #byKey(key: string) {
     const row = this.#db.prepare('select id from goals where creationKey=?').get(key);
     return row && this.resolve(String(row.id));
@@ -197,27 +228,34 @@ export class GoalStore {
   add(actor: Actor, id: string, todo: NewTodo) {
     this.#write(actor, (w) => this.#add(w, this.resolve(id), todo));
   }
-  #add(w: Write, id: string, todo: NewTodo) {
+  #add(w: Write, id: string, todo: NewTodo & { askedAt?: number }) {
     const same = this.#todos(id).find(
       (t) => t.text === todo.text && t.topicId === todo.topicId && JSON.stringify(t.who) === JSON.stringify(todo.who),
     );
     if (same) return;
     const item = uuid();
-    const after = { ...todo, id: item, askedAt: w.at };
+    const after = { ...todo, id: item, askedAt: todo.askedAt ?? w.at };
     this.#db.prepare('insert into goal_todos values(?,?,?)').run(item, id, JSON.stringify(after));
     w.changes.push({ goalId: id, kind: 'todo', item, before: null, after });
     this.#state(w, id, 'open');
   }
+  #todo(id: string, item: string): Todo {
+    const row = this.#db.prepare('select data from goal_todos where id=? and goalId=?').get(item, id);
+    if (!row) throw Error('待办不存在，待处理项请在原处处理');
+    return JSON.parse(String(row.data));
+  }
+  #updateTodo(w: Write, id: string, before: Todo, after: Todo) {
+    this.#db.prepare('update goal_todos set data=? where id=?').run(JSON.stringify(after), before.id);
+    w.changes.push({ goalId: id, kind: 'todo', item: before.id, before, after });
+  }
   finish(actor: Actor, key: string, item: string, answer?: string, member = false) {
     this.#write(actor, (w) => {
       const id = this.resolve(key);
-      const before = this.#todos(id).find((t) => t.id === item);
-      if (!before) throw Error('待办不存在，待处理项请在原处处理');
+      const before = this.#todo(id, item);
       if (member && before.who.kind === 'owner') throw Error('替群成员做事时不能完成所有者的待办');
       if (before.done) return;
       const after = { ...before, done: { at: w.at, answer } };
-      this.#db.prepare('update goal_todos set data=? where id=?').run(JSON.stringify(after), item);
-      w.changes.push({ goalId: id, kind: 'todo', item, before, after });
+      this.#updateTodo(w, id, before, after);
     });
   }
   link(actor: Actor, id: string, link: Link) {
