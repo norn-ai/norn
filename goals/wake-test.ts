@@ -722,3 +722,28 @@ for (const intervening of ['new lead', 'new lead released', 'ended then reopened
     assert.equal(f.store.read(f.id).leadTopicId, intervening === 'new lead' ? 'B' : undefined);
   });
 }
+
+test('a wake failure after restart restores only its digest and cannot roll back a replacement lead', (t) => {
+  const { f } = database(t);
+  f.lead();
+  f.change();
+  f.at(2);
+  const first = f.store.prepareWake(f.id, 'A')!;
+  f.store.ackWake(f.id, first.id);
+  f.restart();
+  f.at(3);
+  f.change();
+  f.store.wakesDue(f.store.leads());
+  assert.ok(f.store.failWake(first.id));
+  f.restart();
+  f.at(21);
+  assert.equal(f.store.prepareWake(f.id, 'A'), undefined);
+  f.at(22);
+  const next = f.store.prepareWake(f.id, 'A')!;
+  assert.ok(next.text.includes('进度0') && next.text.includes('进度3'));
+  f.store.ackWake(f.id, next.id);
+  f.store.assign(b, f.id, 'B');
+  assert.equal(f.store.failWake(next.id), false);
+  f.at(150);
+  assert.equal(f.store.prepareWake(f.id, 'B'), undefined);
+});

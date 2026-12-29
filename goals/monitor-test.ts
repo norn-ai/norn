@@ -209,3 +209,138 @@ test('the durable session inbox prevents redelivery after a lost acknowledgement
   assert.equal(f.prompts('a1').length, 2);
   assert.ok(!f.prompts('a1')[1].includes('第一次'));
 });
+
+async function upstreamFailure(
+  f: Awaited<ReturnType<typeof askFixture>>,
+  message = 'Quota exhausted',
+  category = 'quota',
+) {
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a1', log.turnInput('a1'), undefined, { error: { message, category } });
+  await f.commit();
+}
+
+test('a failed wake retries the whole digest with new changes at 20, 40 and then 60 minute intervals', async (t) => {
+  const { f, db, id, tick, update } = await setup(t);
+  db.edit({ owner: true }, id, { head: '原始进展' });
+  await tick(2);
+  for (const delay of [20, 40, 60, 60]) {
+    const count = f.prompts('a1').length;
+    await upstreamFailure(f);
+    update('后续进展' + count);
+    await tick(delay - 1);
+    assert.equal(f.prompts('a1').length, count);
+    await tick(1);
+    const prompts = f.prompts('a1');
+    assert.equal(prompts.length, count + 1);
+    assert.ok(prompts.at(-1)!.includes('原始进展'));
+    assert.ok(prompts.at(-1)!.includes('后续进展' + count));
+  }
+  f.endTurn('a1', '[[NORN_SILENT]]');
+  await f.commit();
+  await tick(240);
+  assert.equal(f.prompts('a1').length, 5);
+  update('已恢复');
+  await tick(2);
+  assert.ok(!f.prompts('a1').at(-1)!.includes('原始进展'));
+});
+
+test('failed idle reminders back off to four hours without spending the two successful reminders', async (t) => {
+  const { f, db, id, tick } = await setup(t);
+  db.add({ session: 'A', topicId: f.t.id }, id, { text: '继续验证', who: { kind: 'agent' } });
+  await tick(10);
+  assert.equal(f.prompts('a1').length, 1);
+  for (const delay of [20, 40, 80, 160, 240, 240]) {
+    const count = f.prompts('a1').length;
+    await upstreamFailure(f);
+    await tick(delay - 1);
+    assert.equal(f.prompts('a1').length, count);
+    await tick(1);
+    assert.equal(f.prompts('a1').length, count + 1);
+  }
+  for (const expected of [8, 8]) {
+    f.endTurn('a1', '[[NORN_SILENT]]');
+    await f.commit();
+    await tick(240);
+    assert.equal(f.prompts('a1').length, expected);
+  }
+});
+
+test('the lead thread hears an upstream error once per streak and again after silent success', async (t) => {
+  const { f, tick, update } = await setup(t);
+  update('待核对');
+  await tick(2);
+  await upstreamFailure(f);
+  assert.equal(f.replies.length, 1);
+  assert.ok(JSON.stringify(f.replies[0][3]).includes('Quota exhausted'));
+  await tick(20);
+  await upstreamFailure(f);
+  assert.equal(f.replies.length, 1);
+  await tick(40);
+  await upstreamFailure(f, 'Offline', 'network');
+  assert.equal(f.replies.length, 2);
+  assert.ok(JSON.stringify(f.replies[1][3]).includes('Offline'));
+  await tick(60);
+  f.endTurn('a1', '[[NORN_SILENT]]');
+  await f.commit();
+  update('再核对');
+  await tick(60);
+  await upstreamFailure(f, 'Offline', 'network');
+  assert.equal(f.replies.length, 3);
+});
+
+test('a direct question on the lead topic keeps the usual error notice and never retries a completed digest', async (t) => {
+  const { f, tick, update } = await setup(t);
+  update('第一次');
+  await tick(2);
+  f.endTurn('a1', '[[NORN_SILENT]]');
+  await f.commit();
+  for (const messageId of ['first', 'second']) {
+    await f.send({ messageId, rootId: 'om_1', content: '核对' });
+    await f.settle();
+    await upstreamFailure(f);
+  }
+  assert.equal(f.replies.length, 2);
+  await tick(240);
+  assert.equal(f.prompts('a1').length, 3);
+});
+
+test('a failed wake never exposes diagnostics after the chat becomes a group', async (t) => {
+  const { f, tick, update } = await setup(t);
+  update('变化');
+  await tick(2);
+  f.store.data.bindings[0].chatType = 'group';
+  await upstreamFailure(f, 'private diagnostics', 'network');
+  assert.equal(f.replies.length, 1);
+  assert.ok(!JSON.stringify(f.replies[0]).includes('private diagnostics'));
+  assert.ok(JSON.stringify(f.replies[0]).includes('网络错误'));
+});
+
+test('a failed wake after a lost inbox acknowledgement still retries without a new change', async (t) => {
+  const { f, db, tick, update } = await setup(t);
+  const ack = t.mock.method(db, 'ackWake', () => {});
+  update('未处理的变化');
+  await tick(2);
+  ack.mock.restore();
+  await upstreamFailure(f);
+  await tick(19);
+  assert.equal(f.prompts('a1').length, 1);
+  await tick(1);
+  assert.equal(f.prompts('a1').length, 2);
+  assert.ok(f.prompts('a1')[1].includes('未处理的变化'));
+});
+
+test('a person joining a failed wake gets one answer and the next identical retry stays quiet', async (t) => {
+  const { f, tick, update } = await setup(t);
+  update('检查进展');
+  await tick(2);
+  await f.send({ messageId: 'joined', rootId: 'om_1', content: '有进展吗' });
+  await f.settle();
+  await upstreamFailure(f);
+  assert.equal(f.replies.length, 1);
+  assert.ok(JSON.stringify(f.replies[0][3]).includes('Quota exhausted'));
+  await tick(20);
+  assert.ok(f.prompts('a1').at(-1)!.includes('检查进展'));
+  await upstreamFailure(f);
+  assert.equal(f.replies.length, 1);
+});

@@ -91,6 +91,8 @@ export class WakeRecords {
       create table if not exists goal_wake_attempts(
         goalId text primary key, input text not null, session text, position integer not null,
         interval integer not null, reminders integer not null, todos text not null);
+      create table if not exists goal_wake_turns(
+        goalId text primary key, input text unique not null, cursor integer not null, changedAt integer);
       create table if not exists goal_wake_receipts(
         goalId text primary key, at integer not null, interval integer not null, previous text not null)`);
   }
@@ -127,6 +129,7 @@ export class WakeRecords {
   // let the new lead bypass the interval of a delivered wake.
   stop(id: string) {
     this.#db.prepare('delete from goal_wake_attempts where goalId=?').run(id);
+    this.#db.prepare('delete from goal_wake_turns where goalId=?').run(id);
     this.#db.prepare('delete from goal_watches where goalId=?').run(id);
   }
   merge(source: string, target: string) {
@@ -134,6 +137,8 @@ export class WakeRecords {
     // goals. The surviving lead reviews both streams since its last wake.
     this.#db.prepare('update or ignore goal_changes set goalId=? where goalId=?').run(target, source);
     this.#db.prepare('delete from goal_changes where goalId=?').run(source);
+    if (!this.#db.prepare('select 1 from goal_watches where goalId=?').get(target))
+      this.#db.prepare('update goal_wake_turns set goalId=? where goalId=?').run(target, source);
     this.#db.prepare('update or ignore goal_watches set goalId=? where goalId=?').run(target, source);
     this.stop(source);
     this.#db.prepare('delete from goal_wake_attempts where goalId=?').run(target);
@@ -240,12 +245,13 @@ export class WakeRecords {
     return due;
   }
 
-  #commit(write: () => void) {
+  #commit<T>(write: () => T) {
     if (this.#db.isTransaction) return write();
     this.#db.exec('begin immediate');
     try {
-      write();
+      const result = write();
       this.#db.exec('commit');
+      return result;
     } catch (e) {
       this.#db.exec('rollback');
       throw e;
@@ -324,6 +330,23 @@ export class WakeRecords {
     this.#receipt(id, input, at ?? now);
   }
 
+  // Retry the digest, not its progress. Keeping checked and the delivery
+  // receipt prevents an old owner edit or link from resetting the backoff.
+  // Changes checked while the lead was busy still belong to the next digest.
+  fail(input: string) {
+    return this.#commit(() => {
+      const turn = this.#db.prepare('delete from goal_wake_turns where input=? returning *').get(input);
+      if (!turn) return false;
+      this.#db
+        .prepare(
+          `update goal_watches set cursor=?, changedAt=coalesce(changedAt,?), reminders=max(0,reminders-1)
+          where goalId=?`,
+        )
+        .run(turn.cursor, turn.changedAt, turn.goalId);
+      return true;
+    });
+  }
+
   #receipt(id: string, input: string, at: number) {
     this.#commit(() => {
       const draft = this.#db
@@ -333,6 +356,14 @@ export class WakeRecords {
       this.#db
         .prepare('insert or replace into goal_wake_receipts(goalId,at,interval,previous) values(?,?,?,?)')
         .run(id, at, draft.interval, draft.todos);
+      // Keep one checkpoint per watch. A late outcome for an older input
+      // cannot affect a newer delivery or a different lead.
+      this.#db
+        .prepare(
+          `insert or replace into goal_wake_turns(goalId,input,cursor,changedAt)
+          select goalId,?,cursor,changedAt from goal_watches where goalId=?`,
+        )
+        .run(input, id);
       // Updates between preparation and delivery belong to the next digest.
       this.#db
         .prepare(

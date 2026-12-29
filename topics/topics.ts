@@ -248,10 +248,10 @@ type TopicActivity =
 
 // The topics of the bindings. The deps are kept as they are given, so that a test may replace one of them on the object it gave.
 export class Topics {
-  onActivity?: (topicId: string, event: TopicActivity) => void;
+  onActivity?: (topicId: string, event: TopicActivity) => void | { retrying: true };
   #notifyActivity(t: Topic, event: TopicActivity) {
     try {
-      this.onActivity?.(t.id, event);
+      return this.onActivity?.(t.id, event);
     } catch (e) {
       this.store.log('话题通知', t.id + ' ' + brief(e), 'error');
     }
@@ -1322,8 +1322,8 @@ export class Topics {
   // for a turn that went on with an earlier one, whom that one was for, the latest member who talked when the topic has not recorded it. Only
   // a topic where a member talked records its turns, and only those that the runtime names.
   turnEnded(t: Topic, event: Extract<SessionEvent, { type: 'turn.ended' }>) {
-    this.#notifyActivity(t, { kind: 'turn', event });
-    if (!t.memberMessages?.length || event.turnId === undefined) return;
+    const outcome = this.#notifyActivity(t, { kind: 'turn', event });
+    if (!t.memberMessages?.length || event.turnId === undefined) return outcome;
     let member = memberAmong(t, event.inputs);
     if (!member && event.continuesTurnId !== undefined) {
       const earlier = t.turns?.find((x) => x.id === event.continuesTurnId);
@@ -1335,6 +1335,7 @@ export class Topics {
       -20,
     );
     this.store.save();
+    return outcome;
   }
 
   // A message of a kind that Bridge cannot forward gets a notice in its thread, which opens no topic. Never rejects.

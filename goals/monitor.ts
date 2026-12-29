@@ -25,16 +25,22 @@ export class LeadMonitor {
     deps.topics.onActivity = (topicId, activity) => {
       if (activity.kind === 'closed') return db.retire(topicId);
       if (activity.kind === 'owner') return db.activity(topicId, activity);
-      if (!db.watchedByOthers(topicId)) return;
       const { event } = activity;
-      const reply = deps.topics.sessions.finalReply(event);
-      if (reply && isSilentReply(reply)) return;
-      db.activity(topicId, {
-        kind: 'turn',
-        at: event.at,
-        key: event.session + ':' + event.cursor,
-        text: reply?.text.slice(0, 300),
-      });
+      if (db.watchedByOthers(topicId)) {
+        const reply = deps.topics.sessions.finalReply(event);
+        if (reply && isSilentReply(reply)) return;
+        db.activity(topicId, {
+          kind: 'turn',
+          at: event.at,
+          key: event.session + ':' + event.cursor,
+          text: reply?.text.slice(0, 300),
+        });
+      }
+      if (!event.error) return;
+      // More than one goal can wake the same session in one turn.
+      let retrying = false;
+      for (const input of event.inputs) if (input.startsWith('goal:') && db.failWake(input)) retrying = true;
+      if (retrying) return { retrying: true };
     };
     deps.refs.onDelivered = (ref) => this.#delivered(ref);
   }

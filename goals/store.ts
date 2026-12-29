@@ -550,6 +550,11 @@ export class GoalStore {
   ackWake(id: string, input: string) {
     this.#wakes.acknowledge(id, input, this.#now());
   }
+  failWake(input: string) {
+    // The session can report the outcome before an acknowledgement was saved.
+    this.#wakes.recover(this.#now());
+    return this.#wakes.fail(input);
+  }
   #mergeLead(w: Write, id: string, target: string) {
     this.#wakes.recover(w.at, id);
     this.#wakes.recover(w.at, target);

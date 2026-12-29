@@ -83,7 +83,7 @@ export class TopicEvents {
       case 'stuck':
         return this.#stuck(t, event);
       case 'turn.ended': {
-        topics.turnEnded(t, event);
+        const outcome = topics.turnEnded(t, event);
         await this.#replies.ended(t, event);
         // A COT whose message this turn did not take stays open for the turn that takes it, so that the message gets no second one.
         const waiting = topics.cotInput(t);
@@ -91,8 +91,17 @@ export class TopicEvents {
         await this.#dropReactions(t, event.inputs);
         const message = topics.settleReplies(t, event.inputs);
         const reported = await this.#finish(t);
+        // A person who joined this turn still needs an answer. Count it as
+        // the retry notice too, so the next automatic attempt stays quiet.
+        if (outcome?.retrying && event.error && (message || t.lastRetryError !== event.error.id)) {
+          const reason =
+            topics.chats.of(t)?.chatType === 'p2p' ? event.error.message : errorCategory(event.error.category);
+          const sent = await topics.notify(t, `自动跟进未完成，稍后会重试。原因是${reason}。`);
+          if (sent) topics.update(t, { lastRetryError: event.error.id });
+        }
         if (this.#store.residents.has(t.id))
           await topics.residentSessions.turnEnded(t, event.inputs, event.unconfirmed);
+        else if (outcome?.retrying) return;
         else if (message && event.unconfirmed) await topics.notify(t, 'Agent 已结束本轮处理，无法确认是否完成。');
         else if (message && event.reason === 'cancelled') {
           if (!event.interrupted) await topics.notify(t, '这一轮已取消。');
