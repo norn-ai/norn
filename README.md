@@ -29,7 +29,7 @@ flowchart LR
 - **客户端**跑在每台运行 Agent 的机器上（包括控制面所在的那台），用一个 token 主动连上控制面，保持一条 WebSocket 长连接。控制面要在机器上做的事（准备工作目录、启动 Agent、读对话记录等）都经它完成；客户端只会做固定的几种操作，不执行控制面给的任意命令。
 - **运行时**负责在机器上启动和管理 Agent，默认是 [Herdr](https://github.com/norn-ai/herdrnet)，一个给编程 Agent 用的终端复用器。运行时是一个可以替换的模块。
 - **所有者通道**是一个接口：以你本人的身份读飞书消息，并在你确认后发出草稿。norn 只定义接口，具体实现由各自的部署提供，放在 norn 仓库之外。
-- **Agent 用的命令**（`norn task`、`norn message`、`norn schedule`、`norn knowledge`、`norn skill`、`norn call`）在 Agent 所在的机器上运行，只连本机的客户端，由客户端转给控制面。控制面根据调用者认出是哪个话题的 Agent，所以 Agent 只能操作自己的话题。
+- **Agent 用的命令**（`norn task`、`norn goal`、`norn message`、`norn schedule`、`norn knowledge`、`norn skill`、`norn call`）在 Agent 所在的机器上运行，只连本机的客户端，由客户端转给控制面。控制面根据调用者认出是哪个话题的 Agent，再按命令检查权限。
 
 ## 几个概念
 
@@ -93,6 +93,7 @@ npm start
 | [releases.md](docs/releases.md) | 发布版、机器上的安装布局、启动器、更新和回滚 |
 | [topics.md](docs/topics.md) | 话题：开话题、挑项目和配置、消息怎么交给 Agent、卡片、接管和停止 |
 | [resident.md](docs/resident.md) | 私聊管家：常驻会话、每日交接、收件箱、通知 |
+| [goals.md](docs/goals.md) | 跨话题的任务、待办和 `norn goal` |
 | [tasks.md](docs/tasks.md) | 任务和 `norn task`：结束、另开话题、向别的聊天提请求 |
 | [sessions.md](docs/sessions.md) | 会话层：持久的 Agent 会话、输入和结果、消费方，以及机器端的持久事件流 |
 | [messages.md](docs/messages.md) | 以所有者身份发消息：来源、草稿、确认卡片、助手判断 |
@@ -104,7 +105,7 @@ npm start
 
 ## 开发
 
-代码按模块分目录：`sessions/`（会话层，和一个 Agent 归谁的查询）、`capabilities/`（Agent 启动时的常驻提示和权限模式）、`topics/`、`tasks/`、`asks/`（`norn task ask` 在后台的请求，每个是会话层里的一个会话）、`messages/`、`schedules/`、`knowledge/`、`skill-platform/`、`machines/`（机器、客户端和运行时，包括会话层使用的运行时代理）、`feishu/`、`store/`（状态的读写）、`server/`，入口在 `bin/`，管理台在 `web/`，Herdr 运行时在 `runtimes/herdr/`。每个模块的测试放在模块目录里，文件名以 `-test.ts` 结尾；几个模块共用的测试夹具在 `testing/`。
+代码按模块分目录：`sessions/`（会话层，和一个 Agent 归谁的查询）、`capabilities/`（Agent 启动时的常驻提示和权限模式）、`topics/`、`tasks/`、`goals/`、`asks/`（`norn task ask` 在后台的请求，每个是会话层里的一个会话）、`messages/`、`schedules/`、`knowledge/`、`skill-platform/`、`machines/`（机器、客户端和运行时，包括会话层使用的运行时代理）、`feishu/`、`store/`（状态的读写）、`server/`，入口在 `bin/`，管理台在 `web/`，Herdr 运行时在 `runtimes/herdr/`。每个模块的测试放在模块目录里，文件名以 `-test.ts` 结尾；几个模块共用的测试夹具在 `testing/`。
 
 `npm test` 依次跑格式检查、类型检查、管理台构建、后端测试和管理台测试，提交前必须全部通过。改动的约定见 [AGENTS.md](AGENTS.md)。
 

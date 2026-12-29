@@ -1,6 +1,6 @@
 # HTTP 接口
 
-这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，网页客户端读会话关系图、自动化任务详情和聊天列表的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
+这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，读写跨话题任务的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，网页客户端读会话关系图、自动化任务详情和聊天列表的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
 
 外部系统给「收到外部事件时」触发的自动化任务交事件的接收地址 `POST /hooks/<任务 ID>` 不在 `/api/` 下，只认那个任务自己的密钥，见下面「外部事件的接收地址」。
 
@@ -421,6 +421,93 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | 409 | `no_resident` | 没有启用的绑定开启了常驻 Agent，调用方可以稍后再试。 |
 
 通知进了会话以后是什么样子、怎样交给常驻 Agent，见 [常驻 Agent](resident.md)。
+
+## 跨话题的任务
+
+这些接口和 `/api/pending` 一样，只接受 `Authorization: Bearer <访问密钥>`，仅带管理台登录会话返回 401。请求体为 JSON 对象，参数无效返回 400 和 `{error}`。时间为毫秒时间戳。任务如何归属、合并和分段见[跨话题的任务](goals.md)。
+
+### GET /api/goals
+
+成功返回 `{goals: Goal[]}`，包含全部未结束和最近 7 天结束的任务，最近修改的在前。已合并的来源任务不再单列。
+
+```ts
+type Goal = {
+  id: string
+  name: string
+  goal: string
+  head: string
+  state: 'open' | 'done' | 'dropped'
+  group: 'waiting_owner' | 'waiting_other' | 'in_progress' | 'done'
+  since: number
+  updatedAt: number
+  links: { title: string, url: string }[]
+  todos: Todo[]
+  places: Place[]
+}
+type Todo = {
+  id: string
+  who: { kind: 'owner' | 'agent' } | { kind: 'person', name: string }
+  text: string
+  options?: string[]
+  url?: string
+  askedAt: number
+  topicId?: string
+  pendingId?: string
+  done?: { at: number, answer?: string }
+}
+type Place = {
+  topicId: string
+  title: string
+  chatId: string
+  chatName: string
+  chatType?: 'p2p' | 'group'
+  requiresMention: boolean
+  appId?: string
+  resident?: true
+  threadId?: string
+  rootPosition?: number
+  rootAt?: number
+  feishuUrl?: string
+  feishuUrlKind?: 'chat' | 'thread'
+  lastAt: number
+  lastMessage?: { senderName?: string, text: string }
+}
+```
+
+- `state` 记录是否结束。`group` 由服务端依次判断是否结束、是否等所有者、是否等其他人，其余在做。等所有者时，`since` 取最早一条未完成的所有者待办的 `askedAt`，其他分段取 `updatedAt`。
+- 未完成的所有者待办排最前，其次是其他未完成的待办，最后是已完成的待办。各组按提问时间从早到晚排列。`topicId` 指向提问的话题。所属话题及它发起的后台会话里的待处理项，读取时作为所有者待办一起返回，`pendingId` 是 `/api/pending` 的条目 ID。原条目没有时间时 `askedAt` 为 0。这些条目不存进任务库，在原处处理后自动消失。
+- `places` 跳过已清理或解绑的话题。`chatId` 是 `oc_…`，`requiresMention` 表示发消息时是否需要 @ 机器人。`lastAt` 取话题创建和任务日志最近活动中较晚的时间。根消息位置和回复串只用本地缓存，缺少时可再查 `/api/topics/detail?id=<话题 ID>`。有本地消息可用、能确定归属时附 `lastMessage`。列表批量读取最近的输入和输出，不读整份话题任务，不请求飞书或机器客户端。
+
+### 修改任务
+
+各 POST 成功时直接返回修改后的 `Goal`。合并前的 ID 仍然指向合并后的任务。同一操作重试不重复记录修改。
+
+| POST 路径 | 请求体 | 行为 |
+| --- | --- | --- |
+| `/api/goals/todos/done` | `{goalId, todoId, answer?}` | 完成一条待办，保留第一次回答。需要发消息时，调用方先以所有者身份发到原话题，成功后再标记。标记失败只重试标记。带 `pendingId` 的改用 `/api/pending/decide`。 |
+| `/api/goals/state` | `{goalId, state}` | 设为 `done` 或 `dropped`，用 `open` 撤销。 |
+| `/api/goals/move` | `{goalId, topicId, into}` | 从原任务移走话题，`into` 为目标任务 ID 或 `null`（仅移走），返回原任务。只有所有者可以加回。 |
+| `/api/goals/merge` | `{goalId, into}` | 合入 `into` 指定的任务，返回目标任务。 |
+
+### POST /api/goals/save
+
+按任务导入，每次一个。调用方为每个任务指定稳定的 `key`（最多 200 字），首次必填 `name` 和 `goal`，用同一键再次导入更新原任务。要直接修改已有任务，改用 `goalId` 定位，只给需要修改的字段。`key` 和 `goalId` 只给一个。成功返回 `Goal`。
+
+```json
+{
+  "key": "monthly-report",
+  "name": "导出报表",
+  "goal": "交付按月导出功能",
+  "head": "等确认默认格式",
+  "topicIds": ["topic-1"],
+  "todos": [
+    {"who": {"kind": "owner"}, "text": "默认导出哪种格式？", "options": ["用 CSV", "用 Excel"], "topicId": "topic-1"}
+  ],
+  "links": [{"title": "使用说明", "url": "https://example.org/reports"}]
+}
+```
+
+名称最多 16 字，目标最多 500 字，现状和每条待办最多 200 字，写成一行。现状可用空字符串清除。话题按 ID 加入，链接按 URL 更新名称，省略的条目保留。待办提供 `who` 和 `text`，可带 `options`、`url`、`askedAt` 和已加入任务的 `topicId`。用已有待办的 `id` 修改它，否则按话题、负责人和文字去重。修改不会清除完成记录。一项无效则整次写入回滚。
 
 ## 等所有者处理的事
 
