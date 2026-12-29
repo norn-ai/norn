@@ -30,13 +30,17 @@ type Deps = {
 // follower that is gone or ended gets nothing more, and the replies still go into the thread of the topic. For a background ask: it must be
 // open and its asker, or its delegator, must be there, and that one is followed up in the same way; a way that ends nowhere leaves what
 // the agent concludes with no place to go. Each topic and ask is looked at once, so a loop of askers ends.
-export function upstreamBlock(deps: Deps, place: UpstreamPlace): UpstreamBlock | undefined {
+export function upstreamBlock(
+  deps: Deps,
+  place: UpstreamPlace,
+  allowed = (t: Topic) => deps.topics.chats.ownersOnly(t),
+): UpstreamBlock | undefined {
   const seen = new Set<string>();
 
   const ofTopic = (t: Topic): UpstreamBlock | undefined => {
     if (seen.has('topic:' + t.id)) return undefined;
     seen.add('topic:' + t.id);
-    if (!deps.topics.chats.ownersOnly(t)) return 'members';
+    if (!allowed(t)) return 'members';
     for (const follower of deps.topics.replyFollowers(t)) if (ofConsumer(follower) === 'members') return 'members';
     return undefined;
   };

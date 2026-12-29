@@ -148,6 +148,35 @@ export class TopicViews {
     };
   }
 
+  // Local activity only. The task index and the last journal times are read once for all topics.
+  activity() {
+    const { activeAt } = this.#taskFacts();
+    return visibleTopics(this.#store.data).map((topic) => ({ topic, lastAt: activeAt(topic) }));
+  }
+
+  // Only inputs whose sender we can still identify as the owner and replies of the agent.
+  recentMessages(topic: Topic) {
+    const messages: { role: 'owner' | 'agent'; text: string; at: number }[] = [];
+    const task = this.#store.links.idFor(topic.id);
+    if (!task) return messages;
+    const tasks = this.#topics.tasks;
+    for (const { type, at, data } of tasks.journalBack(task)) {
+      let body: unknown;
+      if (type === 'input.added' && typeof data.ref === 'string' && data.ref.startsWith('feishu:')) {
+        const id = data.ref.slice('feishu:'.length);
+        if (!topic.messageIds.includes(id) || topic.memberMessages?.some((m) => m.messageId === id)) continue;
+        body = tasks.inputByRef(task, data.ref)?.body;
+      } else if (type === 'output.added' && typeof data.output === 'string') {
+        body = tasks.output(data.output).body;
+      }
+      if (body && typeof body === 'object' && 'text' in body && typeof body.text === 'string') {
+        messages.push({ role: type === 'input.added' ? 'owner' : 'agent', text: body.text.slice(0, 2000), at });
+        if (messages.length === 6) break;
+      }
+    }
+    return messages.reverse();
+  }
+
   // What the place of topic t in the graph follows from. A topic that took over the session of a run keeps the workspace of that run (see
   // Topics.takeOver).
   #linksOf(t: Topic, taskId: string | undefined): TopicLinks {

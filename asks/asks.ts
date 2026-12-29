@@ -470,6 +470,19 @@ export class Asks {
     return ask && ['starting', 'open'].includes(ask.state) ? ask : undefined;
   }
 
+  // Follow the original request through nested asks and delegations, never a later sender.
+  originTopic(ask: Ask): Topic | undefined {
+    const seen = new Set<string>();
+    let place: Topic | Ask | undefined = ask;
+    while (place && 'askers' in place) {
+      if (seen.has(place.id)) return undefined;
+      seen.add(place.id);
+      const from: Consumer | undefined = place.delegation?.delegator ?? place.asker;
+      place = from && this.#placeOf(from);
+    }
+    return place;
+  }
+
   // The ask with id id as norn task agents lists its agent: its title, and how the job stands, by the latest report of its session.
   async described(id: string) {
     const ask = this.find(id);

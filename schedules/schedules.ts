@@ -1054,6 +1054,11 @@ export class Schedules {
     return run && this.#active(run);
   }
 
+  inDirectChat(caller: Pick<Caller, 'labels'>) {
+    const schedule = this.#activeRun(caller);
+    return !!schedule && this.binding(schedule.bindingId)?.chatType === 'p2p';
+  }
+
   // Where the agent of caller works while it is the agent of the active run of a schedule (see #activeRun), as AgentKnowledge notes where
   // what the agent writes comes from: the schedule and the run, the project of the run, which is that of its binding when routing chose
   // none, the chat of its binding by id and name, and when a message that triggered the run was sent, as Feishu gave it.

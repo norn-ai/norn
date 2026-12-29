@@ -99,7 +99,9 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // Older clients omit it and continue to follow norn. Older control planes ignore the flag.
 // Still 23: runtimeUpdateEnabled in hello reports local opt-in separately from support for status queries.
 // Older clients do not opt in. Older control planes ignore it and still ask the client to probe.
-export const protocol = 23;
+// 24: clients forward norn goal as goals. A client of 23 rejects /goals/<op> on its socket, so it is refused
+// with 4002 and follows the running release via HTTP.
+export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
 export const closeCodes = { token: 4001, version: 4002, host: 4003, replaced: 4004, hello: 4005, changed: 4006 };
@@ -331,6 +333,7 @@ export type ControlApi = {
   messages: { params: CommandEnvelope; result: unknown };
   tasks: { params: CommandEnvelope; result: unknown };
   services: { params: CommandEnvelope; result: unknown };
+  goals: { params: CommandEnvelope; result: unknown };
   knowledge: { params: CommandEnvelope; result: unknown };
 };
 // The other side of a link (see link).

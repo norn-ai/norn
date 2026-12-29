@@ -68,7 +68,7 @@ export type TaskRequest = AgentRequestFields & { outcome?: string; reason?: stri
 // What end resolves to, for norn task to print: how and why the work is going to end, and what ends: the task of the agent's topic, or the
 // run of an automation task that the agent does, by the id of its schedule and its number; or, for the agent of a background ask, the ask
 // whose session keeps the conclusion, where nothing ends, and which hands the report to its delegator when it is a delegation (delegated).
-export type EndAnswer = { outcome: Outcome; reason: string } & (
+export type EndAnswer = { note?: string; outcome: Outcome; reason: string } & (
   { task: string } | { schedule: string; run: number } | { ask: string; delegated?: true }
 );
 // The chats that are bound to Bridge (see Chats).
@@ -164,6 +164,10 @@ const titleLimit = 60;
 // the card (100 characters) and its layout (see topic-cards.ts).
 export const askTextLimit = 3000;
 type Deps = {
+  hooks?: {
+    opened(caller: CallerOf<'agent'>, topicId: string): void;
+    endNote(topicId: string): string;
+  };
   topics: Pick<
     Topics,
     | 'queue'
@@ -241,7 +245,9 @@ export class AgentTasks {
     if (this.deps.asks.holds(caller)) return this.reportAsk(caller, outcome, reason.trim());
     const t = this.deps.topics.topicOf(caller);
     if (!t) throw Error(nothingToEnd);
-    return this.deps.topics.queue(t, () => this.end(t, outcome, reason.trim()));
+    const answer = await this.deps.topics.queue(t, () => this.end(t, outcome, reason.trim()));
+    const note = this.deps.hooks?.endNote(t.id);
+    return note ? { ...answer, note } : answer;
   }
   // end from the agent of run of an automation task, whose session is session: the report goes to that session (see Sessions.end), which the
   // run applies when the turn ends. A run whose session has closed has ended, and has nothing to end.
@@ -347,6 +353,7 @@ export class AgentTasks {
       ...(caller && { subscribers: [this.openerOf(caller, b)] }),
       ...chosen,
     });
+    this.deps.hooks?.opened(agent, topic.id);
     this.store.log('开话题', `${b.name}：Agent 开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root, notifies: Boolean(caller) };
   }
@@ -503,6 +510,7 @@ export class AgentTasks {
       subscribers: [{ consumer: replyTo, types: ['turn.ended'] }],
       ...chosen,
     });
+    this.deps.hooks?.opened(caller, topic.id);
     this.store.log('开话题', `${b.name}：Agent 提了请求，开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root };
   }

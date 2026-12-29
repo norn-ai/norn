@@ -11,7 +11,7 @@ import type { ConsoleState } from '../server/console-state.ts';
 import type { MachineUpdate, UpdateRecord } from './updates.ts';
 // The norn command (bin/norn.ts), for the owner on a machine (see docs/releases.md): `norn update` on the host of the control plane, and
 // `norn client update` on any installed machine. It also dispatches the commands that agents use (task, message, schedule, skill,
-// knowledge and call) to the main of their own module, each loaded with a dynamic import so that running update or client update never
+// goal, knowledge and call) to the main of their own module, each loaded with a dynamic import so that running update or client update never
 // loads them. It uses only Node's built-in modules itself, like the client, so that it runs on every machine.
 
 export type Output = { write(text: string): unknown };
@@ -33,6 +33,7 @@ export type Deps = {
 // without node_modules, never load a subcommand's own dependencies.
 const defaultCommands: Deps['commands'] = {
   task: async (argv) => (await import('../tasks/task-command.ts')).main(argv),
+  goal: async (argv) => (await import('../goals/command.ts')).main(argv),
   message: async (argv) => (await import('../messages/message-command.ts')).main(argv),
   schedule: async (argv) => (await import('../schedules/schedule-command.ts')).main(argv),
   skill: async (argv) => (await import('../skill-platform/skill-command.ts')).main(argv),
@@ -44,7 +45,7 @@ const usage = `用法：
   norn update [--to <提交>]
   norn update --runtime <名称> [--to <提交>]
   norn client update
-  norn task | message | schedule | skill | knowledge | call ...
+  norn task | goal | message | schedule | skill | knowledge | call ...
   norn -h | --help
 
 norn update         在控制面所在的机器上运行。先更新 norn，成功后更新已开启的运行时。--to 单独使用时只更新 norn
@@ -54,7 +55,7 @@ norn update         在控制面所在的机器上运行。先更新 norn，成�
 norn client update  让这台机器的客户端跟上控制面运行的发布版，不管客户端是否在运行、是否连着控制面，也包括以前在这台
                     机器上没能运行起来的发布版：从控制面取来并检查能加载，再让 systemd（Linux）或 launchd（macOS）
                     以它重启客户端，等到客户端连上控制面。
-norn task、norn message、norn schedule、norn skill、norn knowledge、norn call
+norn task、norn goal、norn message、norn schedule、norn skill、norn knowledge、norn call
                     给 Agent 用的命令：各自的用法见 norn <子命令> --help。
 
 退出码：0 成功；1 失败，标准错误里写一行原因；2 用法错误。

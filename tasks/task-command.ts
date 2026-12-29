@@ -739,7 +739,7 @@ export async function main(
         reason: o.reason,
       };
       const r = await send(clientSocket(env), 'end', body, who);
-      print(r, ended(r));
+      print(r, ended(r) + (r.note ? '\n' + r.note : ''));
     }
     return 0;
   } catch (e) {

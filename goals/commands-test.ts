@@ -1,0 +1,214 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  askFixture,
+  residentOpener,
+  scheduleFixture,
+  daily,
+  commandsOf,
+  wholeReads,
+  readyTopic,
+  agentTasksOf,
+  topicViewsOf,
+  refOf,
+} from '../testing/fixtures.ts';
+import { GoalStore } from './store.ts';
+import { AgentGoals } from './agent-goals.ts';
+
+const spec = { name: '检查', goal: '交付检查表' };
+async function setup(t: test.TestContext) {
+  const f = await askFixture();
+  t.after(() => f.close());
+  const store = new GoalStore(':memory:');
+  const agentGoals = new AgentGoals(store, {
+    topics: f.topics,
+    asks: f.asks,
+    views: topicViewsOf(f),
+    runs: { inDirectChat: () => false },
+  });
+  f.api.tasks.deps.hooks = agentGoals;
+  const commands = commandsOf(f, [agentGoals]);
+  const run = async (op: string, body: object = {}, agent = 'a1') =>
+    (await commands.run(f.m, 'goals', op, { agent, ...body })) as any;
+  return { f, store, run, agentGoals };
+}
+test('topic scope rejects other goals without an existence oracle, requires a local ID only for ambiguous changes', async (t) => {
+  const { f, run, store } = await setup(t);
+  const hidden = store.create({ session: 'other' }, spec, 'other');
+  assert.deepEqual((await run('show')).goals, []);
+  const id = (await run('new', spec)).goals[0].id;
+  const id2 = (await run('new', { ...spec, name: '复查' })).goals[0].id;
+  assert.deepEqual((await run('show')).goals.map((g: any) => g.id).sort(), [id, id2].sort());
+  await assert.rejects(
+    run('head', { text: '就绪' }),
+    (e) => e instanceof Error && e.message.includes(id) && e.message.includes(id2) && !e.message.includes(hidden),
+  );
+  for (const op of [
+    'list',
+    'topics',
+    'rename',
+    'merge',
+    'leave',
+    'join',
+    'head',
+    'show',
+    'todo',
+    'done',
+    'end',
+    'link',
+  ]) {
+    const attempt = (id: string) =>
+      run(op, { id, into: id2, text: '修改', name: '修改', who: 'owner', topic: f.t.id, since: 0 }).then(
+        () => assert.fail(op),
+        (e) => e.message,
+      );
+    assert.equal(await attempt(hidden), await attempt('missing'));
+  }
+  assert.deepEqual(store.ids('other'), [hidden]);
+  await assert.rejects(run('todo', { id, who: 'owner', text: '确认', topic: 'other' }));
+  store.join({ owner: true }, id, 'removed');
+  assert.deepEqual((await run('show', { id })).goals[0].topicIds, [f.t.id]);
+  await run('head', { id, text: '就绪' });
+  assert.equal(store.read(id).head, '就绪');
+  await assert.rejects(run('new', { ...spec, name: '字'.repeat(17) }));
+  await assert.rejects(run('head', { id, text: '两\n行' }));
+  await assert.rejects(run('link', { id, url: 'javascript:alert(1)', title: '链接' }));
+});
+
+test('member turn can record work and finish agent items, but cannot end or answer for the owner', async (t) => {
+  const { f, run, store } = await setup(t);
+  f.t.memberMessages = [{ messageId: 'om_member', sender: { id: 'member', owner: false } }];
+  const id = (await run('new', spec)).goals[0].id;
+  await run('head', { text: '等确认' });
+  await run('todo', { who: 'owner', text: '是否继续', options: ['继续', '暂停'] });
+  await run('todo', { who: 'agent', text: '核对' });
+  await assert.rejects(run('todo', { who: '未定', text: '核对' }));
+  const [x, y] = store.read(id).todos;
+  assert.deepEqual(x.options, ['继续', '暂停']);
+  assert.equal(x.topicId, f.t.id);
+  await assert.rejects(run('done', { todo: x.id }));
+  await run('done', { todo: y.id });
+  for (const outcome of ['achieved', 'dropped']) await assert.rejects(run('end', { outcome, reason: '完成' }));
+  assert.equal(store.read(id).state, 'open');
+  delete f.t.memberMessages;
+  await run('done', { todo: x.id, answer: '继续' });
+  await run('end', { outcome: 'achieved', reason: '完成' });
+  assert.equal(store.read(id).state, 'done');
+});
+
+test('direct organizers manage any goal and page through local topic messages, a group follower blocks access', async (t) => {
+  const { f, run, store, agentGoals } = await setup(t);
+  const other = store.create({ session: 'other' }, spec, 'other');
+  const child = await f.ask({ chat: '私聊' });
+  const asked = await f.asked();
+  await assert.rejects(run('list', {}, refOf(f, asked)));
+  f.store.data.bindings[0].chatType = 'p2p';
+  assert.equal((await run('list')).goals[0].id, other);
+  await run('rename', { id: other, name: '改名' });
+  await run('join', { id: other, topic: f.t.id });
+  await run('link', { id: other, title: '产出', url: 'https://example.org' });
+  assert.equal(store.read(other).links.length, 1);
+  const reads = wholeReads(f.tasks);
+  const task = f.store.links.idFor(f.t.id)!;
+  f.tasks.addOutput(task, { text: '回复' });
+  const page = await run('topics', { since: 0, limit: 1 });
+  const next = await run('topics', { since: 0, limit: 1, offset: page.nextOffset });
+  const both = [...page.topics, ...next.topics];
+  assert.deepEqual(both.map((x) => x.topicId).sort(), [f.t.id, child.topicId].sort());
+  const here = both.find((x) => x.topicId === f.t.id);
+  assert.equal(here.goals[0].name, '改名');
+  assert.deepEqual(
+    here.messages.map((m: any) => m.text),
+    ['one', '回复'],
+  );
+  assert.deepEqual(reads, []);
+  await run('leave', { id: other, topic: f.t.id });
+  const id = (await run('new', spec)).goals[0].id;
+  await run('merge', { id, into: other });
+  assert.equal((await run('show', { id })).goals[0].id, other);
+  await run('end', { id, outcome: 'dropped', reason: '取消' });
+  assert.deepEqual((await run('list')).goals, []);
+  assert.equal((await run('list', { all: true })).goals.length, 1);
+  const caller = { session: 'run', labels: {}, process: 'test', machine: f.m };
+  await assert.rejects(agentGoals.run(caller, 'list', {}));
+  const directRun = new AgentGoals(store, {
+    topics: f.topics,
+    asks: f.asks,
+    views: topicViewsOf(f),
+    runs: { inDirectChat: () => true },
+  });
+  await directRun.run(caller, 'head', { id, text: '检查' });
+  assert.equal(store.read(id).head, '检查');
+});
+
+test('open and chat ask inherit, nested background ask and delegate use their initiating topic', async (t) => {
+  const { f, run, store } = await setup(t);
+  const id = (await run('new', spec)).goals[0].id;
+  await f.ask({ chat: undefined });
+  await f.settle();
+  await f.api.run(f.m, 'delegate', { agent: 'a2', title: '交办', text: '检查' });
+  await f.settle();
+  await run('todo', { who: 'owner', text: '确认' }, 'a3');
+  assert.equal(store.read(id).todos[0].topicId, f.t.id);
+  await assert.rejects(run('list', {}, 'a3'));
+  const child = await f.api.run(f.m, 'open', { agent: 'a3', title: '派出', prompt: '执行' });
+  const asked = await f.ask();
+  await f.settle();
+  assert.deepEqual(store.ids(child.topicId), [id]);
+  assert.deepEqual(store.ids(asked.topicId), [id]);
+});
+
+test('task end adds only unfinished items and leaves the goal open, without a goal it adds nothing', async (t) => {
+  const f = await readyTopic();
+  t.after(() => f.close());
+  const store = new GoalStore(':memory:');
+  const hooks = new AgentGoals(store, {
+    topics: f.topics,
+    views: topicViewsOf(f),
+    asks: { askOf: () => undefined, find: () => undefined, originTopic: () => undefined },
+    runs: { inDirectChat: () => false },
+  });
+  const api = agentTasksOf(f, async () => 'root', { hooks });
+  const end = () => api.run(f.m, 'end', { agent: 'a1', outcome: 'achieved', reason: '完成' });
+  assert.equal((await end()).note, undefined);
+  const id = store.create({ session: 's' }, spec, f.t.id);
+  for (const text of ['检查表', '核对表']) store.add({ session: 's' }, id, { who: { kind: 'owner' }, text });
+  store.finish({ session: 's' }, id, store.read(id).todos[0].id);
+  const note = (await end()).note!;
+  assert.ok(note.includes(id) && note.includes('核对表') && !note.includes('检查表') && note.includes('norn goal end'));
+  assert.equal(store.read(id).state, 'open');
+});
+test('only active schedule runs in a direct chat have organizing access', async (t) => {
+  const f = scheduleFixture();
+  t.after(() => f.close());
+  const s = f.schedules.add(daily);
+  const caller = { labels: { plugin: 'schedule', schedule: s.id, run: '1' } };
+  f.at('2026-11-06T09:00:00+08:00');
+  await f.tick();
+  await f.settle();
+  assert.equal(f.schedules.inDirectChat(caller), false);
+  f.store.data.bindings[0].chatType = 'p2p';
+  assert.equal(f.schedules.inDirectChat(caller), true);
+  caller.labels.run = '2';
+  assert.equal(f.schedules.inDirectChat(caller), false);
+});
+test('resident organizes but its child does not inherit', async (t) => {
+  const f = residentOpener();
+  t.after(() => f.close());
+  await f.send({ messageId: 'om_1', content: '检查' });
+  await f.settle();
+  const store = new GoalStore(':memory:');
+  const hooks = new AgentGoals(store, {
+    topics: f.topics,
+    views: topicViewsOf(f),
+    asks: { askOf: () => undefined, find: () => undefined, originTopic: () => undefined },
+    runs: { inDirectChat: () => false },
+  });
+  f.api.tasks.deps.hooks = hooks;
+  const commands = commandsOf(f, [hooks]);
+  await commands.run(f.m, 'goals', 'list', { agent: 'a1' });
+  await commands.run(f.m, 'goals', 'new', { agent: 'a1', ...spec });
+  const child = await f.api.run(f.m, 'open', { agent: 'a1', title: '检查', prompt: '核对' });
+  await f.settle();
+  assert.deepEqual(store.ids(child.topicId), []);
+});

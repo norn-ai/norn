@@ -52,7 +52,7 @@ test('norn prints its usage with --help and exits 0, listing every subcommand, a
   assert.equal(help.status, 0);
   assert.match(help.out, /norn update \[--to <提交>\]/);
   assert.match(help.out, /norn client update/);
-  for (const name of ['task', 'message', 'schedule', 'skill', 'knowledge', 'call'])
+  for (const name of ['task', 'goal', 'message', 'schedule', 'skill', 'knowledge', 'call'])
     assert.match(help.out, new RegExp(`norn ${name}\\b`), name);
   for (const argv of [[], ['deploy'], ['update', '--to'], ['update', 'now'], ['client'], ['client', 'update', 'x']]) {
     const wrong = await norn(argv, {});
@@ -61,7 +61,7 @@ test('norn prints its usage with --help and exits 0, listing every subcommand, a
   }
 });
 test('norn dispatches task, message, schedule, skill, knowledge and call to the main of their own module, passing the rest of argv as it is and resolving to its exit code', async () => {
-  for (const name of ['task', 'message', 'schedule', 'skill', 'knowledge', 'call']) {
+  for (const name of ['task', 'goal', 'message', 'schedule', 'skill', 'knowledge', 'call']) {
     const calls: string[][] = [];
     const commands: Deps['commands'] = {
       [name]: async (argv: string[]) => {

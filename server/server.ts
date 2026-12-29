@@ -1,3 +1,5 @@
+import { GoalStore } from '../goals/store.ts';
+import { AgentGoals } from '../goals/agent-goals.ts';
 import { RuntimeUpdates } from '../releases/runtime-updates.ts';
 import { runtimeReleases } from '../runtimes/index.ts';
 import { skillFiles } from '../capabilities/machine-files.ts';
@@ -459,7 +461,10 @@ const agentSchedules = new AgentSchedules(store.schedules, {
 const logWaits = (line: string) => store.log('等所有者处理的事', line, 'error');
 const ownerWaits = new OwnerWaits({ topicViews, asks, messages, agentSchedules, log: logWaits });
 const waiting = new Waiting({ waits: ownerWaits, topics, runs: schedules, apiRuns, asks });
+const goalStore = new GoalStore(path.join(dir, 'tasks.db'));
+const agentGoals = new AgentGoals(goalStore, { topics, views: topicViews, asks, runs: schedules });
 const agentTasks = new AgentTasks(store.tasks, {
+  hooks: agentGoals,
   topics,
   adoption: topics.adoption,
   views: topicViews,
@@ -606,6 +611,7 @@ for (const module of [
   agentSchedules,
   skills,
   agentKnowledge,
+  agentGoals,
   serviceCalls,
 ])
   module.register(commands);
@@ -647,6 +653,7 @@ const clients = new Clients(store.machines, {
     tasks: command('tasks'),
     services: command('services'),
     knowledge: command('knowledge'),
+    goals: command('goals'),
     // Their refusals keep their code, which the relay passes on to its runtime, and say nothing secret.
     forward: (m, params) => network.forward(m, params),
     listAgents: (m) => network.listAgents(m),
