@@ -431,7 +431,7 @@ export function topicFixture({
     placed: unknown[][] = [],
     prepared: unknown[][] = [],
     dropped: unknown[][] = [],
-    launched: unknown[][] = [],
+    launched: [string, import('../runtimes/herdr/launch.ts').LaunchOptions][] = [],
     naming: { prompt: string }[] = [],
     imageReads: [string, string][] = [],
     uploads: Buffer[] = [],
@@ -713,6 +713,7 @@ export function topicFixture({
       now: clock,
       sleep,
       readsFull: (session) => fake.readsFull?.(session) ?? false,
+      restartSettings: store.restartSettings,
     });
     limitSends(sessions);
     // A database without the record of the workspaces gets it filled from what the plugins hold, as server.ts fills it: a test that takes

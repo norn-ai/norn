@@ -20,6 +20,10 @@ import {
   checkActiveProject,
 } from '../topics/storage.ts';
 import { schedulesState, scheduleSecretsState, ScheduleRouting } from '../schedules/storage.ts';
+import { launchSettings } from '../capabilities/agent-spec.ts';
+import type { SessionCaller, StartSpec } from '../sessions/session-types.ts';
+import { pluginLabel as topicLabel } from '../topics/topics.ts';
+import { pluginLabel as askLabel } from '../asks/asks.ts';
 import { asksState } from '../asks/storage.ts';
 import { skillsState } from '../skill-platform/storage.ts';
 
@@ -63,6 +67,19 @@ export class Store extends JsonStore<State> {
   constructor(dir: string) {
     super(dir, load);
   }
+  // Only ordinary topics and background asks follow their chosen configuration. Residents use configure themselves.
+  restartSettings = ({ session, labels }: SessionCaller, machine: string, kind: StartSpec['kind']) => {
+    let id: string | undefined;
+    if (labels.plugin === topicLabel && !this.residents.has(labels.topic)) {
+      id = this.data.topics.find((t) => t.id === labels.topic)?.agentConfigId;
+    } else if (labels.plugin === askLabel) {
+      id = this.data.asks.find((a) => a.id === session)?.agentConfigId;
+    }
+    if (!id) return;
+    const config = this.data.agentConfigs.find((c) => c.id === id);
+    if (config?.machineId === machine && config.kind === kind) return launchSettings(config);
+  };
+
   readonly machines: import('../machines/storage.ts').Store = this.view(['machines', 'notices'], []);
   readonly capabilities: import('../capabilities/storage.ts').Store = {
     ...this.view(['projects', 'agentConfigs', 'defaultAgentConfigId'], ['machines', 'skills']),

@@ -251,6 +251,7 @@ const sessions = new Sessions({
   },
   // Which agents may read what the events on the links of their tasks say (see AgentRefs, made below); it is asked only once the sessions run.
   readsFull: (session) => agentRefs.readsFull(session),
+  restartSettings: store.restartSettings,
   database: path.join(dir, 'tasks.db'),
   log: sessionLog,
 });

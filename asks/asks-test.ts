@@ -750,9 +750,11 @@ test('the agent of a background ask exits after 2 hours idle and starts again on
     f.later(hours(2));
     await f.tick();
     assert.equal((await f.sessions.get(id)).status, 'suspended');
+    f.store.data.agentConfigs.find((c) => c.id === askOf(f, id).agentConfigId)!.model = 'new';
     await f.again({ topic: id, text: '再看一遍' });
     await f.settle();
-    assert.equal((f.launched.at(-1)![1] as { resume?: string }).resume, 'ses-2');
+    assert.equal(f.launched.at(-1)![1].resume, 'ses-2');
+    assert.equal(f.launched.at(-1)![1].model, 'new');
     assert.equal(f.prompts('a3').at(-1), '[发起话题的 Agent] 再看一遍');
     f.endTurn('a3', '还是好的');
     await f.commit();

@@ -692,6 +692,11 @@ test('the agent of a run that bound itself to a topic exits once it sat idle for
     await f.tick();
     assert.deepEqual(closed(f), ['a1']);
     assert.equal(t.state, 'open');
+    // The session now belongs to the topic, whose id differs from the session id.
+    f.config.model = 'new';
+    await f.send({ messageId: 'om_follow', rootId: t.rootId, content: '继续' });
+    await f.settle();
+    assert.equal(f.launched.at(-1)![1].model, 'new');
   } finally {
     f.close();
   }
@@ -1164,12 +1169,13 @@ test('a turn whose idle state shows one commit before its reply keeps the reply 
 });
 
 test('an agent that exits before the prompt reached it is started again and the run goes on', async () => {
-  const f = scheduleFixture();
+  const f = scheduleFixture({ config: { model: 'old' } });
   try {
     f.at('2026-11-06T09:00:00+08:00');
     const s = f.schedules.add({ ...daily, cron: '*/5 * * * *' });
     // The agent goes away just as it gets the prompt.
     f.rt.on.prompt = (params, run) => {
+      f.config.model = 'new';
       f.rt.stream('a1').exit();
       return run(params);
     };
@@ -1177,6 +1183,10 @@ test('an agent that exits before the prompt reached it is started again and the 
     await f.tick();
     await f.commit();
     assert.deepEqual(prompts(f).length, 2);
+    assert.deepEqual(
+      f.launched.map(([, start]) => start.model),
+      ['old', 'old'],
+    );
     assert.deepEqual(
       f.rt.agents.map((a) => a.ref),
       ['a2'],

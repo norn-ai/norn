@@ -540,12 +540,15 @@ for (const kind of agentKinds)
       const first = refOf(f, residentOf(f));
       f.rt.stream(first).emit({ type: 'resume', resume: 's-1' });
       await finishTurn(f, first, '早上好');
+      // An edit that has not reached the resident's own configure step does not change this restart.
+      f.config.model = 'later';
       // The agent exits during the day, and the next message starts it again.
       for (const a of f.rt.agents) f.rt.stream(a.ref).exit();
       await f.commit();
       await f.send({ messageId: 'om_2', content: '在吗' });
       await f.settle();
       const second = refOf(f, residentOf(f));
+      assert.equal(f.launched[1][1].model, f.launched[0][1].model);
       f.rt.stream(second).emit({ type: 'resume', resume: 's-2' });
       await finishTurn(f, second, '在');
       // At 04:00 the context is renewed.

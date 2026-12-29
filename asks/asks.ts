@@ -66,7 +66,7 @@ import type { BlockedWait, RequestWait, UnansweredAsk } from '../tasks/waiting.t
 // remindIfIdle).
 
 // The label that marks the sessions of asks.
-const pluginLabel = 'ask';
+export const pluginLabel = 'ask';
 // The group that the runtime shows the agents of asks under.
 export const askGroup = '后台调用';
 // How long an ask stays open without activity in its session.

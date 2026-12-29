@@ -17,6 +17,7 @@ import type {
   SessionInput,
   SessionEventBody,
   SessionEventType,
+  RestartSettings,
   SessionCaller,
   SessionConsumer,
   SessionId,
@@ -105,6 +106,8 @@ type Deps = {
   // Whether the agent of session may read the full text of an input that has one (see SessionInput), as things stand now. It is asked as the
   // input goes to the agent, each time that it does. No agent may without it.
   readsFull?: (session: SessionCaller) => boolean;
+  // Asked once per new start operation after an exit. Without an answer the whole previous start still applies.
+  restartSettings?: (session: SessionCaller, machine: string, kind: StartSpec['kind']) => RestartSettings | undefined;
   // Waits ms milliseconds, or until signal aborts (see consume); tests let it end when they choose.
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
 };
@@ -337,6 +340,13 @@ function checkedChanges(changes: {
 function withoutResume(start: StartSpec): StartSpec {
   const { resume, ...fresh } = start;
   return fresh;
+}
+
+// Replace all three settings, even when the new start leaves one or all of them unspecified.
+function restartSpec(start: StartSpec, settings?: RestartSettings): StartSpec {
+  if (!settings) return start;
+  const { model, permissionMode, allowedCommands, ...rest } = start;
+  return { ...rest, ...settings };
 }
 
 // Spec as a session keeps it: its start without the conversation that it resumed (see withoutResume).
@@ -2264,9 +2274,19 @@ export class Sessions {
   async #startAgain(s: SessionRecord): Promise<'started' | 'waiting' | 'failed'> {
     this.#update(s.id, (x) => {
       this.#takeNextAgent(x);
+      // An operation whose answer was lost may already have a process. Keep its settings on reconnection.
+      if (!x.operation) {
+        const { agent, labels } = x.spec;
+        if ('start' in agent)
+          x.restartSettings = this.#deps.restartSettings?.(
+            { session: x.id, labels: labels ?? {} },
+            agent.machine,
+            agent.start.kind,
+          );
+        x.operation = uuid();
+      }
       delete x.startRetryAt;
       x.starting = true;
-      x.operation ??= uuid();
     });
     const starting = this.#session(s.id);
     const operation = starting.operation!;
@@ -2275,7 +2295,8 @@ export class Sessions {
     // The agent that configure gave may be on a machine whose events the session layer does not read yet.
     this.#follow(agent.machine);
     const runtime = this.#deps.runtime(agent.machine);
-    const start = starting.conversation ? { ...agent.start, resume: starting.conversation } : agent.start;
+    const spec = restartSpec(agent.start, starting.restartSettings);
+    const start = starting.conversation ? { ...spec, resume: starting.conversation } : spec;
     let started: StartedProcess;
     try {
       started = await this.#startResuming(runtime, start, operation, () => this.#goesOnWith(s.id, operation));
@@ -2285,15 +2306,15 @@ export class Sessions {
         this.#change(() => {
           const x = this.#session(s.id);
           x.starting = false;
-          if (e.code === 'kind_unavailable') {
-            // A rejected registration is definitive for its operation, even when the integration can recover.
+          // A rejected registration or an unsent first request left no process. An unsent replay says nothing about the first.
+          if (e.code === 'kind_unavailable' || (!s.operation && e.notSent)) {
             delete x.operation;
-            this.#stuckOn(x, 'kind_unavailable');
+            delete x.restartSettings;
           }
+          if (e.code === 'kind_unavailable') this.#stuckOn(x, 'kind_unavailable');
           this.#store.saveSession(x);
         });
-        // A start that did not reach the runtime or timed out is tried again at the next tick with the same operation, which starts at most
-        // one agent; it says nothing of the machine, whose client alone says that the runtime is out of reach.
+        // Only the client can say that the runtime is out of reach. A timeout leaves the operation to be checked again.
         if (!e.superseded && e.code === 'machine_offline') this.unavailable(agent.machine, e.code, e.message);
         if (!e.superseded && (e.code === 'runtime_unreachable' || e.code === 'timed_out'))
           this.#deliveryFailed(s.id, e, '没能启动 Agent');
@@ -2301,6 +2322,7 @@ export class Sessions {
       }
       this.#update(s.id, (x) => {
         delete x.operation;
+        delete x.restartSettings;
       });
       if (e.code === 'kind_unsupported') {
         this.#unsupported(s.id);
@@ -2312,6 +2334,8 @@ export class Sessions {
     this.#change(() => {
       const x = this.#session(s.id);
       delete x.operation;
+      delete x.restartSettings;
+      if (starting.restartSettings) x.spec.agent = { ...agent, start: spec };
       x.process = started.process;
       x.starting = false;
       if (x.stuck === 'machine_offline' || x.stuck === 'start_failed' || x.stuck === 'kind_unavailable') delete x.stuck;
@@ -2545,6 +2569,7 @@ export class Sessions {
     if (s.operation) {
       this.#store.opening(s.spec.agent.machine, s.id, s.operation, true);
       delete s.operation;
+      delete s.restartSettings;
     }
     delete s.reattach;
   }

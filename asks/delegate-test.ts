@@ -265,6 +265,25 @@ test('once the delegated agent reported, a request it waits on and the close of 
   }
 });
 
+test('delegate --topic resumes the conversation with the current model of the chosen configuration', async () => {
+  const f = await askFixture();
+  try {
+    const id = await delegateAway(f, { agentConfig: '评审用' });
+    f.fake.sessions.push('s-2');
+    f.rt.stream('a2').emit({ type: 'resume', resume: 's-2' });
+    f.endTurn('a2');
+    f.rt.stream('a2').exit();
+    await f.commit();
+    f.store.data.agentConfigs.find((c) => c.id === 'c-review')!.model = 'new';
+    await delegate(f, { topic: id, text: '继续', title: undefined });
+    await f.settle();
+    const [, { kind, model, resume }] = f.launched.at(-1)!;
+    assert.deepEqual([kind, model, resume], ['codex', 'new', 's-2']);
+  } finally {
+    f.close();
+  }
+});
+
 test('norn task delegate --topic gives the delegated agent more to do, whose replies go back to nobody, and its next report reaches the delegator; it is refused for an id that is no delegation, an ask and a caller that did not delegate', async () => {
   const f = await askFixture();
   try {

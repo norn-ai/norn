@@ -18,6 +18,15 @@ export const workspaceTimeoutMs = 600000;
 // The permission mode of a Claude configuration; one that a migrated binding had without a mode uses default.
 export const permissionMode = <T>(c: { permissionMode?: T }) => c.permissionMode || 'default';
 
+// Initial starts and restarts use the same defaults for the settings that can change within one conversation.
+export function launchSettings(config: AgentConfig) {
+  return {
+    ...(config.model && { model: config.model }),
+    ...(config.kind === 'claude' && { permissionMode: permissionMode(config) }),
+    ...(config.allowedCommands && { allowedCommands: config.allowedCommands }),
+  };
+}
+
 // A knowledge base as the instructions of an agent show it: its name, its description and how many active entries it has; for one that loads
 // by default, preload holds all its active entries in the order they were created, how many characters their titles and bodies count
 // together, and the most that they may (see knowledgePreloadLimit in knowledge.ts, which this layer does not import).
@@ -255,9 +264,7 @@ export class AgentSpecs {
       cwd: place.cwd,
       title: place.title,
       group: place.group,
-      ...(config.model && { model: config.model }),
-      ...(config.kind === 'claude' && { permissionMode: permissionMode(config) }),
-      ...(config.allowedCommands && { allowedCommands: config.allowedCommands }),
+      ...launchSettings(config),
       ...(instructions && { instructions }),
     };
     return { machine: config.machineId, start };

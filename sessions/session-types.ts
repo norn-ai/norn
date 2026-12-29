@@ -12,8 +12,11 @@ export type SessionId = string;
 export type SessionInput = Input & { full?: string };
 export type { AgentRef, AgentRequest, Answer, Cursor, Input, StartSpec };
 
+// Replaced together on a restart. An omitted setting clears the one from the previous start.
+export type RestartSettings = Pick<StartSpec, 'model' | 'permissionMode' | 'allowedCommands'>;
+
 // What a session is for and where it runs: its title, the labels that the layers above give it (kept and filtered on, never read here), and
-// the machine and its agent: the start of an agent, kept as it is given and used again whenever the agent starts again, or adopt, an agent
+// the machine and its agent: the start of an agent, kept from its last successful start, or adopt, an agent
 // that runs and that the session takes over (see Sessions.open). An adopted agent has no start to go on with, so the session closes when it
 // exits, unless the runtime restarted under it and brings it back, when the session takes it over again (see Sessions.reattach).
 // idleExitAfter (ms), when it is given, closes the agent once it has sat idle that long, and the next input starts it again on its

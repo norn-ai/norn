@@ -6,6 +6,7 @@ import type {
   CloseHow,
   Consumer,
   PauseReason,
+  RestartSettings,
   SessionConsumer,
   SessionEvent,
   SessionEventBody,
@@ -52,6 +53,8 @@ export type SessionRecord = {
   exitedProcess?: string;
   starting: boolean;
   operation?: string;
+  // The settings chosen for this operation survive a lost answer. They become part of spec only when the start succeeds.
+  restartSettings?: RestartSettings;
   outage?: {
     since: number;
     reason: PauseReason;
