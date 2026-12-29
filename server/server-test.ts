@@ -2202,3 +2202,62 @@ test('a web page reads the chats that take work, the detail of a schedule and wh
     removeDir(dir);
   }
 });
+
+test('the runtime timer reports a persistent write error once on stderr when logging fails and retries', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'));
+  const file = path.join(dir, 'runtime-update.json');
+  const port = await freePort();
+  // A missing machine makes the first tick save a terminal failure without any network access.
+  const machines = [{ id: 'gone', name: 'gone', state: 'running', message: '' }];
+  fs.writeFileSync(file, JSON.stringify({ id: 'plan', runtime: 'demo', state: 'running', machines }));
+  fs.mkdirSync(file + '.tmp');
+  const server = spawn(process.execPath, ['server/server.ts'], {
+    cwd: bridgeDir,
+    env: { ...process.env, HOME: dir, BRIDGE_STATE: dir, BIND: '127.0.0.1', PORT: String(port) },
+  });
+  let stderr = '';
+  server.stderr.on('data', (data) => {
+    stderr += data;
+  });
+  const exited = new Promise((resolve) => server.once('exit', resolve));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.stdout.on('data', (data) => {
+        if (String(data).includes('listening')) resolve();
+      });
+      server.once('exit', () => reject(Error(stderr)));
+    });
+    fs.mkdirSync(path.join(dir, 'state.json.tmp'));
+    await until(() => stderr.includes('EISDIR') || server.exitCode !== null, 'the write error reaches stderr');
+    await later(2500);
+    assert.equal(server.exitCode, null, stderr);
+    assert.equal(stderr.match(/runtime-update\.json\.tmp/g)?.length, 1, stderr);
+    fs.rmdirSync(path.join(dir, 'state.json.tmp'));
+    fs.rmdirSync(file + '.tmp');
+    await until(() => JSON.parse(fs.readFileSync(file, 'utf8')).state === 'failed', 'the timer saves the result');
+    assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 200);
+  } finally {
+    server.kill();
+    await exited;
+    removeDir(dir);
+  }
+});
+
+test('the update status timer also survives failure to persist a restart while logging is unavailable', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-server-'));
+  const file = path.join(dir, 'update.json');
+  fs.writeFileSync(file, JSON.stringify({ state: 'staging', machines: [] }));
+  fs.mkdirSync(file + '.tmp');
+  const server = await bridgeServer(dir, await freePort(), { HOME: dir });
+  try {
+    fs.mkdirSync(path.join(dir, 'state.json.tmp'));
+    await later(5500);
+    assert.equal(server.exitCode, null);
+    fs.rmdirSync(path.join(dir, 'state.json.tmp'));
+    fs.rmdirSync(file + '.tmp');
+    await until(() => JSON.parse(fs.readFileSync(file, 'utf8')).state === 'failed', 'the status timer retries');
+  } finally {
+    await server.stop();
+    removeDir(dir);
+  }
+});

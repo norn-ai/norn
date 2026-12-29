@@ -343,3 +343,49 @@ test('a running record without a usable deadline cannot hold subsequent updates 
   assert.equal(restarted.plan?.machines[0].state, 'unknown');
   assert.equal(restarted.active(), false);
 });
+
+test('a restart fails a preparing plan before any request and lets the owner start over', async (t) => {
+  const { deps, calls } = setup(t);
+  const first = new RuntimeUpdates(deps);
+  const { id } = first.start();
+  const next = new RuntimeUpdates(deps);
+  assert.equal(next.active(), false);
+  assert.equal(next.plan?.state, 'failed');
+  assert.equal(next.plan?.error, '控制面重启前没有开始，请重新运行');
+  const saved = JSON.parse(fs.readFileSync(first.file, 'utf8'));
+  assert.equal(saved.state, 'failed');
+  assert.equal(saved.error, next.plan?.error);
+  await next.tick();
+  assert.deepEqual(calls, []);
+  assert.notEqual(next.start().id, id);
+});
+
+test('a restart can retry saving an interrupted preparation after ENOSPC without dispatching', async (t) => {
+  const { deps, calls } = setup(t);
+  const first = new RuntimeUpdates(deps);
+  first.start();
+  const hook = failWrites(t, first, () => true);
+  const next = new RuntimeUpdates(deps);
+  assert.equal(next.plan?.state, 'failed');
+  await assert.rejects(next.tick(), /ENOSPC/);
+  hook.mock.restore();
+  await next.tick();
+  assert.equal(JSON.parse(fs.readFileSync(first.file, 'utf8')).state, 'failed');
+  assert.deepEqual(calls, []);
+});
+
+test('a definite result after more than two hours of downtime still counts', async (t) => {
+  const { deps, calls, set } = setup(t);
+  const first = new RuntimeUpdates({ ...deps, now: () => 0 });
+  first.start();
+  await first.tick();
+  set('done');
+  const next = new RuntimeUpdates({ ...deps, now: () => 3 * 3600000 });
+  await next.tick();
+  assert.equal(next.plan?.state, 'done');
+  assert.equal(next.plan?.machines[0].state, 'done');
+  assert.deepEqual(
+    calls.filter((c) => c.startsWith('a/')),
+    ['a/probe/', 'a/start/latest', 'a/status/latest'],
+  );
+});

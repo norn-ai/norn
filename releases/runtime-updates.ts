@@ -53,6 +53,18 @@ export class RuntimeUpdates {
     this.deps = deps;
     this.file = path.join(deps.dir, 'runtime-update.json');
     if (fs.existsSync(this.file)) this.plan = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    // The first start request requires a durable running record. A preparation
+    // interrupted before that point needs a fresh decision from the owner.
+    if (this.plan?.state === 'preparing') {
+      this.plan.state = 'failed';
+      this.plan.error = '控制面重启前没有开始，请重新运行';
+      try {
+        this.save(this.plan);
+      } catch {
+        // Leave the failure visible and let the timer retry instead of aborting startup.
+        this.dirty = true;
+      }
+    }
   }
   save(plan: RuntimePlan) {
     fs.writeFileSync(this.file + '.tmp', JSON.stringify(plan), { mode: 0o600 });

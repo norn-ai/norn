@@ -1082,16 +1082,36 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// Both update timers can write to the same directory as the log. Report a persistent
+// failure once and keep retrying even when that directory is full.
+function updateTimer(ms: number, work: () => void | Promise<void>) {
+  let previous: string | undefined;
+  return setInterval(async () => {
+    try {
+      await work();
+      previous = undefined;
+    } catch (e) {
+      const message = publicText(e?.message ?? e);
+      if (message === previous) return;
+      previous = message;
+      try {
+        store.log('更新', message, 'error');
+      } catch (logError) {
+        console.error('更新失败：' + message + '。写入日志失败：' + publicText(logError?.message ?? logError));
+      }
+    }
+  }, ms);
+}
+
 // An update that restarted the control plane is ended by the control plane that starts after it, which writes how it ended into
 // update.json (see Updates.status). A switch to this release ends only once the launcher passed its trial, half a minute after the
 // control plane listens, so the update is looked at every 5 s until it no longer switches, also when nobody asks for the state.
-const settling = setInterval(() => {
+const settling = updateTimer(5000, () => {
   if (updates.status()?.state !== 'switching') clearInterval(settling);
-}, 5000);
-const updatingRuntime = setInterval(() => {
-  if (runtimeUpdates.plan && !updates.busy && updates.status()?.state !== 'switching')
-    void runtimeUpdates.tick().catch((e) => store.log('更新', e.message, 'error'));
-}, 2000);
+});
+const updatingRuntime = updateTimer(2000, () => {
+  if (runtimeUpdates.plan && !updates.busy && updates.status()?.state !== 'switching') return runtimeUpdates.tick();
+});
 const judging = setInterval(() => void messages.sweep(), 5000);
 // Every 10 seconds: the sessions give inputs that wait to agents that were not reached, close what closed sessions hold and drop the old ones
 // (see Sessions.tick), the runs through the interface that took too long
