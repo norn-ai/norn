@@ -1,8 +1,8 @@
 import { clientSocket, sender } from '../machines/client.ts';
 import type { Output } from '../machines/client.ts';
 import { locate } from '../machines/command-agent.ts';
-import type { Operation, Result } from './agent-goals.ts';
-import type { Goal, Who } from './store.ts';
+import type { Operation, Result, VisibleGoal } from './agent-goals.ts';
+import type { Who, Todo } from './store.ts';
 
 const send = sender<Record<Operation, { request: object; answer: Result }>>('goals');
 export const usage = `用法：
@@ -105,32 +105,35 @@ function parse(argv: string[]) {
   if (options.length) body.options = options;
   return { op, body, agent };
 }
-const who = (w: Who) => (w.kind === 'person' ? w.name : w.kind === 'owner' ? '所有者' : 'Agent');
+function who(w: Who) {
+  if (w.kind === 'person') return w.name;
+  return w.kind === 'owner' ? '所有者' : 'Agent';
+}
 const groups = { waiting_owner: '等所有者', waiting_other: '等别人', in_progress: '在做', done: '已结束' };
-function describe(g: Goal) {
+function describeTodo(t: Todo) {
+  const status = t.done ? '已完成' : '待办';
+  const options = t.options ? '（' + t.options.join(' / ') + '）' : '';
+  const link = t.url ? ' ' + t.url : '';
+  const answer = t.done?.answer ? ' 回答：' + t.done.answer : '';
+  return `${status} ${t.id} ${who(t.who)}：${t.text}${options}${link}${answer}`;
+}
+function describe(g: VisibleGoal) {
   return [
     g.name + '（' + g.id + '，' + groups[g.group] + '）',
     '目标：' + g.goal,
     '现状：' + (g.head || '尚未记录'),
-    ...g.todos.map(
-      (t) =>
-        (t.done ? '已完成' : '待办') +
-        ' ' +
-        t.id +
-        ' ' +
-        who(t.who) +
-        '：' +
-        t.text +
-        (t.options ? '（' + t.options.join(' / ') + '）' : '') +
-        (t.url ? ' ' + t.url : '') +
-        (t.done?.answer ? ' 回答：' + t.done.answer : ''),
-    ),
+    ...g.todos.map(describeTodo),
+    ...(g.otherTodoCount ? ['另有 ' + g.otherTodoCount + ' 条待办在别的会话'] : []),
+    ...(g.privateTopicCount ? ['另有 ' + g.privateTopicCount + ' 个会话在所有者单聊里'] : []),
     ...g.links.map((l) => l.title + ' ' + l.url),
   ].join('\n');
 }
 const speakers = { owner: '所有者', agent: 'Agent', unknown: '来源不明', bridge: 'Bridge', schedule: '自动化任务' };
 function format(r: Result) {
-  if ('goals' in r) return r.goals.map(describe).join('\n\n') || '没有任务。';
+  if ('goals' in r) {
+    const goals = r.goals.map(describe).join('\n\n') || '没有任务。';
+    return r.note ? r.note + '\n' + goals : goals;
+  }
   return (
     [
       ...r.topics.map((t) =>

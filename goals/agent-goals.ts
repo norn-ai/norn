@@ -1,6 +1,7 @@
 import type { CallerOf, Commands } from '../capabilities/commands.ts';
 import type { Asks } from '../asks/asks.ts';
 import type { Schedules } from '../schedules/schedules.ts';
+import type { Topic } from '../topics/contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
 import { upstreamBlock } from '../tasks/upstream.ts';
@@ -10,7 +11,14 @@ import { answerOf, goalOf, idOf, line, linkOf, nameOf, todoOf } from './values.t
 type Deps = {
   topics: Pick<
     Topics,
-    'topicOf' | 'actingMember' | 'residentSessions' | 'chats' | 'topicOfConsumer' | 'replyFollowers' | 'find'
+    | 'topicOf'
+    | 'turnSender'
+    | 'actingMember'
+    | 'residentSessions'
+    | 'chats'
+    | 'topicOfConsumer'
+    | 'replyFollowers'
+    | 'find'
   >;
   asks: Pick<Asks, 'askOf' | 'originTopic' | 'find'>;
   runs: Pick<Schedules, 'inDirectChat'>;
@@ -33,8 +41,17 @@ const operations = [
 ] as const;
 export type Operation = (typeof operations)[number];
 type Body = Record<string, unknown>;
+type Access = {
+  actor: { session: string };
+  topicId?: string;
+  member: boolean;
+  organize: boolean;
+  privateOutput: boolean;
+  local: string[];
+};
+export type VisibleGoal = Goal & { otherTodoCount?: number; privateTopicCount?: number };
 export type Result =
-  | { goals: Goal[] }
+  | { goals: VisibleGoal[]; note?: string }
   | {
       topics: {
         topicId: string;
@@ -82,114 +99,161 @@ export class AgentGoals {
         this.#deps.topics.residentSessions.holds(parent),
       );
   }
+  #privateOutput(topic: Topic) {
+    return !upstreamBlock(this.#deps, { topic }, (t) => this.#deps.topics.chats.of(t)?.chatType === 'p2p');
+  }
+
+  async #memberTurn(topic: Topic) {
+    const { topics } = this.#deps;
+    const sender = await topics.turnSender(topic);
+    if (sender) return sender === 'member';
+    return Boolean(await topics.actingMember(topic));
+  }
+
+  async #access(caller: CallerOf<'session'>, op: Operation): Promise<Access> {
+    const topic = this.#origin(caller);
+    const member = topic ? await this.#memberTurn(topic) : false;
+    const privateOutput = topic ? this.#privateOutput(topic) : this.#deps.runs.inDirectChat(caller);
+    // Background sessions share their originating topic, but cannot organize other goals.
+    const organize = privateOutput && !member && (!topic || Boolean(this.#deps.topics.topicOf(caller)));
+    if (!organize && (!topic || restricted.includes(op)))
+      throw Error('只有所有者单聊里的话题、常驻 Agent 和该单聊的自动化任务运行能整理任务');
+    return {
+      actor: { session: caller.session },
+      topicId: topic?.id,
+      member,
+      privateOutput,
+      organize,
+      local: topic ? this.#store.ids(topic.id) : [],
+    };
+  }
+
+  #target({ local, organize }: Access, op: Operation, requested: unknown) {
+    if (requested === undefined) {
+      if (local.length === 1 && !restricted.includes(op)) return local[0];
+      if (!local.length) throw Error('这个话题没有任务，请先用 norn goal new，整理时用 --id 指定任务');
+      const choices = local.map((id) => this.#store.read(id).name + '（' + id + '）');
+      throw Error('用 --id 指定任务：' + choices.join('、'));
+    }
+    const id = this.#store.resolve(idOf(requested));
+    if (!organize && !local.includes(id)) throw Error('找不到任务');
+    return id;
+  }
+
+  // Apply the audience restriction before returning JSON, including after mutations.
+  #visible(id: string, access: Pick<Access, 'topicId' | 'privateOutput'>, unfinishedOnly = false): VisibleGoal {
+    const goal = this.#store.read(id);
+    const { topics } = this.#deps;
+    let privateTopicCount = 0;
+    const topicIds = goal.topicIds.filter((topicId) => {
+      const topic = topics.find(topicId);
+      if (!topic) return false;
+      if (access.privateOutput || topics.chats.of(topic)?.chatType !== 'p2p') return true;
+      privateTopicCount++;
+      return false;
+    });
+    const all = unfinishedOnly ? goal.todos.filter((t) => !t.done) : goal.todos;
+    const todos = access.privateOutput ? all : all.filter((t) => t.topicId === access.topicId);
+    const otherTodoCount = all.length - todos.length;
+    return {
+      ...goal,
+      topicIds,
+      todos,
+      ...(otherTodoCount > 0 && { otherTodoCount }),
+      ...(privateTopicCount > 0 && { privateTopicCount }),
+    };
+  }
+
   endNote(topicId: string) {
+    const topic = this.#deps.topics.find(topicId);
+    if (!topic) return '';
+    const access = { topicId, privateOutput: this.#privateOutput(topic) };
     return this.#store
       .ids(topicId)
       .map((id) => {
-        const g = this.#store.read(id);
-        const left = g.todos.filter((t) => !t.done).map((t) => t.text);
-        return (
-          '这个话题属于任务「' +
-          g.name +
-          '」（' +
-          id +
-          '），' +
-          (left.length ? '未完成：' + left.join('、') : '没有未完成的待办') +
-          '。' +
-          (g.state === 'open'
+        const g = this.#visible(id, access, true);
+        const left = g.todos.map((t) => t.text);
+        if (g.otherTodoCount) left.push('另有 ' + g.otherTodoCount + ' 条待办在别的会话');
+        const pending = left.length ? '未完成：' + left.join('、') : '没有未完成的待办';
+        const action =
+          g.state === 'open'
             ? '目标也达成并交付了就运行 norn goal end --id ' + id + ' --achieved --reason <结果>。'
-            : '任务已经结束。')
-        );
+            : '任务已经结束。';
+        return '这个话题属于任务「' + g.name + '」（' + id + '），' + pending + '。' + action;
       })
       .join('\n');
   }
 
   async run(caller: CallerOf<'session'>, op: Operation, b: Body): Promise<Result> {
-    const { topics, runs } = this.#deps;
-    const store = this.#store;
-    const topic = this.#origin(caller);
-    const member = !!(topic && (await topics.actingMember(topic)));
-    const organize =
-      !member &&
-      (runs.inDirectChat(caller) ||
-        !!(
-          topic &&
-          topics.topicOf(caller) &&
-          !upstreamBlock(this.#deps, { topic }, (t) => topics.chats.of(t)?.chatType === 'p2p')
-        ));
-    if (!organize && (!topic || restricted.includes(op)))
-      throw Error('只有所有者单聊里的话题、常驻 Agent 和该单聊的自动化任务运行能整理任务');
-    const actor = { session: caller.session };
-    const local = topic ? store.ids(topic.id) : [];
-    const show = (ids: string[]) => ({
-      goals: ids.map((id) => {
-        const g = store.read(id);
-        g.topicIds = g.topicIds.filter((topicId) => topics.find(topicId));
-        return g;
-      }),
-    });
-    if (op === 'list') return show(store.list(b.all === true));
+    const access = await this.#access(caller, op);
     if (op === 'topics') return this.#changed(b);
-    if (op === 'new') {
-      const id = store.create(
-        actor,
-        { name: nameOf(b.name), goal: goalOf(b.goal), head: b.head === undefined ? undefined : line(b.head, '现状') },
-        topic?.id,
-      );
-      return show([id]);
-    }
-    if (op === 'show' && b.id === undefined) return show(local);
-    if (b.id === undefined && (local.length !== 1 || restricted.includes(op))) {
-      if (!local.length) throw Error('这个话题没有任务，请先用 norn goal new，整理时用 --id 指定任务');
-      throw Error('用 --id 指定任务：' + local.map((id) => store.read(id).name + '（' + id + '）').join('、'));
-    }
-    const id = store.resolve(b.id === undefined ? local[0] : idOf(b.id));
-    if (!organize && !local.includes(id)) throw Error('找不到任务');
+    const show = (ids: string[]) => ids.map((id) => this.#visible(id, access));
+    if (op === 'list') return { goals: show(this.#store.list(b.all === true)) };
+    if (op === 'new') return { goals: show([this.#create(access, b)]) };
+    if (op === 'show' && b.id === undefined) return { goals: show(access.local) };
+    const id = this.#target(access, op, b.id);
+    const note = this.#apply(access, id, op, b);
+    return { goals: show([id]), ...(note && { note }) };
+  }
+
+  #create({ actor, topicId }: Access, b: Body) {
+    const head = b.head === undefined ? undefined : line(b.head, '现状');
+    return this.#store.create(actor, { name: nameOf(b.name), goal: goalOf(b.goal), head }, topicId);
+  }
+
+  #todoSource(access: Access, id: string, requested: unknown) {
+    if (requested === undefined) return access.local.includes(id) ? access.topicId : undefined;
+    if (!access.organize) throw Error('只有整理时可以指定提问的话题');
+    const topicId = idOf(requested);
+    if (!this.#deps.topics.find(topicId) || !this.#store.ids(topicId).includes(id))
+      throw Error('提问的话题不属于这个任务，请先用 join 加入');
+    return topicId;
+  }
+
+  #addTodo(access: Access, id: string, b: Body) {
+    const source = this.#todoSource(access, id, b.topic);
+    const who = line(b.who, '待办负责人', 40);
+    const todo = todoOf(b, who === 'owner' || who === 'agent' ? { kind: who } : { kind: 'person', name: who }, source);
+    this.#store.add(access.actor, id, todo, access.member);
+  }
+
+  #end({ member, actor }: Access, id: string, b: Body) {
+    if (member) throw Error('替群成员做事时不能结束任务');
+    if (b.outcome !== 'achieved' && b.outcome !== 'dropped') throw Error('请选择完成或放弃');
+    const state = b.outcome === 'achieved' ? 'done' : 'dropped';
+    if (this.#store.state(actor, id, state, line(b.reason, '原因', 500)) === 'owner_decided')
+      return '所有者已经结束了任务，保留所有者设定的结果。';
+  }
+
+  #apply(access: Access, id: string, op: Operation, b: Body): string | void {
+    const { actor, member, privateOutput, topicId } = access;
+    const store = this.#store;
     switch (op) {
       case 'head':
-        store.edit(actor, id, { head: line(b.text, '现状') });
-        break;
+        return store.edit(actor, id, { head: line(b.text, '现状') });
       case 'rename':
-        store.edit(actor, id, { name: nameOf(b.name) });
-        break;
+        return store.edit(actor, id, { name: nameOf(b.name) });
       case 'link':
-        store.link(actor, id, linkOf(b));
-        break;
-      case 'todo': {
-        const who = line(b.who, '待办负责人', 40);
-        if (!organize && b.topic !== undefined) throw Error('只有整理时可以指定提问的话题');
-        const source = organize && b.topic !== undefined ? idOf(b.topic) : local.includes(id) ? topic?.id : undefined;
-        if (source && (!topics.find(source) || !store.ids(source).includes(id)))
-          throw Error('提问的话题不属于这个任务，请先用 join 加入');
-        store.add(
-          actor,
-          id,
-          todoOf(b, who === 'owner' || who === 'agent' ? { kind: who } : { kind: 'person', name: who }, source),
-        );
-        break;
-      }
+        return store.link(actor, id, linkOf(b));
+      case 'todo':
+        return this.#addTodo(access, id, b);
       case 'done':
-        store.finish(actor, id, idOf(b.todo), answerOf(b.answer), member);
-        break;
+        return store.finish(actor, id, idOf(b.todo), answerOf(b.answer), {
+          member,
+          visibleTopic: privateOutput ? undefined : topicId,
+        });
       case 'end':
-        if (member) throw Error('替群成员做事时不能结束任务');
-        if (b.outcome !== 'achieved' && b.outcome !== 'dropped') throw Error('请选择完成或放弃');
-        store.state(actor, id, b.outcome === 'achieved' ? 'done' : 'dropped', line(b.reason, '原因', 500));
-        break;
+        return this.#end(access, id, b);
       case 'join': {
         const target = idOf(b.topic);
-        if (!topics.find(target)) throw Error('话题不存在');
-        store.join(actor, id, target);
-        break;
+        if (!this.#deps.topics.find(target)) throw Error('话题不存在');
+        return store.join(actor, id, target);
       }
       case 'leave':
-        store.move(actor, id, idOf(b.topic), null);
-        break;
+        return store.move(actor, id, idOf(b.topic), null);
       case 'merge':
-        store.merge(actor, id, idOf(b.into));
-        break;
+        return store.merge(actor, id, idOf(b.into));
     }
-    return show([id]);
   }
   #changed(b: Body): Result {
     const since = integer(b.since),

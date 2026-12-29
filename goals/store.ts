@@ -220,16 +220,17 @@ export class GoalStore {
       this.#edit(w, id, fields);
       for (const topicId of topicIds) this.#place(w, id, topicId, addition(w.actor));
       for (const link of links) this.#link(w, id, link);
-      for (const todo of todos) {
-        if (todo.topicId && !this.ids(todo.topicId).includes(id)) throw Error('待办的话题不属于这个任务');
-        if (todo.id) {
-          const before = this.#todo(id, todo.id);
-          const after = { ...before, ...todo };
-          if (!isDeepStrictEqual(before, after)) this.#updateTodo(w, id, before, after);
-        } else this.#add(w, id, todo, 'key' in input ? 'import' : 'add');
-      }
+      const mode = 'key' in input ? 'import' : 'add';
+      for (const todo of todos) this.#saveTodo(w, id, todo, mode);
       return id;
     });
+  }
+  #saveTodo(w: Write, id: string, todo: SavedTodo, mode: 'import' | 'add') {
+    if (todo.topicId && !this.ids(todo.topicId).includes(id)) throw Error('待办的话题不属于这个任务');
+    if (!todo.id) return this.#add(w, id, todo, mode);
+    const before = this.#todo(id, todo.id);
+    const after = { ...before, ...todo };
+    if (!isDeepStrictEqual(before, after)) this.#updateTodo(w, id, before, after);
   }
   #byKey(key: string) {
     const row = this.#db.prepare('select id from goals where creationKey=?').get(key);
@@ -306,21 +307,28 @@ export class GoalStore {
     w.changes.push({ goalId: id, kind: 'todo', item, before: null, after });
     this.#state(w, id, 'open');
   }
-  #todo(id: string, item: string): Todo {
+  #todo(id: string, item: string, visibleTopic?: string): Todo {
     const row = this.#db.prepare('select id,data from goal_todos where id=? and goalId=?').get(item, id);
     const todo = row && this.#decode(row);
-    if (!todo) throw Error('待办不存在，待处理项请在原处处理');
+    if (!todo || (visibleTopic !== undefined && todo.topicId !== visibleTopic))
+      throw Error('待办不存在，待处理项请在原处处理');
     return todo;
   }
   #updateTodo(w: Write, id: string, before: Todo, after: Todo) {
     this.#db.prepare('update goal_todos set data=? where id=?').run(JSON.stringify(after), before.id);
     w.changes.push({ goalId: id, kind: 'todo', item: before.id, before, after });
   }
-  finish(actor: Actor, key: string, item: string, answer?: string, member = false) {
+  finish(
+    actor: Actor,
+    key: string,
+    item: string,
+    answer?: string,
+    access: { member: boolean; visibleTopic?: string } = { member: false },
+  ) {
     this.#write(actor, (w) => {
       const id = this.resolve(key);
-      const before = this.#todo(id, item);
-      if (member && before.who.kind === 'owner') throw Error('替群成员做事时不能完成所有者的待办');
+      const before = this.#todo(id, item, access.visibleTopic);
+      if (access.member && before.who.kind === 'owner') throw Error('替群成员做事时不能完成所有者的待办');
       if (before.done) return;
       const after = { ...before, done: { at: w.at, answer } };
       this.#updateTodo(w, id, before, after);
@@ -355,13 +363,10 @@ export class GoalStore {
   #place(w: Write, id: string, topic: string, after: Membership | null) {
     const before = this.#membership(id, topic);
     if (before === after) return;
-    if ('session' in w.actor) {
-      if (before === 'owner_removed') throw Error('所有者已移走这个话题，只有所有者可以加回');
-      if (before === 'owner_added') {
-        if (after === null) throw Error('所有者加入的话题只有所有者可以移走');
-        return;
-      }
-    }
+    const agent = 'session' in w.actor;
+    if (agent && before === 'owner_removed') throw Error('所有者已移走这个话题，只有所有者可以加回');
+    if (agent && before === 'owner_added' && after === null) throw Error('所有者加入的话题只有所有者可以移走');
+    if (agent && before === 'owner_added') return;
     this.#setMembership(w, id, topic, before, after);
   }
   #setMembership(w: Write, id: string, topic: string, before: Membership | null, after: Membership | null) {
@@ -383,6 +388,17 @@ export class GoalStore {
     });
   }
 
+  #mergeMemberships(w: Write, id: string, target: string) {
+    const db = this.#db;
+    for (const row of db.prepare('select topicId,membership from goal_places where goalId=?').all(id)) {
+      const topic = String(row.topicId);
+      const old = this.#membership(target, topic);
+      const membership = mergedMembership(row.membership as Membership, old);
+      if (old !== membership) this.#setMembership(w, target, topic, old, membership);
+    }
+    db.prepare('delete from goal_places where goalId=?').run(id);
+  }
+
   merge(actor: Actor, key: string, into: string) {
     this.#write(actor, (w) => {
       const id = this.resolve(key),
@@ -393,13 +409,7 @@ export class GoalStore {
       // Retain every todo ID, including completed questions asked again later.
       db.prepare('update goal_todos set goalId=? where goalId=?').run(target, id);
       db.prepare('insert or ignore into goal_links select ?,url,title from goal_links where goalId=?').run(target, id);
-      for (const row of db.prepare('select topicId,membership from goal_places where goalId=?').all(id)) {
-        const topic = String(row.topicId);
-        const old = this.#membership(target, topic);
-        const membership = mergedMembership(row.membership as Membership, old);
-        if (old !== membership) this.#setMembership(w, target, topic, old, membership);
-      }
-      db.prepare('delete from goal_places where goalId=?').run(id);
+      this.#mergeMemberships(w, id, target);
       db.prepare('delete from goal_links where goalId=?').run(id);
       db.prepare('update goals set merged=? where id=? or merged=?').run(target, id, id);
       w.changes.push({ goalId: target, kind: 'merge', item: id, before, after: target });

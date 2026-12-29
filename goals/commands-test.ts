@@ -296,6 +296,82 @@ test('Bridge prompts and schedule context do not become owner statements', async
   assert.equal(views.recentMessages(f.t).at(-1)?.text, '确认');
 });
 
+test('an owner reply in a member topic can answer, mixed turns cannot, actingMember stays unchanged', async (t) => {
+  const { f, run, store } = await setup(t);
+  const member = { id: 'member', owner: false };
+  f.t.opener = member;
+  f.t.memberMessages = [{ messageId: 'm', sender: member }];
+  f.topics.record(f.t, { messageId: 'o', content: '同意', sender: { id: 'owner', owner: true } });
+  f.topics.record(f.t, { messageId: 'm', content: '继续', sender: member });
+  const state = await f.sessions.get(f.t.session!);
+  f.sessions.get = async () => state;
+  state.current = ['msg:o'];
+  state.queued = ['msg:m'];
+  const id = (await run('new', spec)).goals[0].id;
+  await run('todo', { who: 'owner', text: '确认' });
+  const todo = store.read(id).todos[0].id;
+  await assert.rejects(run('done', { todo }));
+  state.queued = [];
+  assert.deepEqual(await f.topics.actingMember(f.t), member);
+  await run('done', { todo });
+  assert.ok(store.read(id).todos[0].done);
+});
+
+test('shared replies hide foreign todos and direct chat IDs on reads, writes and task end', async (t) => {
+  const { f, run, store, agentGoals } = await setup(t);
+  const id = (await run('new', spec)).goals[0].id;
+  const child = await f.api.run(f.m, 'open', { agent: 'a1', title: '私密标题', prompt: '执行' });
+  await f.settle();
+  for (const topicId of [child.topicId, undefined])
+    store.add({ session: 's' }, id, { who: { kind: 'owner' }, text: '私密问题', topicId });
+  const hidden = store.read(id).todos[0].id;
+  await run('todo', { who: 'agent', text: '核对' });
+  for (const result of [await run('show'), await run('head', { text: '已上线' })]) {
+    const goal = result.goals[0];
+    assert.deepEqual(
+      goal.todos.map((x: any) => x.text),
+      ['核对'],
+    );
+    assert.equal(goal.otherTodoCount, 2);
+    assert.equal(goal.privateTopicCount, 1);
+    assert.ok(!JSON.stringify(goal).includes(child.topicId));
+  }
+  assert.ok(!agentGoals.endNote(f.t.id).includes('私密问题'));
+  await assert.rejects(run('done', { todo: hidden }));
+  f.store.data.bindings[0].chatType = 'p2p';
+  assert.equal((await run('show')).goals[0].todos.length, 3);
+});
+
+test('owner end is final for agent end, a new todo reopens except on a member turn', async (t) => {
+  const { f, run, store } = await setup(t);
+  const id = (await run('new', spec)).goals[0].id;
+  const end = () => run('end', { outcome: 'achieved', reason: '交付' });
+  store.state({ owner: true }, id, 'dropped');
+  const n = store.history().length;
+  const reply = await end();
+  assert.equal(store.read(id).state, 'dropped');
+  assert.ok(reply.note);
+  assert.equal(store.history().length, n);
+  await run('todo', { who: 'owner', text: '复查' });
+  assert.equal(store.read(id).state, 'open');
+  await end();
+  store.state({ owner: true }, id, 'done');
+  await run('end', { outcome: 'dropped', reason: '取消' });
+  assert.equal(store.read(id).state, 'done');
+});
+
+test('a member turn cannot reopen any ended goal', async (t) => {
+  const { f, run, store } = await setup(t);
+  const id = (await run('new', spec)).goals[0].id;
+  f.t.opener = { owner: false, id: 'member' };
+  for (const actor of [{ session: 'other' }, { owner: true } as const]) {
+    store.state(actor, id, 'done');
+    await assert.rejects(run('todo', { who: 'agent', text: '继续' }));
+    assert.equal(store.read(id).todos.length, 0);
+    assert.equal(store.read(id).state, 'done');
+  }
+});
+
 for (const op of ['open', 'ask', 'end'] as const)
   test('hook failures are logged after task ' + op, async (t) => {
     const { f } = await setup(t);
@@ -322,4 +398,24 @@ test('closed intermediate ask preserves the origin of a live delegation', async 
   await f.settle();
   f.asks.find(mid.topicId)!.state = 'closed';
   assert.equal((await run('show', {}, 'a3')).goals[0].id, id);
+});
+
+test('a direct topic followed by a group only sees its own todos, even by alias', async (t) => {
+  const { f, run, store } = await setup(t);
+  const id = (await run('new', spec)).goals[0].id;
+  await run('todo', { who: 'owner', text: '他处的问题' });
+  const hidden = store.read(id).todos[0].id;
+  await f.ask({ chat: '私聊' });
+  const agent = refOf(f, await f.asked());
+  const target = store.create({ session: 'other' }, spec, 'other');
+  store.merge({ session: 's' }, id, target);
+  const attempt = (todo: string) =>
+    run('done', { id, todo }, agent).then(
+      () => assert.fail(),
+      (e) => e.message,
+    );
+  assert.equal(await attempt(hidden), await attempt('missing'));
+  const g = (await run('show', { id }, agent)).goals[0];
+  assert.deepEqual(g.todos, []);
+  assert.equal(g.otherTodoCount, 1);
 });
