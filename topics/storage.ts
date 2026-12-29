@@ -31,6 +31,8 @@ export type Store = View<
   forgetTopic(id: string): void;
   // The direct chats of the owners of an app (see feishu/owner-chat.ts), where they hear what a machine does (see OutageNotices).
   ownerChats(app: App): string[];
+  // Keep the project in use while the bot posts the root. A failed post must leave no saved binding.
+  pendingBindings: Set<Binding>;
   addBinding(
     fields: import('../feishu/platform.ts').BindingFields,
     chat: Pick<Binding, 'appId' | 'chatId' | 'chatType'>,

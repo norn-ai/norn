@@ -73,9 +73,12 @@ export class Store extends JsonStore<State> {
     checkActiveConfig: (id) => checkActiveConfig(visibleTopics(this.data), id),
     mergeProject: (from, to) => {
       replaceBindingProject(this.feishu.data.bindings, from, to);
+      replaceBindingProject([...this.topics.pendingBindings], from, to);
       replaceTopicProject(this.topics.data.topics, from, to);
     },
     checkProject: (id) => {
+      if ([...this.topics.pendingBindings].some((b) => b.defaultProjectId === id))
+        throw Error('正在为这个项目创建会话绑定，请稍后再试');
       checkBindingProject(this.feishu.data.bindings, id);
       checkResidentProject(this.feishu.data.bindings, id);
       checkAppProject(this.feishu.data.apps, id);
@@ -107,6 +110,7 @@ export class Store extends JsonStore<State> {
       ['topics', 'outageNotices'],
       ['machines', 'projects', 'agentConfigs', 'defaultAgentConfigId', 'apps', 'bindings'],
     ),
+    pendingBindings: new Set(),
     addBinding: (fields, chat) => addBinding(this.feishu, fields, chat),
     ownerChats: (app) => ownerChats(this.feishu.data.bindings, app),
   };

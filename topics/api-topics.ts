@@ -203,18 +203,29 @@ export class ApiTopics {
   async start(a: App, r: Checked): Promise<Opened> {
     const repeated = r.key != null && visibleTopics(this.store.data).find((t) => t.openKey === r.key);
     if (repeated) return opened(repeated, false);
-    const chat = { appId: a.id, chatId: r.chatId, chatType: 'group' } as const,
-      fields = (name: string) => ({ name, defaultProjectId: r.projectId });
+    const chat = { appId: a.id, chatId: r.chatId, chatType: 'group' } as const;
     const bound = () => this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === r.chatId);
+    const post = () => postRoot(this.store, this.send, a, r.chatId, notice(r.rootText));
     let b = bound();
-    if (!b) {
+    let root: string;
+    if (b) {
+      root = await post();
+    } else {
       if (!r.projectId) throw invalid('这个聊天还没有会话绑定，需要 projectId');
-      normalizeBinding(fields(chatLabel('group')), chat, this.store.data);
-    }
-    const root = await postRoot(this.store, this.send, a, r.chatId, notice(r.rootText));
-    if (!b) {
-      const name = await groupLabel(this.store, this.chatName, a, r.chatId);
-      b = bound() ?? this.store.addBinding(fields(name), chat);
+      const pending = normalizeBinding(
+        { name: chatLabel('group'), defaultProjectId: r.projectId },
+        chat,
+        this.store.data,
+      );
+      this.store.pendingBindings.add(pending);
+      try {
+        root = await post();
+        const name = await groupLabel(this.store, this.chatName, a, r.chatId);
+        // The project may have been merged and the chat may have been bound while Feishu answered.
+        b = bound() ?? this.store.addBinding({ name, defaultProjectId: pending.defaultProjectId }, chat);
+      } finally {
+        this.store.pendingBindings.delete(pending);
+      }
     }
     // The project of the request only made the binding of a chat that had none: a bound chat keeps its own.
     const topic = beginPrompted(this.topics, a, b, root, { title: r.title, prompt: r.prompt, key: r.key });

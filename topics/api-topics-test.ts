@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { removeProject } from '../capabilities/projects.ts';
 import { Store } from '../server/storage.ts';
 import { titleOf } from '../feishu/attachments.ts';
 import { ApiTopics } from './api-topics.ts';
@@ -277,6 +278,54 @@ test('a request whose root message the bot cannot post, such as before the bot i
     f.close();
   }
 });
+for (const step of ['send', 'chatName'] as const) {
+  test('opening a topic keeps the project until the binding is saved during ' + step, async (t) => {
+    const f = apiTopicFixture();
+    t.after(f.close);
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const hold = async () => {
+      started.resolve();
+      await resume.promise;
+    };
+    const { send, chatName } = f.apiDeps;
+    if (step === 'send')
+      f.apiTopics.send = async (...args) => {
+        await hold();
+        return send(...args);
+      };
+    else
+      f.apiTopics.chatName = async (...args) => {
+        await hold();
+        return chatName(...args);
+      };
+    const opening = f.apiTopics.answer({ chatId: 'oc_new', prompt: 'start', projectId: 'p2' });
+    await started.promise;
+    assert.equal(f.store.data.bindings.length, 1);
+    let removal: unknown;
+    try {
+      removeProject(f.store.capabilities, 'p2');
+    } catch (error) {
+      removal = error;
+    }
+    resume.resolve();
+    const result = await opening;
+    await f.settle();
+    assert.equal(result.status, 200);
+    assert.match(String(removal), /正在.*绑定/);
+    assert.equal(f.store.data.bindings[1].defaultProjectId, 'p2');
+    assert.equal(f.store.data.topics[0].rootId, 'om_open_1');
+  });
+}
+
+test('a failed root post releases the project immediately', async (t) => {
+  const f = apiTopicFixture();
+  t.after(f.close);
+  f.postFails = Error('offline');
+  await assert.rejects(f.open({ chatId: 'oc_new', prompt: 'start', projectId: 'p2' }), { code: 'bot_cannot_post' });
+  removeProject(f.store.capabilities, 'p2');
+});
+
 test('a request is checked before anything goes to Feishu: chatId is the open chat id of a chat, prompt a text of at most 16000 characters, and title, rootText, key, projectId and appId are texts when given, a key of at most 200 characters', async () => {
   const f = apiTopicFixture();
   try {
