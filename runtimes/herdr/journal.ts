@@ -333,6 +333,7 @@ function apply(
       type: 'tool',
       call: e.id,
       name: hook ? '' : String(e.name),
+      ...(!hook && named(e.title) && { title: e.title }),
       evidence: hook ? 'hook' : p.kind,
       ...(seq(e.started_at_ms) && { startedAt: e.started_at_ms }),
     } as const;

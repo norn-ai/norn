@@ -537,6 +537,7 @@ test('a tool call of Codex that has only its end record starts before it ends, o
     type: 'tool',
     id: 'exec-1',
     name: 'CommandExecution',
+    title: 'npm test',
     phase: 'end',
     result: 'failed',
     started_at_ms: 5,
@@ -550,10 +551,10 @@ test('a tool call of Codex that has only its end record starts before it ends, o
   assert.deepEqual(
     (await f.rows())
       .filter((e) => e.type === 'tool')
-      .map((e) => [e.call, e.name, e.phase, e.result, e.failed, e.startedAt, e.endedAt]),
+      .map((e) => [e.call, e.name, e.title, e.phase, e.result, e.failed, e.startedAt, e.endedAt]),
     [
-      ['exec-1', 'CommandExecution', 'start', 'unknown', undefined, 5, undefined],
-      ['exec-1', 'CommandExecution', 'end', 'failed', true, 5, 10],
+      ['exec-1', 'CommandExecution', 'npm test', 'start', 'unknown', undefined, 5, undefined],
+      ['exec-1', 'CommandExecution', 'npm test', 'end', 'failed', true, 5, 10],
     ],
   );
 });
@@ -2233,6 +2234,31 @@ test('oversized reply commits a Unicode prefix and keeps the following turn end 
         .get()!.bytes,
     ) <= eventLimit,
   );
+});
+
+test('invalid and oversized tool titles do not interrupt the journal', async (t) => {
+  const f = await setup(t);
+  await f.runtime.start(f.spec, 'op');
+  const name = 'CommandExecution';
+  const title = '🔧'.repeat(300000);
+  f.state.pages.set(log, [
+    fact(1, { type: 'tool', id: 'one', name, phase: 'end', title: { text: 'bad' } }),
+    fact(2, { type: 'tool', id: 'two', name, phase: 'end', title }),
+    reply(3),
+    end(4),
+  ]);
+  await f.runtime.collect();
+  const rows = f.runtime.store.read();
+  const tools = rows.filter((e) => e.type === 'tool');
+  assert.equal(tools.length, 4);
+  assert.equal(tools[0].title, undefined);
+  for (const tool of tools.slice(2)) {
+    assert.ok(tool.title && tool.title.isWellFormed() && title.startsWith(tool.title));
+    assert.ok(Buffer.byteLength(JSON.stringify(tool)) <= eventLimit);
+    assert.equal(tool.displayTruncated, true);
+    assert.equal(tool.name, name);
+  }
+  assert.equal(rows.at(-1)?.type, 'turn.ended');
 });
 
 test('oversized tool keeps its result and subsequent events', async (t) => {
@@ -4809,6 +4835,7 @@ test('the tool calls of a turn that begins without text reach the session as the
       type: 'tool',
       id: 'toolu_1',
       name: 'Bash',
+      title: 'Run tests',
       phase,
       inputs: ['native-a'],
       ...(result && { result }),
@@ -4824,12 +4851,14 @@ test('the tool calls of a turn that begins without text reach the session as the
   await taken(sessions);
   assert.deepEqual(
     thread.map((e) =>
-      e.type === 'tool' ? [e.type, e.call, e.name, e.phase, e.result] : [e.type, e.type === 'turn.started' && e.inputs],
+      e.type === 'tool'
+        ? [e.type, e.call, e.name, e.title, e.phase, e.result]
+        : [e.type, e.type === 'turn.started' && e.inputs],
     ),
     [
       ['turn.started', ['a']],
-      ['tool', 'toolu_1', 'Bash', 'start', 'unknown'],
-      ['tool', 'toolu_1', 'Bash', 'end', 'success'],
+      ['tool', 'toolu_1', 'Bash', 'Run tests', 'start', 'unknown'],
+      ['tool', 'toolu_1', 'Bash', 'Run tests', 'end', 'success'],
     ],
   );
 });
