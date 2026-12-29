@@ -13,6 +13,7 @@ import type { Topic } from './contracts.ts';
 import type { ConsoleTopicDetail } from './topic-detail.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { TopicDetail } from './topic-detail.ts';
+import { FeishuLinks } from './feishu-links.ts';
 import { Chats } from './chats.ts';
 import { coded, fixtureApp, topicFixture } from '../testing/fixtures.ts';
 import { retentionMs } from '../sessions/sessions.ts';
@@ -108,10 +109,12 @@ test('returns task, location, Feishu thread link, and transcript for a running t
       tasks: f.tasks,
       topics: f.topics,
       sessions: f.sessions,
-      getMessage: async (_app, messageId) => {
-        assert.equal(messageId, 'om_root1');
-        return { thread_id: 'omt_thread1' };
-      },
+      links: new FeishuLinks(f.store.topics, {
+        getMessage: async (_app, messageId) => {
+          assert.equal(messageId, 'om_root1');
+          return { thread_id: 'omt_thread1' };
+        },
+      }),
       readTranscript: async (m, params) => {
         calls.push([m.id, params]);
         return {
@@ -194,7 +197,9 @@ test('reads transcript for closed topics and adopted topics via session id', asy
       tasks: f.tasks,
       topics: f.topics,
       sessions: f.sessions,
-      getMessage: async () => undefined,
+      links: new FeishuLinks(f.store.topics, {
+        getMessage: async () => undefined,
+      }),
       readTranscript: async (_m, params): Promise<TranscriptResult> => {
         seen.push([params.kind, params.sessionId]);
         return { found: true, incomplete: false, entries: [] };
@@ -232,9 +237,11 @@ test('handles no session, missing transcript file, offline machine, read errors,
       tasks: f.tasks,
       topics: f.topics,
       sessions: f.sessions,
-      getMessage: async () => {
-        throw Error('feishu api down');
-      },
+      links: new FeishuLinks(f.store.topics, {
+        getMessage: async () => {
+          throw Error('feishu api down');
+        },
+      }),
       readTranscript: async (_m, params) => {
         if (params.cwd === 'missing') return { found: false, entries: [], incomplete: false };
         if (params.cwd === 'offline') throw Object.assign(Error('机器不在线'), { code: 'client_offline' });
@@ -284,7 +291,9 @@ test('the detail of a topic reads no transcript from its machine while the sessi
       tasks: f.tasks,
       topics: f.topics,
       sessions: f.sessions,
-      getMessage: async () => undefined,
+      links: new FeishuLinks(f.store.topics, {
+        getMessage: async () => undefined,
+      }),
       readTranscript: async (_m, params): Promise<TranscriptResult> => {
         read.push(params.sessionId);
         return { found: true, incomplete: false, entries: [] };
@@ -325,20 +334,24 @@ test('the detail says where the root message of the topic is in its chat and whe
     f.addTopic();
     const read: string[] = [];
     let root: (() => FeishuMessage | undefined) | undefined;
-    const detail = new TopicDetail(f.store.topics, {
-      tasks: f.tasks,
-      topics: f.topics,
-      sessions: f.sessions,
-      getMessage: async (_app, messageId) => {
-        read.push(messageId);
-        return root!();
-      },
-      readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
-    });
+    // A detail of its own for each case, since what was read of a root message with a thread is kept.
+    const detailOf = () =>
+      new TopicDetail(f.store.topics, {
+        tasks: f.tasks,
+        topics: f.topics,
+        sessions: f.sessions,
+        links: new FeishuLinks(f.store.topics, {
+          getMessage: async (_app, messageId) => {
+            read.push(messageId);
+            return root!();
+          },
+        }),
+        readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
+      });
     const rootOf = async (message: () => FeishuMessage | undefined) => {
       root = message;
       read.length = 0;
-      const answer = await detail.get('t1');
+      const answer = await detailOf().get('t1');
       assert.equal(answer.status, 200);
       assert.deepEqual(read, ['om_root1'], 'one read of the root message, and no other');
       const { chatId, feishuUrlKind, rootPosition, rootAt } = answer.body as ConsoleTopicDetail;
@@ -398,7 +411,9 @@ test('the detail names the app of the topic by its Feishu app ID, as the list of
       tasks: f.tasks,
       topics: f.topics,
       sessions: f.sessions,
-      getMessage: async () => undefined,
+      links: new FeishuLinks(f.store.topics, {
+        getMessage: async () => undefined,
+      }),
       readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
     });
     const appOf = async (id: string) => {
@@ -450,10 +465,12 @@ test('the detail of a topic whose binding was removed is not found, like that of
       tasks: f.tasks,
       topics: f.topics,
       sessions: f.sessions,
-      getMessage: async (_app, messageId) => {
-        read.push(messageId);
-        return undefined;
-      },
+      links: new FeishuLinks(f.store.topics, {
+        getMessage: async (_app, messageId) => {
+          read.push(messageId);
+          return undefined;
+        },
+      }),
       readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
     });
     assert.equal((await detail.get(f.topic.id)).status, 200);
@@ -476,10 +493,12 @@ test('the detail of a topic whose binding is removed while the detail is read is
       topics: f.topics,
       sessions: f.sessions,
       // The root message is among the last things that the detail reads.
-      getMessage: async () => {
-        await unbindOffline(f);
-        return { thread_id: 'omt_1' };
-      },
+      links: new FeishuLinks(f.store.topics, {
+        getMessage: async () => {
+          await unbindOffline(f);
+          return { thread_id: 'omt_1' };
+        },
+      }),
       readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
     });
     assert.deepEqual(f.store.data.bindings, [f.b]);
@@ -500,10 +519,12 @@ test('the detail of the topic of a resident agent, which is the whole chat and h
       tasks: f.tasks,
       topics: f.topics,
       sessions: f.sessions,
-      getMessage: async () => {
-        reads += 1;
-        return undefined;
-      },
+      links: new FeishuLinks(f.store.topics, {
+        getMessage: async () => {
+          reads += 1;
+          return undefined;
+        },
+      }),
       readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
     });
     const body = (await detail.get('t1')).body as ConsoleTopicDetail;
@@ -533,7 +554,9 @@ test('topic detail keeps the task optional and independent of the open session a
     tasks: f.tasks,
     topics: f.topics,
     sessions: f.sessions,
-    getMessage: async () => undefined,
+    links: new FeishuLinks(f.store.topics, {
+      getMessage: async () => undefined,
+    }),
     readTranscript: async () => ({ found: false, entries: [], incomplete: false }),
   });
   for (const { topic, detail } of topicExamples) {
@@ -569,7 +592,9 @@ test('the detail of a topic lists the sessions that the session layer keeps of i
       tasks: f.tasks,
       topics: f.topics,
       sessions: f.sessions,
-      getMessage: async () => undefined,
+      links: new FeishuLinks(f.store.topics, {
+        getMessage: async () => undefined,
+      }),
       readTranscript: async () => {
         reads += 1;
         return { found: false, entries: [], incomplete: false };

@@ -39,6 +39,7 @@ import { ApiSetup } from './api-setup.ts';
 import { ApiDigests } from '../topics/api-digests.ts';
 import { ApiResident } from '../topics/api-resident.ts';
 import { TopicDetail } from '../topics/topic-detail.ts';
+import { FeishuLinks } from '../topics/feishu-links.ts';
 import { Messages, ownerSink, sinkName, agentPrefixFrom, judgeFrom } from '../messages/messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
@@ -338,6 +339,10 @@ const topics = new Topics(store.topics, {
     askModel,
     handle: (...args) => topics.handle(...args),
   });
+// The links that open topics in Feishu, one for the console and norn task, so that what was read of a root message is read once.
+const feishuLinks = new FeishuLinks(store.topics, {
+  getMessage: (app, messageId) => platforms.getMessage(app, messageId),
+});
 // What the topics tell the views of what waits on the owner and what the owner waits on, and norn task list (see TopicViews). The asks are
 // made below, and read only once something asks the views.
 const topicViews = new TopicViews({
@@ -409,7 +414,7 @@ const apiTopics = new ApiTopics(store.topics, {
     tasks,
     topics,
     sessions,
-    getMessage: (app, messageId) => platforms.getMessage(app, messageId),
+    links: feishuLinks,
     readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
   });
 const messages = new Messages(store.messages, {
@@ -432,6 +437,7 @@ const agentHistory = new AgentHistory(store.tasks, {
   runs: schedules,
   asks,
   sessions,
+  links: feishuLinks,
   agentsOf: async (m) => {
     const state = live.get(m.id);
     if (!state?.checkedAt || Date.now() - state.checkedAt > 30000) return (await runtime.processes(m)).agents;
@@ -454,6 +460,7 @@ const agentTasks = new AgentTasks(store.tasks, {
   topics,
   adoption: topics.adoption,
   views: topicViews,
+  links: feishuLinks,
   tasks,
   history: agentHistory,
   runs: schedules,

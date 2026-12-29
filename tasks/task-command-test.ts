@@ -692,6 +692,32 @@ test('norn task open sends --project and --agent-config as project and agentConf
     await client.close();
   }
 });
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+test('norn task list, agents and history print the link of a topic when the answer has one', async () => {
+  const url = 'https://applink.feishu.cn/client/thread/open?open_chat_id=oc_1&open_thread_id=omt_1';
+  const listed = { title: '修登录', topicId: 't1', chat: '私聊', status: '运行中', task: '进行中', url };
+  const topic = { title: '修登录', chat: '私聊', topicId: 't1', task: '进行中', url };
+  const answers = {
+    list: { topics: [listed], earlier: 0 },
+    agents: { agents: [{ id: 't1', machine: 'machine-b', kind: 'Claude', status: '空闲', topic }] },
+    history: {
+      id: 't1',
+      machine: 'machine-b',
+      kind: 'Claude',
+      url,
+      entries: [{ from: 'owner', text: '在吗', truncated: false }],
+      incomplete: false,
+    },
+  };
+  const client = await fakeClient((call) => answers[call as keyof typeof answers]);
+  try {
+    assert.match((await run(client.socket, ['list'])).out, new RegExp(`任务进行中，话题链接 ${escaped(url)}\n`));
+    assert.match((await run(client.socket, ['agents'])).out, new RegExp(`任务进行中，话题链接 ${escaped(url)}\n`));
+    assert.match((await run(client.socket, ['history', 't1'])).out, new RegExp(`\n话题链接：${escaped(url)}\n`));
+  } finally {
+    await client.close();
+  }
+});
 test('norn task list asks /tasks/list and prints each topic that the caller opened with its chat, id, state and task, or that there is none', async () => {
   let topics = [
     { title: '修登录', topicId: 't1', chat: '私聊', status: '运行中', task: '进行中' },

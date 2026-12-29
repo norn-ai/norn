@@ -12,12 +12,14 @@ import type { AgentRequestFields } from './agent-tasks.ts';
 import type { Asks } from '../asks/asks.ts';
 import type { Schedules } from '../schedules/schedules.ts';
 import type { Sessions } from '../sessions/sessions.ts';
+import type { FeishuLinks } from '../topics/feishu-links.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 
 // norn task agents and history: what an agent reads of the other agents that Bridge sees, to know what they are doing. agents lists the
 // agents of the machines whose client is online, each with the id that history takes; history reads the recent conversation of the current
 // session of one of them from the transcript file on its machine, through the client method readTranscript (see transcript.ts), which is also
-// what the console shows of a topic.
+// what the console shows of a topic. Both give the link that opens a topic in Feishu (see FeishuLinks), for an agent to pass on to the
+// owner when it speaks of the topic.
 //
 // What an agent reads here may be said by it where its output goes, so who may ask depends on where that is. An agent in a topic of the owner's
 // direct chat, which includes every session of the resident agent, may: only the owner reads that chat. An agent that no topic or run of an
@@ -41,7 +43,8 @@ export type AgentEntry = {
   machine: string;
   kind: string;
   status: string;
-  topic?: { title: string; chat: string; topicId: string; task: string };
+  // url opens the topic in Feishu; it is absent on a background ask, a resident topic and a topic whose thread is not known.
+  topic?: { title: string; chat: string; topicId: string; task: string; url?: string };
   name?: string;
   cwd?: string;
 };
@@ -54,6 +57,8 @@ export type HistoryAnswer = {
   id: string;
   machine: string;
   kind: string;
+  // The link that opens the topic in Feishu, when id names a topic that has one.
+  url?: string;
   entries: TranscriptEntry[];
   incomplete: boolean;
 };
@@ -78,6 +83,7 @@ type Deps = {
   sessions: Pick<Sessions, 'caller'>;
   // The agents that machine m lists, from its current snapshot.
   agentsOf: (m: Machine) => ProcessInfo[] | Promise<ProcessInfo[]>;
+  links: Pick<FeishuLinks, 'threadUrls'>;
   online: (m: Machine) => boolean;
   readTranscript: MachineFiles['readTranscript'];
 };
@@ -111,6 +117,11 @@ export class AgentHistory {
       if (!machine.enabled || !this.deps.online(machine)) continue;
       for (const agent of await this.deps.agentsOf(machine)) agents.push(await this.entry(machine, agent));
     }
+    const urls = await this.deps.links.threadUrls(agents.flatMap((a) => this.deps.topics.find(a.id) ?? []));
+    for (const { id, topic } of agents) {
+      const url = urls.get(id);
+      if (topic && url) topic.url = url;
+    }
     return { agents };
   }
   // history: the latest entries of the session of the agent that request.target names, which is a topic's id or an agent's (see AgentEntry),
@@ -120,22 +131,30 @@ export class AgentHistory {
     const limit = limitOf(request.limit);
     const target = await this.resolve(request.target);
     if (!this.deps.online(target.machine)) throw offline(target.machine);
-    let result: TranscriptResult;
-    try {
-      result = await this.deps.readTranscript(
+    const topic = this.deps.topics.find(target.id);
+    const reading = this.deps
+      .readTranscript(
         target.machine,
         { kind: target.kind, sessionId: target.session, ...(target.cwd && { cwd: target.cwd }), limit },
         { timeoutMs: readTimeoutMs },
-      );
-    } catch (e) {
-      if (e.code === 'client_offline') throw offline(target.machine);
-      throw e;
-    }
+      )
+      .catch((e) => {
+        if (e.code === 'client_offline') throw offline(target.machine);
+        throw e;
+      });
+    // Both are awaited together, so that a failed read is told at once and the link never goes unheard.
+    const [result, urls]: [TranscriptResult, Map<string, string>] = await Promise.all([
+      reading,
+      this.deps.links.threadUrls(topic ? [topic] : []),
+    ]);
     if (!result.found) throw Error(`没有找到这个会话的对话记录：${target.id} 的会话文件不在 ${target.machine.name} 上`);
+    // The binding may have been removed while the conversation was read.
+    const url = this.deps.topics.find(target.id) && urls.get(target.id);
     return {
       id: target.id,
       machine: target.machine.name,
       kind: kindName(target.kind),
+      ...(url && { url }),
       entries: result.entries,
       incomplete: result.incomplete,
     };

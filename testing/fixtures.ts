@@ -13,6 +13,7 @@ import { Platforms } from '../feishu/platform.ts';
 import { ReceivedMessages } from '../feishu/received-messages.ts';
 import { Topics, allEventTypes, topicConsumer, topicLabels } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
+import { FeishuLinks } from '../topics/feishu-links.ts';
 import { MachineAgents } from '../capabilities/machine-agents.ts';
 import { Commands } from '../capabilities/commands.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
@@ -1180,6 +1181,7 @@ export function agentHistoryOf(
       transcriptOf: async (id) => f.asks?.transcriptOf(id),
     },
     sessions: { caller: (machine, ref) => f.sessions.caller(machine, ref) },
+    links: feishuLinksOf(f),
     agentsOf: (m) =>
       (f.rt.hosts[m.id]?.agents ?? f.rt.agents).map((a) => f.rt.info({ ...a, claimed: f.rt.owns(m.id, a.ref) })),
     online: f.deps.online,
@@ -1189,6 +1191,12 @@ export function agentHistoryOf(
     ...overrides,
   });
 }
+// The links to the topics of fixture f (see FeishuLinks), which read their root messages with getMessage; by default Feishu has none of
+// them, so that no topic has a link.
+export const feishuLinksOf = (
+  f: { store: Store },
+  getMessage: ConstructorParameters<typeof FeishuLinks>[1]['getMessage'] = async () => undefined,
+) => new FeishuLinks(f.store.topics, { getMessage });
 // The views of the topics of fixture f (see TopicViews), with the background asks of f.asks, the latest that were built, when it has them.
 export const topicViewsOf = (f: { store: Store; topics: Topics; rt: FakeRuntimes; asks?: Asks }) =>
   new TopicViews({
@@ -1292,6 +1300,7 @@ export function agentTasksOf(
     topics: f.topics,
     adoption: f.topics.adoption,
     views: topicViewsOf(f),
+    links: feishuLinksOf(f),
     tasks: f.tasks,
     history,
     runs: noRuns,

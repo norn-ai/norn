@@ -19,6 +19,7 @@ import {
   scheduleFixture,
   ownerWaitsOf,
   topicViewsOf,
+  feishuLinksOf,
 } from '../testing/fixtures.ts';
 import type { Thrown } from '../testing/fixtures.ts';
 
@@ -49,6 +50,7 @@ async function commandsFixture() {
     sessions: f.sessions,
     agentsOf: () => f.rt.agents.map(f.rt.info),
     online: f.deps.online,
+    links: feishuLinksOf(f),
     readTranscript: async () => {
       throw Error('no transcript in this test');
     },
@@ -58,6 +60,7 @@ async function commandsFixture() {
     topics: f.topics,
     adoption: f.topics.adoption,
     views: topicViewsOf(f),
+    links: feishuLinksOf(f),
     tasks: f.tasks,
     history,
     runs: f.schedules,

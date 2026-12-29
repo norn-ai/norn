@@ -8,7 +8,15 @@ import type { SessionEventType, SessionState } from '../sessions/session-types.t
 
 // A topic that an agent opened, as norn task list shows it: its title, its id, the name of its chat, what its agent is doing (see
 // statusWords) and how its task stands (see taskWords).
-export type OpenedTopic = { title: string; topicId: string; chat: string; status: string; task: string };
+export type OpenedTopic = {
+  title: string;
+  topicId: string;
+  chat: string;
+  status: string;
+  task: string;
+  // The link that opens the topic in Feishu (see FeishuLinks), absent while its thread is not known.
+  url?: string;
+};
 
 // The events of an opened topic that the session of the agent that opened it gets (see Topic.subscribers): how its work ended, and what keeps
 // it from going on.

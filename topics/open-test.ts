@@ -18,6 +18,8 @@ import {
   route,
   selfBindFixture,
   type TopicFixture,
+  agentTasksOf,
+  feishuLinksOf,
 } from '../testing/fixtures.ts';
 import { readScheduleCard } from '../testing/schedule-cards.ts';
 test('norn task open in a group posts a root card that only names the topic and begins a topic of the binding with the prompt as its first message, without linking the calling pane, which may hold a topic itself', async () => {
@@ -624,6 +626,28 @@ test('norn task list shows the topics that the calling topic opened, with their 
     });
     f.rt.unowned.add('zz');
     await assert.rejects(f.api.run(f.m, 'list', { agent: 'zz' }), /不属于 Bridge 的任何会话/);
+  } finally {
+    f.close();
+  }
+});
+test('norn task list gives each topic the link that opens it in Feishu', async () => {
+  const f = await openerFixture();
+  try {
+    const t = await f.open({ title: '修登录' });
+    f.store.data.apps = [{ ...f.deps.app(t.appId), domain: 'feishu' }];
+    const links = feishuLinksOf(f, async () => ({ thread_id: 'omt_1' }));
+    const api = agentTasksOf(
+      f,
+      async () => {
+        throw Error('list posts nothing');
+      },
+      { links },
+    );
+    const chat = encodeURIComponent(t.chatId);
+    assert.equal(
+      (await api.run(f.m, 'list', { agent: 'a1' })).topics[0].url,
+      `https://applink.feishu.cn/client/thread/open?open_chat_id=${chat}&open_thread_id=omt_1&openchatid=${chat}&openthreadid=omt_1&thread_position=-1`,
+    );
   } finally {
     f.close();
   }

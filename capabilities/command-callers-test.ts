@@ -1,4 +1,4 @@
-import { fixtureCommands } from '../testing/fixtures.ts';
+import { fixtureCommands, feishuLinksOf } from '../testing/fixtures.ts';
 import { skillFiles } from './machine-files.ts';
 import { ownerChannel } from './owner-channel.ts';
 import test from 'node:test';
@@ -106,6 +106,7 @@ async function world() {
     sessions: f.sessions,
     agentsOf: () => f.rt.agents.map(f.rt.info),
     online: f.deps.online,
+    links: feishuLinksOf(f),
     readTranscript,
   });
   const agentSchedules = new AgentSchedules(f.store.schedules, {
@@ -125,6 +126,7 @@ async function world() {
     topics: f.topics,
     adoption: f.topics.adoption,
     views: topicViews,
+    links: feishuLinksOf(f),
     tasks,
     history: agentHistory,
     runs: schedules,

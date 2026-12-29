@@ -79,7 +79,7 @@
 
 没有这个话题时详情回答 404 和 `{error: '会话不存在'}`。绑定已经解除的话题也这样回答，包括读详情的途中解除的，哪怕它的记录还在等清理做完（见 [话题](topics.md) 的「解除绑定」）。
 
-详情的 `chatId` 是话题所在聊天在飞书里的 ID（`oc_…`）。`rootPosition` 是话题的根消息在聊天里的位置（飞书的 `message_position`），`rootAt` 是它的发送时间（毫秒），都是数字：拿不到应用的消息 ID 的客户端，可以用聊天 ID 加上位置或时间找到这个话题。这两项和打开话题的链接来自对根消息的同一次读取，消息读不到、飞书没有给或者给的不是数字时没有这两项，详情的其余部分照常返回。常驻 Agent 的话题是整个私聊，没有根消息，所以没有这两项，详情用 `resident: true` 标明它；别的话题没有 `resident`，和 `/api/state` 的 `topics` 以及关系图的节点一样。
+详情的 `chatId` 是话题所在聊天在飞书里的 ID（`oc_…`）。`rootPosition` 是话题的根消息在聊天里的位置（飞书的 `message_position`），`rootAt` 是它的发送时间（毫秒），都是数字：拿不到应用的消息 ID 的客户端，可以用聊天 ID 加上位置或时间找到这个话题。详情的 `feishuUrl` 打开话题的回复串（`feishuUrlKind` 是 `thread`），回复串不知道时打开聊天（`chat`）；回复串链接在读得到根消息位置时带 `root_position=<位置>`（见 [任务](tasks.md) 的「话题链接」）。`rootPosition`、`rootAt` 和打开话题的链接来自对根消息的同一次读取（回复串 ID、位置和发送时间都读到后在进程内缓存），消息读不到、飞书没有给或者给的不是数字时没有 `rootPosition` 和 `rootAt`，详情的其余部分照常返回。常驻 Agent 的话题是整个私聊，没有根消息，所以没有这两项，详情用 `resident: true` 标明它；别的话题没有 `resident`，和 `/api/state` 的 `topics` 以及关系图的节点一样。
 
 详情的 `appId` 是话题所属的飞书应用的 App ID（`cli_…`），和 `GET /api/chats` 每项的 `appId` 一样；`/api/state` 的 `topics` 里的 `appId` 是 Bridge 给应用的 ID，两者不同。同一个群可以绑定几个机器人，要在话题里 @ 机器人的网页靠它知道是哪一个。应用已经删掉时没有这一项。
 

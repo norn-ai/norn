@@ -21,6 +21,7 @@ import type { Asks } from '../asks/asks.ts';
 import type { OpenedTopic } from '../topics/opened-topics.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
+import type { FeishuLinks } from '../topics/feishu-links.ts';
 import type { Adoption } from '../topics/adoption.ts';
 import { unsettled } from './task-core.ts';
 import type { Tasks } from './task-core.ts';
@@ -183,6 +184,7 @@ type Deps = {
   >;
   adoption: Pick<Adoption, 'bind'>;
   views: Pick<TopicViews, 'openedBy'>;
+  links: Pick<FeishuLinks, 'threadUrls'>;
   tasks: Pick<Tasks, 'state' | 'deliveries'>;
   history: Pick<AgentHistory, 'allowCaller'>;
   runs: Pick<Schedules, 'runOf' | 'handOver' | 'nameOf'>;
@@ -428,14 +430,23 @@ export class AgentTasks {
     return config.id;
   }
   // list: the topics that the calling agent opened, through the topic or the background ask that it works in, with what each is doing (see
-  // TopicViews.openedBy). An agent without either opened none that Bridge knows of, and is told so.
+  // TopicViews.openedBy), and the link that opens each in Feishu (see FeishuLinks). An agent without either opened none that Bridge knows
+  // of, and is told so.
   async list(agent: CallerOf<'session'>): Promise<ListAnswer> {
     const caller = this.topicOrAskOf(agent);
     if (!caller)
       throw Error(
         '这个 Agent 不属于任何进行中的飞书话题，Bridge 只记得话题里的 Agent 开的话题：你没有开过能列出的话题',
       );
-    return this.deps.views.openedBy(refTo(caller));
+    const { topics, earlier } = await this.deps.views.openedBy(refTo(caller));
+    const urls = await this.deps.links.threadUrls(topics.flatMap((t) => this.deps.topics.find(t.topicId) ?? []));
+    return {
+      topics: topics.map((t) => {
+        const url = urls.get(t.topicId);
+        return url ? { ...t, url } : t;
+      }),
+      earlier,
+    };
   }
   // targets: what open and ask can name. Every project can be named, though a group works only in its own; the agent configurations are
   // those that can start a topic that the calling agent opens now, under the rules of routing, as a topic opened for a member only gets those

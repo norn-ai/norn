@@ -4,6 +4,7 @@ import {
   agentHistoryOf,
   assert,
   commandsOf,
+  feishuLinksOf,
   listed,
   readyTopic,
   refOf,
@@ -29,7 +30,11 @@ const found = (...texts: string[]): TranscriptResult => ({
 // of f; reads records the machine and params of each transcript read and answers what reading.result says, or throws it when it is an
 // Error. An agent in scheduleAgents is held by the session of the run of a schedule, and one in askAgents by the session of a background
 // ask, both made up here, so that no real run or ask has to be set up.
-function historyOf(f: Awaited<ReturnType<typeof readyTopic>> | ReturnType<typeof residentFixture>) {
+function historyOf(
+  f: Awaited<ReturnType<typeof readyTopic>> | ReturnType<typeof residentFixture>,
+  links?: Pick<ReturnType<typeof feishuLinksOf>, 'threadUrls'>,
+  readTranscript?: () => Promise<TranscriptResult>,
+) {
   const reads: [string, ReadParams][] = [],
     reading = { result: found('第一条', '第二条') as TranscriptResult | Error },
     scheduleAgents = new Set<string>(),
@@ -46,6 +51,7 @@ function historyOf(f: Awaited<ReturnType<typeof readyTopic>> | ReturnType<typeof
     },
   };
   const history = agentHistoryOf(f, {
+    ...(links && { links }),
     online: (m) => !offline.has(m.id),
     runs: { runOf: (caller) => (caller.labels === run.labels ? { scheduleId: 's', run: 1 } : undefined) },
     asks: {
@@ -56,6 +62,7 @@ function historyOf(f: Awaited<ReturnType<typeof readyTopic>> | ReturnType<typeof
     sessions,
     readTranscript: async (m, params) => {
       reads.push([m.id, params]);
+      if (readTranscript) return readTranscript();
       if (reading.result instanceof Error) throw reading.result;
       return reading.result;
     },
@@ -107,6 +114,65 @@ test('agents lists a topic agent by the id of its topic with the title, chat and
         },
       ],
     });
+  } finally {
+    f.close();
+  }
+});
+
+test('agents and history give the link of a topic, and none for an agent of no topic', async () => {
+  const f = await directTopic();
+  try {
+    f.rt.agents.push(listed('w9:p2', { kind: 'codex', session: 's-codex' }));
+    f.store.data.apps = [{ ...f.deps.app(f.t.appId), domain: 'feishu' }];
+    const h = historyOf(
+      f,
+      feishuLinksOf(f, async () => ({ thread_id: 'omt_1', message_position: '4' })),
+    );
+    const chat = encodeURIComponent(f.t.chatId);
+    const url = `https://applink.feishu.cn/client/thread/open?open_chat_id=${chat}&open_thread_id=omt_1&openchatid=${chat}&openthreadid=omt_1&thread_position=-1&root_position=4`;
+    const { agents } = await h.run('agents', {});
+    assert.equal(agents[0].topic.url, url);
+    assert.equal('topic' in agents[1], false);
+    assert.equal((await h.run('history', { target: f.t.id })).url, url);
+    assert.equal('url' in (await h.run('history', { target: 'machine-b/w9:p2' })), false);
+  } finally {
+    f.close();
+  }
+});
+
+test('history gives no link when the binding of the topic is removed while its conversation is read', async () => {
+  const f = await directTopic();
+  try {
+    f.store.data.apps = [{ ...f.deps.app(f.t.appId), domain: 'feishu' }];
+    const h = historyOf(
+      f,
+      feishuLinksOf(f, async () => ({ thread_id: 'omt_1' })),
+      async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+        f.t.going = true;
+        return found('第一条');
+      },
+    );
+    assert.equal('url' in (await h.run('history', { target: f.t.id })), false);
+  } finally {
+    f.close();
+  }
+});
+
+test('history fails as soon as the conversation cannot be read, without waiting for the link, whose own failure is then taken', async () => {
+  const f = await directTopic();
+  try {
+    let fail = (_error: Error) => {};
+    const h = historyOf(
+      f,
+      { threadUrls: () => new Promise<Map<string, string>>((_resolve, reject) => (fail = reject)) },
+      async () => {
+        throw Object.assign(Error('offline'), { code: 'client_offline' });
+      },
+    );
+    await assert.rejects(h.run('history', { target: f.t.id }), /机器 machine-b 的客户端不在线/);
+    fail(Error('late link failure'));
+    await new Promise((resolve) => setImmediate(resolve));
   } finally {
     f.close();
   }
