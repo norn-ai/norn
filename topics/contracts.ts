@@ -83,7 +83,9 @@ export type Topic = {
   task?: { messageId: string; content: string; resources?: ResourceDescriptor[] };
   opener?: Person;
   memberMessages?: { messageId: string; sender: Person }[];
-  turns?: { id: string; member?: Person }[];
+  // A turn with no member may be a Bridge input. Only a confirmed owner
+  // message (possibly in an earlier turn it continues) sets owner.
+  turns?: { id: string; member?: Person; owner?: true }[];
   contextAt?: number;
   projectId?: string;
   agentConfigId?: string;

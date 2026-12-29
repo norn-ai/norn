@@ -434,3 +434,49 @@ test('a direct topic followed by a group only sees its own todos, even by alias'
   assert.deepEqual(g.todos, []);
   assert.equal(g.otherTodoCount, 1);
 });
+
+test('an owner interjection cannot override a member turn through a chain of continuations', async (t) => {
+  const { f, run, store } = await setup(t);
+  const member = { id: 'member', owner: false };
+  f.t.memberMessages = [{ messageId: 'm', sender: member }];
+  f.topics.record(f.t, { messageId: 'm', content: '继续', sender: member });
+  f.topics.record(f.t, { messageId: 'o', content: '确认', sender: { id: 'owner', owner: true } });
+  f.topics.turnEnded(f.t, { turnId: 'first', inputs: ['msg:m'] });
+  f.topics.turnEnded(f.t, { turnId: 'second', inputs: [], continuesTurnId: 'first' });
+  const state = await f.sessions.get(f.t.session!);
+  f.sessions.get = async () => state;
+  const id = (await run('new', spec)).goals[0].id;
+  await run('todo', { who: 'owner', text: '是否交付' });
+  const todo = store.read(id).todos[0].id;
+  for (const parent of ['first', 'second']) {
+    state.turn = { continues: parent };
+    state.current = ['msg:o'];
+    await assert.rejects(run('done', { todo }));
+    state.current = [];
+    state.queued = ['msg:o'];
+    await assert.rejects(run('end', { outcome: 'achieved', reason: '交付' }));
+    state.queued = [];
+  }
+  state.turn = {};
+  state.current = ['msg:o'];
+  await run('done', { todo });
+  assert.ok(store.read(id).todos[0].done);
+});
+
+test('an owner turn in a member topic remains an owner turn when continued', async (t) => {
+  const { f } = await setup(t);
+  const member = { id: 'm', owner: false };
+  f.t.opener = member;
+  f.t.memberMessages = [{ messageId: 'm', sender: member }];
+  f.topics.record(f.t, { messageId: 'o', content: '确认', sender: { id: 'owner', owner: true } });
+  f.topics.turnEnded(f.t, { turnId: 'one', inputs: ['msg:o'] });
+  f.topics.turnEnded(f.t, { turnId: 'two', inputs: [], continuesTurnId: 'one' });
+  const state = await f.sessions.get(f.t.session!);
+  f.sessions.get = async () => state;
+  state.turn = { continues: 'two' };
+  state.current = [];
+  state.queued = [];
+  assert.equal(await f.topics.turnSender(f.t), 'owner');
+  state.queued = ['msg:m'];
+  assert.equal(await f.topics.turnSender(f.t), 'member');
+});

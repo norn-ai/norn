@@ -1273,9 +1273,16 @@ export class Topics {
     } catch {
       return;
     }
-    const inputs = [...state.current, ...state.queued];
+    return this.#senderOfTurn(t, [...state.current, ...state.queued], state.turn?.continues);
+  }
+
+  // A continuation carries the earlier participants even when new messages
+  // join it. If the earlier record expired, use the same caution as actingMember.
+  #senderOfTurn(t: Topic, inputs: string[], continues?: string): 'member' | 'owner' | undefined {
     if (memberAmong(t, inputs)) return 'member';
-    let owner = false;
+    const earlier = t.turns?.find((turn) => turn.id === continues);
+    if (earlier?.member || (continues !== undefined && !earlier && t.memberMessages?.length)) return 'member';
+    let owner = Boolean(earlier?.owner);
     for (const input of inputs) {
       const message = messageOfInput(input);
       if (!message) continue;
@@ -1296,8 +1303,11 @@ export class Topics {
       const earlier = t.turns?.find((x) => x.id === event.continuesTurnId);
       member = earlier ? earlier.member : t.memberMessages.at(-1)!.sender;
     }
+    const owner = !member && this.#senderOfTurn(t, event.inputs, event.continuesTurnId) === 'owner';
     const turns = (t.turns ?? []).filter((x) => x.id !== event.turnId);
-    t.turns = [...turns, { id: event.turnId, ...(member && { member }) }].slice(-20);
+    t.turns = [...turns, { id: event.turnId, ...(member && { member }), ...(owner && { owner: true as const }) }].slice(
+      -20,
+    );
     this.store.save();
   }
 
