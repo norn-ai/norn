@@ -39,14 +39,16 @@ export class RuntimeUpdates {
   file: string;
   plan?: RuntimePlan;
   busy = false;
+  dirty = false;
   constructor(deps: Deps) {
     this.deps = deps;
     this.file = path.join(deps.dir, 'runtime-update.json');
     if (fs.existsSync(this.file)) this.plan = JSON.parse(fs.readFileSync(this.file, 'utf8'));
   }
-  save() {
-    fs.writeFileSync(this.file + '.tmp', JSON.stringify(this.plan), { mode: 0o600 });
+  save(plan: RuntimePlan) {
+    fs.writeFileSync(this.file + '.tmp', JSON.stringify(plan), { mode: 0o600 });
     fs.renameSync(this.file + '.tmp', this.file);
+    this.dirty = false;
   }
   active() {
     return this.busy || this.plan?.state === 'running' || this.plan?.state === 'preparing';
@@ -57,7 +59,7 @@ export class RuntimeUpdates {
     if (to !== undefined && (typeof to !== 'string' || !/^[0-9a-f]{12,40}$/.test(to)))
       throw Error('--to 应为至少 12 位小写十六进制提交哈希');
     const id = randomUUID();
-    this.plan = {
+    const plan: RuntimePlan = {
       id,
       runtime,
       to,
@@ -71,7 +73,8 @@ export class RuntimeUpdates {
             : { id, name, state: 'skipped', message: '客户端未声明启用该运行时更新' },
         ),
     };
-    this.save();
+    this.save(plan);
+    this.plan = plan;
     return { id };
   }
   asset(machine: string, sha: string) {
@@ -132,10 +135,16 @@ export class RuntimeUpdates {
       return;
     }
     if (request.action === 'start') {
+      const starting: Progress = { ...m, state: 'running', message: '正在启动' };
+      try {
+        this.save({ ...plan, state: 'running', machines: plan.machines.map((item) => (item === m ? starting : item)) });
+      } catch (error) {
+        m.state = 'failed';
+        m.message = '未能保存执行记录，未发出请求：' + error.message;
+        throw Error(m.name + '：' + m.message);
+      }
       plan.state = 'running';
-      m.state = 'running';
-      m.message = '正在启动';
-      this.save();
+      Object.assign(m, starting);
     }
     try {
       const result = await this.deps.call(m.id, plan.runtime, request);
@@ -160,7 +169,11 @@ export class RuntimeUpdates {
   }
   async tick() {
     const p = this.plan;
-    if (this.busy || !p || p.state === 'failed') return;
+    if (this.busy || !p) return;
+    // Retry writes even when a completed or failed plan has no more RPCs to make.
+    // A failed progress write must not prevent the next status check or its deadline.
+    if (this.dirty && p.state !== 'running') this.save(p);
+    if (p.state === 'failed') return;
     const connected = (m: Progress) => this.deps.connection(m.id);
     if (p.state === 'done' && !p.machines.some((m) => m.state === 'pending' && connected(m))) return;
     const before = JSON.stringify(p);
@@ -188,7 +201,10 @@ export class RuntimeUpdates {
       p.error = e.message;
     } finally {
       this.busy = false;
-      if (JSON.stringify(p) !== before) this.save();
+      if (this.dirty || JSON.stringify(p) !== before) {
+        this.dirty = true;
+        this.save(p);
+      }
     }
   }
 }

@@ -120,3 +120,67 @@ test('a failure stops even the clients that were offline when the plan started',
     ['a/start/latest'],
   );
 });
+
+function failWrites(
+  t: test.TestContext,
+  cp: RuntimeUpdates,
+  when: (plan: import('./runtime-updates.ts').RuntimePlan) => boolean,
+) {
+  const rename = fs.renameSync;
+  return t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === cp.file && when(JSON.parse(fs.readFileSync(from, 'utf8'))))
+      throw Object.assign(Error('ENOSPC'), { code: 'ENOSPC' });
+    rename(from, to);
+  });
+}
+test('ENOSPC while starting keeps the previous plan public and on disk', async (t) => {
+  const { deps, set } = setup(t);
+  const cp = new RuntimeUpdates(deps);
+  set('done');
+  cp.start();
+  await cp.tick();
+  const previous = cp.plan;
+  failWrites(t, cp, () => true);
+  assert.throws(() => cp.start(), /ENOSPC/);
+  assert.equal(cp.plan, previous);
+  assert.deepEqual(new RuntimeUpdates(deps).plan, JSON.parse(JSON.stringify(previous)));
+  assert.equal(cp.active(), false);
+});
+test('ENOSPC before dispatch never exposes running or sends the start request', async (t) => {
+  const { deps, calls } = setup(t);
+  const cp = new RuntimeUpdates(deps);
+  cp.start();
+  let visible: string | undefined;
+  failWrites(t, cp, (p) => {
+    if (p.state !== 'running') return false;
+    visible = cp.plan?.state;
+    return true;
+  });
+  await cp.tick();
+  assert.equal(visible, 'preparing');
+  assert.equal(cp.plan?.state, 'failed');
+  assert.equal(cp.plan?.machines[0].state, 'failed');
+  assert.match(cp.plan?.error ?? '', /ENOSPC/);
+  assert.equal(
+    calls.some((c) => c.includes('start')),
+    false,
+  );
+});
+for (const terminal of ['done', 'failed'] as const)
+  test('ENOSPC retries a terminal ' + terminal + ' on every tick without another RPC', async (t) => {
+    const { deps, calls, set } = setup(t);
+    const cp = new RuntimeUpdates(deps);
+    cp.start();
+    await cp.tick();
+    set(terminal);
+    const hook = failWrites(t, cp, (p) => p.state === terminal);
+    await assert.rejects(cp.tick(), /ENOSPC/);
+    const sent = calls.length;
+    assert.equal(cp.plan?.state, terminal);
+    assert.equal(new RuntimeUpdates(deps).plan?.state, 'running');
+    await assert.rejects(cp.tick(), /ENOSPC/);
+    hook.mock.restore();
+    await cp.tick();
+    assert.equal(new RuntimeUpdates(deps).plan?.state, terminal);
+    assert.equal(calls.length, sent);
+  });
