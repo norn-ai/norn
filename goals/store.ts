@@ -13,6 +13,8 @@ export type Todo = NewTodo & {
   pendingId?: string;
   done?: { at: number; answer?: string };
 };
+export const retryOwner = '所有者的消息还没确认归入本轮，请稍后再试。';
+type TodoAccess = { member: boolean; pendingOwner?: boolean };
 export class TodoChanged extends Error {}
 export type SavedTodo = NewTodo & { id?: string; askedAt?: number };
 type Save = ({ key: string; fields: Fields } | { goalId: string; fields: Partial<Fields> }) & {
@@ -349,8 +351,8 @@ export class GoalStore {
     if (state !== 'open') this.#endLead(w, id);
   }
 
-  add(actor: Actor, id: string, todo: NewTodo, member = false) {
-    this.#write(actor, (w) => this.#add(w, this.resolve(id), todo, member ? 'member' : 'add'));
+  add(actor: Actor, id: string, todo: NewTodo, access: TodoAccess = { member: false }) {
+    this.#write(actor, (w) => this.#add(w, this.resolve(id), todo, 'add', access));
   }
   #duplicate(w: Write, id: string, todo: NewTodo, importing: boolean) {
     for (const previous of this.#todos(id)) {
@@ -374,10 +376,13 @@ export class GoalStore {
     }
     return false;
   }
-  #add(w: Write, id: string, todo: NewTodo & { askedAt?: number }, mode: 'import' | 'member' | 'add') {
+  #add(w: Write, id: string, todo: NewTodo & { askedAt?: number }, mode: 'import' | 'add', access?: TodoAccess) {
+    if (
+      (access?.pendingOwner || access?.member) &&
+      this.#db.prepare('select state from goals where id=?').get(id)!.state !== 'open'
+    )
+      throw Error(access.pendingOwner ? retryOwner : '替群成员做事时不能重新打开已结束的任务');
     if (this.#duplicate(w, id, todo, mode === 'import')) return;
-    if (mode === 'member' && this.#db.prepare('select state from goals where id=?').get(id)!.state !== 'open')
-      throw Error('替群成员做事时不能重新打开已结束的任务');
     const item = uuid();
     const after = { ...todo, id: item, askedAt: todo.askedAt ?? w.at };
     const session = 'session' in w.actor ? w.actor.session : null;
@@ -401,11 +406,12 @@ export class GoalStore {
     key: string,
     item: string,
     answer?: string,
-    access: { member: boolean; visibleTopic?: string; expect?: { text: string; topicId: string } } = { member: false },
+    access: TodoAccess & { visibleTopic?: string; expect?: { text: string; topicId: string } } = { member: false },
   ) {
     this.#write(actor, (w) => {
       const id = this.resolve(key);
       const before = this.#todo(id, item, access.visibleTopic);
+      if (access.pendingOwner && before.who.kind === 'owner') throw Error(retryOwner);
       if (access.member && before.who.kind === 'owner') throw Error('替群成员做事时不能完成所有者的待办');
       if (before.done) return;
       const { expect } = access;

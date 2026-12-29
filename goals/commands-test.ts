@@ -639,3 +639,28 @@ test('a member restricts queued, delivered and confirmed inputs alike', async (t
   state.turn.confirmed.push('msg:m');
   assert.equal(await f.topics.turnSender(f.t), 'member');
 });
+
+test('pending owner checks the resolved todo and goal even with padded IDs after a merge', async (t) => {
+  const { f, store, run } = await setup(t);
+  const id = (await run('new', spec)).goals[0].id;
+  await run('todo', { who: 'owner', text: '是否发布' });
+  const todo = store.read(id).todos[0].id;
+  const target = store.create({ owner: true }, { ...spec, name: '合并后' });
+  store.merge({ owner: true }, id, target);
+  store.state({ owner: true }, target, 'done');
+  f.topics.record(f.t, { messageId: 'later', content: '其他问题', sender: { id: 'owner', owner: true } });
+  const state = await f.sessions.get(f.t.session!);
+  state.current = ['bridge', 'msg:later'];
+  state.turn = { confirmed: ['bridge'] };
+  f.sessions.get = async () => state;
+  const n = store.history().length;
+  for (const key of [id + ' ', target]) {
+    await assert.rejects(run('todo', { id: key, who: 'agent', text: '继续' }), /稍后|再试/);
+    await assert.rejects(run('done', { id: key, todo }), /稍后|再试/);
+    await assert.rejects(run('done', { id: key, todo: todo + ' ' }), /稍后|再试/);
+  }
+  assert.equal(store.history().length, n);
+  state.turn.confirmed = state.current;
+  await run('done', { id: id + ' ', todo: todo + ' ' });
+  assert.ok(store.read(target).todos[0].done);
+});

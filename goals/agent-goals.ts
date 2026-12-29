@@ -5,7 +5,7 @@ import type { Topic } from '../topics/contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
 import { privateOutput } from '../tasks/upstream.ts';
-import type { Goal, GoalStore } from './store.ts';
+import { retryOwner, type Goal, type GoalStore } from './store.ts';
 import { answerOf, goalOf, idOf, line, linkOf, nameOf, todoOf } from './values.ts';
 
 type Deps = {
@@ -70,7 +70,6 @@ export type Result =
       }[];
       nextOffset?: number;
     };
-const retryOwner = '所有者的消息还没确认归入本轮，请稍后再试。';
 const restricted = ['list', 'topics', 'join', 'leave', 'merge', 'rename'];
 function integer(v: unknown, max = Number.MAX_SAFE_INTEGER) {
   if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0 || v > max) throw Error('时间或分页参数无效');
@@ -232,7 +231,7 @@ export class AgentGoals {
     const source = this.#todoSource(access, id, b.topic);
     const who = line(b.who, '待办负责人', 40);
     const todo = todoOf(b, who === 'owner' || who === 'agent' ? { kind: who } : { kind: 'person', name: who }, source);
-    this.#store.add(access.actor, id, todo, access.member);
+    this.#store.add(access.actor, id, todo, access);
   }
 
   #end({ member, actor }: Access, id: string, b: Body) {
@@ -246,15 +245,6 @@ export class AgentGoals {
   #apply(access: Access, id: string, op: Operation, b: Body): string | void {
     const { actor, member, privateOutput, topicId } = access;
     const store = this.#store;
-    if (access.pendingOwner) {
-      if (op === 'end') throw Error(retryOwner);
-      if (op === 'todo' && store.read(id).state !== 'open') throw Error(retryOwner);
-      if (
-        op === 'done' &&
-        this.#visible(id, access).todos.some((todo) => todo.id === b.todo && todo.who.kind === 'owner')
-      )
-        throw Error(retryOwner);
-    }
     switch (op) {
       case 'lead':
         return store.assign(actor, id, topicId!);
@@ -271,9 +261,11 @@ export class AgentGoals {
       case 'done':
         return store.finish(actor, id, idOf(b.todo), answerOf(b.answer), {
           member,
+          pendingOwner: access.pendingOwner,
           visibleTopic: privateOutput ? undefined : topicId,
         });
       case 'end':
+        if (access.pendingOwner) throw Error(retryOwner);
         return this.#end(access, id, b);
       case 'join': {
         const target = idOf(b.topic);
