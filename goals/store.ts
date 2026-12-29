@@ -93,6 +93,7 @@ export class GoalStore {
   #db: DatabaseSync;
   #now: () => number;
   #log: (message: string) => void;
+  #reportedDamage = new Set<string>();
   constructor(path: string, now = Date.now, log: (message: string) => void = console.error) {
     this.#log = log;
     this.#db = openDatabase(path);
@@ -156,7 +157,10 @@ export class GoalStore {
       /* Report malformed JSON and invalid fields alike. */
     }
     if (validTodo(value, String(row.id))) return value;
-    this.#log('待办 ' + row.id + ' 的记录损坏，已跳过');
+    const id = String(row.id);
+    if (this.#reportedDamage.has(id)) return;
+    this.#reportedDamage.add(id);
+    this.#log('待办 ' + id + ' 的记录损坏，已跳过');
   }
   #todos(id: string): Todo[] {
     return this.#db

@@ -195,6 +195,7 @@ test('one malformed todo is logged and skipped without losing the other todos', 
   assert.equal(logged.length, 4);
   s.add(second, id, todo('owner'));
   assert.equal(s.read(id).todos.length, 2);
+  assert.equal(logged.length, 4);
 });
 
 for (const direction of ['source', 'target']) {
