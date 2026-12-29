@@ -46,6 +46,7 @@ import type {
   Input,
   SessionInput,
   SessionEventType,
+  SessionEvent,
   SessionState,
   SessionStatus,
 } from '../sessions/session-types.ts';
@@ -240,8 +241,22 @@ export type TopicsDeps = Pick<
   wait?: (ms: number) => Promise<void>;
 };
 
+type TopicActivity =
+  | { kind: 'closed' }
+  | { kind: 'owner'; at: number; key: string }
+  | { kind: 'turn'; event: Extract<SessionEvent, { type: 'turn.ended' }> };
+
 // The topics of the bindings. The deps are kept as they are given, so that a test may replace one of them on the object it gave.
 export class Topics {
+  onActivity?: (topicId: string, event: TopicActivity) => void;
+  #notifyActivity(t: Topic, event: TopicActivity) {
+    try {
+      this.onActivity?.(t.id, event);
+    } catch (e) {
+      this.store.log('话题通知', t.id + ' ' + brief(e), 'error');
+    }
+  }
+
   readonly store: Store;
   readonly deps: TopicsDeps;
   readonly reactions: Reactions;
@@ -1301,7 +1316,8 @@ export class Topics {
   // Records the turn of the agent of topic t that event ended, with whom it was for (see actingMember): the member whose message it took, or
   // for a turn that went on with an earlier one, whom that one was for, the latest member who talked when the topic has not recorded it. Only
   // a topic where a member talked records its turns, and only those that the runtime names.
-  turnEnded(t: Topic, event: { turnId?: string; inputs: string[]; continuesTurnId?: string }) {
+  turnEnded(t: Topic, event: Extract<SessionEvent, { type: 'turn.ended' }>) {
+    this.#notifyActivity(t, { kind: 'turn', event });
     if (!t.memberMessages?.length || event.turnId === undefined) return;
     let member = memberAmong(t, event.inputs);
     if (!member && event.continuesTurnId !== undefined) {
@@ -1355,7 +1371,9 @@ export class Topics {
       // longer stands (see TopicTasks.takeReport).
       if (this.deps.tasks.state(task) !== 'open') this.deps.tasks.reopen(task, 'the owner wrote again');
       this.store.links.takeReport(t.id);
-      this.deps.tasks.addInput(task, recordedInput(t.id, msg), 'feishu:' + msg.messageId);
+      const body = recordedInput(t.id, msg);
+      const input = this.deps.tasks.addInput(task, body, 'feishu:' + msg.messageId);
+      if (body.source?.role === 'owner') this.#notifyActivity(t, { kind: 'owner', at: input.at, key: msg.messageId });
     } catch (e) {
       this.store.log('话题任务', `${agentNameOf(t)}：未能记录消息，${brief(e)}`, 'error');
     }
@@ -1387,6 +1405,7 @@ export class Topics {
   update(t: Topic, fields: Partial<Topic>) {
     Object.assign(t, fields);
     this.store.save();
+    if (fields.state === 'closed' || fields.going) this.#notifyActivity(t, { kind: 'closed' });
   }
 
   // Posts text as a notice where the messages of topic t go (see post), and resolves to the id of the message, or to nothing when it did

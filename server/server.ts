@@ -1,4 +1,5 @@
 import { privateOutput, readsDiagnostic } from '../tasks/upstream.ts';
+import { LeadMonitor } from '../goals/monitor.ts';
 import { ApiGoals } from './api-goals.ts';
 import { GoalStore } from '../goals/store.ts';
 import { AgentGoals } from '../goals/agent-goals.ts';
@@ -467,6 +468,12 @@ const logWaits = (line: string) => store.log('等所有者处理的事', line, '
 const ownerWaits = new OwnerWaits({ topicViews, asks, messages, agentSchedules, log: logWaits });
 const waiting = new Waiting({ waits: ownerWaits, topics, runs: schedules, apiRuns, asks });
 const goalStore = new GoalStore(path.join(dir, 'tasks.db'), Date.now, (message) => store.log('任务', message, 'error'));
+const leadMonitor = new LeadMonitor(goalStore, {
+  topics,
+  asks,
+  refs: store.taskRefs,
+  log: (message) => store.log('负责会话', message, 'error'),
+});
 const agentGoals = new AgentGoals(goalStore, { topics, views: topicViews, asks, runs: schedules });
 const agentTasks = new AgentTasks(store.tasks, {
   hooks: agentGoals,
@@ -1140,6 +1147,7 @@ const runTicking = setInterval(() => {
   void apiRuns.tick();
   void asks.tick();
   void topics.tick();
+  void leadMonitor.tick();
 }, 10000);
 const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
   firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
