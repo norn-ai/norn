@@ -415,3 +415,44 @@ test('a default update skips unchanged norn before updating the runtime, while -
   }
   key.remove();
 });
+
+test('norn update succeeds with runtime updates disabled, an offline machine and an unreachable runtime source', async () => {
+  const { RuntimeUpdates } = await import('./runtime-updates.ts');
+  const key = accessKey();
+  let attempts = 0;
+  const plans = new RuntimeUpdates({
+    dir: key.env(0).BRIDGE_STATE,
+    machines: () => ['online', 'offline'].map((id) => ({ id, name: id, enabled: true })),
+    connection: (id) => (id === 'online' ? { runtime: 'demo', runtimeUpdate: true } : undefined),
+    call: async () => ({ state: 'skipped', message: 'disabled' }),
+    source: { repo: '', site: '' },
+    sources: [
+      {
+        name: 'demo',
+        repo: 'example/demo',
+        resolve: async () => {
+          attempts++;
+          throw Error('offline');
+        },
+      },
+    ],
+  });
+  const cp = await fakeServer(async (_, p) => {
+    if (p === '/api/update') return [200, { release: x, from: x, unchanged: true }];
+    if (p === '/api/runtime-update') return [200, plans.start()];
+    await plans.tick();
+    return [200, { runtimeUpdate: plans.plan }];
+  });
+  try {
+    const result = await norn(['update'], { env: key.env(cp.port) });
+    assert.equal(result.status, 0, result.err);
+    assert.equal(attempts, 0);
+    assert.deepEqual(
+      plans.plan?.machines.map((m) => m.state),
+      ['skipped', 'skipped'],
+    );
+  } finally {
+    cp.close();
+    key.remove();
+  }
+});

@@ -102,6 +102,7 @@ test('the client loads the owner channel module of its config, names the channel
       ownerChannel: 'fake-chat',
       runtime: 'herdr',
       runtimeUpdate: true,
+      runtimeUpdateEnabled: false,
       release: null,
       failedReleases: [],
     });
@@ -126,6 +127,7 @@ test('the client loads the owner channel module of its config, names the channel
       services: [],
       runtime: 'herdr',
       runtimeUpdate: true,
+      runtimeUpdateEnabled: false,
       release: null,
       failedReleases: [],
     });
@@ -191,6 +193,7 @@ test('the client announces the names of the services of its config in its hello 
       services: ['notes'],
       runtime: 'herdr',
       runtimeUpdate: true,
+      runtimeUpdateEnabled: false,
       release: null,
       failedReleases: [],
     });
@@ -255,6 +258,7 @@ test('the client dials the URL of its config with its token, says hello with its
       services: [],
       runtime: 'herdr',
       runtimeUpdate: true,
+      runtimeUpdateEnabled: false,
       release: null,
       failedReleases: [],
     });

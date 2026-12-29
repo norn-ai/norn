@@ -40,6 +40,7 @@ export default function herdr(settings: unknown, context: RuntimeContext): Runti
     fields: ['HERDR_PANE_ID', 'HERDR_SESSION'],
     network: terminal.network,
     updater: herdrUpdater(options),
+    updateEnabled: options.update,
     open: async ({ create, ...scope }) => {
       const { DurableRuntime } = await import('./durable-runtime.ts');
       const { databasePath } = await import('./runtime-store.ts');

@@ -510,3 +510,21 @@ test('replacement ignores the previous connection’s late answer and close', as
     f.close();
   }
 });
+
+test('accepted hellos persist the opted-in runtime and clear it on opt-out or a missing flag', async () => {
+  const f = await clientsFixture();
+  try {
+    for (const flag of [true, false, true, undefined]) {
+      const ws = await dial(f.url, f.token),
+        frames = framesOf(ws);
+      hello(ws, { protocol, runtime: 'demo', runtimeUpdate: true, runtimeUpdateEnabled: flag });
+      await frames.wait((x) => x.id === 1);
+      ws.close();
+      await until(() => !f.clients.online('m'), 'client offline');
+      const disk = JSON.parse(fs.readFileSync(path.join(f.store.dir, 'state.json'), 'utf8'));
+      assert.equal(disk.machines[0].updateRuntime, flag ? 'demo' : undefined);
+    }
+  } finally {
+    f.close();
+  }
+});

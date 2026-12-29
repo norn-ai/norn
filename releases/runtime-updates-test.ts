@@ -24,7 +24,7 @@ function setup(t: test.TestContext) {
         },
       },
     ],
-    machines: () => ['a', 'b', 'c'].map((id) => ({ id, name: id, enabled: true })),
+    machines: () => ['a', 'b', 'c'].map((id) => ({ id, name: id, enabled: true, updateRuntime: 'demo' })),
     connection: (id: string) => (online.has(id) ? { runtime: 'demo', runtimeUpdate: true } : undefined),
     call: async (id: string, _name: string, r: RuntimeRequest): Promise<RuntimeResult> => {
       calls.push([id, r.action, r.action === 'probe' ? '' : r.target.commit].join('/'));

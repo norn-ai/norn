@@ -286,6 +286,7 @@ export class Clients {
       ownerChannel,
       runtime,
       runtimeUpdate,
+      runtimeUpdateEnabled,
       release,
       failedReleases,
     }: ControlApi['hello']['params'],
@@ -319,6 +320,18 @@ export class Clients {
         release: announcedRelease(release),
         failedReleases: announcedFailures(failedReleases),
       };
+    // Only an accepted hello can opt this machine in while it is offline.
+    const updateRuntime = c.runtimeUpdate && runtimeUpdateEnabled === true ? c.runtime : undefined;
+    if (m.updateRuntime !== updateRuntime) {
+      const previous = m.updateRuntime;
+      m.updateRuntime = updateRuntime;
+      try {
+        this.store.save();
+      } catch (error) {
+        m.updateRuntime = previous;
+        throw error;
+      }
+    }
     this.live.set(m.id, c);
     this.refusals.delete(m.id);
     this.lostAt.delete(m.id);

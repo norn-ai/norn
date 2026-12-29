@@ -97,6 +97,8 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // attaches what restored names. So either side may be updated first.
 // Still 23: only clients that advertise runtimeUpdate in hello receive the optional runtimeUpdate request.
 // Older clients omit it and continue to follow norn. Older control planes ignore the flag.
+// Still 23: runtimeUpdateEnabled in hello reports local opt-in separately from support for status queries.
+// Older clients do not opt in. Older control planes ignore it and still ask the client to probe.
 export const protocol = 23;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
@@ -305,6 +307,7 @@ export type ControlApi = {
       ownerChannel?: string;
       runtime: string;
       runtimeUpdate?: boolean;
+      runtimeUpdateEnabled?: boolean;
       release: string | null;
       failedReleases: string[];
     };

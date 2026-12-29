@@ -56,7 +56,7 @@ test('one official release supplies both verified files, cached by digest, and a
     dir,
     source,
     sources: [herdrRelease],
-    machines: () => [{ id: 'm', name: 'm', enabled: true }],
+    machines: () => [{ id: 'm', name: 'm', enabled: true, updateRuntime: 'herdr' }],
     connection: () => undefined,
     call: async () => {
       throw Error('offline');

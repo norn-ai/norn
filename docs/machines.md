@@ -176,9 +176,9 @@ Herdr 遇到不存在的 `--cwd` 会退回 home 目录，所以话题的工作�
 
 ### 运行时更新
 
-协议仍为 23。提供 `Runtime.updater` 的模块让客户端在 `hello` 中声明 `runtimeUpdate: true`。旧控制面忽略它，旧客户端不声明，仍可照常跟随 norn。只有声明能力且运行时名称匹配的客户端才会收到 `runtimeUpdate`。控制面从 `runtimes/index.ts` 取发布源。通用接口见 `machines/runtime-update.ts`。
+协议仍为 23。提供 `Runtime.updater` 的模块让客户端在 `hello` 中声明 `runtimeUpdate: true`。客户端另用 `runtimeUpdateEnabled` 报告是否开启更新。控制面把开启的运行时名称保存在 `state.json` 的机器记录 `updateRuntime` 中。关闭或未声明时清除，离线时沿用最后一次成功握手的结果。旧控制面忽略开关，旧客户端仍可照常跟随 norn。只有声明能力且运行时名称匹配的客户端才会收到 `runtimeUpdate`。控制面从 `runtimes/index.ts` 取发布源。通用接口见 `machines/runtime-update.ts`。
 
-- `probe` 检查本机是否参加。开关只在客户端生效。
+- `probe` 检查本机是否参加。控制面只向已开启更新的机器发起检查，客户端开始任务前仍会复查设置。
 - `start` 接收操作 ID 和统一的目标。模块通过客户端下载函数取文件，无需接触 token。返回 `running` 后，控制面按 ID 调用 `status`。查询不会启动任务。
 - 客户端报告 `skipped`、`done`、`failed` 或 `unknown` 和原因。任务不在运行且没有可信的结束记录时报告 `unknown`。运行时的故障通知与更新进度分开。
 

@@ -58,8 +58,10 @@ test('only an explicit boolean enables updates and a probe never stages files', 
   const context = { env: f.env, log: () => {} };
   for (const update of [false, undefined]) {
     const runtime = herdr({ update }, context);
+    assert.equal(runtime.updateEnabled, false);
     assert.equal((await runtime.updater!({ action: 'probe' }, f.download)).state, 'skipped');
   }
+  assert.equal(herdr({ update: true }, context).updateEnabled, true);
   for (const update of ['true', null, 1]) assert.throws(() => herdrSettings({ update }), /settings.update/);
   assert.equal((await f.update({ action: 'probe' }, f.download)).state, 'ready');
   const unsupported = fixture(t, 'linux', 'arm64');

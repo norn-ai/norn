@@ -320,7 +320,13 @@ export function run(
     ownerChannel,
     runtime,
     runtimeUpdate,
-  }: Pick<Config, 'url' | 'token' | 'services'> & { ownerChannel?: string; runtime: string; runtimeUpdate?: boolean },
+    runtimeUpdateEnabled,
+  }: Pick<Config, 'url' | 'token' | 'services'> & {
+    ownerChannel?: string;
+    runtime: string;
+    runtimeUpdate?: boolean;
+    runtimeUpdateEnabled?: boolean;
+  },
   log: (s: string) => void,
   methods: (signal: AbortSignal) => Methods<ClientApi>,
   release: Pick<ClientRelease, 'hello' | 'connected' | 'refused'>,
@@ -366,7 +372,7 @@ export function run(
             services: Object.keys(services),
             ...(ownerChannel && { ownerChannel }),
             runtime,
-            ...(runtimeUpdate && { runtimeUpdate: true }),
+            ...(runtimeUpdate && { runtimeUpdate: true, runtimeUpdateEnabled: runtimeUpdateEnabled === true }),
             ...release.hello(),
           },
           { timeoutMs: 10000 },
@@ -540,7 +546,13 @@ export async function main(argv: string[], env = process.env) {
     ),
   );
   peer = run(
-    { ...config, ownerChannel: ownerChannel?.name, runtime: runtime.name, runtimeUpdate: !!runtime.updater },
+    {
+      ...config,
+      ownerChannel: ownerChannel?.name,
+      runtime: runtime.name,
+      runtimeUpdate: !!runtime.updater,
+      runtimeUpdateEnabled: runtime.updateEnabled,
+    },
     log,
     (signal) => ({
       ping: () => ({}),

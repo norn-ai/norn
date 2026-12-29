@@ -1,5 +1,5 @@
 // A machine of Bridge (see normalizeMachine in operations.ts). tokenHash is the SHA-256 of its client's token (see Clients.issue).
-export type Machine = { id: string; name: string; enabled: boolean; tokenHash?: string };
+export type Machine = { id: string; name: string; enabled: boolean; tokenHash?: string; updateRuntime?: string };
 export const agentKinds = ['claude', 'codex', 'agy'] as const;
 export type Kind = (typeof agentKinds)[number];
 // dontAsk refuses what is not allowed in advance without asking, which an agent that nobody watches needs; only Claude has it.

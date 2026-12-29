@@ -65,7 +65,11 @@ export class RuntimeUpdates {
       machines: this.deps
         .machines()
         .filter((m) => m.enabled)
-        .map(({ id, name }) => ({ id, name, state: 'pending', message: '等待连接' })),
+        .map(({ id, name, updateRuntime }) =>
+          updateRuntime === runtime
+            ? { id, name, state: 'pending', message: '等待连接' }
+            : { id, name, state: 'skipped', message: '客户端未声明启用该运行时更新' },
+        ),
     };
     this.save();
     return { id };
