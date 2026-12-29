@@ -404,8 +404,12 @@ export class GoalStore {
       const id = this.resolve(key),
         target = this.resolve(into);
       if (id === target) return;
-      const before = this.read(id);
       const db = this.#db;
+      // Merging can remove the source or reopen the target. Check both
+      // resolved IDs under the same write lock before moving any records.
+      if ('session' in actor && db.prepare('select 1 from goals where id in (?,?) and endedByOwner=1').get(id, target))
+        throw Error('只有所有者可以合并由他结束的任务，请让所有者处理');
+      const before = this.read(id);
       // Retain every todo ID, including completed questions asked again later.
       db.prepare('update goal_todos set goalId=? where goalId=?').run(target, id);
       db.prepare('insert or ignore into goal_links select ?,url,title from goal_links where goalId=?').run(target, id);

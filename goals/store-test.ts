@@ -196,3 +196,27 @@ test('one malformed todo is logged and skipped without losing the other todos', 
   s.add(second, id, todo('owner'));
   assert.equal(s.read(id).todos.length, 2);
 });
+
+for (const direction of ['source', 'target']) {
+  test('agent merge cannot use an owner-ended ' + direction + ' even through an alias', () => {
+    for (const state of ['done', 'dropped'] as const) {
+      const s = new GoalStore(':memory:');
+      const id = s.create(first, spec, 'T');
+      const alias = s.create(first, spec, 'U');
+      const other = s.create(second, spec, 'V');
+      s.merge(first, alias, id);
+      s.add(second, other, todo('agent'));
+      s.state(owner, id, state);
+      const history = s.history().length;
+      const merge = (actor: typeof first | typeof owner) =>
+        direction === 'source' ? s.merge(actor, alias, other) : s.merge(actor, other, alias);
+      assert.throws(() => merge(second));
+      assert.equal(s.history().length, history);
+      assert.equal(s.resolve(alias), id);
+      assert.equal(s.resolve(other), other);
+      assert.equal(s.read(id).state, state);
+      merge(owner);
+      assert.equal(s.resolve(id), s.resolve(other));
+    }
+  });
+}

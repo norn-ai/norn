@@ -40,6 +40,7 @@ export const usage = `用法：
   norn goal join --topic <话题 ID> --id <任务 ID>    把话题加入任务。所有者移走的话题只有所有者能加回。
   norn goal leave --topic <话题 ID> --id <任务 ID>   移走 Agent 加入的话题。所有者加入的请他移走。
   norn goal merge --id <任务 ID> --into <任务 ID>    把重复任务并入 --into 指定的任务，旧 ID 仍可用。
+        任何一边是所有者结束的任务，都请所有者合并。
   norn goal rename --id <任务 ID> --name <名称>      修改短名称。
 整理时 --id 可以指定任何任务。用 todo 补记别处的问题时，--topic 写提问所在的话题 ID，先确认它已加入任务。
 任务结束后归入已结束。其余先看有没有所有者的待办，再看有没有其他人的待办（即使还有 Agent 待办也算等别人），其余在做。
