@@ -26,6 +26,8 @@ type Deps = {
 };
 const operations = [
   'show',
+  'lead',
+  'unlead',
   'new',
   'head',
   'todo',
@@ -42,14 +44,18 @@ const operations = [
 export type Operation = (typeof operations)[number];
 type Body = Record<string, unknown>;
 type Access = {
-  actor: { session: string };
+  actor: { session: string; topicId?: string };
   topicId?: string;
   member: boolean;
   organize: boolean;
   privateOutput: boolean;
   local: string[];
 };
-export type VisibleGoal = Goal & { otherTodoCount?: number; privateTopicCount?: number };
+export type VisibleGoal = Goal & {
+  places: { topicId: string; title: string; lead?: true }[];
+  otherTodoCount?: number;
+  privateTopicCount?: number;
+};
 export type Result =
   | { goals: VisibleGoal[]; note?: string }
   | {
@@ -93,7 +99,7 @@ export class AgentGoals {
     const parent = this.#origin(caller);
     if (parent && caller.session)
       this.#store.inherit(
-        { session: caller.session },
+        { session: caller.session, topicId: parent.id },
         parent.id,
         child,
         this.#deps.topics.residentSessions.holds(parent),
@@ -103,23 +109,24 @@ export class AgentGoals {
     return privateOutput(this.#deps, { topic });
   }
 
-  async #memberTurn(topic: Topic) {
-    const { topics } = this.#deps;
-    const sender = await topics.turnSender(topic);
-    if (sender) return sender === 'member';
-    return Boolean(await topics.actingMember(topic));
-  }
-
   async #access(caller: CallerOf<'session'>, op: Operation): Promise<Access> {
     const topic = this.#origin(caller);
-    const member = topic ? await this.#memberTurn(topic) : false;
+    const { topics } = this.#deps;
+    const sender = topic && (await topics.turnSender(topic));
+    const member = sender ? sender === 'member' : Boolean(topic && (await topics.actingMember(topic)));
     const privateOutput = topic ? this.#privateOutput(topic) : this.#deps.runs.inDirectChat(caller);
     // Background sessions share their originating topic, but cannot organize other goals.
     const organize = privateOutput && !member && (!topic || Boolean(this.#deps.topics.topicOf(caller)));
+    if (op === 'lead' || op === 'unlead') {
+      if (!topic || !topics.topicOf(caller) || !privateOutput)
+        throw Error('请在所有者单聊的话题中指定或取消负责会话，回复还会转给群里的话题也不能指定');
+      if (sender !== 'owner')
+        throw Error('请等所有者亲自在这个话题里提出要求，混有群成员消息或没有所有者消息时不能指定或取消负责会话');
+    }
     if (!organize && (!topic || restricted.includes(op)))
       throw Error('只有所有者单聊里的话题、常驻 Agent 和该单聊的自动化任务运行能整理任务');
     return {
-      actor: { session: caller.session },
+      actor: { session: caller.session, topicId: topic?.id },
       topicId: topic?.id,
       member,
       privateOutput,
@@ -142,21 +149,28 @@ export class AgentGoals {
 
   // Apply the audience restriction before returning JSON, including after mutations.
   #visible(id: string, access: Pick<Access, 'topicId' | 'privateOutput'>, unfinishedOnly = false): VisibleGoal {
-    const goal = this.#store.read(id);
+    const { leadTopicId, ...goal } = this.#store.read(id);
     const { topics } = this.#deps;
     let privateTopicCount = 0;
-    const topicIds = goal.topicIds.filter((topicId) => {
+    const places: VisibleGoal['places'] = [];
+    for (const topicId of goal.topicIds) {
       const topic = topics.find(topicId);
-      if (!topic) return false;
-      if (access.privateOutput || topics.chats.of(topic)?.chatType !== 'p2p') return true;
-      privateTopicCount++;
-      return false;
-    });
+      if (!topic) continue;
+      if (!access.privateOutput && topics.chats.of(topic)?.chatType === 'p2p') {
+        privateTopicCount++;
+        continue;
+      }
+      const lead = topicId === leadTopicId && topic.state !== 'closed';
+      places.push({ topicId, title: topic.title, ...(lead && { lead: true }) });
+    }
+    const topicIds = places.map((p) => p.topicId);
     const all = unfinishedOnly ? goal.todos.filter((t) => !t.done) : goal.todos;
     const todos = access.privateOutput ? all : all.filter((t) => t.topicId === access.topicId);
     const otherTodoCount = all.length - todos.length;
     return {
       ...goal,
+      places,
+      ...(places.some((p) => p.lead) && { leadTopicId }),
       topicIds,
       todos,
       ...(otherTodoCount > 0 && { otherTodoCount }),
@@ -229,6 +243,10 @@ export class AgentGoals {
     const { actor, member, privateOutput, topicId } = access;
     const store = this.#store;
     switch (op) {
+      case 'lead':
+        return store.assign(actor, id, topicId!);
+      case 'unlead':
+        return store.assign(actor, id, null);
       case 'head':
         return store.edit(actor, id, { head: line(b.text, '现状') });
       case 'rename':

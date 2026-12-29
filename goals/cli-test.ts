@@ -53,4 +53,10 @@ test('goal arguments reach the goals socket with repeated options and caller ide
   ])
     assert.equal(await run(...args), 2);
   assert.equal(calls.length, 2);
+  assert.equal(await run('lead', '--id', 'g'), 0);
+  assert.equal(await run('unlead'), 0);
+  assert.deepEqual(
+    calls.slice(-2).map((c) => c.params.op),
+    ['lead', 'unlead'],
+  );
 });

@@ -32,6 +32,11 @@ export const usage = `用法：
   --id  选任务。一个话题属于多个任务时，修改前从 norn goal 的结果里选一个，写完整 ID。
 
 整理（只限所有者单聊里的话题、常驻 Agent 和挂在该单聊上的自动化任务运行）：
+  norn goal lead [--id <任务 ID>]                  指定本话题负责推进任务。还没加入时会自动加入。
+  norn goal unlead [--id <任务 ID>]                取消负责会话，保留话题。
+        两条命令都只在所有者单聊的话题里用。只在所有者亲自提出要求的那一轮使用，回复不能转给群里。
+        用 norn goal 看各话题的标题和 ID。请其他话题继续时用 norn task ask --topic <话题 ID> --text <要求>。
+        没有要让所有者知道的，最终回复只写 [[NORN_SILENT]]。有人等回复时会收到没有补充内容的提示。
   norn goal list [--all]                         列出进行中的任务，--all 加上最近 7 天结束的。
   norn goal topics --since <时间> [--limit <数>] [--offset <数>]
         看这个时间之后有变化的话题、群、所属任务和最近的消息。时间写带时区的 ISO 时间或毫秒时间戳。
@@ -56,6 +61,8 @@ export const usage = `用法：
 `;
 const flags: Record<Operation, string> = {
   show: 'id',
+  lead: 'id',
+  unlead: 'id',
   new: 'name! goal! head',
   head: 'text! id',
   todo: 'who! text! option url id topic',
@@ -127,6 +134,7 @@ function describe(g: VisibleGoal) {
     g.name + '（' + g.id + '，' + groups[g.group] + '）',
     '目标：' + g.goal,
     '现状：' + (g.head || '尚未记录'),
+    ...g.places.map((p) => (p.lead ? '负责会话' : '话题') + ' ' + p.topicId + ' ' + p.title),
     ...g.todos.map(describeTodo),
     ...(g.otherTodoCount ? ['另有 ' + g.otherTodoCount + ' 条待办在别的会话'] : []),
     ...(g.privateTopicCount ? ['另有 ' + g.privateTopicCount + ' 个会话在所有者单聊里'] : []),

@@ -1274,7 +1274,11 @@ export class Topics {
     } catch {
       return;
     }
-    return this.#senderOfTurn(t, [...state.current, ...state.queued], state.turn?.continues);
+    // A queued member may join before the command takes effect. A queued
+    // owner has not authorized the agent to act on that message yet.
+    if (this.#senderOfTurn(t, state.queued) === 'member') return 'member';
+    if (!state.turn && !state.current.length && t.memberMessages?.length) return 'member';
+    return this.#senderOfTurn(t, state.current, state.turn?.continues);
   }
 
   // A continuation carries the earlier participants even when new messages

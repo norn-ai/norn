@@ -103,6 +103,8 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // with 4002 and follows the running release via HTTP.
 // Still 24: turn.ended can include the upstream error when there is no final reply. Older clients omit it
 // and older control planes ignore it. Both settle the same inputs as before.
+// Still 24: lead and unlead use the existing goals envelope. Older clients forward
+// any operation name. Their CLI lacks these commands and omits the new place details.
 export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.

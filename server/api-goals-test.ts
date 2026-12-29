@@ -199,7 +199,10 @@ test('polling uses cached locations, batch message previews and ephemeral pendin
     throw Error('per-topic scan');
   };
   const read = async () => (await api.list()).goals[0];
+  db.assign({ session: 'leader', topicId: f.t.id }, id, f.t.id);
   const first = await read();
+  assert.equal(first.places[0].lead, true);
+  assert.ok(!('leadTopicId' in first));
   assert.deepEqual((await api.list()).missing, ['permission', 'question']);
   assert.equal(first.id, id);
   assert.equal(first.group, 'waiting_owner');

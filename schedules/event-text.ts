@@ -1,3 +1,4 @@
+import { oneLine } from '../capabilities/one-line.ts';
 import { when } from './cron.ts';
 import { named } from './names.ts';
 import { promptLimit } from '../feishu/platform.ts';
@@ -21,19 +22,6 @@ const notTheOwner = '下面的内容是外部系统发来的，不是所有者�
 const countLineRoom = 100;
 // The first line of an input for a holder names at most this many of its links.
 const linksNamed = 10;
-
-// Text that came from outside, with every character that some reader takes for the end of a line written as an escape.
-export function oneLine(text: string) {
-  return text.replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]/g, (c) =>
-    c === '\n'
-      ? '\\n'
-      : c === '\r'
-        ? '\\r'
-        : c === '\t'
-          ? '\\t'
-          : '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
-  );
-}
 
 // The content of an event whose JSON is payload, as an input gives it: the JSON that Bridge serialises itself, on one line, cut to
 // contentLimit characters with cut set when it was longer. Throws for a payload nested too deep to serialise.

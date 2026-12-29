@@ -435,14 +435,24 @@ test('a direct topic followed by a group only sees its own todos, even by alias'
   assert.equal(g.otherTodoCount, 1);
 });
 
+const endedTurn = {
+  type: 'turn.ended',
+  session: 'test',
+  cursor: '1',
+  at: 1,
+  reason: 'completed',
+  replied: false,
+  interrupted: false,
+} as const;
+
 test('an owner interjection cannot override a member turn through a chain of continuations', async (t) => {
   const { f, run, store } = await setup(t);
   const member = { id: 'member', owner: false };
   f.t.memberMessages = [{ messageId: 'm', sender: member }];
   f.topics.record(f.t, { messageId: 'm', content: '继续', sender: member });
   f.topics.record(f.t, { messageId: 'o', content: '确认', sender: { id: 'owner', owner: true } });
-  f.topics.turnEnded(f.t, { turnId: 'first', inputs: ['msg:m'] });
-  f.topics.turnEnded(f.t, { turnId: 'second', inputs: [], continuesTurnId: 'first' });
+  f.topics.turnEnded(f.t, { ...endedTurn, turnId: 'first', inputs: ['msg:m'] });
+  f.topics.turnEnded(f.t, { ...endedTurn, turnId: 'second', inputs: [], continuesTurnId: 'first' });
   const state = await f.sessions.get(f.t.session!);
   f.sessions.get = async () => state;
   const id = (await run('new', spec)).goals[0].id;
@@ -469,8 +479,8 @@ test('an owner turn in a member topic remains an owner turn when continued', asy
   f.t.opener = member;
   f.t.memberMessages = [{ messageId: 'm', sender: member }];
   f.topics.record(f.t, { messageId: 'o', content: '确认', sender: { id: 'owner', owner: true } });
-  f.topics.turnEnded(f.t, { turnId: 'one', inputs: ['msg:o'] });
-  f.topics.turnEnded(f.t, { turnId: 'two', inputs: [], continuesTurnId: 'one' });
+  f.topics.turnEnded(f.t, { ...endedTurn, turnId: 'one', inputs: ['msg:o'] });
+  f.topics.turnEnded(f.t, { ...endedTurn, turnId: 'two', inputs: [], continuesTurnId: 'one' });
   const state = await f.sessions.get(f.t.session!);
   f.sessions.get = async () => state;
   state.turn = { continues: 'two' };
@@ -479,4 +489,85 @@ test('an owner turn in a member topic remains an owner turn when continued', asy
   assert.equal(await f.topics.turnSender(f.t), 'owner');
   state.queued = ['msg:m'];
   assert.equal(await f.topics.turnSender(f.t), 'member');
+});
+
+test('lead requires an owner speaking in a private topic, joins once, names places, hides private IDs and releases', async (t) => {
+  const { f, run, store } = await setup(t);
+  const id = store.create({ session: 's' }, spec, 'old');
+  await assert.rejects(run('lead', { id }));
+  f.store.data.bindings[0].chatType = 'p2p';
+  await assert.rejects(run('lead', { id }));
+  await f.send({ messageId: 'om_2', rootId: 'om_1', content: '请负责' });
+  await f.settle();
+  const lead = await run('lead', { id });
+  assert.equal(lead.goals[0].leadTopicId, f.t.id);
+  assert.equal(lead.goals[0].places[0].title, f.t.title);
+  assert.equal(lead.goals[0].places[0].lead, true);
+  assert.equal(store.history().at(-1)?.topicId, f.t.id);
+  await run('lead');
+  const child = await f.ask();
+  const asked = await f.asked();
+  const visible = (await run('show')).goals[0];
+  assert.ok(visible.places.some((p: any) => p.topicId === child.topicId && p.title === asked.title));
+  const group = (await run('show', {}, refOf(f, asked))).goals[0];
+  assert.equal(group.privateTopicCount, 1);
+  assert.ok(!JSON.stringify(group).includes(f.t.id));
+  await assert.rejects(run('unlead', { id }, refOf(f, asked)));
+  f.t.memberMessages = [{ messageId: 'om_2', sender: { id: 'm', owner: false } }];
+  await assert.rejects(run('unlead'));
+  delete f.t.memberMessages;
+  await run('unlead');
+  assert.equal(store.read(id).leadTopicId, undefined);
+  assert.deepEqual(store.ids(f.t.id), [id]);
+});
+
+test('a background session cannot lead on behalf of its private origin', async (t) => {
+  const { f, run } = await setup(t);
+
+  const id = (await run('new', spec)).goals[0].id;
+  await f.ask({ chat: undefined });
+  await f.settle();
+  f.store.data.bindings[0].chatType = 'p2p';
+  await assert.rejects(run('lead', { id }, 'a2'));
+});
+
+for (const op of ['done', 'end', 'reopen', 'lead', 'unlead']) {
+  test('a queued owner message cannot authorize ' + op, async (t) => {
+    const { f, run, store } = await setup(t);
+    const id = (await run('new', spec)).goals[0].id;
+    await run('todo', { who: 'owner', text: '确认上线' });
+    const todo = store.read(id).todos[0].id;
+    if (op === 'lead' || op === 'unlead') {
+      f.store.data.bindings[0].chatType = 'p2p';
+      if (op === 'unlead') store.assign({ session: 's' }, id, f.t.id);
+    } else f.t.opener = { owner: false, id: 'member' };
+    if (op === 'reopen') store.state({ owner: true }, id, 'done');
+    f.topics.record(f.t, { messageId: 'later', content: '同意', sender: { id: 'owner', owner: true } });
+    const state = await f.sessions.get(f.t.session!);
+    state.current = ['bridge'];
+    state.queued = ['msg:later'];
+    state.turn = {};
+    f.sessions.get = async () => state;
+    const act = () => {
+      if (op === 'reopen') return run('todo', { who: 'agent', text: '继续' });
+      if (op === 'done') return run(op, { todo });
+      if (op === 'end') return run(op, { outcome: 'achieved', reason: '交付' });
+      return run(op);
+    };
+    await assert.rejects(act());
+    state.current.push(...state.queued);
+    state.queued = [];
+    await act();
+  });
+}
+
+test('a silent check stays out of recent goal messages and the place preview', async (t) => {
+  const { f } = await setup(t);
+  const views = topicViewsOf(f);
+  await f.topics.relay(f.t, { id: 'check', text: '检查进展' });
+  await f.settle();
+  f.endTurn('a1', '[[NORN_SILENT]]');
+  await f.commit();
+  const place = views.places(new Set([f.t.id]), { cached: () => ({}) }).get(f.t.id);
+  assert.ok(!JSON.stringify([place, views.recentMessages(f.t)]).includes('[[NORN_SILENT]]'));
 });

@@ -1,9 +1,10 @@
+import { WakeRecords, type Activity } from './wakes.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { openDatabase } from '../store/sqlite.ts';
 import { isRecord, oneOf, uuid } from '../store/core.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
-export type Actor = { owner: true } | { session: string };
+export type Actor = { owner: true } | { session: string; topicId?: string } | { system: true };
 export type Who = { kind: 'agent' | 'owner' } | { kind: 'person'; name: string };
 export type NewTodo = { who: Who; text: string; options?: string[]; url?: string; topicId?: string };
 export type Todo = NewTodo & {
@@ -30,9 +31,10 @@ export type Goal = Required<Fields> & {
   todos: Todo[];
   links: Link[];
   topicIds: string[];
+  leadTopicId?: string;
 };
-type Change = { goalId: string; kind: string; item: string; before: unknown; after: unknown };
-type Write = { at: number; actor: Actor; changes: Change[] };
+export type Change = { goalId: string; kind: string; item: string; before: unknown; after: unknown };
+type Write = { at: number; actor: Actor; changes: Change[]; startWatching?: string };
 type Row = Record<string, any>;
 const week = 7 * 86400000;
 
@@ -91,6 +93,7 @@ create table if not exists goal_history(at integer not null,actor text not null,
 // connection is writing to tasks.db. No request writes a snapshot of the whole goal back.
 export class GoalStore {
   #db: DatabaseSync;
+  #wakes: WakeRecords;
   #now: () => number;
   #log: (message: string) => void;
   #reportedDamage = new Set<string>();
@@ -98,6 +101,7 @@ export class GoalStore {
     this.#log = log;
     this.#db = openDatabase(path);
     this.#db.exec(schema);
+    this.#wakes = new WakeRecords(this.#db, (id) => this.#todos(id));
     this.#now = now;
   }
 
@@ -110,11 +114,16 @@ export class GoalStore {
       if (w.changes.length) {
         for (const id of new Set(w.changes.map((c) => c.goalId)))
           db.prepare('update goals set updatedAt=? where id=?').run(w.at, id);
-        db.prepare('insert into goal_history values(?,?,?)').run(
-          w.at,
-          JSON.stringify(actor),
-          JSON.stringify(w.changes),
-        );
+        const history = db
+          .prepare('insert into goal_history values(?,?,?)')
+          .run(
+            w.at,
+            JSON.stringify('session' in actor ? { session: actor.session } : actor),
+            JSON.stringify(w.changes),
+          );
+        this.#wakes.modified(history.lastInsertRowid, w.at, actor, w.changes);
+        // Baseline the new lead after recording its assignment, in this transaction.
+        if (w.startWatching) this.#wakes.start(w.startWatching, w.at);
       }
       db.exec('commit');
       return result;
@@ -126,9 +135,17 @@ export class GoalStore {
 
   history() {
     return this.#db
-      .prepare('select * from goal_history order by rowid')
+      .prepare(
+        `select h.*, (select topicId from goal_changes where historyId=h.rowid limit 1) as topicId
+        from goal_history h order by h.rowid`,
+      )
       .all()
-      .map((r) => ({ at: r.at, actor: JSON.parse(String(r.actor)), changes: JSON.parse(String(r.changes)) }));
+      .map((r) => ({
+        at: r.at,
+        topicId: r.topicId,
+        actor: JSON.parse(String(r.actor)),
+        changes: JSON.parse(String(r.changes)),
+      }));
   }
 
   resolve(id: string): string {
@@ -170,7 +187,9 @@ export class GoalStore {
   }
   read(key: string, pending: Todo[] = []): Goal {
     const id = this.resolve(key);
-    const row: Row = this.#db.prepare('select name,goal,head,state,updatedAt from goals where id=?').get(id)!;
+    const row: Row = this.#db
+      .prepare('select name,goal,head,state,updatedAt,leadTopicId from goals where id=?')
+      .get(id)!;
     const topicIds = this.#db
       .prepare("select topicId from goal_places where goalId=? and membership!='owner_removed'")
       .all(id)
@@ -192,6 +211,7 @@ export class GoalStore {
       updatedAt: row.updatedAt,
       links,
       topicIds,
+      ...(row.leadTopicId && { leadTopicId: row.leadTopicId }),
       todos,
       group,
       since: group === 'waiting_owner' ? todos[0].askedAt : row.updatedAt,
@@ -376,6 +396,7 @@ export class GoalStore {
   #setMembership(w: Write, id: string, topic: string, before: Membership | null, after: Membership | null) {
     if (after) this.#db.prepare('insert or replace into goal_places values(?,?,?)').run(id, topic, after);
     else this.#db.prepare('delete from goal_places where goalId=? and topicId=?').run(id, topic);
+    if ((!after || after === 'owner_removed') && this.#lead(id) === topic) this.#setLead(w, id, null);
     w.changes.push({ goalId: id, kind: 'place', item: topic, before, after });
   }
   inherit(actor: Actor, parent: string, child: string, resident: boolean) {
@@ -392,6 +413,66 @@ export class GoalStore {
     });
   }
 
+  #lead(id: string) {
+    return this.#db.prepare('select leadTopicId from goals where id=?').get(id)!.leadTopicId as string | null;
+  }
+  #setLead(w: Write, id: string, topic: string | null) {
+    const before = this.#lead(id);
+    if (before === topic) return false;
+    this.#db.prepare('update goals set leadTopicId=? where id=?').run(topic, id);
+    if (!topic) this.#wakes.stop(id);
+    w.changes.push({ goalId: id, kind: 'lead', item: id, before, after: topic });
+    return true;
+  }
+  assign(actor: Actor, key: string, topic: string | null) {
+    this.#write(actor, (w) => {
+      const id = this.resolve(key);
+      if (topic) this.#place(w, id, topic, addition(actor));
+      if (this.#setLead(w, id, topic) && topic) w.startWatching = id;
+    });
+  }
+  leads() {
+    return this.#db
+      .prepare('select id,leadTopicId from goals where merged is null and leadTopicId is not null')
+      .all()
+      .map((row) => ({ id: String(row.id), topicId: String(row.leadTopicId) }));
+  }
+  retire(topic: string) {
+    this.#write({ system: true }, (w) => {
+      for (const { id, topicId } of this.leads()) if (topicId === topic) this.#setLead(w, id, null);
+    });
+  }
+  watchedByOthers(topic: string) {
+    return Boolean(
+      this.#db
+        .prepare(
+          `select 1 from goal_places join goals on goalId=id
+      where topicId=? and membership!='owner_removed' and leadTopicId!=? and state='open' limit 1`,
+        )
+        .get(topic, topic),
+    );
+  }
+  activity(topicId: string, event: Activity) {
+    this.#wakes.record(topicId, event);
+  }
+  prepareWake(id: string, topic: string, title = (key: string) => key) {
+    return this.#wakes.prepare(id, topic, this.#now(), title);
+  }
+  wakesDue(leads: { id: string; topicId: string }[]) {
+    return this.#wakes.due(leads, this.#now());
+  }
+  ackWake(id: string, input: string) {
+    this.#wakes.acknowledge(id, input);
+  }
+  #mergeLead(w: Write, id: string, target: string) {
+    const source = this.#lead(id);
+    if (source && !this.#lead(target) && this.ids(source).includes(target)) {
+      this.#setLead(w, target, source);
+    }
+    if (!this.#lead(target)) this.#wakes.stop(id);
+    this.#wakes.merge(id, target);
+    this.#setLead(w, id, null);
+  }
   #mergeMemberships(w: Write, id: string, target: string) {
     const db = this.#db;
     for (const row of db.prepare('select topicId,membership from goal_places where goalId=?').all(id)) {
@@ -418,6 +499,7 @@ export class GoalStore {
       db.prepare('update goal_todos set goalId=? where goalId=?').run(target, id);
       db.prepare('insert or ignore into goal_links select ?,url,title from goal_links where goalId=?').run(target, id);
       this.#mergeMemberships(w, id, target);
+      this.#mergeLead(w, id, target);
       db.prepare('delete from goal_links where goalId=?').run(id);
       db.prepare('update goals set merged=? where id=? or merged=?').run(target, id, id);
       w.changes.push({ goalId: target, kind: 'merge', item: id, before, after: target });
