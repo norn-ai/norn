@@ -29,7 +29,13 @@ const draftWords = '的终端拒绝输入，输入框里可能有一段没发出
 // How a hand-off is written. detail says why the agent could not start, when the caller knows it. final is the final reply of a turn.ended
 // that has one (see Sessions.finalReply), which the event names by its seq only. brief leaves out everything that the source
 // session's content is: its title, the reply, what a request asks, the summary of a report and the detail of a failure.
-export type HandoffOptions = { detail?: string; final?: FinalReply; brief?: boolean; retryHint?: string };
+export type HandoffOptions = {
+  diagnostic?: boolean;
+  detail?: string;
+  final?: FinalReply;
+  brief?: boolean;
+  retryHint?: string;
+};
 
 // A reply as a hand-off carries it: cut at maxReplyChars, with a note that says so. The layers above cut a reply that they hand on themselves
 // the same way.
@@ -51,12 +57,13 @@ function requestText(request: AgentRequest, brief: boolean) {
 // turn is for the readers of the session's own events, and its consumers get the final reply with the end of the turn.
 function happened(
   event: SessionEventBody,
-  { detail, final, brief = false, retryHint }: HandoffOptions,
+  { detail, final, brief = false, retryHint, diagnostic }: HandoffOptions,
 ): string | undefined {
   switch (event.type) {
     case 'turn.ended': {
       if (event.error) {
         if (brief) return '这一轮没有完成。';
+        if (!diagnostic) return `这一轮因${errorCategory(event.error.category)}结束，没有回复。${retryHint ?? ''}`;
         return `这一轮没有完成。${retryHint ?? ''}错误信息：${event.error.message}`;
       }
       if (event.unconfirmed) return '结束了这一轮，无法确认是否完成。';
@@ -107,4 +114,38 @@ export function handoffText(
   if (words === undefined) return undefined;
   const named = options.brief ? `会话（ID ${source.id}）` : `会话「${source.title}」（ID ${source.id}）`;
   return `[Bridge] ${named}${words}`;
+}
+
+// Only these fixed phrases can reach a group. Never interpolate the category itself.
+export function errorCategory(category: string) {
+  switch (category) {
+    case 'quota':
+    case 'rate_limit':
+    case 'usage_limit_exceeded':
+      return '额度用完';
+    case 'model_unavailable':
+      return '模型不可用';
+    case 'cyber_policy':
+    case 'request_rejected':
+      return '请求被服务方拒绝';
+    case 'network':
+    case 'http_connection_failed':
+    case 'stream_connection_failed':
+      return '网络错误';
+    default:
+      return '上游服务报错';
+  }
+}
+
+// Keep both texts while the input waits. The recipient's audience can change before delivery.
+export function handoffInput(
+  source: { title: string; id: string },
+  event: SessionEventBody,
+  options: HandoffOptions = {},
+) {
+  const text = handoffText(source, event, options);
+  if (text === undefined) return;
+  if (event.type === 'turn.ended' && event.error && !options.brief)
+    return { text, full: handoffText(source, event, { ...options, diagnostic: true })! };
+  return { text };
 }

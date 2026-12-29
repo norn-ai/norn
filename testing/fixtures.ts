@@ -1,3 +1,4 @@
+import { readsDiagnostic } from '../tasks/upstream.ts';
 import { skillFiles, attachmentRoot } from '../capabilities/machine-files.ts';
 import strictAssert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -402,6 +403,7 @@ type Fake = {
   // Whether the agent of a session may read the full text of an input that has one (see Sessions), which a test that builds the links of the
   // tasks sets to what they answer (see AgentRefs.readsFull), as server.ts does; no agent may without it.
   readsFull?: (session: SessionCaller) => boolean;
+  readsDiagnostic?: (session: SessionCaller) => boolean;
 };
 export function topicFixture({
   binding,
@@ -713,6 +715,7 @@ export function topicFixture({
       now: clock,
       sleep,
       readsFull: (session) => fake.readsFull?.(session) ?? false,
+      readsDiagnostic: (session) => fake.readsDiagnostic?.(session) ?? false,
       retryHint: askRetryHint,
       restartSettings: store.restartSettings,
     });
@@ -1858,6 +1861,7 @@ export async function askFixture() {
       now,
     });
   let asks = buildAsks();
+  f.fake.readsDiagnostic = (session) => readsDiagnostic({ topics: f.topics, asks }, session);
   asks.start();
   f.deps.appOfSession = (session) => asks.appOf(session);
   const withAsks = Object.defineProperties(f, { asks: { get: () => asks } }) as typeof f & { asks: Asks };

@@ -1,6 +1,6 @@
 import type { Ask } from '../asks/contracts.ts';
 import type { Asks } from '../asks/asks.ts';
-import type { Consumer } from '../sessions/session-types.ts';
+import type { Consumer, SessionCaller } from '../sessions/session-types.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 
@@ -59,4 +59,20 @@ export function upstreamBlock(
   };
 
   return 'topic' in place ? ofTopic(place.topic) : ofAsk(place.ask);
+}
+
+export function privateOutput(deps: Deps, place: UpstreamPlace) {
+  return !upstreamBlock(deps, place, (t) => deps.topics.chats.of(t)?.chatType === 'p2p');
+}
+
+// Diagnostics may be relayed by any follower, including a nested ask. A group
+// remains a public destination even when only its owners can address the bot.
+export function readsDiagnostic(
+  deps: Deps & { topics: Pick<Topics, 'topicOf'>; asks: Pick<Asks, 'askOf'> },
+  caller: SessionCaller,
+) {
+  const ask = deps.asks.askOf(caller);
+  const topic = deps.topics.topicOf(caller);
+  const place = ask ? { ask } : topic ? { topic } : undefined;
+  return place !== undefined && privateOutput(deps, place);
 }

@@ -4,7 +4,7 @@ import type { Schedules } from '../schedules/schedules.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
-import { upstreamBlock } from '../tasks/upstream.ts';
+import { privateOutput } from '../tasks/upstream.ts';
 import type { Goal, GoalStore } from './store.ts';
 import { answerOf, goalOf, idOf, line, linkOf, nameOf, todoOf } from './values.ts';
 
@@ -100,7 +100,7 @@ export class AgentGoals {
       );
   }
   #privateOutput(topic: Topic) {
-    return !upstreamBlock(this.#deps, { topic }, (t) => this.#deps.topics.chats.of(t)?.chatType === 'p2p');
+    return privateOutput(this.#deps, { topic });
   }
 
   async #memberTurn(topic: Topic) {

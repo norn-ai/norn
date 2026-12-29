@@ -1,5 +1,5 @@
 import { enqueue, publicText, uuid } from '../store/core.ts';
-import { handoffText, replyText } from '../sessions/handoff.ts';
+import { handoffInput, handoffText, replyText } from '../sessions/handoff.ts';
 import { routeTask } from '../capabilities/task-routing.ts';
 import { chosenConfig, chosenConfigText, startableConfigs, whereItRunsNow } from '../capabilities/agent-configs.ts';
 import { withoutAttachments } from '../feishu/attachments.ts';
@@ -18,7 +18,6 @@ import type { Sessions } from '../sessions/sessions.ts';
 import type {
   Consumer,
   FailureReason,
-  Input,
   SessionInput,
   SessionEvent,
   SessionEventType,
@@ -810,7 +809,7 @@ export class Asks {
 
   // Tells asker, the asker of ask or its delegator, told, under an id of this plugin that makes the same telling once: a topic as what another
   // session hands it (see Topics.handOff), and another ask as an input of its session.
-  async #tell(ask: Ask, asker: Consumer, told: Input) {
+  async #tell(ask: Ask, asker: Consumer, told: SessionInput) {
     try {
       if ('external' in asker) await this.#deps.topics.handOff(asker, told);
       else await this.#deps.sessions.send(asker.session, told);
@@ -874,7 +873,7 @@ export class Asks {
   //   turns are its own.
   // - The end of a turn starts the idle time that a reminder waits on, unless the turn only answered a reminder, and says whether work runs
   //   in the background; an exit ends the idle time, since the delegator heard of it (see remindIfIdle).
-  #delegationTold(ask: Ask, d: Delegation, event: SessionEvent): Input | undefined {
+  #delegationTold(ask: Ask, d: Delegation, event: SessionEvent): SessionInput | undefined {
     const source = { title: ask.title, id: ask.id };
     const told = (text: string) => ({ id: `delegated:${ask.id}:${event.cursor}`, text });
     switch (event.type) {
@@ -888,7 +887,7 @@ export class Asks {
         if (d.report) return told(takeReport(d, source, this.#deps.sessions.finalReply(event)?.text));
         if (!d.owed || !event.error) return;
         const retryHint = `可以用 norn task delegate --topic ${ask.id} --text <内容> 再说一次。`;
-        return { id: event.error.id, text: handoffText(source, event, { retryHint })! };
+        return { id: event.error.id, ...handoffInput(source, event, { retryHint })! };
       case 'failed':
         if (event.reason === 'exited') delete d.idleSince;
         if (d.report && (event.reason === 'exited' || event.reason === 'closed')) return told(takeReport(d, source));

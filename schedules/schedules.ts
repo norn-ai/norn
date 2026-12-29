@@ -1,3 +1,4 @@
+import { errorCategory } from '../sessions/handoff.ts';
 import { failureWords } from '../sessions/handoff.ts';
 import { uuid, enqueue, publicText } from '../store/core.ts';
 import { parseCron, zone, next, previous, when, phrase } from './cron.ts';
@@ -213,7 +214,13 @@ const failedReasons: Record<string, string> = {
   start_failed: restartFailedReason,
 };
 // How a run ends: done or failed, with why; a run that went to a topic is done in that topic. conclusion is what its agent said last.
-type Ending = { outcome: 'done' | 'failed'; reason?: string; conclusion?: string; topicId?: string };
+type Ending = {
+  publicReason?: string;
+  outcome: 'done' | 'failed';
+  reason?: string;
+  conclusion?: string;
+  topicId?: string;
+};
 // Why the run of a schedule that was deleted during it ends. Nobody is told, since the owner deleted the schedule.
 const deletedReason = '定时任务已删除，这次运行中止了';
 
@@ -1339,6 +1346,7 @@ export class Schedules {
           return this.endRun(s, {
             outcome: 'failed',
             reason: event.error.message,
+            publicReason: errorCategory(event.error.category),
             conclusion: active.background?.original,
           });
         const end = await followRun(active, event, {
@@ -1390,7 +1398,7 @@ export class Schedules {
   // The run does not wait for release. The messages that came during the run start the next one
   // afterwards, in the schedule's queue, so that what ends a run, such as the agent's norn task bind, need not wait for the next run to
   // start.
-  async endRun(s: Schedule, { outcome, reason, conclusion, topicId }: Ending) {
+  async endRun(s: Schedule, { outcome, reason, publicReason, conclusion, topicId }: Ending) {
     const active = s.active;
     if (!active) return;
     const run = this.findActiveRun(s, active);
@@ -1399,6 +1407,7 @@ export class Schedules {
         outcome,
         endedAt: this.now(),
         ...(reason && { reason }),
+        ...(publicReason && { publicReason }),
         ...(active.background?.original && { originalConclusion: active.background.original }),
         ...(conclusion && { conclusion }),
         ...(topicId && { topicId }),

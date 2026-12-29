@@ -1145,6 +1145,7 @@ test('an ask reports consecutive turn errors once per cause and resumes delivery
   const f = await askFixture();
   t.after(() => f.close());
   const id = await askAway(f);
+  f.t.bindingId = 'dm';
   const log = f.rt.log(f.m.id);
   const again = async () => {
     await f.again({ topic: id, text: '继续' });
@@ -1188,8 +1189,68 @@ test('a nested ask receives a turn error directly and its own failed continuatio
   const log = f.rt.log(f.m.id);
   log.endTurn('a3', log.turnInput('a3'), undefined, { error: { message: 'Unavailable', category: 'service' } });
   await f.commit();
-  assert.match(f.prompts('a2').at(-1)!, new RegExp('ask --topic ' + helper.topicId + '.*Unavailable'));
+  assert.match(f.prompts('a2').at(-1)!, new RegExp('上游服务报错.*ask --topic ' + helper.topicId));
   log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'Connection lost', category: 'service' } });
   await f.commit();
-  assert.match(f.prompts('a1').at(-1)!, new RegExp('ask --topic ' + id + '.*Connection lost'));
+  assert.match(f.prompts('a1').at(-1)!, new RegExp('上游服务报错.*ask --topic ' + id));
+});
+
+test('interrupted caller receives no turn error', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  const id = await askAway(f);
+  await f.sessions.interrupt(id);
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'private', category: 'network' } });
+  await f.commit();
+  assert.doesNotMatch(handedOver(f).join(' '), /private|网络错误|没有完成|--topic/);
+});
+
+test('group diagnostic hides the cause from the initiator', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  await askAway(f);
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'private', category: 'network' } });
+  await f.commit();
+  assert.match(handedOver(f).join(' '), /网络错误/);
+  assert.doesNotMatch(handedOver(f).join(' '), /private/);
+});
+
+test('a queued turn error loses the diagnostic when its private recipient gains a group follower', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  await askAway(f);
+  f.t.bindingId = 'dm';
+  f.rt.requests.a1 = [bash];
+  f.rt.stream('a1').open(bash.id);
+  await f.commit();
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'private error', category: 'network' } });
+  await f.commit();
+  assert.deepEqual(handedOver(f), []);
+  const group = { ...f.t, id: 'group', bindingId: 'b', subscribers: [] };
+  f.store.data.topics.push(group);
+  f.t.subscribers = [{ consumer: { external: 'topic:group' }, types: ['turn.ended'] }];
+  f.rt.requests.a1 = [];
+  f.rt.stream('a1').withdraw(bash.id);
+  await f.commit();
+  await free(f);
+  assert.match(handedOver(f).join(' '), /网络错误/);
+  assert.doesNotMatch(handedOver(f).join(' '), /private error/);
+});
+
+test('a nested turn error can reach a private background asker', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  await askAway(f);
+  const helper = await f.api.run(f.m, 'ask', { agent: 'a2', title: '检查', text: '检查结果' });
+  await f.settle();
+  f.t.bindingId = 'dm';
+  f.endTurn('a2');
+  await f.commit();
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a3', log.turnInput('a3'), undefined, { error: { message: 'private error', category: 'network' } });
+  await f.commit();
+  assert.match(f.prompts('a2').at(-1)!, new RegExp('ask --topic ' + helper.topicId + '.*private error'));
 });

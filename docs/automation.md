@@ -420,7 +420,8 @@ Bridge 启动 Codex 时不设沙箱、不要求批准，具体参数和原因见
 | `messageCount` | 消息触发的有 |
 | `eventCount` | 事件触发的兜底运行有 |
 | `manual: true` | 手动立即运行的有 |
-| `reason` | 跳过、错过和失败有；独立运行完成的也有，是 Agent 报告的结果 |
+| `reason` | 跳过、错过和失败时记录原因，独立运行完成时记录 Agent 报告的结果。上游错误的原文保存在运行记录里，供所有者查看。 |
+| `publicReason` | 上游错误对应的固定类别。`norn schedule runs` 的输出可能到达群话题时，用它替换 `reason`，不向 Agent 提供原文。 |
 | `conclusion` | 独立运行结束时有：Agent 的最终回复，完成和失败都记；交给了话题的是「已绑定到话题「<标题>」」 |
 | `last` | 错过多次时，最后一次错过的计划时间 |
 

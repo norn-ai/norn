@@ -1,4 +1,4 @@
-import { failureWords, handoffText } from '../sessions/handoff.ts';
+import { failureWords, handoffInput, errorCategory } from '../sessions/handoff.ts';
 import { TurnReplies } from './turn-replies.ts';
 import { agentNameOf } from './agent-name.ts';
 import { adoptedGone } from './lifecycle.ts';
@@ -103,7 +103,9 @@ export class TopicEvents {
             await topics.notify(
               t,
               event.error
-                ? `这一轮因上游服务报错结束，没有回复：${event.error.message}。可以在话题里重发。`
+                ? topics.chats.of(t)?.chatType === 'p2p'
+                  ? `这一轮因上游服务报错结束，没有回复：${event.error.message}。可以在话题里重发。`
+                  : `这一轮因${errorCategory(event.error.category)}结束，没有回复。可以在话题里重发。`
                 : '这一轮没有最终回复。你可以在话题里追问处理结果。',
             );
         }
@@ -194,13 +196,13 @@ export class TopicEvents {
     const isBrief = opened && this.#briefFor(t, source, from);
     const final = event.type === 'turn.ended' ? this.#topics.sessions.finalReply(event) : undefined;
     const retryHint = error && askRetryHint(event.session);
-    const text = handoffText({ title: source.spec.title, id: event.session }, event, {
+    const content = handoffInput({ title: source.spec.title, id: event.session }, event, {
       brief: isBrief,
       final,
       retryHint,
     });
-    if (text === undefined) return;
-    const input = { id: error?.id ?? `relay:${event.cursor}`, text };
+    if (!content) return;
+    const input = { id: error?.id ?? `relay:${event.cursor}`, ...content };
     await this.#topics.relay(t, input);
   }
 

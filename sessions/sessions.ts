@@ -1,7 +1,7 @@
 import { position } from '../machines/agent-runtime.ts';
 import { enqueue, uuid } from '../store/core.ts';
 import { SessionStore } from './session-store.ts';
-import { handoffText, renewedText } from './handoff.ts';
+import { handoffInput, renewedText } from './handoff.ts';
 import { sameRequest } from './requests.ts';
 import type { AgentRef, AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
 import type { InputRecord, InputState, SessionOutline, SessionRecord } from './session-store.ts';
@@ -106,6 +106,7 @@ type Deps = {
   // Whether the agent of session may read the full text of an input that has one (see SessionInput), as things stand now. It is asked as the
   // input goes to the agent, each time that it does. No agent may without it.
   readsFull?: (session: SessionCaller) => boolean;
+  readsDiagnostic?: (session: SessionCaller) => boolean;
   // The calling application supplies the retry instructions for a turn error handed to another session.
   retryHint?: (source: SessionId) => string;
   // Asked once per new start operation after an exit. Without an answer the whole previous start still applies.
@@ -1497,8 +1498,8 @@ export class Sessions {
     const final = event.type === 'turn.ended' && event.final ? this.#finalReply(s.id, event.final) : undefined;
     const error = event.type === 'turn.ended' ? event.error : undefined;
     const retryHint = error && this.#deps.retryHint?.(s.id);
-    const text = handoffText({ title: s.spec.title, id: s.id }, event, { brief: brief === true, final, retryHint });
-    if (text === undefined) return;
+    const input = handoffInput({ title: s.spec.title, id: s.id }, event, { brief: brief === true, final, retryHint });
+    if (!input) return;
     const target = this.#store.session(consumer);
     if (!target || ending(target)) {
       this.#log(`会话 ${s.id.slice(0, 8)} 的 ${event.type} 没有交给会话 ${consumer.slice(0, 8)}：它已经结束`, 'info');
@@ -1510,7 +1511,7 @@ export class Sessions {
     this.#addInput(target, {
       session: consumer,
       id,
-      text,
+      ...input,
       state: 'queued',
       at: now,
     });
@@ -1855,7 +1856,7 @@ export class Sessions {
           this.#moveDelivery(s.id, delivery, ['delivering', 'current'], 'done'),
         );
         // Preserve each input's outcome, but reuse the notification ID until the error changes or a turn recovers.
-        const error = reason === 'completed' && !event.final && event.error;
+        const error = reason === 'completed' && !s.turnInterrupted && !event.final && event.error;
         if (!error) delete s.lastTurnError;
         else if (error.message !== s.lastTurnError?.message || error.category !== s.lastTurnError.category)
           s.lastTurnError = { ...error, id: `turn-error:${uuid()}` };
@@ -2238,9 +2239,15 @@ export class Sessions {
   // What the agent of session s would get of each of inputs if they went to it now: the full text of an input that has one, when the layer
   // above says that the agent may read it (see readsFull), and else the text.
   #textsNow(s: SessionRecord, inputs: InputRecord[]) {
-    const some = inputs.some((input) => input.full !== undefined);
-    const full = some && this.#deps.readsFull?.({ session: s.id, labels: s.spec.labels ?? {} }) === true;
-    return inputs.map((input) => (full && input.full !== undefined ? input.full : (input.text ?? '')));
+    const caller = { session: s.id, labels: s.spec.labels ?? {} };
+    let diagnostic: boolean | undefined, full: boolean | undefined;
+    return inputs.map((input) => {
+      if (input.full === undefined) return input.text ?? '';
+      const allowed = input.id.startsWith('turn-error:')
+        ? (diagnostic ??= this.#deps.readsDiagnostic?.(caller) === true)
+        : (full ??= this.#deps.readsFull?.(caller) === true);
+      return allowed ? input.full : (input.text ?? '');
+    });
   }
 
   // The inputs of session that are on their way to the agent in runtime input delivery.

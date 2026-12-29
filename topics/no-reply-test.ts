@@ -1,5 +1,15 @@
 import test from 'node:test';
-import { assert, coded, notice, readyTopic, replyOf, taskView, topicFixture, wholeReads } from '../testing/fixtures.ts';
+import {
+  assert,
+  coded,
+  direct,
+  notice,
+  readyTopic,
+  replyOf,
+  taskView,
+  topicFixture,
+  wholeReads,
+} from '../testing/fixtures.ts';
 
 type Fixture = ReturnType<typeof topicFixture>;
 const reminder = notice('这一轮没有最终回复。你可以在话题里追问处理结果。');
@@ -211,11 +221,31 @@ test('stopping a terminal turn that exits without any inputs does not silence th
 });
 
 test('an upstream error explains the missing reply to the owner once', async (t) => {
-  const f = await readyTopic();
+  const f = await readyTopic({ binding: direct });
   t.after(() => f.close());
   const log = f.rt.log(f.m.id);
   log.endTurn('a1', log.turnInput('a1'), undefined, { error: { message: 'Quota exhausted', category: 'quota' } });
   await f.commit();
   await f.commit();
   assert.deepEqual(cards(f), [notice('这一轮因上游服务报错结束，没有回复：Quota exhausted。可以在话题里重发。')]);
+});
+
+test('group diagnostics use fixed categories even in owner-only groups', async () => {
+  for (const [category, label] of [
+    ['rate_limit', '额度用完'],
+    ['model_unavailable', '模型不可用'],
+    ['cyber_policy', '请求被服务方拒绝'],
+    ['http_connection_failed', '网络错误'],
+    ['unknown_private', '上游服务报错'],
+  ]) {
+    const f = await readyTopic();
+    try {
+      const log = f.rt.log(f.m.id);
+      log.endTurn('a1', log.turnInput('a1'), undefined, { error: { message: 'private', category } });
+      await f.commit();
+      assert.deepEqual(cards(f), [notice(`这一轮因${label}结束，没有回复。可以在话题里重发。`)]);
+    } finally {
+      f.close();
+    }
+  }
 });

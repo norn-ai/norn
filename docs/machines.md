@@ -303,7 +303,7 @@ token 是 32 字节随机数的 base64url，状态文件里的机器只保存它
 
 Claude 和 agy 支持状态结算时声明 `complete=status`、`final=turn.ended.final` 和 `tools=false`，省略 `complete_paused`。Claude 的取消依据是 `interrupted_message_and_idle`，agy 的是 `canceled_step_and_idle`。两者都支持空闲确认和下一条输入触发的结算。回复的 `source_id` 第五项为 null，轮末记录的第五项为轮次 ID。`final` 只引用本轮此前回复的完整 `source_id`，不重复发布正文。Codex 仍以 `task_complete` 对应完成，以 `turn_aborted` 对应取消。
 
-**轮末的上游错误。** Herdr 在确认一轮结束且没有最终回复时，可以在 `turn.ended.error` 中附上错误原文 `message` 和类别 `category`。Herdr 在写入日志前隐去敏感字段，错误原文最多保留 500 个字符。运行时只在 `reason=completed`、`final=null` 时，才把这两个字段交给会话层。没有错误字段时沿用原有结算规则。错误识别由 Herdr 完成。
+**轮末的上游错误。** Herdr 在确认一轮结束且没有最终回复时，可以在 `turn.ended.error` 中附上错误原文 `message` 和类别 `category`。Herdr 在写入日志前限制诊断长度，遮盖凭据、网址查询参数和家目录用户名，最多保留 500 个字符。Antigravity CLI 需要第 6 版集成的 ERROR Stop 来确认出错的步骤。运行时只在 `reason=completed`、`final=null` 时，才把这两个字段交给会话层。没有错误字段时沿用原有结算规则。错误识别由 Herdr 完成。
 
 Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation`、`background` 和 `end_reasons`。这些字段不参与启动准入。空闲确认使用 `status_idle`。下一条输入到达时，`next_input` 可以结束已证实完成或取消的轮次。无法证实结果或发生隔离时，以 `reason=unconfirmed`、`final=null` 终止，证据为 `next_input` 或 `isolated`。该轮输入只结算一次。
 

@@ -886,7 +886,7 @@ test('an ask in a chat forwards the error of the request but not one of a member
   log.endTurn(ref, log.turnInput(ref), undefined, { error: { message: 'Model unavailable', category: 'service' } });
   await f.commit();
   assert.equal(f.prompts('a1').length, 1);
-  assert.match(f.prompts('a1')[0], new RegExp('ask --topic ' + b.id + '.*Model unavailable'));
+  assert.match(f.prompts('a1')[0], new RegExp('上游服务报错.*ask --topic ' + b.id));
   assert.deepEqual(inReviewChat(f), []);
   await memberSays(f, b.rootId, 'om_member', '请继续');
   await f.settle();
@@ -895,6 +895,6 @@ test('an ask in a chat forwards the error of the request but not one of a member
   assert.equal(f.prompts('a1').length, 1);
   assert.deepEqual(
     inReviewChat(f).map((r) => r[3]),
-    [notice('这一轮因上游服务报错结束，没有回复：Connection lost。可以在话题里重发。')],
+    [notice('这一轮因上游服务报错结束，没有回复。可以在话题里重发。')],
   );
 });

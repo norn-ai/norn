@@ -84,6 +84,7 @@ export type ScheduleOps = { [K in keyof Answers]: { request: ScheduleRequest; an
 type Received = { [K in keyof ScheduleRequest]?: unknown };
 const ops: (keyof Answers)[] = ['add', 'list', 'runs', 'update', 'pause', 'resume', 'remove', 'send'];
 type Deps = {
+  privateOutput?: (t: Topic) => boolean;
   topics: Pick<Topics, 'callerTopic' | 'post' | 'actingMember'>;
   schedules: Schedules;
   app: (id: string) => App;
@@ -94,6 +95,7 @@ type Deps = {
 export class AgentSchedules {
   declare store: Store;
   declare topics: Deps['topics'];
+  declare privateOutput: Deps['privateOutput'];
   declare schedules: Schedules;
   declare app: Deps['app'];
   declare updateCard: Deps['updateCard'];
@@ -104,9 +106,13 @@ export class AgentSchedules {
   // topics and schedules are those of the bindings (see topics.ts and schedules.ts); a card goes where the messages of its topic go (see
   // Topics.post). app(id) returns an app or throws, and updateCard(app,messageId,card) replaces a card. now() is the clock, and every the
   // milliseconds between two checks for cards that expired.
-  constructor(store: Store, { topics, schedules, app, updateCard, now = Date.now, every = 30000 }: Deps) {
+  constructor(
+    store: Store,
+    { privateOutput, topics, schedules, app, updateCard, now = Date.now, every = 30000 }: Deps,
+  ) {
     this.store = store;
     this.topics = topics;
+    this.privateOutput = privateOutput;
     this.schedules = schedules;
     this.app = app;
     this.updateCard = updateCard;
@@ -154,7 +160,11 @@ export class AgentSchedules {
     const s = this.own(t, id);
     return {
       schedule: this.listed(t, s.id),
-      runs: this.schedules.runs(s.id),
+      runs: this.schedules
+        .runs(s.id)
+        .map(({ publicReason, ...run }) =>
+          publicReason && !this.privateOutput?.(t) ? { ...run, reason: publicReason } : run,
+        ),
       ...(isEventSchedule(s) && { events: this.schedules.eventsOf(s.id) }),
     };
   }

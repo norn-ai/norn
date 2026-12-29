@@ -166,6 +166,8 @@ export type Run = {
   n?: number;
   topicId?: string;
   reason?: string;
+  // The fixed phrase for an upstream failure when the caller can reach a group.
+  publicReason?: string;
   last?: number;
   endedAt?: number;
   conclusion?: string;

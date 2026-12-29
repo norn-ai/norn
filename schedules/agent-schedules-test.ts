@@ -880,3 +880,21 @@ test('a proposal of an unbound topic cannot be confirmed while cleanup is pendin
   await assert.rejects(f.agents.decide(proposal.id, { action: 'confirm' }), { code: 'settled' });
   assert.equal(f.store.data.schedules.length, 0);
 });
+
+test('schedule diagnostics stay in the owner record and out of group run history', async (t) => {
+  const f = agentFixture();
+  t.after(() => f.close());
+  f.at('2026-11-06T08:58:00+08:00');
+  const s = f.schedules.add(daily);
+  f.at('2026-11-06T09:00:00+08:00');
+  await f.tick();
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a1', log.turnInput('a1'), undefined, { error: { message: 'private error', category: 'network' } });
+  await f.commit();
+  assert.equal(f.schedules.runs(s.id)[0].reason, 'private error');
+  await f.open('om_history');
+  await f.settle();
+  const answer = await f.call('runs', { id: s.id });
+  assert.equal(answer.runs[0].reason, '网络错误');
+  assert.doesNotMatch(JSON.stringify(answer), /private error/);
+});

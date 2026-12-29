@@ -1,3 +1,4 @@
+import { privateOutput, readsDiagnostic } from '../tasks/upstream.ts';
 import { ApiGoals } from './api-goals.ts';
 import { GoalStore } from '../goals/store.ts';
 import { AgentGoals } from '../goals/agent-goals.ts';
@@ -254,6 +255,7 @@ const sessions = new Sessions({
   },
   // Which agents may read what the events on the links of their tasks say (see AgentRefs, made below); it is asked only once the sessions run.
   readsFull: (session) => agentRefs.readsFull(session),
+  readsDiagnostic: (session) => readsDiagnostic({ topics, asks }, session),
   retryHint: askRetryHint,
   restartSettings: store.restartSettings,
   database: path.join(dir, 'tasks.db'),
@@ -454,6 +456,7 @@ const agentHistory = new AgentHistory(store.tasks, {
   readTranscript: (m, params, options) => machineFiles.readTranscript(m, params, options),
 });
 const agentSchedules = new AgentSchedules(store.schedules, {
+  privateOutput: (topic) => privateOutput({ topics, asks }, { topic }),
   topics,
   schedules,
   app: (id) => platforms.app(id),

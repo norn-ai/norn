@@ -531,6 +531,7 @@ test('a turn error reaches the delegator once including across the idle reminder
   const f = await askFixture();
   t.after(() => f.close());
   const id = await delegateAway(f);
+  f.t.bindingId = 'dm';
   const log = f.rt.log(f.m.id);
   const fail = async () => {
     log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'Quota exceeded', category: 'service' } });
@@ -557,4 +558,26 @@ test('a turn error reaches the delegator once including across the idle reminder
   assert.deepEqual(handedOver(f), [failure, report(id, '已完成。完成', '已验证')]);
   assert.equal(askOf(f, id).delegation!.owed, false);
   assert.deepEqual(f.replies, []);
+});
+
+test('interrupted caller receives no turn error', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  const id = await delegateAway(f);
+  await f.sessions.interrupt(id);
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'private', category: 'network' } });
+  await f.commit();
+  assert.doesNotMatch(handedOver(f).join(' '), /private|网络错误|没有完成|--topic/);
+});
+
+test('group diagnostic hides the cause from the initiator', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  await delegateAway(f);
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'private', category: 'network' } });
+  await f.commit();
+  assert.match(handedOver(f).join(' '), /网络错误/);
+  assert.doesNotMatch(handedOver(f).join(' '), /private/);
 });
