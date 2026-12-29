@@ -232,6 +232,16 @@ export class AgentTasks {
       run: (caller, body) => this.delegate(caller, body),
     });
   }
+  // A plugin runs after the operation has succeeded. A failed notification must
+  // not prompt a caller to repeat the operation and open another topic.
+  #notify<T>(topicId: string, run: (hooks: NonNullable<Deps['hooks']>) => T): T | undefined {
+    if (!this.deps.hooks) return;
+    try {
+      return run(this.deps.hooks);
+    } catch (e) {
+      this.store.log('话题通知', topicId + '：' + publicText(String(e)), 'error');
+    }
+  }
   // end: checks the outcome and the reason, then reports on the session of the open topic of the agent, in the topic's queue; the agent of a
   // run of an automation task reports on the session of its run instead (see reportRun), and the agent of a background ask on the session of
   // the ask. Any other agent, such as that of a run through the interface, has nothing to end. The topics refuse the resident agent of a
@@ -246,7 +256,7 @@ export class AgentTasks {
     const t = this.deps.topics.topicOf(caller);
     if (!t) throw Error(nothingToEnd);
     const answer = await this.deps.topics.queue(t, () => this.end(t, outcome, reason.trim()));
-    const note = this.deps.hooks?.endNote(t.id);
+    const note = this.#notify(t.id, (hooks) => hooks.endNote(t.id));
     return note ? { ...answer, note } : answer;
   }
   // end from the agent of run of an automation task, whose session is session: the report goes to that session (see Sessions.end), which the
@@ -346,6 +356,7 @@ export class AgentTasks {
     );
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, card);
     const topic = beginPrompted(this.deps.topics, a, b, root, {
+      source: 'agent',
       title,
       prompt,
       opener,
@@ -353,7 +364,7 @@ export class AgentTasks {
       ...(caller && { subscribers: [this.openerOf(caller, b)] }),
       ...chosen,
     });
-    this.deps.hooks?.opened(agent, topic.id);
+    this.#notify(topic.id, (hooks) => hooks.opened(agent, topic.id));
     this.store.log('开话题', `${b.name}：Agent 开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root, notifies: Boolean(caller) };
   }
@@ -503,6 +514,7 @@ export class AgentTasks {
     const replyTo = consumerOf(asker);
     const root = await postRoot(this.store, this.deps.send, a, b.chatId, askCard(title, body));
     const topic = beginPrompted(this.deps.topics, a, b, root, {
+      source: 'agent',
       title,
       prompt: body,
       opener: asker.opener,
@@ -510,7 +522,7 @@ export class AgentTasks {
       subscribers: [{ consumer: replyTo, types: ['turn.ended'] }],
       ...chosen,
     });
-    this.deps.hooks?.opened(caller, topic.id);
+    this.#notify(topic.id, (hooks) => hooks.opened(caller, topic.id));
     this.store.log('开话题', `${b.name}：Agent 提了请求，开了话题「${title}」`);
     return { topicId: topic.id, chat: b.name, title, rootMessageId: root };
   }

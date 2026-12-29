@@ -12,6 +12,7 @@ import {
   topicViewsOf,
   refOf,
 } from '../testing/fixtures.ts';
+import { beginPrompted } from '../topics/api-topics.ts';
 import { GoalStore } from './store.ts';
 import { AgentGoals } from './agent-goals.ts';
 
@@ -172,7 +173,8 @@ test('task end adds only unfinished items and leaves the goal open, without a go
   const end = () => api.run(f.m, 'end', { agent: 'a1', outcome: 'achieved', reason: '完成' });
   assert.equal((await end()).note, undefined);
   const id = store.create({ session: 's' }, spec, f.t.id);
-  for (const text of ['检查表', '核对表']) store.add({ session: 's' }, id, { who: { kind: 'owner' }, text });
+  for (const text of ['检查表', '核对表'])
+    store.add({ session: 's' }, id, { who: { kind: 'owner' }, text, topicId: f.t.id });
   store.finish({ session: 's' }, id, store.read(id).todos[0].id);
   const note = (await end()).note!;
   assert.ok(note.includes(id) && note.includes('核对表') && !note.includes('检查表') && note.includes('norn goal end'));
@@ -211,4 +213,113 @@ test('resident organizes but its child does not inherit', async (t) => {
   const child = await f.api.run(f.m, 'open', { agent: 'a1', title: '检查', prompt: '核对' });
   await f.settle();
   assert.deepEqual(store.ids(child.topicId), []);
+});
+
+test('open, chat ask and follow-up inputs identify their agent in both views', async (t) => {
+  const { f } = await setup(t);
+  f.t.opener = { owner: true, id: 'owner', name: 'owner-name' };
+  const views = topicViewsOf(f);
+  const roles: string[] = [];
+  const senders: (string | undefined)[] = [];
+  const inspect = (topic: typeof f.t) => {
+    roles.push(views.recentMessages(topic).at(-1)!.role);
+    senders.push(views.places(new Set([topic.id]), { cached: () => ({}) }).get(topic.id)?.lastMessage?.senderName);
+  };
+  await f.api.run(f.m, 'open', { agent: 'a1', title: '派出', prompt: '执行' });
+  inspect(await f.asked());
+  const child = await f.ask();
+  const asked = await f.asked();
+  inspect(asked);
+  await f.again({ topic: child.topicId, text: '再核对' });
+  await f.settle();
+  inspect(asked);
+  assert.deepEqual(roles, ['agent', 'agent', 'agent']);
+  assert.deepEqual(senders, ['Agent', 'Agent', 'Agent']);
+});
+
+test('a legacy input without provenance is unknown even with an owner opener', async (t) => {
+  const { f } = await setup(t);
+  f.t.opener = { owner: true, id: 'owner', name: 'owner-name' };
+  const views = topicViewsOf(f);
+  f.t.rootId = 'old';
+  f.t.messageIds.push('old');
+  f.tasks.addInput(f.topics.task(f.t), { text: '旧消息' }, 'feishu:old');
+  assert.deepEqual(
+    [
+      views.recentMessages(f.t).at(-1)!.role,
+      views.places(new Set([f.t.id]), { cached: () => ({}) }).get(f.t.id)?.lastMessage?.senderName,
+    ],
+    ['unknown', undefined],
+  );
+});
+
+test('only explicit owner input counts as owner, including after member history expires', async (t) => {
+  const { f } = await setup(t);
+  const views = topicViewsOf(f);
+  for (const [id, owner] of [
+    ['member', false],
+    ['owner', true],
+  ] as const) {
+    f.t.messageIds.push(id);
+    f.topics.record(f.t, { messageId: id, content: id, sender: { id, name: id, owner } });
+  }
+  delete f.t.memberMessages;
+  await f.topics.promptRun(f.t, { messageId: 'run', content: '检查' });
+  await f.settle();
+  assert.deepEqual(
+    views.recentMessages(f.t).map((m) => [m.text, m.role]),
+    [
+      ['one', 'owner'],
+      ['owner', 'owner'],
+      ['检查', 'schedule'],
+    ],
+  );
+});
+
+test('Bridge prompts and schedule context do not become owner statements', async (t) => {
+  const { f } = await setup(t);
+  const views = topicViewsOf(f);
+  f.t.messageIds.push('o');
+  f.topics.record(f.t, {
+    messageId: 'o',
+    sender: { id: 'owner', owner: true },
+    content: '确认',
+    context: '自动化任务的消息',
+  });
+  const topic = beginPrompted(f.topics, f.deps.app(f.t.appId), f.store.data.bindings[0], 'api', {
+    title: '接口',
+    prompt: '执行',
+    source: 'bridge',
+  });
+  await f.settle();
+  assert.equal(views.recentMessages(topic)[0].role, 'bridge');
+  assert.equal(views.recentMessages(f.t).at(-1)?.text, '确认');
+});
+
+for (const op of ['open', 'ask', 'end'] as const)
+  test('hook failures are logged after task ' + op, async (t) => {
+    const { f } = await setup(t);
+    const fail = () => {
+      throw Error('hook-error');
+    };
+    f.api.tasks.deps.hooks = { opened: fail, endNote: fail };
+    if (op === 'ask') await f.ask();
+    if (op === 'open') await f.api.run(f.m, 'open', { agent: 'a1', title: '派出', prompt: '执行' });
+    if (op === 'end') await f.api.run(f.m, 'end', { agent: 'a1', outcome: 'achieved', reason: '交付' });
+    await f.settle();
+    assert.ok(f.store.data.logs.some((x) => x.level === 'error' && x.message.includes('hook-error')));
+    await f.ask({ chat: undefined });
+    await f.api.run(f.m, 'delegate', { agent: 'a1', title: '交办', text: '处理' });
+    await f.settle();
+  });
+
+test('closed intermediate ask preserves the origin of a live delegation', async (t) => {
+  const { f, run } = await setup(t);
+  const id = (await run('new', spec)).goals[0].id;
+  const mid = await f.ask({ chat: undefined });
+  await f.settle();
+  await f.api.run(f.m, 'delegate', { agent: 'a2', title: '交办', text: '处理' });
+  await f.settle();
+  f.asks.find(mid.topicId)!.state = 'closed';
+  assert.equal((await run('show', {}, 'a3')).goals[0].id, id);
 });

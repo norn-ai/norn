@@ -1,3 +1,4 @@
+import { isRecord, oneOf } from '../store/core.ts';
 import type { NormalizedMessage, ResourceDescriptor } from '@larksuite/channel';
 import type { Person } from '../feishu/contracts.ts';
 import type { Topic } from './contracts.ts';
@@ -17,6 +18,7 @@ export type TopicFields = Pick<
 export type Message = Pick<NormalizedMessage, 'messageId' | 'content'> & {
   resources?: ResourceDescriptor[];
   sender?: Person;
+  source?: 'agent' | 'bridge' | 'schedule';
   context?: string;
   // The message that context already holds, which the context of the thread leaves out.
   contextMessageId?: string;
@@ -46,3 +48,42 @@ export type Inbound = Message &
       | 'createTime'
     >
   >;
+
+// A topic's opener identifies whose work it is, never who wrote an individual input.
+// Keep provenance with the input, beyond the topic's short history of message IDs.
+type InputRole = 'owner' | 'member' | 'agent' | 'bridge' | 'schedule';
+function roleOf(msg: Message): InputRole | undefined {
+  if (msg.source) return msg.source;
+  if (msg.fromAsker) return 'agent';
+  if (!msg.sender) return undefined;
+  return msg.sender.owner ? 'owner' : 'member';
+}
+export function recordedInput(topicId: string, msg: Message) {
+  const prefix = msg.context ? msg.context + '\n\n' : '';
+  const role = roleOf(msg);
+  const source = {
+    topicId,
+    role,
+    ...((role === 'owner' || role === 'member') && msg.sender?.name && { senderName: msg.sender.name }),
+    ...(prefix && { contextLength: prefix.length }),
+  };
+  return { text: prefix + msg.content, ...(role && { source }), ...(msg.resources && { resources: msg.resources }) };
+}
+
+export function readInput(body: unknown) {
+  if (!isRecord(body) || typeof body.text !== 'string') return;
+  const source = body.source;
+  if (
+    !isRecord(source) ||
+    typeof source.topicId !== 'string' ||
+    !oneOf(['owner', 'member', 'agent', 'bridge', 'schedule'], source.role)
+  )
+    return { role: 'unknown' as const, text: body.text };
+  const { topicId, role } = source;
+  const text = body.text.slice(typeof source.contextLength === 'number' ? source.contextLength : 0);
+  let senderName = typeof source.senderName === 'string' ? source.senderName : undefined;
+  if (role === 'agent') senderName = 'Agent';
+  if (role === 'bridge') senderName = 'Bridge';
+  if (role === 'schedule') senderName = '自动化任务';
+  return { role, topicId, text, senderName };
+}

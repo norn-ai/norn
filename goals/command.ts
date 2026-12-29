@@ -128,6 +128,7 @@ function describe(g: Goal) {
     ...g.links.map((l) => l.title + ' ' + l.url),
   ].join('\n');
 }
+const speakers = { owner: '所有者', agent: 'Agent', unknown: '来源不明', bridge: 'Bridge', schedule: '自动化任务' };
 function format(r: Result) {
   if ('goals' in r) return r.goals.map(describe).join('\n\n') || '没有任务。';
   return (
@@ -136,7 +137,7 @@ function format(r: Result) {
         [
           t.title + '（' + t.topicId + '，' + t.chatName + '，' + new Date(t.lastAt).toISOString() + '）',
           '任务：' + (t.goals.map((g) => g.name + ' ' + g.id).join('、') || '无'),
-          ...t.messages.map((m) => (m.role === 'owner' ? '所有者' : 'Agent') + '：' + m.text),
+          ...t.messages.map((m) => speakers[m.role] + '：' + m.text),
         ].join('\n'),
       ),
       ...(r.nextOffset ? ['下一页加 --offset ' + r.nextOffset] : []),

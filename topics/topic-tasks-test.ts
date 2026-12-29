@@ -25,7 +25,7 @@ test('a topic has a task from the moment it begins: its goal and first input are
     assert.equal(v.goal, '请整理周报');
     assert.deepEqual(
       v.inputs.map((i) => [i.ref, i.body]),
-      [['feishu:om_1', { text: '请整理周报' }]],
+      [['feishu:om_1', { source: { topicId: f.store.data.topics[0].id, role: 'owner' }, text: '请整理周报' }]],
     );
     await f.send({
       messageId: 'om_2',
@@ -35,7 +35,11 @@ test('a topic has a task from the moment it begins: its goal and first input are
     });
     await f.settle();
     assert.equal(f.store.data.topics.length, 1);
-    assert.deepEqual(taskView(f).inputs[1].body, { text: '', resources: [{ type: 'image', fileKey: 'k1' }] });
+    assert.deepEqual(taskView(f).inputs[1].body, {
+      source: { topicId: f.store.data.topics[0].id, role: 'owner' },
+      text: '',
+      resources: [{ type: 'image', fileKey: 'k1' }],
+    });
     const t = f.store.data.topics[0];
     f.store.links.forgetTopic(t.id);
     delete t.task;
@@ -80,7 +84,10 @@ test('a later message in the thread is an input of the task before the agent is 
     assert.deepEqual(seen, [['feishu:om_1', 'feishu:om_2']]);
     assert.deepEqual(
       taskView(f).inputs.map((i) => i.body),
-      [{ text: 'one' }, { text: '再做一件事' }],
+      [
+        { source: { topicId: f.t.id, role: 'owner' }, text: 'one' },
+        { source: { topicId: f.t.id, role: 'owner' }, text: '再做一件事' },
+      ],
     );
     f.rt.on.prompt = async () => {
       throw Error('herdr 不可用');
@@ -111,8 +118,8 @@ test('the run of a schedule in mode into is an input of the task of its topic, w
     assert.deepEqual(
       taskView(f).inputs.map((i) => [i.ref, i.body]),
       [
-        ['feishu:om_1', { text: 'one' }],
-        ['feishu:om_bot_1', { text: '回复当前时间' }],
+        ['feishu:om_1', { source: { topicId: t.id, role: 'owner' }, text: 'one' }],
+        ['feishu:om_bot_1', { source: { topicId: t.id, role: 'schedule' }, text: '回复当前时间' }],
       ],
     );
   } finally {

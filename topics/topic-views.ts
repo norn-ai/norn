@@ -1,3 +1,4 @@
+import { readInput } from './inbound.ts';
 import { feishuLink } from './feishu-links.ts';
 import type { FeishuLinks } from './feishu-links.ts';
 import { isRecord } from '../store/core.ts';
@@ -186,16 +187,9 @@ export class TopicViews {
           if ((entry.outputAt ?? -1) >= (entry.inputAt ?? 0)) {
             if (isRecord(entry.output) && typeof entry.output.text === 'string' && !('mentions' in entry.output))
               lastMessage = { senderName: 'Agent', text: entry.output.text };
-          } else if (
-            entry.ref?.startsWith('feishu:') &&
-            isRecord(entry.input) &&
-            typeof entry.input.text === 'string'
-          ) {
-            const message = entry.ref.slice('feishu:'.length);
-            const sender =
-              topic.memberMessages?.find((m) => m.messageId === message)?.sender ??
-              (message === topic.rootId ? topic.opener : undefined);
-            lastMessage = { ...(sender?.name && { senderName: sender.name }), text: entry.input.text };
+          } else if (entry.ref?.startsWith('feishu:')) {
+            const input = readInput(entry.input);
+            if (input) lastMessage = { text: input.text, ...(input.senderName && { senderName: input.senderName }) };
           }
         }
         return [
@@ -219,25 +213,27 @@ export class TopicViews {
     );
   }
 
-  // Only inputs whose sender we can still identify as the owner and replies of the agent.
+  // Never infer an owner reply from the opener or from absence in memberMessages.
   recentMessages(topic: Topic) {
-    const messages: { role: 'owner' | 'agent'; text: string; at: number }[] = [];
+    const messages: { role: 'owner' | 'agent' | 'unknown' | 'bridge' | 'schedule'; text: string; at: number }[] = [];
     const task = this.#store.links.idFor(topic.id);
     if (!task) return messages;
     const tasks = this.#topics.tasks;
     for (const { type, at, data } of tasks.journalBack(task)) {
-      let body: unknown;
       if (type === 'input.added' && typeof data.ref === 'string' && data.ref.startsWith('feishu:')) {
-        const id = data.ref.slice('feishu:'.length);
-        if (!topic.messageIds.includes(id) || topic.memberMessages?.some((m) => m.messageId === id)) continue;
-        body = tasks.inputByRef(task, data.ref)?.body;
+        const input = readInput(tasks.inputByRef(task, data.ref)?.body);
+        if (!input || input.role === 'member') continue;
+        if (input.role === 'unknown') {
+          const id = data.ref.slice('feishu:'.length);
+          if (!topic.messageIds.includes(id) || topic.memberMessages?.some((m) => m.messageId === id)) continue;
+        } else if (input.topicId !== topic.id) continue;
+        messages.push({ role: input.role, text: input.text.slice(0, 2000), at });
       } else if (type === 'output.added' && typeof data.output === 'string') {
-        body = tasks.output(data.output).body;
+        const body = tasks.output(data.output).body;
+        if (isRecord(body) && !('mentions' in body) && typeof body.text === 'string')
+          messages.push({ role: 'agent', text: body.text.slice(0, 2000), at });
       }
-      if (isRecord(body) && !('mentions' in body) && typeof body.text === 'string') {
-        messages.push({ role: type === 'input.added' ? 'owner' : 'agent', text: body.text.slice(0, 2000), at });
-        if (messages.length === 6) break;
-      }
+      if (messages.length === 6) break;
     }
     return messages.reverse();
   }

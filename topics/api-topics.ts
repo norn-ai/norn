@@ -102,6 +102,7 @@ export function beginPrompted(
   {
     title,
     prompt,
+    source,
     key,
     opener,
     asker,
@@ -112,6 +113,7 @@ export function beginPrompted(
   }: {
     title: string;
     prompt: string;
+    source: 'agent' | 'bridge';
     key?: string;
     opener?: Person;
     asker?: Consumer;
@@ -123,7 +125,7 @@ export function beginPrompted(
 ) {
   return topics.begin(a, b, root, {
     title,
-    msg: { messageId: root, content: prompt, ...(asker && { fromAsker: true as const }) },
+    msg: { messageId: root, content: prompt, source, ...(asker && { fromAsker: true as const }) },
     ...(asker && { replyTo: asker }),
     fields: {
       ...(key != null && { openKey: key }),
@@ -228,7 +230,12 @@ export class ApiTopics {
       }
     }
     // The project of the request only made the binding of a chat that had none: a bound chat keeps its own.
-    const topic = beginPrompted(this.topics, a, b, root, { title: r.title, prompt: r.prompt, key: r.key });
+    const topic = beginPrompted(this.topics, a, b, root, {
+      title: r.title,
+      prompt: r.prompt,
+      key: r.key,
+      source: 'bridge',
+    });
     this.store.log('开话题', `${b.name}：经接口开了话题「${r.title}」`);
     return opened(topic, true);
   }

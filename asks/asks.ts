@@ -463,11 +463,17 @@ export class Asks {
     return places;
   }
 
-  // The ask that starts or is open, or the topic, that asker is, or nothing.
-  #placeOf(asker: Consumer): Topic | Ask | undefined {
+  // Only live askers can receive more replies.
+  #placeOf(asker: Consumer) {
+    const place = this.#recordOf(asker);
+    if (place && 'askers' in place && !['starting', 'open'].includes(place.state)) return;
+    return place;
+  }
+
+  // A closed ask no longer receives replies but still identifies where a request originated.
+  #recordOf(asker: Consumer): Topic | Ask | undefined {
     if ('external' in asker) return this.#deps.topics.topicOfConsumer(asker);
-    const ask = this.find(asker.session);
-    return ask && ['starting', 'open'].includes(ask.state) ? ask : undefined;
+    return this.find(asker.session);
   }
 
   // Follow the original request through nested asks and delegations, never a later sender.
@@ -478,7 +484,7 @@ export class Asks {
       if (seen.has(place.id)) return undefined;
       seen.add(place.id);
       const from: Consumer | undefined = place.delegation?.delegator ?? place.asker;
-      place = from && this.#placeOf(from);
+      place = from && this.#recordOf(from);
     }
     return place;
   }
@@ -590,7 +596,7 @@ export class Asks {
   // The topic or the ask that asked or delegated ask, and its title, while it is there.
   #askerOf({ asker }: Ask): { asker?: SessionRef; askerTitle?: string } {
     if (!asker) return {};
-    const there = 'external' in asker ? this.#deps.topics.topicOfConsumer(asker) : this.find(asker.session);
+    const there = this.#recordOf(asker);
     return there ? { asker: sessionRefOf(asker), askerTitle: there.title } : {};
   }
 

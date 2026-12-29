@@ -31,7 +31,7 @@ import { TopicEvents, failedLine } from './topic-events.ts';
 import { OutageNotices } from './outage-notices.ts';
 import { sessionOf } from './topic-detail.ts';
 import { taskWords } from './opened-topics.ts';
-import type { Message, Inbound, TopicFields } from './inbound.ts';
+import { recordedInput, readInput, type Message, type Inbound, type TopicFields } from './inbound.ts';
 import type { Store } from './storage.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { MachineAgents } from '../capabilities/machine-agents.ts';
@@ -420,7 +420,7 @@ export class Topics {
     if (!supported(msg)) return this.unsupported(a, b, msg);
     // The agent is not given an empty message: a bare mention is a request to look at the thread, which the stand-in says.
     const bare = bareMention(msg);
-    if (bare) msg = { ...msg, content: bareMentionText };
+    if (bare) msg = { ...msg, content: bareMentionText, source: 'bridge' };
     // The commands decide about topics and agents, which only an owner does.
     if (sender && !sender.owner && [slash.adopt, slash.release, slash.stop].includes(msg.content.trim())) {
       this.store.log(
@@ -748,7 +748,7 @@ export class Topics {
     return this.queue(t, async () => {
       if (!this.takesInput(t))
         throw Object.assign(Error(`话题「${t.title}」现在不能接收消息`), { code: 'topic_not_open' });
-      this.record(t, msg);
+      this.record(t, { ...msg, source: 'schedule' });
       await this.relay(t, { id: messageInput(msg.messageId), text: msg.content }, { startAgain: true });
     });
   }
@@ -1260,6 +1260,30 @@ export class Topics {
     const earlier = topic.turns?.find((x) => x.id === continued);
     return earlier ? earlier.member : latest;
   }
+  // For decisions about who answered in this turn, a member opener alone is
+  // insufficient. Mixed turns count as member turns. Absent a known sender,
+  // let the caller fall back to the usual actingMember policy.
+  async turnSender(t: Topic): Promise<'member' | 'owner' | undefined> {
+    if (!t.session) return;
+    let state: SessionState;
+    try {
+      state = await this.deps.sessions.get(t.session);
+    } catch {
+      return;
+    }
+    const inputs = [...state.current, ...state.queued];
+    if (memberAmong(t, inputs)) return 'member';
+    let owner = false;
+    for (const input of inputs) {
+      const message = messageOfInput(input);
+      if (!message) continue;
+      const recorded = readInput(this.#inputOf(t, 'feishu:' + message)?.body);
+      if (recorded?.role === 'member') return 'member';
+      if (recorded?.role === 'owner') owner = true;
+    }
+    if (owner) return 'owner';
+  }
+
   // Records the turn of the agent of topic t that event ended, with whom it was for (see actingMember): the member whose message it took, or
   // for a turn that went on with an earlier one, whom that one was for, the latest member who talked when the topic has not recorded it. Only
   // a topic where a member talked records its turns, and only those that the runtime names.
@@ -1314,12 +1338,7 @@ export class Topics {
       // longer stands (see TopicTasks.takeReport).
       if (this.deps.tasks.state(task) !== 'open') this.deps.tasks.reopen(task, 'the owner wrote again');
       this.store.links.takeReport(t.id);
-      const recordedText = msg.context ? `${msg.context}\n\n${msg.content}` : msg.content;
-      this.deps.tasks.addInput(
-        task,
-        { text: recordedText, ...(msg.resources && { resources: msg.resources }) },
-        'feishu:' + msg.messageId,
-      );
+      this.deps.tasks.addInput(task, recordedInput(t.id, msg), 'feishu:' + msg.messageId);
     } catch (e) {
       this.store.log('话题任务', `${agentNameOf(t)}：未能记录消息，${brief(e)}`, 'error');
     }
