@@ -410,31 +410,108 @@ for (const when of ['open', 'wake']) {
     });
   }
 }
-for (const targetLead of [false, true]) {
-  test('upgrade and native merge agree on lead and earlier changes, target lead=' + targetLead, (t) => {
-    for (const old of [true, false]) {
-      const { f, db } = database(t);
-      f.lead();
-      const target = f.store.create(b, { name: '目标', goal: '合并' }, 'B');
-      if (targetLead) f.store.assign(b, target, 'B');
-      f.store.edit(owner, f.id, { head: '合并前' });
-      if (old) {
-        db.prepare('insert or ignore into goal_places select ?,topicId,membership from goal_places where goalId=?').run(
-          target,
-          f.id,
-        );
-        db.prepare('delete from goal_places where goalId=?').run(f.id);
-        db.prepare('update goals set merged=? where id=?').run(target, f.id);
-        legacy(db, target, 'merge', f.id, target);
-        f.at(3);
-      } else f.store.merge(owner, f.id, target);
-      f.restart();
-      const topic = targetLead ? 'B' : 'A';
-      assert.equal(f.store.read(target).leadTopicId, topic);
-      assert.equal(db.prepare('select leadTopicId from goals where id=?').get(f.id)!.leadTopicId, null);
-      f.at(3);
-      assert.ok(f.store.prepareWake(target, topic)?.text.includes('合并前'));
+test('upgrade without a lead never reads history', (t) => {
+  const { f, db } = database(t);
+  legacy(db, f.id, 'edit', 'head', '首次升级');
+  const calls = t.mock.method(DatabaseSync.prototype, 'prepare');
+  f.restart();
+  const queries = calls.mock.calls.map((call) => String(call.arguments[0]));
+  calls.mock.restore();
+  assert.deepEqual(
+    queries.filter((sql) => /from goal_history\b/i.test(sql)),
+    [],
+  );
+  f.lead();
+  f.restart();
+  assert.equal(f.wake(60), undefined);
+});
+
+test('upgrade skips unrelated history and keeps ordinary changes for the lead', (t) => {
+  const { f, db } = database(t);
+  f.lead();
+  const other = f.store.create(b, { name: '其他', goal: '核对' }, 'B');
+  legacy(db, f.id, 'edit', 'name', '新版');
+  legacy(db, f.id, 'link', 'https://example.org', '记录');
+  legacy(db, other, 'edit', 'head', '其他变化');
+  const last = db.prepare('select max(rowid) as id from goal_history').get()!;
+  f.restart();
+  assert.equal(db.prepare('select 1 from goal_changes where historyId=?').get(last.id), undefined);
+  const text = f.wake(3)!;
+  assert.ok(text.includes('新版') && text.includes('记录'));
+  assert.ok(!text.includes('其他变化'));
+  const parse = t.mock.method(JSON, 'parse');
+  f.restart();
+  const count = parse.mock.callCount();
+  parse.mock.restore();
+  assert.equal(count, 0);
+  assert.equal(f.wake(63), undefined);
+});
+
+for (const change of [
+  'another member',
+  'remove and restore',
+  'end and reopen',
+  'merge',
+  'merge and remove',
+  'merge after return',
+  'merge then reopen',
+]) {
+  test('upgrade cancels the lead and draft until reassignment after ' + change, (t) => {
+    const { f, db } = database(t);
+    f.lead();
+    const target = f.store.create(b, { name: '目标', goal: '合并' }, 'B');
+    f.change();
+    f.at(2);
+    assert.ok(f.store.prepareWake(f.id, 'A'));
+    const targetLed = change.startsWith('merge') && change !== 'merge after return';
+    if (targetLed) f.store.assign(b, target, 'B');
+    if (change === 'remove and restore' || change === 'merge after return') {
+      db.prepare("update goal_places set membership='owner_added' where goalId=? and topicId='A'").run(f.id);
+      legacy(db, f.id, 'place', 'A', 'owner_removed');
+      legacy(db, f.id, 'place', 'A', 'owner_added');
     }
+    if (change.startsWith('merge')) {
+      db.prepare('insert or ignore into goal_places select ?,topicId,membership from goal_places where goalId=?').run(
+        target,
+        f.id,
+      );
+      db.prepare('delete from goal_places where goalId=?').run(f.id);
+      db.prepare('update goals set merged=? where id=?').run(target, f.id);
+      legacy(db, target, 'merge', f.id, target);
+      if (change === 'merge then reopen') {
+        legacy(db, target, 'state', target, { state: 'done' });
+        legacy(db, target, 'state', target, { state: 'open' });
+      }
+      if (change === 'merge and remove') {
+        db.prepare("update goal_places set membership='owner_removed' where goalId=? and topicId='B'").run(target);
+        legacy(db, target, 'place', 'B', 'owner_removed');
+      }
+    } else if (change === 'another member') {
+      db.prepare("delete from goal_places where goalId=? and topicId='B'").run(f.id);
+      legacy(db, f.id, 'place', 'B', null);
+    } else if (change === 'end and reopen') {
+      legacy(db, f.id, 'state', f.id, { state: 'done' });
+      legacy(db, f.id, 'state', f.id, { state: 'open' });
+    }
+    const n = f.store.history().length;
+    f.restart();
+    assert.deepEqual(f.store.leads(), []);
+    for (const table of ['goal_watches', 'goal_wake_attempts', 'goal_removed_leads'])
+      assert.equal(db.prepare('select 1 from ' + table).get(), undefined);
+    const repairs = f.store
+      .history()
+      .slice(n)
+      .flatMap((r) => r.changes);
+    assert.ok(repairs.some((c) => c.kind === 'lead' && c.goalId === f.id && !c.after));
+    if (targetLed) assert.ok(repairs.some((c) => c.kind === 'lead' && c.goalId === target && !c.after));
+    f.restart();
+    assert.equal(f.wake(60), undefined);
+    const id = f.store.resolve(f.id);
+    assert.equal(f.store.prepareWake(id, 'B'), undefined);
+    f.lead();
+    f.change();
+    f.at(62);
+    assert.ok(f.store.prepareWake(id, 'A')?.text.includes('进度60'));
   });
 }
 test('ending a goal releases its lead even if new work reopens it immediately', () => {
@@ -594,28 +671,20 @@ test('an unavailable delivery record suppresses a retry until the next change', 
   assert.notEqual(s.prepareWake(f.id, 'A')!.id, draft.id);
 });
 
-for (const mode of ['move back', 'save', 'old version']) {
+for (const mode of ['move back', 'save']) {
   test('owner undo restores the lead and respects the last delivery after restart: ' + mode, (t) => {
-    const { f, db } = database(t);
+    const { f } = database(t);
     f.lead();
     f.change();
     assert.ok(f.wake(2));
     f.at(3);
     const other = f.store.create(b, { name: '另一个', goal: '核对' }, 'B');
-    if (mode === 'old version') {
-      db.prepare("update goal_places set membership='owner_removed' where goalId=? and topicId='A'").run(f.id);
-      legacy(db, f.id, 'place', 'A', 'owner_removed', f.now());
-    } else f.store.move(owner, f.id, 'A', mode === 'move back' ? other : null);
+    f.store.move(owner, f.id, 'A', mode === 'move back' ? other : null);
     f.restart();
     assert.equal(f.store.read(f.id).leadTopicId, undefined);
     assert.equal(f.store.read(other).leadTopicId, undefined);
     if (mode === 'move back') f.store.move(owner, other, 'A', f.id);
-    else if (mode === 'save') f.store.save({ goalId: f.id, fields: {}, topicIds: ['A'], todos: [], links: [] });
-    else {
-      db.prepare("update goal_places set membership='owner_added' where goalId=? and topicId='A'").run(f.id);
-      legacy(db, f.id, 'place', 'A', 'owner_added', f.now());
-      f.restart();
-    }
+    else f.store.save({ goalId: f.id, fields: {}, topicIds: ['A'], todos: [], links: [] });
     assert.equal(f.store.read(f.id).leadTopicId, 'A');
     assert.ok(
       f.store

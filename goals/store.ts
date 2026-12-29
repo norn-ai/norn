@@ -90,6 +90,7 @@ create table if not exists goal_links(goalId text,url text,title text not null,p
 create table if not exists goal_places(goalId text,topicId text,membership text not null,primary key(goalId,topicId));
 create index if not exists goal_places_by_topic on goal_places(topicId);
 create table if not exists goal_removed_leads(goalId text primary key, topicId text not null);
+create table if not exists goal_history_cursor(id integer primary key, through integer not null);
 create table if not exists goal_history(at integer not null,actor text not null,changes text not null);
 `;
 
@@ -107,43 +108,41 @@ export class GoalStore {
     this.#db.exec(schema);
     this.#wakes = new WakeRecords(this.#db, (id) => this.#todos(id), acceptedAt);
     this.#now = now;
-    this.#wakes.recover(now());
     this.#recover();
   }
 
-  // The largest indexed audit row is a durable watermark. Both halves of a
-  // normal write commit together. Only a rollback can leave an unindexed tail.
-  #indexedThrough() {
-    return Number(this.#db.prepare('select max(historyId) as n from goal_changes').get()!.n);
-  }
-
   #recover() {
-    const last = Number(this.#db.prepare('select max(rowid) as n from goal_history').get()!.n);
-    if (last === this.#indexedThrough()) return this.#checkLeads();
+    // Include merged sources here. Old versions leave their assignments intact.
+    const db = this.#db;
+    const assigned = db.prepare('select id from goals where leadTopicId is not null').all();
+    if (!assigned.length) return;
+    this.#wakes.recover(this.#now());
+    const last = Number(db.prepare('select max(rowid) as n from goal_history').get()!.n);
+    const seen = Math.max(
+      Number(db.prepare('select max(historyId) as n from goal_changes').get()!.n),
+      Number(db.prepare('select through from goal_history_cursor').get()?.through ?? 0),
+    );
+    if (last === seen) return this.#checkLeads();
+    const leads = new Set(assigned.map((r) => r.id));
     this.#write({ system: true }, (w) => {
-      const history = this.#db.prepare('select rowid,at,actor,changes from goal_history where rowid>? order by rowid');
-      for (const row of history.iterate(this.#indexedThrough())) {
+      const history = db.prepare('select rowid,at,actor,changes from goal_history where rowid>? order by rowid');
+      for (const row of history.iterate(seen)) {
+        if (!leads.size) break;
         const changes: Change[] = JSON.parse(String(row.changes));
-        this.#wakes.modified(Number(row.rowid), Number(row.at), JSON.parse(String(row.actor)), changes);
-        const via = changes.some((c) => c.kind === 'merge') ? 'merge' : 'place';
-        for (const change of changes) this.#recoverLead(w, change, via);
-        // A restored lead follows the changes made after the undo, including
-        // later edits in the same stretch of old-version history.
-        if (w.startWatching) {
-          this.#wakes.start(w.startWatching, Number(row.at));
-          delete w.startWatching;
+        for (const c of changes) {
+          if (c.kind === 'merge' && leads.delete(c.item)) this.#endLead(w, c.item);
+          if (!leads.has(c.goalId)) continue;
+          if (['merge', 'place', 'state'].includes(c.kind)) {
+            leads.delete(c.goalId);
+            this.#endLead(w, c.goalId);
+          } else this.#wakes.modified(Number(row.rowid), Number(row.at), JSON.parse(String(row.actor)), [c]);
         }
       }
+      // Even a tail consisting entirely of unrelated changes has been checked.
+      db.prepare('insert or replace into goal_history_cursor values(1,?)').run(last);
       this.#clearInvalid(w);
     });
     this.#wakes.due(this.leads(), this.#now());
-  }
-
-  // Replay changes to the assignment in the order the old version saw them.
-  #recoverLead(w: Write, { kind, goalId, item, after }: Change, via: 'merge' | 'place') {
-    if (kind === 'merge') return this.#mergeLead(w, item, goalId);
-    if (kind === 'place') this.#membershipLead(w, goalId, item, after as Membership | null, via);
-    if (kind === 'state' && (after as { state: State }).state !== 'open') this.#endLead(w, goalId);
   }
 
   #invalidLeads(id?: string) {
@@ -454,19 +453,19 @@ export class GoalStore {
     if (agent && before === 'owner_removed') throw Error('所有者已移走这个话题，只有所有者可以加回');
     if (agent && before === 'owner_added' && after === null) throw Error('所有者加入的话题只有所有者可以移走');
     if (agent && before === 'owner_added') return;
-    this.#setMembership(w, id, topic, before, after, 'place');
+    // Only explicit owner moves are reversible. Merging the same memberships
+    // must not restore a former lead.
+    if (after === 'owner_removed' && this.#lead(id) === topic)
+      this.#db.prepare('insert into goal_removed_leads values(?,?)').run(id, topic);
+    this.#setMembership(w, id, topic, before, after);
+    if (after !== 'owner_added') return;
+    const undo = this.#db.prepare('select 1 from goal_removed_leads where goalId=? and topicId=?').get(id, topic);
+    if (undo && this.#setLead(w, id, topic)) w.startWatching = id;
   }
-  #setMembership(
-    w: Write,
-    id: string,
-    topic: string,
-    before: Membership | null,
-    after: Membership | null,
-    via: 'merge' | 'place',
-  ) {
+  #setMembership(w: Write, id: string, topic: string, before: Membership | null, after: Membership | null) {
     if (after) this.#db.prepare('insert or replace into goal_places values(?,?,?)').run(id, topic, after);
     else this.#db.prepare('delete from goal_places where goalId=? and topicId=?').run(id, topic);
-    this.#membershipLead(w, id, topic, after, via);
+    if ((!after || after === 'owner_removed') && this.#lead(id) === topic) this.#setLead(w, id, null);
     w.changes.push({ goalId: id, kind: 'place', item: topic, before, after });
   }
   inherit(actor: Actor, parent: string, child: string, resident: boolean) {
@@ -481,21 +480,6 @@ export class GoalStore {
       const id = String(rows[0].goalId);
       if (!this.#membership(id, child)) this.#place(w, id, child, 'agent_added');
     });
-  }
-
-  // Only an explicit owner move can be undone. A merge can produce the
-  // same membership values without the owner moving this topic.
-  #membershipLead(w: Write, id: string, topic: string, after: Membership | null, via: 'merge' | 'place') {
-    if (!after || after === 'owner_removed') {
-      if (this.#lead(id) !== topic) return;
-      if (via === 'place' && after === 'owner_removed')
-        this.#db.prepare('insert into goal_removed_leads values(?,?)').run(id, topic);
-      this.#setLead(w, id, null);
-      return;
-    }
-    if (after !== 'owner_added') return;
-    const undo = this.#db.prepare('delete from goal_removed_leads where goalId=? and topicId=?').run(id, topic);
-    if (undo.changes && via === 'place' && this.#setLead(w, id, topic)) w.startWatching = id;
   }
 
   #forgetRemovedLead(id: string) {
@@ -570,9 +554,7 @@ export class GoalStore {
     this.#wakes.recover(w.at, id);
     this.#wakes.recover(w.at, target);
     const source = this.#lead(id);
-    if (source && !this.#lead(target) && this.ids(source).includes(this.resolve(target))) {
-      this.#setLead(w, target, source);
-    }
+    if (source && !this.#lead(target) && this.ids(source).includes(target)) this.#setLead(w, target, source);
     if (!this.#lead(target)) this.#wakes.stop(id);
     this.#wakes.merge(id, target);
     this.#endLead(w, id);
@@ -583,7 +565,10 @@ export class GoalStore {
       const topic = String(row.topicId);
       const old = this.#membership(target, topic);
       const membership = mergedMembership(row.membership as Membership, old);
-      if (old !== membership) this.#setMembership(w, target, topic, old, membership, 'merge');
+      if (old === membership) continue;
+      if (membership === 'owner_added')
+        db.prepare('delete from goal_removed_leads where goalId=? and topicId=?').run(target, topic);
+      this.#setMembership(w, target, topic, old, membership);
     }
     db.prepare('delete from goal_places where goalId=?').run(id);
   }
