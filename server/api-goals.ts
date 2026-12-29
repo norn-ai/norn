@@ -78,10 +78,12 @@ export class ApiGoals {
 
   async list(ids?: string[]) {
     const { pending, views, links } = this.#deps;
-    const todos = this.#pending((await pending.list()).items);
+    const { items, missing } = await pending.list();
+    const todos = this.#pending(items);
     const goals = (ids ?? this.#db.list(true)).map((id) => this.#db.read(id, todos));
     const places = views.places(new Set(goals.flatMap((g) => g.topicIds)), links);
     return {
+      ...(missing && { missing }),
       goals: goals.map(({ topicIds, ...g }) => ({ ...g, places: topicIds.flatMap((id) => places.get(id) ?? []) })),
     };
   }

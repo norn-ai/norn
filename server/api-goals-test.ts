@@ -189,7 +189,7 @@ test('polling uses cached locations, batch message previews and ephemeral pendin
     views: topicViewsOf(f),
     links,
     asks: f.asks,
-    pending: { list: async () => ({ items }) },
+    pending: { list: async () => ({ items, missing: ['permission', 'question'] }) },
   });
   const reads = wholeReads(f.tasks);
   f.tasks.lastInput = () => {
@@ -200,6 +200,7 @@ test('polling uses cached locations, batch message previews and ephemeral pendin
   };
   const read = async () => (await api.list()).goals[0];
   const first = await read();
+  assert.deepEqual((await api.list()).missing, ['permission', 'question']);
   assert.equal(first.id, id);
   assert.equal(first.group, 'waiting_owner');
   assert.equal(first.since, 1);
