@@ -1137,7 +1137,12 @@ export class DurableRuntime implements AgentRuntime {
       this.#verified.set(p.process, server);
     }
   }
+  // Makes sure that the runtime still holds the agent of p, and claims it again when it was away from the foreground meanwhile.
+  //
+  // This is not for a process that is being closed or let go of. Its agent may be let go of already, and a claim made now would stay when
+  // the process ends. What is left to do for it is for cleanup, which needs no verified agent.
   async #verify(p: Registration) {
+    if (p.cleanup) return;
     const agent = (await this.#snapshot()).agents.find((a) => same(p, a));
     if (!agent) {
       await this.#retire(p);

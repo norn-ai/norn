@@ -276,9 +276,10 @@ export class RuntimeStore {
       // cutover is done on every machine and nothing reads it any more (see docs/releases.md, 「最早能更新上来的发布版」).
       db.exec('drop table if exists cutover');
       db.exec("update deliveries set status='unknown' where status='sending'");
-      // A client up to 8ea1a12 did not save the claims of its processes. Each of these had asked for one.
+      // A client up to 8ea1a12 did not save the claims of its processes. Each of these had asked for one, and those whose stream it was
+      // about to close (closePending) had given it up before.
       db.exec(`
-        update processes set record=json_set(record,'$.claim',json('true'))
+        update processes set record=json_set(record,'$.claim',json(iif(json_type(record,'$.closePending') is null,'true','false')))
         where json_extract(record,'$.state') in ('claiming','claimed','live','cleanup') and json_type(record,'$.claim') is null
       `);
       // The events are kept forever, and exitReason looks for the end of single processes among them.

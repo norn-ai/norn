@@ -7794,6 +7794,81 @@ test('what turns on the remote answers of an agent after the runtime let go of i
   await f.restart();
   assert.equal(f.state.agents[0].remote_answers, true);
 });
+// What herdr tells about the agent when the stream is opened again: nothing new, or that the agent left the foreground and came back, which
+// turns its remote answers off.
+const reopened: Record<string, number> = { 'as it was': 0, 'back in the foreground': 1 };
+for (const [how, epochs] of Object.entries(reopened))
+  test(`an agent that was let go of stays so when its last records can be read only after a restart of the client, with the agent ${how}`, async (t) => {
+    const { f, process } = await takenOver(t);
+    f.state.after = (m) => {
+      if (m === 'pane.set_remote_answers') f.state.unverified.add(log);
+    };
+    await assert.rejects(f.runtime.detach(process), /continuity_unverified/);
+    assert.equal(claimed(f, 'term1'), false);
+    f.state.after = (m, r) => {
+      if (m === 'agent.events.open') r.result.stream.binding.epoch += epochs;
+    };
+    f.options.automatic = true;
+    await f.restart();
+    f.state.unverified.clear();
+    for (let i = 0; i < 120 && !exitsOf(f, process).length; i++) await delay(100);
+    assert.deepEqual(
+      exitsOf(f, process).map((e) => e.reason),
+      ['detached'],
+    );
+    assert.equal(claimed(f, 'term1'), false);
+    const next = await f.runtime.attach(await select(f.runtime, 'w1:p1'), 'again');
+    assert.deepEqual(await held(f), [['w1:p1', next.process]]);
+  });
+test('an agent that was let go of stays so when someone has the runtime try again to read its stream', async (t) => {
+  const { f, process } = await takenOver(t);
+  f.state.before = (m) =>
+    m === 'agent.events' ? { error: { code: 'cursor_expired', message: 'rejected' } } : undefined;
+  await assert.rejects(f.runtime.collect());
+  f.state.before = (m) => (m === 'agent.events.close' ? null : undefined);
+  await assert.rejects(f.runtime.detach(process));
+  f.state.before = () => undefined;
+  f.state.after = (m, r) => {
+    if (m === 'agent.events.open') r.result.stream.binding.epoch++;
+  };
+  await f.runtime.retry(process);
+  await f.runtime.collect();
+  assert.deepEqual(
+    exitsOf(f, process).map((e) => e.reason),
+    ['detached'],
+  );
+  assert.equal(claimed(f, 'term1'), false);
+});
+// How the client from before had let go of the agent when it stopped: it saved closePending only after that.
+const closingStream: Record<NonNullable<Registration['closePending']>, (f: Fixture) => Promise<unknown>> = {
+  drain: () => Promise.resolve(),
+  gap: async (f) => {
+    f.state.before = (m) =>
+      m === 'agent.events' ? { error: { code: 'cursor_expired', message: 'rejected' } } : undefined;
+    await assert.rejects(f.runtime.collect());
+  },
+};
+for (const [pending, arrange] of Object.entries(closingStream))
+  test(`an agent that a client from before had let go of is left alone when its stream is closed after the update (${pending})`, async (t) => {
+    const { f, process } = await takenOver(t);
+    await arrange(f);
+    f.state.before = (m) => (m === 'agent.events.close' ? null : undefined);
+    await assert.rejects(f.runtime.detach(process));
+    assert.equal(f.runtime.store.get('process', process)?.closePending, pending);
+    await f.runtime.stop();
+    const db = new DatabaseSync(f.file);
+    db.exec("update processes set record=json_remove(record,'$.claim','$.seenOn')");
+    db.close();
+    f.state.before = () => undefined;
+    // An agent call of herdr.
+    f.state.agents[0].remote_answers = true;
+    await f.restart();
+    assert.deepEqual(
+      exitsOf(f, process).map((e) => e.reason),
+      ['detached'],
+    );
+    assert.equal(claimed(f, 'term1'), true);
+  });
 test('of two processes in one terminal the one that ended does not let go of the agent for the other', async (t) => {
   const { f, process } = await takenOver(t);
   // A client from before could take over the next agent of a terminal while the process of the last one was not over.
