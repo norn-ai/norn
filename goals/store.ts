@@ -103,6 +103,51 @@ export class GoalStore {
     this.#db.exec(schema);
     this.#wakes = new WakeRecords(this.#db, (id) => this.#todos(id));
     this.#now = now;
+    this.#recover();
+  }
+
+  // The largest indexed audit row is a durable watermark. Both halves of a
+  // normal write commit together. Only a rollback can leave an unindexed tail.
+  #indexedThrough() {
+    return Number(this.#db.prepare('select max(historyId) as n from goal_changes').get()!.n);
+  }
+
+  #recover() {
+    const last = Number(this.#db.prepare('select max(rowid) as n from goal_history').get()!.n);
+    if (last === this.#indexedThrough()) return this.#checkLeads();
+    this.#write({ system: true }, (w) => {
+      const history = this.#db.prepare('select rowid,at,actor,changes from goal_history where rowid>? order by rowid');
+      for (const row of history.iterate(this.#indexedThrough())) {
+        const changes: Change[] = JSON.parse(String(row.changes));
+        this.#wakes.modified(Number(row.rowid), Number(row.at), JSON.parse(String(row.actor)), changes);
+        for (const change of changes) this.#recoverLead(w, change);
+      }
+      this.#clearInvalid(w);
+    });
+    this.#wakes.due(this.leads(), this.#now());
+  }
+
+  // Replay releases as well as merges in audit order. Reopening a goal or
+  // adding a removed topic later does not restore a previous assignment.
+  #recoverLead(w: Write, { kind, goalId, item, after }: Change) {
+    if (kind === 'merge') return this.#mergeLead(w, item, goalId);
+    if (kind === 'place' && (!after || after === 'owner_removed') && this.#lead(goalId) === item)
+      this.#setLead(w, goalId, null);
+    if (kind === 'state' && (after as { state: State }).state !== 'open') this.#setLead(w, goalId, null);
+  }
+
+  #invalidLeads(id?: string) {
+    const sql = `select id from goals where leadTopicId is not null
+      ${id === undefined ? '' : 'and id=?'}
+      and (state!='open' or merged is not null or not exists (
+        select 1 from goal_places where goalId=goals.id and topicId=goals.leadTopicId and membership!='owner_removed'))`;
+    return this.#db.prepare(sql).all(...(id === undefined ? [] : [id]));
+  }
+  #clearInvalid(w: Write, id?: string) {
+    for (const row of this.#invalidLeads(id)) this.#setLead(w, String(row.id), null);
+  }
+  #checkLeads(id?: string) {
+    if (this.#invalidLeads(id).length) this.#write({ system: true }, (w) => this.#clearInvalid(w, id));
   }
 
   #write<T>(actor: Actor, fn: (w: Write) => T) {
@@ -293,6 +338,7 @@ export class GoalStore {
       .prepare('update goals set state=?,endedAt=?,endedByOwner=? where id=?')
       .run(state, state === 'open' ? null : w.at, Number(endedByOwner), id);
     w.changes.push({ goalId: id, kind: 'state', item: id, before, after: { state, reason, endedByOwner } });
+    if (state !== 'open') this.#setLead(w, id, null);
   }
 
   add(actor: Actor, id: string, todo: NewTodo, member = false) {
@@ -427,7 +473,11 @@ export class GoalStore {
   assign(actor: Actor, key: string, topic: string | null) {
     this.#write(actor, (w) => {
       const id = this.resolve(key);
-      if (topic) this.#place(w, id, topic, addition(actor));
+      if (topic) {
+        if (this.#db.prepare('select state from goals where id=?').get(id)!.state !== 'open')
+          throw Error('任务已经结束，请先重新打开任务');
+        this.#place(w, id, topic, addition(actor));
+      }
       if (this.#setLead(w, id, topic) && topic) w.startWatching = id;
     });
   }
@@ -456,9 +506,11 @@ export class GoalStore {
     this.#wakes.record(topicId, event);
   }
   prepareWake(id: string, topic: string, title = (key: string) => key) {
+    this.#checkLeads(id);
     return this.#wakes.prepare(id, topic, this.#now(), title);
   }
   wakesDue(leads: { id: string; topicId: string }[]) {
+    this.#checkLeads();
     return this.#wakes.due(leads, this.#now());
   }
   ackWake(id: string, input: string) {
@@ -466,7 +518,7 @@ export class GoalStore {
   }
   #mergeLead(w: Write, id: string, target: string) {
     const source = this.#lead(id);
-    if (source && !this.#lead(target) && this.ids(source).includes(target)) {
+    if (source && !this.#lead(target) && this.ids(source).includes(this.resolve(target))) {
       this.#setLead(w, target, source);
     }
     if (!this.#lead(target)) this.#wakes.stop(id);
@@ -499,11 +551,12 @@ export class GoalStore {
       db.prepare('update goal_todos set goalId=? where goalId=?').run(target, id);
       db.prepare('insert or ignore into goal_links select ?,url,title from goal_links where goalId=?').run(target, id);
       this.#mergeMemberships(w, id, target);
-      this.#mergeLead(w, id, target);
       db.prepare('delete from goal_links where goalId=?').run(id);
       db.prepare('update goals set merged=? where id=? or merged=?').run(target, id, id);
       w.changes.push({ goalId: target, kind: 'merge', item: id, before, after: target });
       if (before.todos.some((t) => !t.done)) this.#state(w, target, 'open');
+      this.#mergeLead(w, id, target);
+      this.#clearInvalid(w, target);
     });
   }
 }

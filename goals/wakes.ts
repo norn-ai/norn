@@ -7,7 +7,7 @@ const minute = 60000;
 const minimum = 10 * minute;
 const maxEntries = 30;
 // The same filter controls both the quiet period and the quoted changes.
-const visible = "kind!='owner' and (topicId is not ? or kind='link')";
+const visible = "kind not in ('owner','repair') and (topicId is not ? or kind='link')";
 const progressCandidate = "kind in ('owner','ownerEdit','link') or completed is not null";
 export type Activity = { kind: 'turn' | 'link' | 'owner'; at: number; key: string; text?: string };
 type Title = (id: string) => string;
@@ -96,8 +96,12 @@ export class WakeRecords {
     if ('session' in actor) who = '会话 ' + actor.session;
     const insert = this.#db.prepare(`insert into goal_changes(goalId,topicId,at,kind,text,historyId,actor,completed)
         values(?,?,?,?,?,?,?,?)`);
+    // Restoring an assignment after rollback is audited, but the actual
+    // merge or removal already sets the start of the quiet period.
+    let kind = 'edit';
+    if ('owner' in actor) kind = 'ownerEdit';
+    if ('system' in actor) kind = 'repair';
     for (const change of changes) {
-      const kind = 'owner' in actor ? 'ownerEdit' : 'edit';
       insert.run(change.goalId, topic, at, kind, describe(change), historyId, who, completed(change));
     }
   }

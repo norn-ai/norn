@@ -349,3 +349,100 @@ test('a backlog only resolves titles for the latest digest entries, never for th
   assert.ok(calls <= 30);
   assert.ok(digest.text.includes('回复299') && digest.text.includes('270 条'));
 });
+
+// d3de3c7 edits the goal and appends a three-column audit row. It knows
+// nothing about the change index or lead assignments.
+function legacy(db: DatabaseSync, id: string, kind: string, item: string, after: unknown, at = minute) {
+  const changes = [{ goalId: id, kind, item, before: null, after }];
+  db.prepare('insert into goal_history values(?,?,?)').run(at, JSON.stringify(owner), JSON.stringify(changes));
+}
+
+test('upgrade indexes only missing history and refreshes outstanding work once', (t) => {
+  const { f, db } = database(t);
+  f.lead();
+  db.prepare("update goals set head='旧版修改' where id=?").run(f.id);
+  legacy(db, f.id, 'edit', 'head', '旧版修改');
+  const todo = { id: 'legacy', text: '继续检查', who: { kind: 'agent' }, askedAt: minute };
+  db.prepare('insert into goal_todos values(?,?,?,null)').run(todo.id, f.id, JSON.stringify(todo));
+  legacy(db, f.id, 'todo', todo.id, todo);
+  f.at(1);
+  f.restart();
+  assert.equal(db.prepare('select work from goal_watches where goalId=?').get(f.id)!.work, 'active');
+  assert.equal(f.wake(2), undefined);
+  const text = f.wake(3);
+  assert.ok(text?.includes('旧版修改') && text.includes('继续检查'));
+  const parse = t.mock.method(JSON, 'parse');
+  f.restart();
+  const count = parse.mock.callCount();
+  parse.mock.restore();
+  assert.equal(count, 0);
+  assert.equal(f.wake(22), undefined);
+  assert.ok(f.wake(23)?.includes('继续检查'));
+});
+
+for (const when of ['open', 'wake']) {
+  for (const invalid of ['removed', 'ended', 'merged']) {
+    test(when + ' clears and audits an invalid lead and pending wake: ' + invalid, (t) => {
+      const { f, db } = database(t);
+      f.lead();
+      f.change();
+      f.at(2);
+      assert.ok(f.store.prepareWake(f.id, 'A'));
+      const other = f.store.create(b, { name: '其他', goal: '验收' }, 'B');
+      if (invalid === 'removed')
+        db.prepare("update goal_places set membership='owner_removed' where goalId=? and topicId='A'").run(f.id);
+      if (invalid === 'ended') db.prepare("update goals set state='done' where id=?").run(f.id);
+      if (invalid === 'merged') db.prepare('update goals set merged=? where id=?').run(other, f.id);
+      const n = f.store.history().length;
+      if (when === 'open') f.restart();
+      else assert.equal(f.store.prepareWake(f.id, 'A'), undefined);
+      assert.equal(db.prepare('select leadTopicId from goals where id=?').get(f.id)!.leadTopicId, null);
+      assert.equal(db.prepare('select 1 from goal_watches where goalId=?').get(f.id), undefined);
+      assert.equal(f.store.history().length, n + 1);
+      assert.ok(
+        f.store
+          .history()
+          .at(-1)!
+          .changes.some((c: any) => c.kind === 'lead' && c.before === 'A' && c.after === null),
+      );
+      f.restart();
+      assert.equal(f.store.history().length, n + 1);
+    });
+  }
+}
+for (const targetLead of [false, true]) {
+  test('upgrade and native merge agree on lead and earlier changes, target lead=' + targetLead, (t) => {
+    for (const old of [true, false]) {
+      const { f, db } = database(t);
+      f.lead();
+      const target = f.store.create(b, { name: '目标', goal: '合并' }, 'B');
+      if (targetLead) f.store.assign(b, target, 'B');
+      f.store.edit(owner, f.id, { head: '合并前' });
+      if (old) {
+        db.prepare('insert or ignore into goal_places select ?,topicId,membership from goal_places where goalId=?').run(
+          target,
+          f.id,
+        );
+        db.prepare('delete from goal_places where goalId=?').run(f.id);
+        db.prepare('update goals set merged=? where id=?').run(target, f.id);
+        legacy(db, target, 'merge', f.id, target);
+        f.at(3);
+      } else f.store.merge(owner, f.id, target);
+      f.restart();
+      const topic = targetLead ? 'B' : 'A';
+      assert.equal(f.store.read(target).leadTopicId, topic);
+      assert.equal(db.prepare('select leadTopicId from goals where id=?').get(f.id)!.leadTopicId, null);
+      f.at(3);
+      assert.ok(f.store.prepareWake(target, topic)?.text.includes('合并前'));
+    }
+  });
+}
+test('ending a goal releases its lead even if new work reopens it immediately', () => {
+  const f = fixture();
+  f.lead();
+  f.store.state(owner, f.id, 'done');
+  assert.equal(f.store.read(f.id).leadTopicId, undefined);
+  assert.throws(() => f.lead());
+  f.add('新问题');
+  assert.equal(f.store.read(f.id).leadTopicId, undefined);
+});
