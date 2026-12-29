@@ -870,3 +870,13 @@ test('the timer of the agent schedules checks for expired cards every interval f
     fs.rmSync(dir, { recursive: true });
   }
 });
+
+test('a proposal of an unbound topic cannot be confirmed while cleanup is pending', async (t) => {
+  const f = agentsFixture();
+  t.after(f.close);
+  const topic = await openTopic(f, 'om_1');
+  const { proposal } = await f.call('add', weekdays930);
+  topic.going = true;
+  await assert.rejects(f.agents.decide(proposal.id, { action: 'confirm' }), { code: 'settled' });
+  assert.equal(f.store.data.schedules.length, 0);
+});

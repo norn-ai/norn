@@ -8,20 +8,19 @@ export function latest<T extends Pick<Topic, 'createdAt'>>(topics: readonly T[])
   return last;
 }
 export type TopicRoute = Readonly<
-  Pick<Topic, 'id' | 'title' | 'appId' | 'bindingId' | 'createdAt' | 'going' | 'state' | 'opener'>
+  Pick<Topic, 'id' | 'title' | 'appId' | 'bindingId' | 'createdAt' | 'state' | 'opener'>
 > & { readonly resident: boolean };
 export function routes(
   topics: readonly Topic[],
   residents: Pick<import('./resident-records.ts').Residents, 'has'>,
 ): TopicRoute[] {
-  return topics.map(({ id, title, appId, bindingId, createdAt, going, state, opener }) => ({
+  return topics.map(({ id, title, appId, bindingId, createdAt, state, opener }) => ({
     resident: residents.has(id),
     id,
     title,
     appId,
     bindingId,
     createdAt,
-    going,
     state,
     ...(opener && { opener: { ...opener } }),
   }));

@@ -1,3 +1,4 @@
+import { visibleTopics } from './storage.ts';
 import { sourcesOf, draftsOf, type Source, type Draft, type Limits } from '../messages/context.ts';
 import { publicText, oneOf } from '../store/core.ts';
 import { digestsRefused, takesDigests } from './access.ts';
@@ -100,17 +101,20 @@ export class ApiDigests {
   // with it. So is a topic whose binding lets every member of its chat @ the bot (see takesDigests): its digests would carry the owner's
   // other chats and direct messages to an agent that answers that chat's members, which the owner does not want.
   async context(): Promise<{ topics: TopicContext[] }> {
-    const live = this.store.data.topics.filter(
+    const live = visibleTopics(this.store.data).filter(
       (topic) => this.live(topic) && !this.store.residents.has(topic.id) && !this.bindingOpenToMembers(topic),
     );
-    return { topics: await Promise.all(live.map((topic) => this.contextOf(topic, listLimits))) };
+    const topics = await Promise.all(live.map((topic) => this.contextOf(topic, listLimits)));
+    return { topics: topics.filter((_, i) => !live[i].going) };
   }
 
   // GET /api/topics/context?topicId=: one live topic with more of its work, or a refusal.
   topic(topicId: unknown): Promise<Answer> {
     return answered(async () => {
       const topic = this.liveTopic(topicId);
-      return { topic: await this.contextOf(topic, oneTopicLimits) };
+      const context = await this.contextOf(topic, oneTopicLimits);
+      this.knownTopic(topic.id);
+      return { topic: context };
     });
   }
 
@@ -145,7 +149,7 @@ export class ApiDigests {
   // already, or that is on its way to the agent as the binding changes, stays with it. Never rejects.
   async accessChanged(b: Binding) {
     if (takesDigests(b)) return;
-    for (const topic of this.store.data.topics) {
+    for (const topic of visibleTopics(this.store.data)) {
       if (topic.bindingId !== b.id || topic.going) continue;
       const digests = Object.keys(topic.given ?? {}).filter((id) => 'digest' in topic.given![id]);
       if (!digests.length) continue;
@@ -174,7 +178,7 @@ export class ApiDigests {
   }
 
   knownTopic(topicId: string) {
-    const topic = this.store.data.topics.find((candidate) => candidate.id === topicId);
+    const topic = visibleTopics(this.store.data).find((candidate) => candidate.id === topicId);
     if (!topic) throw refused('unknown_topic', '话题不存在');
     return topic;
   }
@@ -195,7 +199,6 @@ export class ApiDigests {
 
   // Whether topic takes digests: it has an open session, or it is the resident, whose session opens for what comes.
   takes(topic: Topic) {
-    if (topic.going) return false;
     return topic.state === 'open' || (this.store.residents.has(topic.id) && topic.state !== 'closed');
   }
 

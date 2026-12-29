@@ -1,3 +1,4 @@
+import { visibleTopics } from './storage.ts';
 import { uuid, enqueue } from '../store/core.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { notice } from '../feishu/message-cards.ts';
@@ -319,8 +320,8 @@ export class Topics {
         pause: (machine) => this.deps.sessions.pause(machine),
       },
       starts: () =>
-        this.store.data.topics.flatMap((t) =>
-          t.state === 'starting' && !t.going && t.startWait ? [{ appId: t.appId, wait: t.startWait }] : [],
+        visibleTopics(this.store.data).flatMap((t) =>
+          t.state === 'starting' && t.startWait ? [{ appId: t.appId, wait: t.startWait }] : [],
         ),
       appOf: (session) => this.appOf(session.labels) ?? this.deps.appOfSession?.(session),
       app: (id) => this.deps.app(id),
@@ -346,8 +347,8 @@ export class Topics {
   // may wait (see handOff); those that follow each open topic follow its session; it starts again the topics that were starting, and the
   // residents whose day is over renew (see ResidentSessions.start). Resolves once that is done; what fails is logged.
   async start() {
-    for (const t of this.store.data.topics) {
-      if (!t.going) this.follow(t);
+    for (const t of visibleTopics(this.store.data)) {
+      this.follow(t);
     }
     await this.lifecycle.start();
     await this.residentSessions.start();
@@ -510,8 +511,8 @@ export class Topics {
 
   // The topic of binding b whose thread has root rootId: a work topic, since the resident agent of a direct chat has no thread of its own.
   workTopic(b: Binding, rootId: string) {
-    return this.store.data.topics.find(
-      (x) => x.bindingId === b.id && x.rootId === rootId && !this.store.residents.has(x.id) && !x.going,
+    return visibleTopics(this.store.data).find(
+      (x) => x.bindingId === b.id && x.rootId === rootId && !this.store.residents.has(x.id),
     );
   }
 
@@ -1015,15 +1016,15 @@ export class Topics {
   // The topics that the runs of schedule schedule opened or bound themselves to (see Topic.openedBy), while their bindings are there, the oldest
   // first, each by its id with the number of its run.
   openedByRuns(schedule: string): { topicId: string; run: number }[] {
-    return this.store.data.topics.flatMap((t) => {
+    return visibleTopics(this.store.data).flatMap((t) => {
       const by = t.openedBy;
-      return !t.going && by && 'schedule' in by && by.schedule === schedule ? [{ topicId: t.id, run: by.run }] : [];
+      return by && 'schedule' in by && by.schedule === schedule ? [{ topicId: t.id, run: by.run }] : [];
     });
   }
 
   // The topic with id id, while its binding is there.
   find(id: string) {
-    return this.store.data.topics.find((t) => t.id === id && !t.going);
+    return visibleTopics(this.store.data).find((t) => t.id === id);
   }
 
   // Runs task in the queue of topic t, after what is queued there, and resolves or rejects like it.
@@ -1057,13 +1058,13 @@ export class Topics {
   // ended, as a session can close while it waits on its machine.
   appOf(labels: Record<string, string>) {
     if (!this.holds({ labels })) return undefined;
-    return this.store.data.topics.find((x) => x.id === labels.topic)?.appId;
+    return this.find(labels.topic)?.appId;
   }
 
   // The open topic whose session holds caller's agent, or nothing: the caller is held by no session of a topic, or that topic has ended.
   topicOf(caller: Pick<Caller, 'labels'>) {
     if (!this.holds(caller)) return undefined;
-    return this.store.data.topics.find((x) => x.id === caller.labels!.topic && x.state === 'open' && !x.going);
+    return visibleTopics(this.store.data).find((x) => x.id === caller.labels!.topic && x.state === 'open');
   }
 
   // The open topic of caller, for command, which only the agent of a topic may run. Throws with what to tell the agent, naming command; with
@@ -1175,7 +1176,7 @@ export class Topics {
       return undefined;
     }
     if (labels.plugin !== pluginLabel) return undefined;
-    return this.store.data.topics.find((t) => t.id === labels.topic);
+    return this.find(labels.topic);
   }
 
   // The state of the session of topic t, or nothing for a topic without an open session.

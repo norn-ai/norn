@@ -1,3 +1,4 @@
+import { visibleTopics } from './storage.ts';
 import { consoleState } from './console-topics.ts';
 import { whereItRunsNow } from '../capabilities/agent-configs.ts';
 import { requestOf } from './request-cards.ts';
@@ -69,8 +70,8 @@ export class TopicViews {
   // with whether the thread shows a card for it, which Feishu may have refused, and the waits in a terminal.
   async waitingAgents(): Promise<Found<RequestWait | BlockedWait>> {
     const waiting = await this.#topics.sessions.waiting();
-    const open = this.#store.data.topics.filter(
-      (t) => t.state === 'open' && t.session && waiting.has(t.session) && !t.going,
+    const open = visibleTopics(this.#store.data).filter(
+      (t) => t.state === 'open' && t.session && waiting.has(t.session),
     );
     return foundIn(open, topicText, async (topic) => {
       const { requests, terminal } = await waitsOf(this.#topics.sessions, topic.session!);
@@ -89,9 +90,8 @@ export class TopicViews {
   async openInDirectChats(): Promise<Found<OpenTopic>> {
     const direct = new Set(this.#store.data.bindings.filter((b) => b.chatType === 'p2p').map((b) => b.id));
     const tasks = this.#taskFacts();
-    const open = this.#store.data.topics.filter(
-      (t) =>
-        direct.has(t.bindingId) && !this.#topics.store.residents.has(t.id) && !t.going && tasks.stateOf(t) === 'open',
+    const open = visibleTopics(this.#store.data).filter(
+      (t) => direct.has(t.bindingId) && !this.#topics.store.residents.has(t.id) && tasks.stateOf(t) === 'open',
     );
     return foundIn(open, topicText, async (t) => [
       { kind: 'topic', topic: t, status: await this.statusOf(t), activeAt: tasks.activeAt(t) },
@@ -102,7 +102,7 @@ export class TopicViews {
   // name another topic or a background ask as their consumer and have no outcome yet, and messages of such requests that wait for their
   // topic to start. Each with what the asked agent is doing, and since when: the last time that something was given to it.
   async unansweredAsks(): Promise<Found<UnansweredAsk>> {
-    const there = this.#store.data.topics.filter((t) => !t.going);
+    const there = visibleTopics(this.#store.data);
     return foundIn(there, topicText, async (t) => {
       const state = t.state === 'open' && t.session ? await stateOf(this.#topics.sessions, t.session) : undefined;
       const consumers = state ? Object.values(state.replyTo) : (t.pending ?? []).map((msg) => msg.replyTo);
@@ -148,12 +148,6 @@ export class TopicViews {
     };
   }
 
-  // The topics that the graph of root sessions and their trees has (see tasks/graph.ts): all but those of removed bindings, which wait for
-  // their cleanup.
-  #inGraph() {
-    return this.#store.data.topics.filter((t) => !t.going);
-  }
-
   // What the place of topic t in the graph follows from. A topic that took over the session of a run keeps the workspace of that run (see
   // Topics.takeOver).
   #linksOf(t: Topic, taskId: string | undefined): TopicLinks {
@@ -171,13 +165,13 @@ export class TopicViews {
   // What the place of each topic in the graph follows from.
   graphLinks(): TopicLinks[] {
     const taskIds = this.#store.links.taskIds();
-    return this.#inGraph().map((t) => this.#linksOf(t, taskIds.get(t.id)));
+    return visibleTopics(this.#store.data).map((t) => this.#linksOf(t, taskIds.get(t.id)));
   }
 
   // What the graph needs of each topic.
   async graphFacts(): Promise<TopicFacts[]> {
     const tasks = this.#taskFacts();
-    const topics = this.#inGraph();
+    const topics = visibleTopics(this.#store.data);
     const statuses = await this.#topics.statusesOf(topics);
     return topics.map((t) => ({
       ...this.#linksOf(t, tasks.taskOf(t)),
@@ -198,7 +192,7 @@ export class TopicViews {
   // and those whose task ended within listedAfterEndMs; earlier counts the others, which the list leaves out so that it stays short for an
   // agent that has opened topics for months.
   async openedBy(opener: SessionRef): Promise<{ topics: OpenedTopic[]; earlier: number }> {
-    const opened = this.#store.data.topics.filter((t) => !t.going && t.openedBy && sameOpener(t.openedBy, opener));
+    const opened = visibleTopics(this.#store.data).filter((t) => t.openedBy && sameOpener(t.openedBy, opener));
     const tasks = this.#taskFacts();
     const listed = opened.filter((t) => tasks.stateOf(t) === 'open' || this.#endedRecently(t));
     const topics: OpenedTopic[] = [];

@@ -3022,6 +3022,7 @@ test('a draft of a task that ended, or of a topic whose binding was removed, is 
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed' });
   f.topic.going = true;
   assert.deepEqual(await listed(f), []);
+  await assert.rejects(f.messages.decide(d.id, { action: 'drop' }), settledCode);
   delete f.topic.going;
   assert.deepEqual(await listed(f), [d.id]);
   f.tasks.end(d.task, 'dropped', '不做了');
@@ -3091,4 +3092,15 @@ test('a draft decided on the web page while a sweep posts its card gets that car
   await f.flush();
   assert.equal(f.sends.length, 1);
   assert.ok(linesOf(f.updates.at(-1)!.card).includes('已在网页上取消发送'));
+});
+
+test('a held draft of an unbound topic cannot be judged while cleanup is pending', async (t) => {
+  const f = fixture({ judge: true });
+  t.after(f.close);
+  const d = await draftOfSend(f);
+  assert.equal(f.messages.holding().length, 1);
+  f.topic.going = true;
+  assert.deepEqual(f.api.judging(), { drafts: [] });
+  assert.equal((await judge(f, d)).status, 409);
+  assert.deepEqual(sendCalls(f), []);
 });

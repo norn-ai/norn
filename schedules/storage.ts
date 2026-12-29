@@ -79,7 +79,7 @@ export class ScheduleRouting {
     const matches = new Set(
       this.store.data.scheduleNotices.filter((n) => n.messageIds.some((id) => ids.includes(id))).map((n) => n.topicId),
     );
-    return this.routes().find((t) => t.appId === appId && !t.going && matches.has(t.id))?.id;
+    return this.routes().find((t) => t.appId === appId && matches.has(t.id))?.id;
   }
   forgetTopic(id: string) {
     const data = this.store.data;

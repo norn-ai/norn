@@ -1,3 +1,4 @@
+import { visibleTopics } from './storage.ts';
 import { uuid } from '../store/core.ts';
 import {
   picker,
@@ -259,7 +260,7 @@ export class Adoption {
 
   // A click on the picker of a topic that waits for the owner's choice: the agent chosen is taken over in the topic's queue.
   choose(a: App, evt: Click) {
-    const t = this.#store.data.topics.find((x) => x.appId === a.id && x.adopted?.picker === evt.messageId);
+    const t = visibleTopics(this.#store.data).find((x) => x.appId === a.id && x.adopted?.picker === evt.messageId);
     if (!t) return toast('info', `这张卡片已失效，请重新发送 ${slash.adopt}`);
     if (t.state !== 'choosing') return toast('info', '这个话题已接管 Agent，不能再选择');
     const key = t.id + ' adopt';
@@ -278,11 +279,12 @@ export class Adoption {
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
     const name = b?.name || a.name;
     try {
-      if (t.state !== 'choosing') return;
+      if (t.going || t.state !== 'choosing') return;
       if (!v) return await this.#redraw(a, t, unchosen);
       const m = this.#store.data.machines.find((x) => x.id === v.machine);
       if (!m?.enabled) return await this.#redraw(a, t, '所选的机器已断开，请重新选择');
       const agents = await this.#deps.agents.list(m);
+      if (t.going) return;
       const x = agents.find((y) =>
         !y.attached && v.instance ? y.instance === v.instance : (y.attached ? y.displayRef : y.ref) === v.agent,
       );
@@ -318,7 +320,7 @@ export class Adoption {
 
   // The task of the latest other topic that took over the same agent session x of machine machineId, while that task is still open.
   #continued(t: Topic, machineId: string, x: Offered): string | undefined {
-    const same = this.#store.data.topics.filter(
+    const same = visibleTopics(this.#store.data).filter(
       (o) => o !== t && o.machineId === machineId && o.adopted?.kind === x.kind && o.conversation === x.resume,
     );
     const last = latest(same);

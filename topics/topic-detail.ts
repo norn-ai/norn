@@ -1,3 +1,4 @@
+import { visibleTopics } from './storage.ts';
 import { publicText } from '../store/core.ts';
 import type { Store } from './storage.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
@@ -114,8 +115,8 @@ export class TopicDetail {
   // stays until its cleanup is done (see Lifecycle.unbind): its app may be another bot by then.
   async get(topicId: string | null): Promise<TopicDetailAnswer> {
     if (!topicId) return { status: 400, body: { error: '缺少会话 ID' } };
-    const topic = this.store.data.topics.find((candidate) => candidate.id === topicId);
-    if (!topic || topic.going) return notFound;
+    const topic = visibleTopics(this.store.data).find((candidate) => candidate.id === topicId);
+    if (!topic) return notFound;
 
     const binding = this.store.data.bindings.find((candidate) => candidate.id === topic.bindingId);
     const project = this.store.data.projects.find((candidate) => candidate.id === topic.projectId);

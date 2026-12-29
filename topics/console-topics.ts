@@ -1,3 +1,4 @@
+import { visibleTopics } from './storage.ts';
 import { agentNameOf } from './agent-name.ts';
 import type { Topic } from './contracts.ts';
 import type { SessionStatus } from '../sessions/session-types.ts';
@@ -41,7 +42,7 @@ export const consoleState = (state: Topic['state']): ConsoleTopicState => (state
 // The topics as the console lists them (see ConsoleTopic): what the console shows of each record, with the status of its session while it
 // is open and the name of its agent. Topics of removed bindings, which wait for their cleanup, are left out.
 export async function consoleTopics(topics: Topics): Promise<ConsoleTopic[]> {
-  const shown = topics.store.data.topics.filter((t) => !t.going);
+  const shown = visibleTopics(topics.store.data);
   const statuses = await topics.statusesOf(shown);
   return shown.map((t) => {
     const status = statuses.get(t.id);

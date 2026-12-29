@@ -668,6 +668,7 @@ export class Messages {
   judging(d: Delivery): boolean {
     const { judge, judgments } = this.deps;
     if (d.state !== 'awaiting' || !judge || this.deps.now() >= d.createdAt + judge.timeoutMs) return false;
+    if (!this.topicOf(d.task, d.id)) return false;
     const row = judgments.get(d.id);
     return row ? row.state === 'judging' : Boolean((d.target as { to: DraftAddress }).to.judging);
   }
@@ -706,7 +707,7 @@ export class Messages {
     return foundIn(drafts, draftText, (d) => {
       if (this.notWaiting(d) !== undefined) return [];
       const topic = this.topicOf(d.task, d.id);
-      if (!topic || topic.going) return [];
+      if (!topic) return [];
       const { to } = d.target as { to: Address };
       const { text, attachments = [], docAccess } = d.body as Body;
       const quoted = this.quoted(d.task, to.replyTo);
@@ -850,7 +851,7 @@ export class Messages {
   // rejects.
   async tell(topicId: string, d: Delivery, how: DraftOutcome) {
     const t = this.store.routes().find((x) => x.id === topicId);
-    if (!t || !this.deps.judge || t.going || (!t.resident && t.state !== 'open')) return;
+    if (!t || !this.deps.judge || (!t.resident && t.state !== 'open')) return;
     const to = (d.target as { to: Address }).to;
     const { name, said } = this.outcomeOf(d, how);
     const ended = how === 'failed' ? `${clip(said, 400)}，等所有者处理` : said;
@@ -1049,7 +1050,7 @@ export class Messages {
   async settle(id: string, approve: boolean, text: unknown, note?: string): Promise<Delivery> {
     const { tasks } = this.deps;
     const d = this.known(id) ? tasks.delivery(id) : undefined;
-    if (!d) throw refused('settled', '没有这条草稿');
+    if (!d || !this.topicOf(d.task, d.id)) throw refused('settled', '没有这条草稿');
     const notWaiting = this.notWaiting(d);
     if (notWaiting !== undefined) throw refused('settled', notWaiting);
     const body = approve && text !== undefined ? this.rewritten(d, text) : undefined;

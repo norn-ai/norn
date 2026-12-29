@@ -346,3 +346,17 @@ test('POST /api/topics/open answers 200 with the result; a refusal answers its s
     f.close();
   }
 });
+
+test('an unbound topic releases its open key before cleanup', async (t) => {
+  const f = apiTopicFixture();
+  t.after(f.close);
+  const request = { chatId: 'oc_1', prompt: 'test', key: 'test', projectId: 'p' };
+  const first = await f.open(request);
+  await f.settle();
+  f.store.data.topics[0].going = true;
+  f.store.data.bindings = [];
+  const second = await f.open(request);
+  await f.settle();
+  assert.equal(second.created, true);
+  assert.notEqual(second.topicId, first.topicId);
+});

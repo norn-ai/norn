@@ -196,7 +196,7 @@ export class TopicEvents {
   #topicOf(source: SessionState) {
     const labels = source.spec.labels ?? {};
     if (labels.plugin !== pluginLabel) return undefined;
-    return this.#store.data.topics.find((x) => x.id === labels.topic);
+    return this.#topics.find(labels.topic);
   }
 
   // Whether topic t gets what topic from, whose session source is and which it follows, hands it briefly: as from's record of who follows it

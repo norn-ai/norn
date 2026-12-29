@@ -41,7 +41,6 @@ export class MessageCards {
     if (!replied.length) return;
     return this.#routes().find(
       (t) =>
-        !t.going &&
         t.appId === appId &&
         this.ownerChat(t.id).some((id) => this.ids(t.id, id).some((message) => replied.includes(message))),
     )?.id;

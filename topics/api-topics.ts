@@ -1,3 +1,4 @@
+import { visibleTopics } from './storage.ts';
 import { enqueue, publicText, oneOf } from '../store/core.ts';
 import { brief } from './notices.ts';
 import { normalizeBinding, chatLabel, groupLabel, promptLimit } from '../feishu/platform.ts';
@@ -200,7 +201,7 @@ export class ApiTopics {
   // In the queue: the request that r checked, of app a. The binding that a chat without one gets is checked before the root message is posted
   // and stored after it, so that a request that the bot cannot post leaves nothing; a chat that got a binding meanwhile keeps that one.
   async start(a: App, r: Checked): Promise<Opened> {
-    const repeated = r.key != null && this.store.data.topics.find((t) => t.openKey === r.key);
+    const repeated = r.key != null && visibleTopics(this.store.data).find((t) => t.openKey === r.key);
     if (repeated) return opened(repeated, false);
     const chat = { appId: a.id, chatId: r.chatId, chatType: 'group' } as const,
       fields = (name: string) => ({ name, defaultProjectId: r.projectId });

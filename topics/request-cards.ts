@@ -1,3 +1,4 @@
+import { visibleTopics } from './storage.ts';
 import {
   title,
   answered,
@@ -248,8 +249,8 @@ export class RequestCards {
   // the topic's queue; the card then shows how it ended.
   click(a: App, evt: Click) {
     const v = evt.action?.value || {};
-    const t = this.#deps.store.data.topics.find(
-      (x) => x.appId === a.id && !x.going && x.cards?.some((c) => c.messageId === evt.messageId),
+    const t = visibleTopics(this.#deps.store.data).find(
+      (x) => x.appId === a.id && x.cards?.some((c) => c.messageId === evt.messageId),
     );
     const c = t?.cards.find((x) => x.messageId === evt.messageId && x.request === v.request);
     if (!t || !c) return toast('info', '这个请求已失效');
@@ -267,7 +268,7 @@ export class RequestCards {
   // (see mayHaveTakenEffect), it rejects with what the session layer says, and the request waits as before, with its card, which says so in
   // the second case.
   async decide(session: string, ref: RequestRef, decision: WebDecision) {
-    const t = this.#deps.store.data.topics.find((x) => x.session === session && isOpen(x));
+    const t = visibleTopics(this.#deps.store.data).find((x) => x.session === session && isOpen(x));
     if (!t) throw refused('settled', '这个 Agent 的话题已经结束，请求已失效');
     try {
       await this.#whileAnswering(t, ref, () => this.#answer(t, ref, 'web', (request) => webAnswer(request, decision)));
@@ -359,4 +360,4 @@ export class RequestCards {
 }
 
 // Whether topic t has a session whose requests somebody can answer.
-const isOpen = (t: Topic) => t.state === 'open' && !t.going && Boolean(t.session);
+const isOpen = (t: Topic) => t.state === 'open' && Boolean(t.session);

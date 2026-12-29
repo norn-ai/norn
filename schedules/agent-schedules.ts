@@ -440,7 +440,7 @@ export class AgentSchedules {
     const topicText = (t: Destination) => `话题「${t.title}」（ID ${t.id}）提交的定时任务`;
     return foundIn(this.store.routes(), topicText, (t) => {
       const p = this.store.routing.proposal(t.id);
-      if (t.going || !p?.messageId || p.expiresAt <= now) return [];
+      if (!p?.messageId || p.expiresAt <= now) return [];
       const { card, next = [] } = this.view(t, p, now);
       const { current, ...facts } = factsOf(card);
       return [

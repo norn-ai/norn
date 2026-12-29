@@ -12,7 +12,13 @@ import {
 } from '../feishu/storage.ts';
 import { addBinding } from '../feishu/platform.ts';
 import { checkResidentConfig, checkResidentProject } from '../topics/resident-settings.ts';
-import { topicsState, replaceTopicProject, checkActiveConfig, checkActiveProject } from '../topics/storage.ts';
+import {
+  visibleTopics,
+  topicsState,
+  replaceTopicProject,
+  checkActiveConfig,
+  checkActiveProject,
+} from '../topics/storage.ts';
 import { schedulesState, scheduleSecretsState, ScheduleRouting } from '../schedules/storage.ts';
 import { asksState } from '../asks/storage.ts';
 import { skillsState } from '../skill-platform/storage.ts';
@@ -64,7 +70,7 @@ export class Store extends JsonStore<State> {
       checkConfig(this.feishu.data, id, change);
       if (change !== 'members') checkResidentConfig(this.feishu.data.bindings, id, change);
     },
-    checkActiveConfig: (id) => checkActiveConfig(this.topics.data.topics, id),
+    checkActiveConfig: (id) => checkActiveConfig(visibleTopics(this.data), id),
     mergeProject: (from, to) => {
       replaceBindingProject(this.feishu.data.bindings, from, to);
       replaceTopicProject(this.topics.data.topics, from, to);
@@ -73,7 +79,7 @@ export class Store extends JsonStore<State> {
       checkBindingProject(this.feishu.data.bindings, id);
       checkResidentProject(this.feishu.data.bindings, id);
       checkAppProject(this.feishu.data.apps, id);
-      checkActiveProject(this.topics.data.topics, id);
+      checkActiveProject(visibleTopics(this.data), id);
     },
   };
   readonly feishu: import('../feishu/storage.ts').Store = this.view(['apps', 'bindings'], ['projects', 'agentConfigs']);
@@ -81,7 +87,7 @@ export class Store extends JsonStore<State> {
     ['topicTasks'],
     ['projects', 'agentConfigs', 'machines'],
   );
-  readonly links = new TopicTasks(this.tasks, (id) => this.data.topics.some((t) => t.id === id));
+  readonly links = new TopicTasks(this.tasks, (id) => visibleTopics(this.data).some((t) => t.id === id));
   // The links that the tasks of topics and background asks hold (see AgentRefs), in a collection of their own.
   readonly taskRefs = new TaskRefs(this.view(['taskRefs'], []));
   readonly residents = new Residents(this.view(['residentSessions'], []));
@@ -104,7 +110,7 @@ export class Store extends JsonStore<State> {
     addBinding: (fields, chat) => addBinding(this.feishu, fields, chat),
     ownerChats: (app) => ownerChats(this.feishu.data.bindings, app),
   };
-  private ordered = () => routes(this.data.topics, this.residents);
+  private ordered = () => routes(visibleTopics(this.data), this.residents);
   private binding = (id: string) => this.feishu.data.bindings.find((b) => b.id === id);
   readonly schedules: import('../schedules/storage.ts').Store = (() => {
     const view = this.view(

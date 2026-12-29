@@ -1,3 +1,4 @@
+import { visibleTopics } from '../topics/storage.ts';
 import { publicText } from '../store/core.ts';
 import { answerable, noticeOn, offered, refTo } from '../sessions/requests.ts';
 import { mayHaveTakenEffect } from '../sessions/sessions.ts';
@@ -163,7 +164,7 @@ export class ApiPending {
   // root itself.
   #item(wait: OnOwner, roots?: Map<GraphNodeKey, GraphNodeKey>): PendingItem {
     const { topic, since } = wait;
-    const holder = 'askers' in topic ? topic : this.#store.data.topics.find((t) => t.id === topic.id);
+    const holder = 'askers' in topic ? topic : visibleTopics(this.#store.data).find((t) => t.id === topic.id);
     const chat = 'askers' in topic ? undefined : this.#deps.chats.of(topic)?.name;
     const node: GraphNodeKey = 'askers' in topic ? `ask:${topic.id}` : `topic:${topic.id}`;
     const item = (id: string): Item => ({
@@ -193,7 +194,7 @@ export class ApiPending {
 
   // The machine of the agent of session, which a topic or a background ask holds.
   #machineNameOf(session: string) {
-    const holder = this.#deps.asks.find(session) ?? this.#store.data.topics.find((t) => t.session === session);
+    const holder = this.#deps.asks.find(session) ?? visibleTopics(this.#store.data).find((t) => t.session === session);
     return this.#whereItRuns(holder).machine;
   }
 

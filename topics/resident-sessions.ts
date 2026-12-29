@@ -1,3 +1,4 @@
+import { visibleTopics } from './storage.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { uuid } from '../store/core.ts';
 import { notice } from '../feishu/message-cards.ts';
@@ -126,9 +127,7 @@ export class ResidentSessions {
   // The resident topics of binding bindingId, the oldest first: the current one last, and those that ended before it, as when the chat
   // turned its resident off.
   #residentsOf(bindingId: string) {
-    return this.#store.data.topics.filter(
-      (t) => t.bindingId === bindingId && this.#store.residents.has(t.id) && !t.going,
-    );
+    return visibleTopics(this.#store.data).filter((t) => t.bindingId === bindingId && this.#store.residents.has(t.id));
   }
 
   // The current resident topic of binding b: the latest that did not end.
@@ -203,8 +202,8 @@ export class ResidentSessions {
   // settleOpen).
   async start() {
     const work: Promise<unknown>[] = [];
-    for (const t of this.#store.data.topics) {
-      if (!this.#store.residents.has(t.id) || t.going) continue;
+    for (const t of visibleTopics(this.#store.data)) {
+      if (!this.#store.residents.has(t.id)) continue;
       const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
       if (!b) continue;
       if (t.state === 'starting') this.#ensureStarted(b, t);

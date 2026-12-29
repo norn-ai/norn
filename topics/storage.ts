@@ -8,6 +8,11 @@ import { outageNoticesState } from './outage-notices.ts';
 export function topicsState() {
   return { topics: [] as Topic[], ...outageNoticesState() };
 }
+// Cleanup still needs the records of removed bindings. Lookups and routing see the same topics as after cleanup.
+export function visibleTopics(data: { topics: readonly Topic[] }) {
+  return data.topics.filter((topic) => !topic.going);
+}
+
 export type Store = View<
   ReturnType<typeof topicsState>,
   {

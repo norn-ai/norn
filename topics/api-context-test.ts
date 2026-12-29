@@ -530,3 +530,25 @@ test('GET /api/topics/context and POST /api/topics/digest answer the access key 
     removeDir(dir);
   }
 });
+
+test('an unbound topic is unknown by session id even while the session still exists', async (t) => {
+  const f = await readyTopic();
+  t.after(f.close);
+  const session = f.t.session!;
+  assert.equal(await f.topics.topicOfSession(session), f.t);
+  f.t.going = true;
+  assert.equal((await f.topics.topicOfSession(session))?.id, undefined);
+});
+
+test('an unbound topic is unknown to context and digest while cleanup is pending', async (t) => {
+  const f = await contextFixture();
+  t.after(f.close);
+  const api = f.digests();
+  const topicId = f.t1.id;
+  f.t1.going = true;
+  const missing = await api.topic('missing');
+  assert.deepEqual(await Promise.all([api.topic(topicId), api.answer({ topicId, key: 'test', text: 'text' })]), [
+    missing,
+    missing,
+  ]);
+});
