@@ -1140,3 +1140,56 @@ test('a background completion reaches its asker once and never reopens a closed 
   assert.equal(f.t.state, 'closed');
   assert.equal(f.rt.started, 2);
 });
+
+test('an ask reports consecutive turn errors once per cause and resumes delivery after recovery', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  const id = await askAway(f);
+  const log = f.rt.log(f.m.id);
+  const again = async () => {
+    await f.again({ topic: id, text: '继续' });
+    await f.settle();
+  };
+  const finish = async (message: string, reply?: string, category = 'service') => {
+    log.endTurn('a2', log.turnInput('a2'), reply, { error: { message, category } });
+    await f.commit();
+  };
+  const failure = (error: string) =>
+    fact(id, `这一轮没有完成。可以用 norn task ask --topic ${id} --text <内容> 再说一次。错误信息：${error}`);
+  await finish('Model unavailable');
+  assert.deepEqual(handedOver(f), [failure('Model unavailable')]);
+  await again();
+  await finish('Model unavailable');
+  await again();
+  await finish('Network unavailable');
+  await again();
+  await finish('Network unavailable', undefined, 'network');
+  await again();
+  await finish('Network unavailable', '已完成');
+  await again();
+  await finish('Network unavailable');
+  assert.deepEqual(handedOver(f), [
+    failure('Model unavailable'),
+    failure('Network unavailable'),
+    failure('Network unavailable'),
+    fact(id, '最终回复：\n已完成'),
+    failure('Network unavailable'),
+  ]);
+});
+
+test('a nested ask receives a turn error directly and its own failed continuation reaches the original asker', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  const id = await askAway(f);
+  const helper = await f.api.run(f.m, 'ask', { agent: 'a2', title: '检查', text: '检查结果' });
+  await f.settle();
+  f.endTurn('a2');
+  await f.commit();
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a3', log.turnInput('a3'), undefined, { error: { message: 'Unavailable', category: 'service' } });
+  await f.commit();
+  assert.match(f.prompts('a2').at(-1)!, new RegExp('ask --topic ' + helper.topicId + '.*Unavailable'));
+  log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'Connection lost', category: 'service' } });
+  await f.commit();
+  assert.match(f.prompts('a1').at(-1)!, new RegExp('ask --topic ' + id + '.*Connection lost'));
+});

@@ -29,7 +29,7 @@ const draftWords = '的终端拒绝输入，输入框里可能有一段没发出
 // How a hand-off is written. detail says why the agent could not start, when the caller knows it. final is the final reply of a turn.ended
 // that has one (see Sessions.finalReply), which the event names by its seq only. brief leaves out everything that the source
 // session's content is: its title, the reply, what a request asks, the summary of a report and the detail of a failure.
-export type HandoffOptions = { detail?: string; final?: FinalReply; brief?: boolean };
+export type HandoffOptions = { detail?: string; final?: FinalReply; brief?: boolean; retryHint?: string };
 
 // A reply as a hand-off carries it: cut at maxReplyChars, with a note that says so. The layers above cut a reply that they hand on themselves
 // the same way.
@@ -49,9 +49,16 @@ function requestText(request: AgentRequest, brief: boolean) {
 
 // What happened, for each event that is handed on; nothing for the others. A reply is not handed on: what the agent says on the way of a
 // turn is for the readers of the session's own events, and its consumers get the final reply with the end of the turn.
-function happened(event: SessionEventBody, { detail, final, brief = false }: HandoffOptions): string | undefined {
+function happened(
+  event: SessionEventBody,
+  { detail, final, brief = false, retryHint }: HandoffOptions,
+): string | undefined {
   switch (event.type) {
     case 'turn.ended': {
+      if (event.error) {
+        if (brief) return '这一轮没有完成。';
+        return `这一轮没有完成。${retryHint ?? ''}错误信息：${event.error.message}`;
+      }
       if (event.unconfirmed) return '结束了这一轮，无法确认是否完成。';
       if (event.reason === 'cancelled') return '这一轮已取消。';
       if (!event.replied) return '这一轮没有最终回复。';

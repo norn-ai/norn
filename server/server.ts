@@ -24,7 +24,7 @@ import { saveAgentConfig, removeAgentConfig, setDefaultAgentConfig } from '../ca
 import { ChatBindings } from '../feishu/chat-bindings.ts';
 import { Registrations } from '../feishu/registration.ts';
 import { refuseOlderState, dropCutoverRecords, migrateState, workspacesOfState } from './migration.ts';
-import { Topics } from '../topics/topics.ts';
+import { askRetryHint, Topics } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { consoleTopics } from '../topics/console-topics.ts';
 import { MachineAgents } from '../capabilities/machine-agents.ts';
@@ -254,6 +254,7 @@ const sessions = new Sessions({
   },
   // Which agents may read what the events on the links of their tasks say (see AgentRefs, made below); it is asked only once the sessions run.
   readsFull: (session) => agentRefs.readsFull(session),
+  retryHint: askRetryHint,
   restartSettings: store.restartSettings,
   database: path.join(dir, 'tasks.db'),
   log: sessionLog,

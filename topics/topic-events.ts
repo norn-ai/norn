@@ -2,7 +2,7 @@ import { failureWords, handoffText } from '../sessions/handoff.ts';
 import { TurnReplies } from './turn-replies.ts';
 import { agentNameOf } from './agent-name.ts';
 import { adoptedGone } from './lifecycle.ts';
-import { messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
+import { askRetryHint, messageOfInput, pluginLabel, topicConsumer } from './topics.ts';
 import { brief } from './notices.ts';
 import type { Store } from './storage.ts';
 import type { Topic } from './contracts.ts';
@@ -100,7 +100,12 @@ export class TopicEvents {
           // A handoff or another input may already be continuing the work when the thread reads this event.
           const state = await this.#sessionOf(event.session);
           if (state?.status === 'idle' && !state.queued.length)
-            await topics.notify(t, '这一轮没有最终回复。你可以在话题里追问处理结果。');
+            await topics.notify(
+              t,
+              event.error
+                ? `这一轮因上游服务报错结束，没有回复：${event.error.message}。可以在话题里重发。`
+                : '这一轮没有最终回复。你可以在话题里追问处理结果。',
+            );
         }
         return;
       }
@@ -162,8 +167,8 @@ export class TopicEvents {
   // agent gets it as the session layer writes what it hands on (see handoffText), under an id of the topics plugin. The thread says nothing
   // of the hand-over, which tells the owner nothing to do: what the agent replies to it shows there. An outcome is written in full, since
   // only what the topic's agent asked comes back as one. An event of a topic that the agent follows is written briefly when the record of
-  // that topic says so for this topic, or when the record is gone; the end of a turn without for comes only with a final reply, since a
-  // turn that said nothing gives the agent nothing to act on, and the session layer hands it on so too.
+  // that topic says so for this topic, or when the record is gone. A subscription to another topic brings only
+  // final replies. A background ask also hands terminal errors to its default consumer.
   // The end of a continuation, the report of background work, goes only to a topic that is open with a session and an open task: it opens
   // no topic again. An event of a session that is gone is dropped. Events without a hand-off text are not handed on, among them a reply
   // or the confirmation that a progress segment was the final reply, which a topic that followed another before this release still reads.
@@ -174,7 +179,9 @@ export class TopicEvents {
     }
     const from = this.#topicOf(source);
     const opened = event.for === undefined;
-    if (event.type === 'turn.ended' && opened && !event.replied) return;
+    const error = event.type === 'turn.ended' ? event.error : undefined;
+    const defaultError = error && source.spec.labels?.plugin !== pluginLabel;
+    if (event.type === 'turn.ended' && opened && !event.replied && !defaultError) return;
     if (
       event.type === 'turn.ended' &&
       event.continuesTurnId &&
@@ -186,9 +193,14 @@ export class TopicEvents {
       return;
     const isBrief = opened && this.#briefFor(t, source, from);
     const final = event.type === 'turn.ended' ? this.#topics.sessions.finalReply(event) : undefined;
-    const text = handoffText({ title: source.spec.title, id: event.session }, event, { brief: isBrief, final });
+    const retryHint = error && askRetryHint(event.session);
+    const text = handoffText({ title: source.spec.title, id: event.session }, event, {
+      brief: isBrief,
+      final,
+      retryHint,
+    });
     if (text === undefined) return;
-    const input = { id: `relay:${event.cursor}`, text };
+    const input = { id: error?.id ?? `relay:${event.cursor}`, text };
     await this.#topics.relay(t, input);
   }
 

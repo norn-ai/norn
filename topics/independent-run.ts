@@ -129,6 +129,13 @@ async function denied(
 // The codes of an answer to a request that the agent no longer waits on (see Sessions.answer).
 const notWaitedOn = ['request_not_found', 'process_not_found', 'closed', 'session_not_found'];
 
+// Which turn the run is waiting for. A pending input after a denial takes precedence over background work.
+export function runTurn(run: FollowedRun, input: string, event: Extract<SessionEvent, { type: 'turn.ended' }>) {
+  const next = run.denials?.input;
+  if (event.inputs.includes(next ?? input)) return 'input';
+  if (!next && run.background && event.continuesTurnId) return 'continuation';
+}
+
 // A turn of the session ended. The turn of the latest input of the run has the conclusion, unless a denial interrupted it: then the agent
 // gets another input to go on with. An agent that a denial does not interrupt ends its turn as completed, and gets none. A turn that left
 // background work leaves the conclusion to the turns that the agent goes on with by itself: the first one with a final reply has it. Which
@@ -141,17 +148,17 @@ async function turnEnded(
 ): Promise<RunEnd | undefined> {
   const { denials, background } = run;
   const next = denials?.input;
-  const answers = event.inputs.includes(next ?? context.input);
+  const turn = runTurn(run, context.input, event);
   // A turn that the runtime cannot confirm may have been completed, so it is not taken for an interrupted one.
   if (denials?.interrupts && event.reason === 'cancelled') {
     // An input that still waits for its turn is the one to go on with.
-    if (!next || answers) denials.input = await goOn(event.session, denials.count, context);
+    if (!next || turn === 'input') denials.input = await goOn(event.session, denials.count, context);
     delete denials.interrupts;
     return;
   }
   const finalReply = () => clip(context.sessions.finalReply(event)?.text.trim() ?? '', context.replyLimit);
-  if (!answers) {
-    if (next || !background || !event.continuesTurnId) return;
+  if (!turn) return;
+  if (turn === 'continuation' && background) {
     if (event.at >= context.deadline) return { conclusion: backgroundFallback(background, 'timeout') };
     const reply = finalReply();
     return reply ? { conclusion: { reply } } : undefined;

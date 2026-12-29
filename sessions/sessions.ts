@@ -106,6 +106,8 @@ type Deps = {
   // Whether the agent of session may read the full text of an input that has one (see SessionInput), as things stand now. It is asked as the
   // input goes to the agent, each time that it does. No agent may without it.
   readsFull?: (session: SessionCaller) => boolean;
+  // The calling application supplies the retry instructions for a turn error handed to another session.
+  retryHint?: (source: SessionId) => string;
   // Asked once per new start operation after an exit. Without an answer the whole previous start still applies.
   restartSettings?: (session: SessionCaller, machine: string, kind: StartSpec['kind']) => RestartSettings | undefined;
   // Waits ms milliseconds, or until signal aborts (see consume); tests let it end when they choose.
@@ -238,9 +240,9 @@ function addRecipient(recipients: Recipient[], consumer: Consumer, input?: strin
   if ('session' in known.consumer && 'session' in consumer && !consumer.brief) delete known.consumer.brief;
 }
 
-// Whether event gives a consumer that waits for what a session concludes, rather than for an input of its own, something to act on: the
-// end of a turn only with a final reply.
-const concludes = (event: SessionEventBody) => event.type !== 'turn.ended' || event.replied;
+// A subscriber only follows final replies. The default consumer also needs to know when the agent could not reply.
+const concludes = (event: SessionEventBody, includeErrors = false) =>
+  event.type !== 'turn.ended' || event.replied || (includeErrors && Boolean(event.error));
 
 const isIdList = (ids: unknown) => Array.isArray(ids) && ids.every((id) => typeof id === 'string' && id !== '');
 
@@ -1453,9 +1455,8 @@ export class Sessions {
 
   // The consumers of event of session s as the outcome of inputs, each once, with the inputs of its own that it knows it by (see
   // addRecipient): the consumer that each input names, and the default consumer of s (see open) for the inputs that name none and for the
-  // end of a turn that took no input, which it knows by no input of its own. The default consumer gets the end of a turn only with a final
-  // reply, as a session that subscribed does (see handOn): it waits for what the session concludes, not for an input. An event whose inputs
-  // all name other consumers is none of its business.
+  // end of a turn that took no input. The default consumer receives both final replies and terminal errors.
+  // An event whose inputs all name other consumers is none of its business.
   #consumersOf(s: SessionRecord, event: SessionEventBody, inputs: InputRecord[]) {
     const recipients: Recipient[] = [];
     let unnamed = event.type === 'turn.ended' && inputs.length === 0;
@@ -1463,7 +1464,7 @@ export class Sessions {
       if (input.replyTo) addRecipient(recipients, input.replyTo, input.id);
       else unnamed = true;
     }
-    if (unnamed && s.defaultConsumer && concludes(event)) addRecipient(recipients, s.defaultConsumer);
+    if (unnamed && s.defaultConsumer && concludes(event, true)) addRecipient(recipients, s.defaultConsumer);
     return recipients;
   }
 
@@ -1494,14 +1495,16 @@ export class Sessions {
     { session: consumer, brief }: SessionConsumer,
   ) {
     const final = event.type === 'turn.ended' && event.final ? this.#finalReply(s.id, event.final) : undefined;
-    const text = handoffText({ title: s.spec.title, id: s.id }, event, { brief: brief === true, final });
+    const error = event.type === 'turn.ended' ? event.error : undefined;
+    const retryHint = error && this.#deps.retryHint?.(s.id);
+    const text = handoffText({ title: s.spec.title, id: s.id }, event, { brief: brief === true, final, retryHint });
     if (text === undefined) return;
     const target = this.#store.session(consumer);
     if (!target || ending(target)) {
       this.#log(`会话 ${s.id.slice(0, 8)} 的 ${event.type} 没有交给会话 ${consumer.slice(0, 8)}：它已经结束`, 'info');
       return;
     }
-    const id = `handoff:${s.id}:${seq}`;
+    const id = error?.id ?? `handoff:${s.id}:${seq}`;
     if (this.#store.input(consumer, id)) return;
     const now = this.#now();
     this.#addInput(target, {
@@ -1851,10 +1854,16 @@ export class Sessions {
         const inputs = deliveries.flatMap((delivery) =>
           this.#moveDelivery(s.id, delivery, ['delivering', 'current'], 'done'),
         );
+        // Preserve each input's outcome, but reuse the notification ID until the error changes or a turn recovers.
+        const error = reason === 'completed' && !event.final && event.error;
+        if (!error) delete s.lastTurnError;
+        else if (error.message !== s.lastTurnError?.message || error.category !== s.lastTurnError.category)
+          s.lastTurnError = { ...error, id: `turn-error:${uuid()}` };
         this.#emit(s, {
           type: 'turn.ended',
           inputs,
           reason,
+          ...(s.lastTurnError && { error: s.lastTurnError }),
           ...(event.turnId && { turnId: event.turnId }),
           ...(event.continuesTurnId && { continuesTurnId: event.continuesTurnId }),
           ...(event.backgroundPending !== undefined && { backgroundPending: event.backgroundPending }),

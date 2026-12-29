@@ -22,6 +22,7 @@ import {
   conclusionLimit,
   exitedReason as runExitedReason,
   followRun,
+  runTurn,
   interruptedReason as runInterruptedReason,
   promptFailedReason,
   restartFailedReason,
@@ -1333,9 +1334,16 @@ export class Schedules {
         await this.endRun(s, { outcome: 'failed', reason: runExitedReason });
         return;
       default: {
+        const input = runIdOf(s, active.n);
+        if (event.type === 'turn.ended' && event.error && runTurn(active, input, event))
+          return this.endRun(s, {
+            outcome: 'failed',
+            reason: event.error.message,
+            conclusion: active.background?.original,
+          });
         const end = await followRun(active, event, {
           sessions: this.sessions,
-          input: runIdOf(s, active.n),
+          input,
           deadline: active.startedAt + this.runTimeoutMs,
           replyLimit: conclusionLimit,
           save: () => this.store.save(),

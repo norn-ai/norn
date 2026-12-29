@@ -8070,3 +8070,61 @@ test('a permission seen at takeover closes after a terminal answer without a jou
     [['3', 'withdrawn']],
   );
 });
+
+for (const kind of ['codex', 'claude', 'agy'] as const) {
+  test(kind + ' carries the journal turn error once across a lost ack and restart', async (t) => {
+    const f = await setup(t);
+    const p = await f.runtime.start({ ...f.spec, kind }, 'op');
+    await f.runtime.deliver(p.process, input);
+    const error = { message: 'Network retries exhausted', category: 'network' };
+    const ended = kind === 'codex' ? end(1) : statusEnd(kind, 1, 'native', 'completed', 'status_idle');
+    Object.assign(ended.event, { final: null, error });
+    f.state.pages.set(log, [ended]);
+    f.state.before = (m) => (m === 'agent.ack' ? null : undefined);
+    await assert.rejects(f.runtime.collect());
+    f.state.before = () => undefined;
+    await f.restart();
+    const ends = f.runtime.store.read().filter((e) => e.type === 'turn.ended');
+    assert.deepEqual(
+      ends.map((e) => [e.error, e.deliveries]),
+      [[error, ['one']]],
+    );
+  });
+}
+
+test('turn errors require a confirmed completion without a final reply', async (t) => {
+  for (const mode of ['absent', 'reply', 'cancelled', 'unconfirmed']) {
+    const f = await setup(t);
+    const p = await f.runtime.start(f.spec, 'op');
+    await f.runtime.deliver(p.process, input);
+    const ended = end(2);
+    const error = { message: 'Network lost', category: 'network' };
+    Object.assign(ended.event, {
+      final: mode === 'reply' ? reply(1).source_id : null,
+      ...(mode !== 'absent' && { error }),
+      ...(mode === 'cancelled' && { reason: 'cancelled', evidence: 'turn_aborted' }),
+      ...(mode === 'unconfirmed' && { reason: 'unconfirmed', evidence: 'isolated' }),
+    });
+    f.state.pages.set(log, [reply(1), ended]);
+    await f.runtime.collect();
+    const ends = f.runtime.store.read().filter((e) => e.type === 'turn.ended');
+    assert.deepEqual(
+      ends.map((e) => e.error),
+      [undefined],
+      mode,
+    );
+  }
+});
+
+test('a takeover never turns the Stop text of a confirmed error into a final reply', async (t) => {
+  const { f, ref, steps, told } = await runningTurn(t, { text: 'Network lost' });
+  await f.runtime.attach(ref, 'op');
+  steps.stop();
+  steps.end();
+  const error = { message: 'Network lost', category: 'network' };
+  for (const page of f.state.pages.values()) Object.assign(page[0].event, { error });
+  await f.runtime.collect();
+  assert.deepEqual(told(), [['end', null]]);
+  const ended = f.runtime.store.read().find((event) => event.type === 'turn.ended');
+  assert.deepEqual(ended?.error, error);
+});

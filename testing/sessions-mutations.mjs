@@ -169,15 +169,15 @@ const rows = [
   check(4, 'else unnamed = true;', '', 'the default consumer of a session gets'),
   check(
     4,
-    'if (unnamed && s.defaultConsumer && concludes(event))',
+    'if (unnamed && s.defaultConsumer && concludes(event, true))',
     'if (unnamed && s.defaultConsumer)',
     'the default consumer of a session gets',
   ),
   [
     4,
     sessions,
-    'if (unnamed && s.defaultConsumer && concludes(event))',
-    'if (s.defaultConsumer && concludes(event))',
+    'if (unnamed && s.defaultConsumer && concludes(event, true))',
+    'if (s.defaultConsumer && concludes(event, true))',
     'norn task ask --topic with the id of a background ask gives its agent the text',
     'asks/asks-test.ts',
   ],
@@ -217,7 +217,7 @@ const rows = [
   [
     2,
     'topics/topic-events.ts',
-    "if (event.type === 'turn.ended' && opened && !event.replied) return;",
+    "if (event.type === 'turn.ended' && opened && !event.replied && !defaultError) return;",
     '',
     'the asker of ask --chat gets the final reply of each turn',
     'tasks/ask-test.ts',

@@ -106,6 +106,8 @@ export function sessionRefOf(consumer: Consumer): SessionRef | undefined {
   if (!consumer.external.startsWith(consumerPrefix)) return undefined;
   return { topic: consumer.external.slice(consumerPrefix.length) };
 }
+// An ask can continue by the session ID, even when its topic has since changed sessions.
+export const askRetryHint = (id: string) => `可以用 norn task ask --topic ${id} --text <内容> 再说一次。`;
 export const topicLabels = (topicId: string) => ({ plugin: pluginLabel, topic: topicId });
 // The input of a message of the thread, by its id, and the message of such an input.
 export const messageInput = (messageId: string) => 'msg:' + messageId;

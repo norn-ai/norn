@@ -303,6 +303,8 @@ token 是 32 字节随机数的 base64url，状态文件里的机器只保存它
 
 Claude 和 agy 支持状态结算时声明 `complete=status`、`final=turn.ended.final` 和 `tools=false`，省略 `complete_paused`。Claude 的取消依据是 `interrupted_message_and_idle`，agy 的是 `canceled_step_and_idle`。两者都支持空闲确认和下一条输入触发的结算。回复的 `source_id` 第五项为 null，轮末记录的第五项为轮次 ID。`final` 只引用本轮此前回复的完整 `source_id`，不重复发布正文。Codex 仍以 `task_complete` 对应完成，以 `turn_aborted` 对应取消。
 
+**轮末的上游错误。** Herdr 在确认一轮结束且没有最终回复时，可以在 `turn.ended.error` 中附上错误原文 `message` 和类别 `category`。Herdr 在写入日志前隐去敏感字段，错误原文最多保留 500 个字符。运行时只在 `reason=completed`、`final=null` 时，才把这两个字段交给会话层。没有错误字段时沿用原有结算规则。错误识别由 Herdr 完成。
+
 Claude 和 agy 的预检报告在 `info.integrations` 原样列出 `continuation`、`background` 和 `end_reasons`。这些字段不参与启动准入。空闲确认使用 `status_idle`。下一条输入到达时，`next_input` 可以结束已证实完成或取消的轮次。无法证实结果或发生隔离时，以 `reason=unconfirmed`、`final=null` 终止，证据为 `next_input` 或 `isolated`。该轮输入只结算一次。
 
 `turn.ended.backgroundPending` 原样保留 `background_pending`，表示结算时是否有后台工作证据。系统续写有独立轮次 ID，首尾事件的 `continuesTurnId` 保留来源的 `continues_turn_id`，可直接引用更早的轮次或前一次续写。续写不继承父轮次的投递。首尾事件均可同时携带接续关系和投递。一条投递属于哪一轮，运行时按投递的先后和敲入时间推断（见下面「本机记录与恢复」），不读边界事件里的原生输入 ID（`inputs`）：Herdr 把提示原样敲进终端，Agent 的记录里没有能认出某次投递的东西。以前 Herdr 给普通提示加 Agent 可见的 `[h:0000000001] ` 前缀，在边界上用 `prompt_ids` 认回它，norn 到 ad87d5b 为止靠它配对投递；可前缀只证明文字写进了终端，不证明 Agent 收下了它，而且 Claude 工作中收下的提示，记录里常常根本没有它，所以两边都不再用它。agy 在后台命令结束前已确认 Stop、随后收到新回复时，可以用 `evidence=background_stop` 结束前一轮。
@@ -332,7 +334,7 @@ Claude 和 agy 的日志还可以按需带两种记录：一轮的根 `turn.star
 从打开选择器起，Agent 的每条最终回复到达一次，包括接管时正在进行的那一轮的。它们有两个来源：接管流发布 Agent 在开流之后写进对话记录的内容；`agent.replies` 保留 Agent 的 Stop hook 上报过的最终回复，只有序号和文字，不说明属于哪一轮。
 
 - 分界：开流之前取这个 Agent 最新的回复序号，存进进程登记（`takeover.through`），重试和客户端重启都沿用它。分界以内的回复由 `agent.replies` 补，和启动记录一起提交；之后的由流发布。Stop hook 上报时，回复不一定已经写进记录：实测 Claude Code 2.1.357 先上报，15 到 71 毫秒后记录里才有；Codex 先写后上报。所以选择器显示之后又有新回复时，等最新的序号满 500 毫秒没有变才定下分界并开流，最多等 3 秒；没有新回复时不等。
-- 轮末补读：接管时正在进行的一轮以 `completed` 结束、流里却没有它的回复时，它的最终回复可能写在开流之前、上报在分界之后。这时读分界之后的回复，比同一页里后面还结束了的轮次多时，第一条就是它，在轮末之前提交，轮末的 `final` 指向它；否则什么都不补。
+- 轮末补读：Herdr 已确认上游错误时，不把 Stop 上报的错误文字当成最终回复。没有错误信息时，接管时正在进行的一轮以 `completed` 结束、流里却没有它的回复时，它的最终回复可能写在开流之前、上报在分界之后。这时读分界之后的回复，比同一页里后面还结束了的轮次多时，第一条就是它，在轮末之前提交，轮末的 `final` 指向它；否则什么都不补。
 - 空闲补读：Agent 空闲了、流里一轮都没有出现过时，发布分界之后的全部回复。Herdr 没有发布正在进行的那一轮时（旧版本，或者那一轮更早的记录解析不了），它的回复只有 `agent.replies` 里有。
 - `agent.replies` 暂时读不到时退避后重读，不先提交轮末。换流之后不再补读：分不清哪些回复已经由旧的流发布过。
 

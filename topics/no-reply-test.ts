@@ -209,3 +209,13 @@ test('stopping a terminal turn that exits without any inputs does not silence th
     f.close();
   }
 });
+
+test('an upstream error explains the missing reply to the owner once', async (t) => {
+  const f = await readyTopic();
+  t.after(() => f.close());
+  const log = f.rt.log(f.m.id);
+  log.endTurn('a1', log.turnInput('a1'), undefined, { error: { message: 'Quota exhausted', category: 'quota' } });
+  await f.commit();
+  await f.commit();
+  assert.deepEqual(cards(f), [notice('这一轮因上游服务报错结束，没有回复：Quota exhausted。可以在话题里重发。')]);
+});

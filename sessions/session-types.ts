@@ -1,5 +1,14 @@
 export type { Decision, RequestQuestion, ToolEvent } from '../machines/agent-runtime.ts';
-import type { AgentRef, AgentRequest, Answer, Cursor, Input, StartSpec, ToolEvent } from '../machines/agent-runtime.ts';
+import type {
+  AgentRef,
+  AgentRequest,
+  Answer,
+  Cursor,
+  Input,
+  StartSpec,
+  ToolEvent,
+  UpstreamError,
+} from '../machines/agent-runtime.ts';
 
 // The session layer's types: the shapes of the layered design (the session layer, section 二), the part of them that is used so far.
 
@@ -85,6 +94,9 @@ export type MachineWait = {
 // (not_delivered), or the layer above took them back before they reached the agent (withdrawn, see Sessions.withdraw).
 export type FailureReason = 'kind_unsupported' | 'exited' | 'closed' | 'start_failed' | 'not_delivered' | 'withdrawn';
 
+// Consecutive turns ending in the same error share a notification ID. Each consumer's inbox accepts it once.
+export type TurnError = UpstreamError & { id: string };
+
 // What happens in a session:
 // - input: the session took an input into its inbox (see Sessions.send): input is its id and text all of it, which the inbox keeps only while
 //   the input waits; of an input with a full text (see SessionInput), the one that the agent might read as the input came, though a right
@@ -137,6 +149,7 @@ export type SessionEventBody =
       type: 'turn.ended';
       inputs: string[];
       replied: boolean;
+      error?: TurnError;
       interrupted: boolean;
       unconfirmed?: true;
       reason: 'completed' | 'cancelled' | 'unconfirmed';

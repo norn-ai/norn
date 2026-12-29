@@ -874,3 +874,27 @@ test("the agent of the owner's topic in a group open to members may not ask or d
     f.close();
   }
 });
+
+test('an ask in a chat forwards the error of the request but not one of a member’s later message', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  await makeBusy(f);
+  await f.ask();
+  const b = await f.asked();
+  const ref = refOf(f, b);
+  const log = f.rt.log(f.m.id);
+  log.endTurn(ref, log.turnInput(ref), undefined, { error: { message: 'Model unavailable', category: 'service' } });
+  await f.commit();
+  assert.equal(f.prompts('a1').length, 1);
+  assert.match(f.prompts('a1')[0], new RegExp('ask --topic ' + b.id + '.*Model unavailable'));
+  assert.deepEqual(inReviewChat(f), []);
+  await memberSays(f, b.rootId, 'om_member', '请继续');
+  await f.settle();
+  log.endTurn(ref, log.turnInput(ref), undefined, { error: { message: 'Connection lost', category: 'service' } });
+  await f.commit();
+  assert.equal(f.prompts('a1').length, 1);
+  assert.deepEqual(
+    inReviewChat(f).map((r) => r[3]),
+    [notice('这一轮因上游服务报错结束，没有回复：Connection lost。可以在话题里重发。')],
+  );
+});

@@ -526,3 +526,35 @@ test('the agent of a background ask may delegate too: its delegated agent asks i
     f.close();
   }
 });
+
+test('a turn error reaches the delegator once including across the idle reminder, and a later report still arrives', async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  const id = await delegateAway(f);
+  const log = f.rt.log(f.m.id);
+  const fail = async () => {
+    log.endTurn('a2', log.turnInput('a2'), undefined, { error: { message: 'Quota exceeded', category: 'service' } });
+    await f.commit();
+  };
+  await fail();
+  const failure = fact(
+    id,
+    `这一轮没有完成。可以用 norn task delegate --topic ${id} --text <内容> 再说一次。错误信息：Quota exceeded`,
+  );
+  assert.deepEqual(handedOver(f), [failure]);
+  assert.equal(askOf(f, id).delegation!.owed, true);
+  await f.restartAsks();
+  f.later(minutes(11));
+  await f.tick();
+  assert.deepEqual(f.prompts('a2').slice(1), [reminder(f.t.id)]);
+  await fail();
+  assert.deepEqual(handedOver(f), [failure]);
+  await delegate(f, { topic: id, text: '继续', title: undefined });
+  await f.settle();
+  await as(f, 'a2', 'end', { outcome: 'achieved', reason: '完成' });
+  f.endTurn('a2', '已验证');
+  await f.commit();
+  assert.deepEqual(handedOver(f), [failure, report(id, '已完成。完成', '已验证')]);
+  assert.equal(askOf(f, id).delegation!.owed, false);
+  assert.deepEqual(f.replies, []);
+});

@@ -16,6 +16,7 @@ import type {
   StartSpec,
   StuckReason,
   WaitingRequest,
+  TurnError,
 } from './session-types.ts';
 
 // The records of the session layer (see sessions.ts), in tables of their own in the database of the control plane's state directory: the
@@ -74,6 +75,7 @@ export type SessionRecord = {
   inTurn: boolean;
 
   turnInterrupted?: true;
+  lastTurnError?: TurnError;
   requests: WaitingRequest[];
   answered?: string[];
   stuck?: StuckReason;

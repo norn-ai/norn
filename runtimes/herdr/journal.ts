@@ -1,9 +1,17 @@
 import { isRecord } from '../../store/core.ts';
-import type { EventTimes, AgentRequest, RuntimeEventBody, SourceId, ToolEvent } from '../../machines/agent-runtime.ts';
+import type {
+  EventTimes,
+  AgentRequest,
+  RuntimeEventBody,
+  SourceId,
+  ToolEvent,
+  UpstreamError,
+} from '../../machines/agent-runtime.ts';
 import type { Registration, RuntimeStore } from './runtime-store.ts';
 
 const seq = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const named = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+const upstreamError = (v: unknown): v is UpstreamError => isRecord(v) && named(v.message) && named(v.category);
 const key = (v: unknown): v is SourceId =>
   Array.isArray(v) && v.length > 0 && v.every((x) => x === null || seq(x) || named(x));
 function requireFact(ok: unknown, reason = 'invalid_event'): asserts ok {
@@ -63,7 +71,9 @@ export function endsWithoutReply(p: Registration, page: Record<string, unknown>)
   const completed = (e: Record<string, unknown>) => e.type === 'turn.ended' && e.reason === 'completed';
   const at = events.findIndex((e) => e.type === 'turn.ended');
   const end = events[at];
-  if (!end || !completed(end) || end.final !== null || events.slice(0, at).some((e) => e.type === 'reply')) return;
+  // A Stop can corroborate an error using the diagnostic text itself. It supplies no missing final reply.
+  if (!end || !completed(end) || end.final !== null || upstreamError(end.error)) return;
+  if (events.slice(0, at).some((e) => e.type === 'reply')) return;
   return events.slice(at + 1).filter(completed).length;
 }
 
@@ -410,6 +420,7 @@ function apply(
       ...(e.background_pending !== undefined && { backgroundPending: e.background_pending }),
       evidence,
       final: conclusion,
+      ...(e.reason === 'completed' && conclusion === null && upstreamError(e.error) && { error: e.error }),
       input: turn?.input,
       ...(open?.joined.length && { joined: open.joined }),
     });

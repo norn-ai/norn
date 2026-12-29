@@ -885,7 +885,10 @@ export class Asks {
         if (!event.inputs.length || !event.inputs.every(isReminder)) d.idleSince = event.at;
         if (event.backgroundPending) d.background = true;
         else delete d.background;
-        return d.report && told(takeReport(d, source, this.#deps.sessions.finalReply(event)?.text));
+        if (d.report) return told(takeReport(d, source, this.#deps.sessions.finalReply(event)?.text));
+        if (!d.owed || !event.error) return;
+        const retryHint = `可以用 norn task delegate --topic ${ask.id} --text <内容> 再说一次。`;
+        return { id: event.error.id, text: handoffText(source, event, { retryHint })! };
       case 'failed':
         if (event.reason === 'exited') delete d.idleSince;
         if (d.report && (event.reason === 'exited' || event.reason === 'closed')) return told(takeReport(d, source));

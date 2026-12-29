@@ -101,6 +101,8 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // Older clients do not opt in. Older control planes ignore it and still ask the client to probe.
 // 24: clients forward norn goal as goals. A client of 23 rejects /goals/<op> on its socket, so it is refused
 // with 4002 and follows the running release via HTTP.
+// Still 24: turn.ended can include the upstream error when there is no final reply. Older clients omit it
+// and older control planes ignore it. Both settle the same inputs as before.
 export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.

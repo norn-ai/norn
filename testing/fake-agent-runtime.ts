@@ -10,6 +10,7 @@ import type {
   RuntimeEventBody,
   SourceId,
   StartSpec,
+  UpstreamError,
 } from '../machines/agent-runtime.ts';
 
 // An in-memory runtime of one machine for the tests of the session layer, so that they never reach the current Runtime: it records what
@@ -261,7 +262,7 @@ export class FakeAgentRuntime implements AgentRuntime {
     process: ProcessId,
     input: string | undefined,
     text?: string,
-    more: { reason?: 'cancelled' | 'unconfirmed'; backgroundPending?: boolean } = {},
+    more: { reason?: 'cancelled' | 'unconfirmed'; backgroundPending?: boolean; error?: UpstreamError } = {},
   ) {
     if (text !== undefined) this.emit(process, { type: 'reply', text });
     const joined = this.#turns.get(process)?.joined ?? [];

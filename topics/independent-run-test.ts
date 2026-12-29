@@ -964,3 +964,22 @@ for (const [kind, start] of kinds)
   test(`run of ${kind}: in whatever order things happen, a request is answered once, an input is given once and a final reply is kept`, async (t) => {
     for (let seed = 1; seed <= seeds; seed++) await randomCase(t, start, seed);
   });
+
+for (const background of [false, true]) {
+  test(`an automation run records the upstream error on its ${background ? 'continuation' : 'first turn'}`, async (t) => {
+    const run = await scheduleRun();
+    t.after(() => run.f.close());
+    const a = agentOf(run);
+    if (background) {
+      const first = a.latestTurn();
+      await a.completes(undefined, { backgroundPending: true });
+      await a.continues(first);
+    }
+    a.log.endTurn('a1', a.log.turnInput('a1'), undefined, {
+      error: { message: 'Request rejected', category: 'service' },
+    });
+    await a.settle();
+    assert.deepEqual([a.result().state, a.result().reason], ['failed', 'Request rejected']);
+    assert.equal(a.notices(), 1);
+  });
+}

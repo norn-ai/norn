@@ -104,6 +104,8 @@ export type ProcessInfo = {
   resume?: string;
 } & ({ attached: true; process: ProcessId } | { attached: false; instance?: string; ref: AgentRef });
 
+export type UpstreamError = { message: string; category: string };
+
 // A journal event carries three Unix times in milliseconds. sourceAt is when the agent says the event happened,
 // observedAt is when the reader saw it and committedAt is when the journal committed it. A missing measurement is
 // null. Locally generated events may omit these fields. The clocks can disagree, so the cursor orders
@@ -196,6 +198,8 @@ export type RuntimeEventBody = EventTimes & {
         backgroundPending?: boolean;
         evidence?: string;
         final?: SourceId | null;
+        // A terminal service error, only when the turn ended without a final reply.
+        error?: UpstreamError;
       }
     | { type: 'exited'; reason?: string; restored?: AgentRef }
   );

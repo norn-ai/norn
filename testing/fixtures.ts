@@ -11,7 +11,7 @@ import { Store } from '../server/storage.ts';
 import { Skills } from '../skill-platform/skills.ts';
 import { Platforms } from '../feishu/platform.ts';
 import { ReceivedMessages } from '../feishu/received-messages.ts';
-import { Topics, allEventTypes, topicConsumer, topicLabels } from '../topics/topics.ts';
+import { askRetryHint, Topics, allEventTypes, topicConsumer, topicLabels } from '../topics/topics.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { FeishuLinks } from '../topics/feishu-links.ts';
 import { MachineAgents } from '../capabilities/machine-agents.ts';
@@ -713,6 +713,7 @@ export function topicFixture({
       now: clock,
       sleep,
       readsFull: (session) => fake.readsFull?.(session) ?? false,
+      retryHint: askRetryHint,
       restartSettings: store.restartSettings,
     });
     limitSends(sessions);
