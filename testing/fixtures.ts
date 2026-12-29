@@ -1826,10 +1826,10 @@ export const emptySession = { agents: [], panes: [], tabs: [], workspaces: [] };
 // follows; f.tick() is the 10-second tick of them; f.restartAsks(between) stops them and builds them again over the same records, as a
 // restart of the control plane does, running between before they start; f.later(ms) moves the clock of the topics, the sessions and the
 // asks on by ms.
-export async function askFixture() {
+export async function askFixture(kind?: 'claude' | 'codex' | 'agy') {
   const clock = { offset: 0 };
   const now = () => Date.now() + clock.offset;
-  const f = await readyTopic({ now });
+  const f = await readyTopic({ now, ...(kind && { config: { kind } }) });
   const agent = f.rt.agents[0];
   f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-review', name: '评审用', kind: 'codex' });
   f.store.data.bindings.push(

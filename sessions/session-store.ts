@@ -73,6 +73,9 @@ export type SessionRecord = {
   parent?: string;
   replies?: { source?: string; seq: number; progress?: number }[];
   inTurn: boolean;
+  // Delivery acknowledgements only mean the agent received the text.
+  // The runtime's turn start and replies tell which deliveries belong to this turn.
+  turnDeliveries?: string[];
 
   turnInterrupted?: true;
   lastTurnError?: TurnError;

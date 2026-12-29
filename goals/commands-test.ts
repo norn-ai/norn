@@ -17,8 +17,8 @@ import { GoalStore } from './store.ts';
 import { AgentGoals } from './agent-goals.ts';
 
 const spec = { name: '检查', goal: '交付检查表' };
-async function setup(t: test.TestContext) {
-  const f = await askFixture();
+async function setup(t: test.TestContext, kind?: 'claude' | 'codex' | 'agy') {
+  const f = await askFixture(kind);
   t.after(() => f.close());
   const store = new GoalStore(':memory:');
   const agentGoals = new AgentGoals(store, {
@@ -321,6 +321,7 @@ test('an owner reply in a member topic can answer, mixed turns cannot, actingMem
   const state = await f.sessions.get(f.t.session!);
   f.sessions.get = async () => state;
   state.current = ['msg:o'];
+  state.turn = { confirmed: state.current };
   state.queued = ['msg:m'];
   const id = (await run('new', spec)).goals[0].id;
   await run('todo', { who: 'owner', text: '确认' });
@@ -459,7 +460,7 @@ test('an owner interjection cannot override a member turn through a chain of con
   await run('todo', { who: 'owner', text: '是否交付' });
   const todo = store.read(id).todos[0].id;
   for (const parent of ['first', 'second']) {
-    state.turn = { continues: parent };
+    state.turn = { continues: parent, confirmed: ['msg:o'] };
     state.current = ['msg:o'];
     await assert.rejects(run('done', { todo }));
     state.current = [];
@@ -467,7 +468,7 @@ test('an owner interjection cannot override a member turn through a chain of con
     await assert.rejects(run('end', { outcome: 'achieved', reason: '交付' }));
     state.queued = [];
   }
-  state.turn = {};
+  state.turn = { confirmed: ['msg:o'] };
   state.current = ['msg:o'];
   await run('done', { todo });
   assert.ok(store.read(id).todos[0].done);
@@ -483,7 +484,7 @@ test('an owner turn in a member topic remains an owner turn when continued', asy
   f.topics.turnEnded(f.t, { ...endedTurn, turnId: 'two', inputs: [], continuesTurnId: 'one' });
   const state = await f.sessions.get(f.t.session!);
   f.sessions.get = async () => state;
-  state.turn = { continues: 'two' };
+  state.turn = { continues: 'two', confirmed: [] };
   state.current = [];
   state.queued = [];
   assert.equal(await f.topics.turnSender(f.t), 'owner');
@@ -546,7 +547,7 @@ for (const op of ['done', 'end', 'reopen', 'lead', 'unlead']) {
     const state = await f.sessions.get(f.t.session!);
     state.current = ['bridge'];
     state.queued = ['msg:later'];
-    state.turn = {};
+    state.turn = { confirmed: ['bridge'] };
     f.sessions.get = async () => state;
     const act = () => {
       if (op === 'reopen') return run('todo', { who: 'agent', text: '继续' });
@@ -556,6 +557,7 @@ for (const op of ['done', 'end', 'reopen', 'lead', 'unlead']) {
     };
     await assert.rejects(act());
     state.current.push(...state.queued);
+    state.turn.confirmed = state.current;
     state.queued = [];
     await act();
   });
@@ -570,4 +572,70 @@ test('a silent check stays out of recent goal messages and the place preview', a
   await f.commit();
   const place = views.places(new Set([f.t.id]), { cached: () => ({}) }).get(f.t.id);
   assert.ok(!JSON.stringify([place, views.recentMessages(f.t)]).includes('[[NORN_SILENT]]'));
+});
+
+for (const kind of ['codex', 'claude', 'agy'] as const) {
+  test(kind + ' confirms the starting owner before the first reply', async (t) => {
+    const { f, run, store } = await setup(t, kind);
+    f.store.data.bindings[0].chatType = 'p2p';
+    const id = store.create({ session: 's' }, spec);
+    await f.send({ messageId: 'lead', rootId: 'om_1', content: '你来负责' });
+    await f.settle();
+    assert.deepEqual((await f.sessions.get(f.t.session!)).turn?.confirmed, ['msg:lead']);
+    await run('lead', { id });
+    assert.equal(store.read(id).leadTopicId, f.t.id);
+  });
+}
+
+for (const op of ['lead', 'unlead', 'done', 'end', 'reopen']) {
+  test('an unconfirmed owner interjection must wait before ' + op, async (t) => {
+    const { f, store, run } = await setup(t);
+    f.store.data.bindings[0].chatType = 'p2p';
+    const id = (await run('new', spec)).goals[0].id;
+    await run('todo', { who: 'owner', text: '是否发布' });
+    const todo = store.read(id).todos[0].id;
+    if (op === 'unlead') store.assign({ session: 's' }, id, f.t.id);
+    if (op === 'reopen') store.state({ owner: true }, id, 'done');
+    await f.topics.relay(f.t, { id: 'wake', text: '检查' });
+    await f.settle();
+    const log = f.rt.log(f.m.id);
+    log.emit('a1', { type: 'reply', phase: 'progress', text: '核对中' });
+    await f.commit();
+    await f.send({ messageId: 'later', rootId: 'om_1', content: '其他问题' });
+    await f.settle();
+    const action = () => {
+      if (op === 'reopen') return run('todo', { who: 'agent', text: '补充' });
+      if (op === 'done') return run(op, { todo });
+      if (op === 'end') return run(op, { outcome: 'achieved', reason: '交付' });
+      return run(op);
+    };
+    assert.ok((await f.sessions.get(f.t.session!)).current.includes('msg:later'));
+    await assert.rejects(action(), /稍后|再试/);
+    const delivery = log.lastInput('a1')!.id;
+    if (op === 'lead') {
+      log.emit('a1', { type: 'turn.ended', input: log.turnInput('a1'), joined: [], reason: 'completed' });
+      await f.commit();
+      await assert.rejects(action());
+      log.emit('a1', { type: 'turn.started', input: delivery, deliveries: [delivery] });
+    } else log.emit('a1', { type: 'reply', phase: 'progress', text: '已收到', deliveries: log.turnInputs('a1') });
+    await f.commit();
+    await action();
+  });
+}
+test('a member restricts queued, delivered and confirmed inputs alike', async (t) => {
+  const { f } = await setup(t);
+  const member = { owner: false, id: 'member' };
+  f.topics.record(f.t, { messageId: 'm', sender: member, content: '提问' });
+  f.topics.record(f.t, { messageId: 'o', sender: { owner: true, id: 'owner' }, content: '回复' });
+  const state = await f.sessions.get(f.t.session!);
+  f.sessions.get = async () => state;
+  state.turn = { confirmed: ['msg:o'] };
+  state.current = ['msg:o'];
+  state.queued = ['msg:m'];
+  assert.equal(await f.topics.turnSender(f.t), 'member');
+  state.current.push(...state.queued);
+  state.queued = [];
+  assert.equal(await f.topics.turnSender(f.t), 'member');
+  state.turn.confirmed.push('msg:m');
+  assert.equal(await f.topics.turnSender(f.t), 'member');
 });

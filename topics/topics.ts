@@ -1281,7 +1281,7 @@ export class Topics {
   // For decisions about who answered in this turn, a member opener alone is
   // insufficient. Mixed turns count as member turns. Absent a known sender,
   // let the caller fall back to the usual actingMember policy.
-  async turnSender(t: Topic): Promise<'member' | 'owner' | undefined> {
+  async turnSender(t: Topic): Promise<'member' | 'owner' | 'pending' | undefined> {
     if (!t.session) return;
     let state: SessionState;
     try {
@@ -1291,9 +1291,14 @@ export class Topics {
     }
     // A queued member may join before the command takes effect. A queued
     // owner has not authorized the agent to act on that message yet.
-    if (this.#senderOfTurn(t, state.queued) === 'member') return 'member';
+    const confirmed = state.turn?.confirmed ?? [];
+    const uncertain = state.current.filter((id) => !confirmed.includes(id)).concat(state.queued);
+    const waiting = this.#senderOfTurn(t, uncertain);
+    if (waiting === 'member') return 'member';
+    const sender = this.#senderOfTurn(t, confirmed, state.turn?.continues);
+    if (sender) return sender;
+    if (waiting === 'owner') return 'pending';
     if (!state.turn && !state.current.length && t.memberMessages?.length) return 'member';
-    return this.#senderOfTurn(t, state.current, state.turn?.continues);
   }
 
   // A continuation carries the earlier participants even when new messages

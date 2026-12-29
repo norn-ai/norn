@@ -1374,7 +1374,14 @@ export class Sessions {
       status: statusOf(s, current.length > 0),
       current: current.map((input) => input.id),
       queued: queued.map((input) => input.id),
-      ...(s.inTurn && { turn: { ...(s.parent && { continues: s.parent }) } }),
+      ...(s.inTurn && {
+        turn: {
+          ...(s.parent && { continues: s.parent }),
+          confirmed: current
+            .filter((input) => input.delivery && s.turnDeliveries?.includes(input.delivery))
+            .map((input) => input.id),
+        },
+      }),
       replyTo,
       requests: unanswered(s).filter((r) => !this.#answering.has(answerKey(s.id, r))),
       ...(answering.length && { answering }),
@@ -1775,6 +1782,7 @@ export class Sessions {
           this.#moveDelivery(s.id, d, ['delivering', 'current'], 'current'),
         );
         s.inTurn = true;
+        s.turnDeliveries = event.deliveries ?? [];
         delete s.replies;
         delete s.turnInterrupted;
         if (s.stuck === 'terminal') delete s.stuck;
@@ -1788,6 +1796,7 @@ export class Sessions {
       }
       case 'reply': {
         const deliveries = event.deliveries ?? [];
+        if (s.inTurn) s.turnDeliveries = [...new Set([...(s.turnDeliveries ?? []), ...deliveries])];
         for (const d of deliveries) this.#moveDelivery(s.id, d, ['delivering'], 'current');
         const phase = event.phase ?? 'progress';
         const progress = phase === 'progress' ? (s.replies?.length ?? 0) + 1 : undefined;
@@ -1879,6 +1888,7 @@ export class Sessions {
           ...(event.reason === 'unconfirmed' && { unconfirmed: true as const }),
         });
         delete s.parent;
+        delete s.turnDeliveries;
         s.inTurn = false;
         delete s.replies;
         delete s.turnInterrupted;
@@ -1942,6 +1952,7 @@ export class Sessions {
     delete s.process;
     delete s.suspending;
     delete s.renewing;
+    delete s.turnDeliveries;
     s.inTurn = false;
     delete s.replies;
     delete s.turnInterrupted;
@@ -2584,6 +2595,7 @@ export class Sessions {
     delete s.replies;
     s.closing = Boolean(s.process);
     s.starting = false;
+    delete s.turnDeliveries;
     s.inTurn = false;
     delete s.stuck;
     delete s.suspending;

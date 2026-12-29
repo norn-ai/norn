@@ -47,6 +47,7 @@ type Access = {
   actor: { session: string; topicId?: string };
   topicId?: string;
   member: boolean;
+  pendingOwner: boolean;
   organize: boolean;
   privateOutput: boolean;
   local: string[];
@@ -69,6 +70,7 @@ export type Result =
       }[];
       nextOffset?: number;
     };
+const retryOwner = '所有者的消息还没确认归入本轮，请稍后再试。';
 const restricted = ['list', 'topics', 'join', 'leave', 'merge', 'rename'];
 function integer(v: unknown, max = Number.MAX_SAFE_INTEGER) {
   if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0 || v > max) throw Error('时间或分页参数无效');
@@ -113,13 +115,14 @@ export class AgentGoals {
     const topic = this.#origin(caller);
     const { topics } = this.#deps;
     const sender = topic && (await topics.turnSender(topic));
-    const member = sender ? sender === 'member' : Boolean(topic && (await topics.actingMember(topic)));
+    const member = sender === 'member' || (sender !== 'owner' && Boolean(topic && (await topics.actingMember(topic))));
     const privateOutput = topic ? this.#privateOutput(topic) : this.#deps.runs.inDirectChat(caller);
     // Background sessions share their originating topic, but cannot organize other goals.
     const organize = privateOutput && !member && (!topic || Boolean(this.#deps.topics.topicOf(caller)));
     if (op === 'lead' || op === 'unlead') {
       if (!topic || !topics.topicOf(caller) || !privateOutput)
         throw Error('请在所有者单聊的话题中指定或取消负责会话，回复还会转给群里的话题也不能指定');
+      if (sender === 'pending') throw Error(retryOwner);
       if (sender !== 'owner')
         throw Error('请等所有者亲自在这个话题里提出要求，混有群成员消息或没有所有者消息时不能指定或取消负责会话');
     }
@@ -129,6 +132,7 @@ export class AgentGoals {
       actor: { session: caller.session, topicId: topic?.id },
       topicId: topic?.id,
       member,
+      pendingOwner: sender === 'pending',
       privateOutput,
       organize,
       local: topic ? this.#store.ids(topic.id) : [],
@@ -242,6 +246,15 @@ export class AgentGoals {
   #apply(access: Access, id: string, op: Operation, b: Body): string | void {
     const { actor, member, privateOutput, topicId } = access;
     const store = this.#store;
+    if (access.pendingOwner) {
+      if (op === 'end') throw Error(retryOwner);
+      if (op === 'todo' && store.read(id).state !== 'open') throw Error(retryOwner);
+      if (
+        op === 'done' &&
+        this.#visible(id, access).todos.some((todo) => todo.id === b.todo && todo.who.kind === 'owner')
+      )
+        throw Error(retryOwner);
+    }
     switch (op) {
       case 'lead':
         return store.assign(actor, id, topicId!);

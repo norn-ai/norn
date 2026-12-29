@@ -186,7 +186,8 @@ export type WaitingRequest = AgentRequest & { openedAt?: number; unsure?: true }
 export type RequestIdentity = Pick<WaitingRequest, 'id' | 'openedAt'>;
 
 // A session as it is now, for showing and looking up; what happens in it is told by its events.
-// - current: the inputs of the turn under way; queued: those that wait to be given; replyTo: the consumers that the inputs among them name,
+// - current: delivered inputs awaiting settlement. Only turn.confirmed is known to belong to this turn.
+// - queued: those that wait to be given; replyTo: the consumers that the inputs among them name,
 //   by the id of the input (see Sessions.send).
 // - turn: while a turn of the agent is under way, as far as the session layer has heard of it; continues is the id of the earlier turn that
 //   it goes on with, when the agent started it on its own once background work of that turn was done (see the turn.started event).
@@ -204,7 +205,7 @@ export type SessionState = {
   status: SessionStatus;
   current: string[];
   queued: string[];
-  turn?: { continues?: string };
+  turn?: { continues?: string; confirmed: string[] };
   replyTo: Record<string, Consumer>;
   requests: WaitingRequest[];
   answering?: RequestIdentity[];
