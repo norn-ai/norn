@@ -11,6 +11,7 @@ import { coded } from '../testing/fixtures.ts';
 import {
   agentPrefix,
   appA,
+  attachBeforeLogin,
   fixture,
   files,
   inThread,
@@ -40,6 +41,8 @@ type Drafted = {
   thread?: true;
   // Whether the message that it answers is one of a bot instead of 赵六.
   toBot?: true;
+  // Whether the topic got that message before the owner logged in, without what tells which one it is on the open platform.
+  old?: true;
   mentions: { id: string; name: string }[];
   files: number;
 };
@@ -50,7 +53,7 @@ const drafts: Drafted[] = [
   { op: 'reply', thread: true, mentions: [mentionSun], files: 0 },
   // The id is that of 赵六.
   { op: 'send', mentions: [{ id: 'u-zhao', name: '孙七' }], files: 0 },
-  { op: 'reply', thread: true, toBot: true, mentions: [mentionSun], files: 0 },
+  { op: 'reply', thread: true, toBot: true, old: true, mentions: [mentionSun], files: 0 },
 ];
 const logins = {
   me: login(appA),
@@ -295,10 +298,11 @@ async function run({ draft: which, first, ops }: Sequence): Promise<void> {
 
 async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promise<void> {
   const drafted = drafts[which];
-  if (drafted.thread) await inThread(f, drafted.toBot && { sender: someBot });
+  const attach = drafted.old ? attachBeforeLogin(f) : f.attach;
+  if (drafted.thread) await inThread(f, drafted.toBot && { sender: someBot }, attach);
   else if (drafted.op === 'reply') {
     f.message('m1');
-    await f.attach('m1');
+    await attach('m1');
   }
   const place = drafted.op === 'send' ? 'oc_1' : drafted.thread ? 'om_m1 in its thread' : 'om_m1';
   const ofZhao = { kind: 'user', official: FakeMessageApi.openId(appA, zhao), foundBy: 'sender' } as const;

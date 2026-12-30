@@ -37,8 +37,11 @@ const column = (content: string, type: string, value: ButtonValue) => ({
 });
 // Where a message that the owner sends goes: a chat, the message it replies to when it quotes one (the id the owner channel gave it), and thread, true
 // when that message is inside a thread, where the reply goes too. channel is the name of the owner channel whose ids these are, and those of the
-// people whom the message mentions; it stays in Bridge.
-export type Address = OwnerChat & { replyTo?: string; thread?: boolean; channel?: string };
+// people whom the message mentions, and addition is what the topic did not have of the message that it replies to; both stay in Bridge.
+export type Address = OwnerChat & { replyTo?: string; thread?: boolean; channel?: string; addition?: Addition };
+// What the channel said of the message that a draft replies to only as it was drafted, because the topic got the message without it: before the
+// owner logged in, or from an older channel (see Messages.addition). bot is that of its sender.
+export type Addition = Pick<OwnerMessage, 'topicGroup' | 'root' | 'own'> & Pick<OwnerMessage['sender'], 'bot'>;
 // The name of the owner channel whose ids address and its message hold: another one can have come since they were drafted, or none after Bridge
 // started. A draft of a release that did not keep it takes the one that is there, current, which is null when none is.
 export const channelOf = ({ channel }: Pick<Address, 'channel'>, current: string | null) => channel ?? current;

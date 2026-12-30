@@ -12,6 +12,7 @@ import {
   appA,
   appB,
   apps,
+  attachBeforeLogin,
   buttonOf,
   chat,
   files,
@@ -144,6 +145,119 @@ test('the owner channel mentions the bot that a reply answers, as it always did,
     assert.equal(await f.send(id), undefined);
     assert.match(f.card(), /回复 @ 了 小助手/);
   }
+});
+
+// ---- a source from before the login
+
+const beforeLogin: Record<string, { given: (f: Fixture) => unknown; notes: string; goes: string; inThread?: true }> = {
+  'in the main flow': {
+    given: (f) => {
+      f.message('m1');
+      return attachBeforeLogin(f)('m1');
+    },
+    notes: '会 @ 赵六',
+    goes: '<ou_a_zhao> 正文',
+  },
+  'inside a thread': {
+    given: (f) => inThread(f, {}, attachBeforeLogin(f)),
+    notes: '会 @ 赵六',
+    goes: '<ou_a_zhao> 正文',
+    inThread: true,
+  },
+  'in a topic group': {
+    given: (f) => {
+      f.message('m1', { topicGroup: true }, { thread: 'omt_1' });
+      return attachBeforeLogin(f)('m1');
+    },
+    notes: '会 @ 赵六',
+    goes: '<ou_a_zhao> 正文',
+  },
+  'of the owner': {
+    given: (f) => {
+      f.message('m1', { sender: { id: 'u-me', name: '王芳' }, own: true }, { from: me });
+      return attachBeforeLogin(f)('m1');
+    },
+    notes: '以你的身份',
+    goes: '正文',
+  },
+  'of a bot inside a thread': {
+    given: (f) => inThread(f, { sender: someBot }, attachBeforeLogin(f)),
+    notes: '以你的身份',
+    goes: '正文',
+    inThread: true,
+  },
+};
+for (const [name, { given, notes, goes, inThread: placed }] of Object.entries(beforeLogin))
+  test(`a reply to a message ${name} from before the login goes through Feishu, as its card says from the start`, async (t) => {
+    const f = fixture(t);
+    await given(f);
+    const [task] = f.running.tasks.list();
+    const source = structuredClone(f.running.tasks.get(task.id).inputs);
+    // What the topic has of the message stays, whatever the channel says of it by now.
+    const { sender } = f.channel.messages.m1;
+    f.channel.messages.m1 = { ...f.channel.messages.m1, text: '改过的原文', sender: { ...sender, name: '新名字' } };
+    const cards = f.cards.length;
+    const { delivery } = await f.ask('reply', { messageId: 'm1', text: '正文' });
+    assert.ok(f.cards.slice(cards).every((card) => buttonOf(card, 'send')));
+    assert.deepEqual(f.running.tasks.get(task.id).inputs, source);
+    // What Bridge found out for itself is not told to the agent.
+    const { to } = delivery.target as { to: object };
+    assert.ok(!('addition' in to));
+    const shown = await listedDraft(f);
+    assert.equal(shown.replyTo?.text, '原消息');
+    assert.match(shown.notes!.at(-1)!, RegExp(notes));
+    assert.doesNotMatch(f.card(), /所有者通道|改过的原文|新名字/);
+    // The channel is not there after a restart, and is not needed.
+    const card = newest(f);
+    f.channel.name = null;
+    await f.restart();
+    assert.deepEqual(await listedDraft(f), shown);
+    assert.equal(await f.clickSend(card), '正在发送');
+    assert.equal(f.receipt(delivery.id).notOfficial, undefined);
+    nothingBy(f, 'channel');
+    assert.deepEqual(f.feishu.contents(), [goes]);
+    assert.deepEqual([f.feishu.seen[0].replyTo, f.feishu.seen[0].inThread], ['om_m1', placed]);
+  });
+const unread: Record<string, (whole: OwnerMessage) => unknown> = {
+  'the channel does not answer': () => Promise.reject(coded('channel_unreachable', '')),
+  'the channel refuses to read it': () => Promise.reject(coded('channel_refused', '没有权限')),
+  'the channel still does not tell': ({ openChatId: _chat, ...bare }) => bare,
+  'the answer is none': () => undefined,
+  'the answer lacks its sender': ({ sender: _sender, ...rest }) => rest,
+  'the answer is another message': (whole) => ({ ...whole, messageId: 'm2' }),
+  'the message is in another chat': (whole) => ({ ...whole, chatId: 'chat-2' }),
+  'the message was sent at another time': (whole) => ({ ...whole, at: whole.at + 1 }),
+  'the message is of somebody else': (whole) => ({ ...whole, sender: { id: 'u-sun', name: '赵六' } }),
+  'the message is in a thread': (whole) => ({ ...whole, inThread: true }),
+};
+for (const [name, read] of Object.entries(unread))
+  test(`a reply to a message from before the login is drafted as before when ${name}`, async (t) => {
+    const f = fixture(t);
+    const whole = f.message('m1');
+    await attachBeforeLogin(f)('m1');
+    f.channel.reads = () => read(whole);
+    const id = await f.draft('reply', { messageId: 'm1' });
+    // The agent waits for it, and a source is only read again to send the reply by another way.
+    assert.ok(f.channel.readLimits.at(-1)! <= 5000);
+    assert.match(f.card(), /发送走所有者通道：所有者通道没有给出这个聊天的官方 ID/);
+    assert.match(f.card(), /回复会 @ 赵六/);
+    assert.equal(await f.send(id), undefined);
+    nothingBy(f, 'official');
+    assert.deepEqual(f.channel.seen, [agentPrefix + '正文']);
+  });
+test('a source is only read again for a reply when it lacks something and the app of the topic has a login that works', async (t) => {
+  const reads = (f: Fixture) => f.channel.asked.filter(({ method }) => method === 'ownerMessage').length;
+  for (const logins of [[], [login(appB)], [login(appA, { invalid: true })]]) {
+    const f = fixture(t, { logins });
+    f.message('m1');
+    await attachBeforeLogin(f)('m1');
+    await f.draft('reply', { messageId: 'm1' });
+    assert.equal(reads(f), 1);
+  }
+  const f = fixture(t);
+  await inThread(f, { own: false, sender: { ...someBot, bot: false } });
+  await f.draft('reply', { messageId: 'm1' });
+  assert.equal(reads(f), 1);
 });
 
 // What stands in the way of Feishu is on the card before the first send when it is known by then. What only shows as the owner sends the draft

@@ -130,12 +130,19 @@ export function fixture(
     received: [] as { method: string; params: any }[],
     messages: {} as Record<string, OwnerMessage>,
     chats: { 'chat-1': chat } as Record<string, OwnerChat>,
+    // What the next reads of a message get instead: an error, or whatever the client answers.
+    reads: undefined as (() => unknown) | undefined,
+    // How long the reads of messages could take, in ms, as far as they said so.
+    readLimits: [] as (number | undefined)[],
   };
   let sends = 0;
   const failed = ({ error }: ChannelFault) => (error ? Promise.reject(error) : new Promise<never>(() => {}));
-  const call = (async (_m: unknown, method: string, params: any) => {
+  const call = (async (_m: unknown, method: string, params: any, { timeoutMs }: { timeoutMs?: number } = {}) => {
     channel.asked.push({ method, params });
-    if (method === 'ownerMessage') return channel.messages[params.messageId];
+    if (method === 'ownerMessage') {
+      channel.readLimits.push(timeoutMs);
+      return channel.reads ? channel.reads() : channel.messages[params.messageId];
+    }
     if (method === 'ownerChat') return channel.chats[params.chatId];
     if (channel.fails) throw channel.fails;
     if (method === 'ownerDocAccess') return { docs: [] };
@@ -337,12 +344,23 @@ export function buttonOf(card: unknown, draft: 'send' | 'edit'): ButtonValue | u
   }
 }
 // The message m1, with more of it, in a thread whose root the channel names, as both sides have them.
-export async function inThread(f: Fixture, more: Partial<OwnerMessage> = {}) {
+export async function inThread(f: Fixture, more: Partial<OwnerMessage> = {}, attach = f.attach) {
   const root = { messageId: 'root-1', at: f.now() - 3600000 };
   f.feishu.put('oc_1', { id: 'om_root-1', at: root.at, from: sun, thread: 'omt_1' });
   f.message('m1', { inThread: true, root, ...more }, { thread: 'omt_1' });
-  await f.attach('m1');
+  await attach('m1');
 }
+// Attaches a message as a topic got it before the owner logged in: without what tells which one it is on the open platform. The channel gives
+// all of it from then on.
+export const attachBeforeLogin = (f: Fixture) => async (messageId: string) => {
+  const whole = f.channel.messages[messageId];
+  const { openChatId: _chat, topicGroup: _topics, root: _root, own: _own, ...bare } = whole;
+  const { bot: _bot, ...sender } = whole.sender;
+  f.channel.messages[messageId] = { ...bare, sender };
+  const attached = await f.attach(messageId);
+  f.channel.messages[messageId] = whole;
+  return attached;
+};
 // The sender of a message that the bot of an app sent, which Feishu lists without a person.
 export const someBot = { id: 'u-bot', name: '小助手', bot: true };
 export const nothingBy = (f: Fixture, way: 'channel' | 'official') =>

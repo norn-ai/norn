@@ -28,7 +28,8 @@ import type { Topics } from '../topics/topics.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
-import type { Address, Attachment, Body, DraftView, DocRole, Outlook, Receipt } from '../feishu/outbound-cards.ts';
+import type { Addition, Address, Attachment, Body, DraftView } from '../feishu/outbound-cards.ts';
+import type { DocRole, Outlook, Receipt } from '../feishu/outbound-cards.ts';
 import { ownerRef } from '../capabilities/owner-channel.ts';
 import type { OwnerMessage } from '../capabilities/owner-channel.ts';
 import { brief, failure, imageType, noChannel } from './channel-way.ts';
@@ -139,11 +140,14 @@ const textWentOut = '正文已经发出，不能再修改';
 const textMayBeOut = '这条消息可能已经发出，正文不能再改：可以原样再发，或者不发';
 // Why a text that the owner changed did not go out at once (see Messages.revise).
 const wayChanged = '发送方式、账号或者会 @ 的人变了';
-// answer as the client of the agent's machine gets it: whose ids a draft holds is the affair of Bridge (see Address).
+// How long a reply waits for its source to be read again, in ms (see Messages.addition).
+const rereadMs = 5000;
+// answer as the client of the agent's machine gets it: whose ids a draft holds, and what Bridge asked the channel for it, are the affair of
+// Bridge (see Address).
 function forClient(answer: Answers[Op]): Answers[Op] {
   if (!('delivery' in answer)) return answer;
   const { delivery } = answer;
-  const { channel: _channel, ...to } = (delivery.target as { to: Address }).to;
+  const { channel: _channel, addition: _addition, ...to } = (delivery.target as { to: Address }).to;
   return { ...answer, delivery: { ...delivery, target: { ...delivery.target, to } as Delivery['target'] } };
 }
 // How a draft ended, or that its send did not succeed, as its agent is told (see Messages.tell).
@@ -222,7 +226,7 @@ export class Messages {
         case 'attach':
           return this.attach(task, request as MessageRequest, owner);
         case 'reply':
-          return this.reply(task, { ...t, id }, request as MessageRequest);
+          return this.reply(task, { ...t, id }, request as MessageRequest, owner);
         case 'send':
           return this.send(task, { ...t, id }, request as MessageRequest, owner);
         case 'withdraw':
@@ -253,24 +257,57 @@ export class Messages {
     task: string,
     t: Readonly<Pick<Topic, 'id' | 'title' | 'opener'>>,
     request: MessageRequest,
+    owner: Machine,
   ): Promise<Answers['reply']> {
     const messageId = this.id(request.messageId, '消息'),
-      source = { replyTo: messageId, ...this.channelNow() },
-      quoted = this.quoted(task, source);
-    if (!quoted) throw Error('这条消息不在本话题的来源里，先用 attach 放进来');
-    const { chatId, chatName, chatType, openChatId, inThread } = quoted;
+      replied = { replyTo: messageId, ...this.channelNow() },
+      source = this.quoted(task, replied);
+    if (!source) throw Error('这条消息不在本话题的来源里，先用 attach 放进来');
+    const { files, ...body } = this.checked(request);
+    const { chatId, chatName, chatType, openChatId, inThread } = source;
     const address: Address = {
       chatId,
       chatName,
       chatType,
       ...(openChatId && { openChatId }),
-      ...source,
+      ...replied,
       ...(inThread && { thread: true }),
+      ...(await this.addition(task, source, owner)),
     };
-    const { files, ...body } = this.checked(request);
     const judging = await this.held(t);
+    const quoted = this.quoted(task, address);
     const delivery = await this.draft(task, address, body, { topic: t.title, judging }, files, quoted);
     return { delivery, ...(judging && { judging }) };
+  }
+  // What source, the message that a reply of task answers, lacks of what sending the reply by Feishu's own API takes, for the address of the
+  // draft: a message from before the owner logged in came without it, and so does one from an older channel. The message is read again for
+  // it, for a short time only, as the agent waits; without an answer the draft goes through the channel. It is kept with the draft, because an
+  // input of a task stays as the topic got it. Nothing is taken from an answer that is not of the same message.
+  async addition(
+    task: string,
+    source: OwnerMessage,
+    owner: Machine,
+  ): Promise<Pick<Address, 'openChatId' | 'addition'>> {
+    const { messageId, chatId, openChatId, at, sender, own, inThread, root } = source;
+    const whole = openChatId && own !== undefined && sender.bot !== undefined && (root || !inThread);
+    const asked = this.officialIds(task);
+    if (whole || !asked.officialIds) return {};
+    try {
+      const m = await this.deps.channelOps.ownerMessage(owner, { messageId, ...asked }, { timeoutMs: rereadMs });
+      const same = m.messageId === messageId && m.chatId === chatId && m.at === at && m.sender.id === sender.id;
+      if (!same || Boolean(m.inThread) !== Boolean(inThread)) return {};
+      const { bot } = m.sender;
+      const addition: Addition = {
+        ...(m.topicGroup && { topicGroup: true }),
+        ...(m.root && { root: m.root }),
+        ...(m.own !== undefined && { own: m.own }),
+        ...(bot !== undefined && { bot }),
+      };
+      return { ...(!openChatId && m.openChatId && { openChatId: m.openChatId }), addition };
+    } catch (e) {
+      this.store.log('消息', `起草回复时没有读到来源缺少的官方信息：${failure(owner, e)}`);
+      return {};
+    }
   }
   // Drafts a message to chat chatId, which it reads through the owner's channel.
   async send(
@@ -329,11 +366,15 @@ export class Messages {
     const channel = this.deps.channel();
     return channel ? { channel } : {};
   }
-  // The message that a draft of task to address to answers, if it answers one, as the topic got it from the channel of the draft.
-  quoted(task: string, to: Pick<Address, 'replyTo' | 'channel'>): OwnerMessage | undefined {
+  // The message that a draft of task to address to answers, if it answers one, as the topic got it from the channel of the draft, with what the
+  // channel said of it only as the draft was made.
+  quoted(task: string, to: Pick<Address, 'replyTo' | 'channel' | 'addition'>): OwnerMessage | undefined {
     const channel = channelOf(to, this.deps.channel());
     if (!to.replyTo || !channel) return undefined;
-    return this.deps.tasks.inputByRef(task, ownerRef(channel, to.replyTo))?.body as OwnerMessage | undefined;
+    const source = this.deps.tasks.inputByRef(task, ownerRef(channel, to.replyTo))?.body as OwnerMessage | undefined;
+    if (!source || !to.addition) return source;
+    const { bot, ...more } = to.addition;
+    return { ...more, ...source, sender: { ...(bot !== undefined && { bot }), ...source.sender } };
   }
   // Adds body as an output of task, with files as its attachments, and delivers it to as-owner at address, whose policy leaves it awaiting;
   // its card, which shows the title of topic, is drawn from the journal: held for the judgment first when judging says so (see held). A card
