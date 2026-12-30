@@ -16,7 +16,14 @@ export const isAllowedCommand = (c: unknown): c is string =>
 // How the topics of a project share its directory: each in a directory of its own, or all in one.
 export type WorkMode = 'isolated' | 'shared';
 // A chat as the owner channel reads it (see machines/owner-channel.ts), with the channel's id, which is not the open platform's id of the
-// bot: chatName is the group's name, or the other person's for a direct chat (p2p).
-export type OwnerChat = { chatId: string; chatName: string; chatType: 'p2p' | 'group' };
+// bot: chatName is the group's name, or the other person's for a direct chat (p2p). openChatId is the id of the same chat on the open platform
+// (oc_…), when the channel can tell it. topicGroup is true for a group in which every message opens a topic, where a reply to one always goes.
+export type OwnerChat = {
+  chatId: string;
+  chatName: string;
+  chatType: 'p2p' | 'group';
+  openChatId?: string;
+  topicGroup?: boolean;
+};
 // A person mentioned in a message sent as the owner: the owner channel's id of the user, and the name, which the text holds as @<name>.
 export type Mention = { id: string; name: string };

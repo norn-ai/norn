@@ -105,6 +105,9 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // and older control planes ignore it. Both settle the same inputs as before.
 // Still 24: lead and unlead use the existing goals envelope. Older clients forward
 // any operation name. Their CLI lacks these commands and omits the new place details.
+// Still 24: ownerChat and ownerMessage can include openChatId and topicGroup of the chat, and root of a message in a
+// thread. An owner channel or a client from before omits them, and drafts to that chat or thread go out through the
+// channel as before. An older control plane ignores them.
 export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
