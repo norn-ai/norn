@@ -23,8 +23,8 @@ export type Takeover = {
 //
 // What is Feishu's: the chat (appId, bindingId, chatId), the root message of the thread (rootId), the messages of the thread taken so far
 // (messageIds, the latest 50, so that one that Feishu delivers twice is taken once), opener, the person whose message opened it (none for a
-// schedule's run, a caller of the API or a topic of before openers, which count as opened by an owner), memberMessages, those of the latest
-// 50 that someone other than an owner sent (a member of the group or another bot), with the sender, and turns, the latest 20 turns of its
+// schedule's run, a caller of the API or a topic of before openers, which count as opened by an owner), memberMessages, the latest 50
+// messages that someone other than an owner sent (a member of the group or another bot), with the sender, and turns, the latest 20 turns of its
 // agent that ended once a member had talked in it, each with the member it was for, if one: together they tell a turn of its agent that is
 // on a member's behalf, also one that the agent started on its own to go on with an earlier turn (see Topics.actingMember), task, the
 // message that opened it,

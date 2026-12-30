@@ -114,15 +114,6 @@ export const topicLabels = (topicId: string) => ({ plugin: pluginLabel, topic: t
 // The input of a message of the thread, by its id, and the message of such an input, also of one that is given again (see againId).
 export const messageInput = (messageId: string) => 'msg:' + messageId;
 export const messageOfInput = (input: string) => (input.startsWith('msg:') ? firstId(input).slice(4) : undefined);
-// The sender of the first message among inputs that someone other than an owner sent in topic t (see Topic.memberMessages), if one.
-function memberAmong(t: Pick<Topic, 'memberMessages'>, inputs: string[]): Person | undefined {
-  for (const input of inputs) {
-    const message = messageOfInput(input);
-    const found = t.memberMessages?.find((m) => m.messageId === message);
-    if (found) return found.sender;
-  }
-  return undefined;
-}
 // The id under which the topic gives its session again an input that failed before it reached the agent (see Topics.inputsFailed): the
 // session has the old one, and takes an id once. The ids of the topics plugin say nothing to anyone else.
 function againId(id: string) {
@@ -1371,7 +1362,7 @@ export class Topics {
   // instead of the judgment (see Messages.held), the agent may neither ask, delegate nor resume a schedule, and what it opens is that
   // member's topic, or nothing where only the owners open topics (see AgentTasks). It is the opener when a member opened it. Otherwise it
   // goes by the turn under way of its session, as the session layer has it when the agent runs the command, against the messages that
-  // someone other than an owner sent (see memberMessages):
+  // someone other than an owner sent (see memberAmong):
   // - the sender of the first such message among its inputs: those that its agent works on (current) and those that are being typed into it
   //   or wait for it (queued, which the session layer lists together; a message that waits counts too, since it may join the turn before the
   //   agent is done);
@@ -1394,7 +1385,7 @@ export class Topics {
       return latest;
     }
     const inputs = [...state.current, ...state.queued];
-    const member = memberAmong(topic, inputs);
+    const member = this.#memberAmong(topic, inputs);
     if (member) return member;
     if (!state.turn) return inputs.length ? undefined : latest;
     const continued = state.turn.continues;
@@ -1425,19 +1416,40 @@ export class Topics {
     if (!state.turn && !state.current.length && t.memberMessages?.length) return 'member';
   }
 
+  // The sender of the first message among inputs that someone other than an owner sent in topic t, if one. The topic has the latest such
+  // messages as they come (see Topic.memberMessages), but only so many of them. The record of the input has the sender of every one that went
+  // to the agent, so that a message that waited behind many others is its member's all the same. An input that an earlier release recorded
+  // names no id: it is some member's, and counts as the latest member's who talked, as whatever is not known does (see actingMember).
+  #memberAmong(t: Topic, inputs: string[]): Person | undefined {
+    for (const input of inputs) {
+      const message = messageOfInput(input);
+      if (!message) continue;
+      const latest = t.memberMessages?.find((m) => m.messageId === message);
+      if (latest) return latest.sender;
+      const recorded = this.#recordedMessage(t, message);
+      if (recorded?.role === 'member') return recorded.sender ?? t.memberMessages?.at(-1)?.sender;
+    }
+    return undefined;
+  }
+
+  // Message message as an input of the task of topic t records it (see record), if it does.
+  #recordedMessage(t: Topic, message: string) {
+    return readInput(this.#inputOf(t, 'feishu:' + message)?.body);
+  }
+
   // A continuation carries the earlier participants even when new messages
   // join it. If the earlier record expired, use the same caution as actingMember.
   #senderOfTurn(t: Topic, inputs: string[], continues?: string): 'member' | 'owner' | undefined {
-    if (memberAmong(t, inputs)) return 'member';
+    if (this.#memberAmong(t, inputs)) return 'member';
     const earlier = t.turns?.find((turn) => turn.id === continues);
     if (earlier?.member || (continues !== undefined && !earlier && t.memberMessages?.length)) return 'member';
     let owner = Boolean(earlier?.owner);
     for (const input of inputs) {
       const message = messageOfInput(input);
       if (!message) continue;
-      const recorded = readInput(this.#inputOf(t, 'feishu:' + message)?.body);
-      if (recorded?.role === 'member') return 'member';
-      if (recorded?.role === 'owner') owner = true;
+      const role = this.#recordedMessage(t, message)?.role;
+      if (role === 'member') return 'member';
+      if (role === 'owner') owner = true;
     }
     if (owner) return 'owner';
   }
@@ -1448,7 +1460,7 @@ export class Topics {
   turnEnded(t: Topic, event: Extract<SessionEvent, { type: 'turn.ended' }>) {
     const outcome = this.#notifyActivity(t, { kind: 'turn', event });
     if (!t.memberMessages?.length || event.turnId === undefined) return outcome;
-    let member = memberAmong(t, event.inputs);
+    let member = this.#memberAmong(t, event.inputs);
     if (!member && event.continuesTurnId !== undefined) {
       const earlier = t.turns?.find((x) => x.id === event.continuesTurnId);
       member = earlier ? earlier.member : t.memberMessages.at(-1)!.sender;

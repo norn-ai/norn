@@ -875,6 +875,66 @@ test("the agent of the owner's topic in a group open to members may not ask or d
   }
 });
 
+// The topic knows the messages of members that came last at once, and only so many of them. One that waited behind more than that, as while
+// the thread was busy or a machine was away, is a member's all the same when the agent gets it.
+test("a turn that took a member's message is that member's also when more messages of members came since than the topic remembers, and so is the turn that goes on with it", async (t) => {
+  const f = await askFixture();
+  t.after(() => f.close());
+  f.store.data.bindings.find((x) => x.id === f.t.bindingId)!.access = 'members';
+  for (const c of f.store.data.agentConfigs) c.openToMembers = true;
+  const delegate = () => f.api.run(f.m, 'delegate', { agent: 'a1', title: '修登录', text: '把登录页修好' });
+  const refused = async () => {
+    await assert.rejects(f.ask(), /群成员开的话题、或者这一轮里有群成员的消息时，不能向别的聊天提请求$/);
+    await assert.rejects(delegate(), /群成员开的话题、或者这一轮里有群成员的消息时，不能交办$/);
+    const member = await f.topics.actingMember(f.t);
+    assert.deepEqual([member?.id, member?.name, member?.owner], ['ou_first', '赵六', false]);
+  };
+  // The thread is busy while the messages come.
+  const busy = Promise.withResolvers<void>();
+  void f.topics.queue(f.t, () => busy.promise);
+  const write = (n: number, fields: object) =>
+    f.send({ messageId: 'om_m' + n, rootId: f.t.rootId, content: '看看 ' + n, ...fields });
+  const said = [write(0, { senderId: 'ou_first', senderName: '赵六' })];
+  for (let i = 1; i <= 50; i++) said.push(write(i, { senderId: 'ou_other', senderName: '钱七' }));
+  // The agent has the first message, and the second is still on its way.
+  const second = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const send = f.sessions.send.bind(f.sessions);
+  f.sessions.send = async (session, input, options) => {
+    if (input.id === 'msg:om_m1') {
+      held.resolve();
+      await second.promise;
+    }
+    return send(session, input, options);
+  };
+  busy.resolve();
+  await held.promise;
+  await f.runtimes.commit(f.m);
+  assert.match(f.prompts('a1').at(-1)!, /看看 0/);
+  await refused();
+
+  // The others are taken back, the turn of the first one ends, and the agent goes on with it by itself.
+  f.rt.requests.a1 = [bash];
+  f.rt.stream('a1').open(bash.id as number);
+  await f.runtimes.commit(f.m);
+  second.resolve();
+  await Promise.all(said);
+  await f.settle();
+  await f.topics.withdraw(
+    f.t,
+    Array.from({ length: 50 }, (_, i) => `msg:om_m${i + 1}`),
+  );
+  const log = f.rt.log(f.m.id);
+  const turn = log.log.findLast((e) => e.process === 'a1' && e.type === 'turn.started')!.turnId!;
+  f.rt.requests.a1 = [];
+  f.rt.stream('a1').emit({ type: 'turn.ended', input: log.turnInput('a1')!, backgroundPending: true });
+  await f.commit();
+  await f.commit();
+  f.rt.stream('a1').emit({ type: 'turn.started', continuesTurnId: turn, deliveries: [] });
+  await f.commit();
+  await refused();
+});
+
 test('an ask in a chat forwards the error of the request but not one of a member’s later message', async (t) => {
   const f = await askFixture();
   t.after(() => f.close());

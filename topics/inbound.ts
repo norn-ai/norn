@@ -65,6 +65,7 @@ export function recordedInput(topicId: string, msg: Message) {
     topicId,
     role,
     ...((role === 'owner' || role === 'member') && msg.sender?.name && { senderName: msg.sender.name }),
+    ...(role === 'member' && { senderId: msg.sender!.id, ...(msg.sender!.bot && { senderIsBot: true }) }),
     ...(prefix && { contextLength: prefix.length }),
   };
   return { text: prefix + msg.content, ...(role && { source }), ...(msg.resources && { resources: msg.resources }) };
@@ -85,5 +86,16 @@ export function readInput(body: unknown) {
   if (role === 'agent') senderName = 'Agent';
   if (role === 'bridge') senderName = 'Bridge';
   if (role === 'schedule') senderName = '自动化任务';
-  return { role, topicId, text, senderName };
+  return { role, topicId, text, senderName, sender: role === 'member' ? memberOf(source) : undefined };
+}
+
+// The member who sent a recorded input, by its source. Those that earlier releases recorded name no id.
+function memberOf(source: Record<string, unknown>): Person | undefined {
+  if (typeof source.senderId !== 'string') return undefined;
+  return {
+    id: source.senderId,
+    ...(typeof source.senderName === 'string' && { name: source.senderName }),
+    owner: false,
+    ...(source.senderIsBot === true && { bot: true as const }),
+  };
 }
