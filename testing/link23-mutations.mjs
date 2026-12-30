@@ -1,7 +1,7 @@
 // Run from the repository root with node testing/link23-mutations.mjs [row ...].
 // Each row has a guarantee number, source, exact original, replacement, test title prefix and optional suite.
 // Only a failure of that named test counts. Timeouts, unmatched edits and crashes fail the audit.
-import { audit } from './mutation-runner.mjs';
+import { audit, durableSuite } from './mutation-runner.mjs';
 const proxy = 'machines/machine-runtime.ts',
   local = 'machines/runtime-client.ts',
   client = 'machines/client.ts',
@@ -27,7 +27,7 @@ const wire = (n, file, from, to = '') => [
   'server and client stay idle',
   'server/link23-server-test.ts',
 ];
-const runtime = (n, from, to, title) => [n, herdr, from, to, title, 'runtimes/herdr/durable-runtime-test.ts'];
+const runtime = (n, from, to, title) => [n, herdr, from, to, title, durableSuite(title)];
 const clientTest = 'machines/client-test.ts',
   clientsTest = 'machines/clients-test.ts';
 const rows = [
@@ -492,7 +492,7 @@ const rows = [
     4,
     "['server_unavailable', 'journal_failed', 'writer_lock_stalled', 'journal_checking'].includes(String(code))",
     'false',
-    'herdr whose server answers a ping',
+    'journal reads that herdr answers with',
   ),
   runtime(
     4,
