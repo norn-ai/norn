@@ -1,4 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  OwnerLoginFlow,
+  OwnerLoginRemoval,
+  PermissionCheck,
+  PermissionGrant,
+  PermissionKey,
+} from '../../../feishu/contracts.ts';
 import { request } from '../api.ts';
 import { ActionButton } from '../components/ActionButton.tsx';
 import { AppAvatar } from '../components/AppAvatar.tsx';
@@ -22,6 +29,8 @@ import {
   PropSection,
 } from '../components/InlineFields.tsx';
 import { CreateFooter, DetailHeader, MasterDetail, MasterItem } from '../components/MasterDetail.tsx';
+import { FeishuAuthDialog } from '../dialogs/FeishuAuthDialog.tsx';
+import { formatDateTime } from '../model.ts';
 import type { ConsoleApp, UnboundGroupDefault } from '../model.ts';
 import { nextAfterDelete } from './pageInfo.ts';
 import type { MasterDetailPageProps } from './pageInfo.ts';
@@ -166,6 +175,12 @@ function InlineCredentials({
   );
 }
 
+type AuthDialogState =
+  { kind: 'permission'; key: PermissionKey; flow?: PermissionGrant } | { kind: 'owner-login'; flow?: OwnerLoginFlow };
+
+const isFlowActive = (flow: PermissionGrant | OwnerLoginFlow | null | undefined) =>
+  flow?.status === 'starting' || flow?.status === 'pending';
+
 function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChange }: Props & { app: ConsoleApp }) {
   const isCustomDomain = app.domain.startsWith('https://');
   const savedPlatform = isCustomDomain ? 'custom' : app.domain === 'lark' ? 'lark' : 'feishu';
@@ -174,17 +189,148 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
   const [customSaving, setCustomSaving] = useState(false);
   const [customError, setCustomError] = useState('');
   const [savingNewGroups, setSavingNewGroups] = useState(false);
+  const [permCheck, setPermCheck] = useState<PermissionCheck | null>(null);
+  const [permLoading, setPermLoading] = useState(true);
+  const [permError, setPermError] = useState('');
+  const [startingGrant, setStartingGrant] = useState<PermissionKey | null>(null);
+  const [startingOwnerLogin, setStartingOwnerLogin] = useState(false);
+  const [logoutWarning, setLogoutWarning] = useState('');
+  const [authDialog, setAuthDialog] = useState<AuthDialogState | null>(null);
+  const checkSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const seenGrantedIdRef = useRef<string | null>(
+    state.permissionGrant?.appId === app.id && state.permissionGrant.status === 'granted'
+      ? state.permissionGrant.id
+      : null,
+  );
   const showError = (msg: string) => toast(msg, 'error');
   const bindingCount = state.bindings.filter((b) => b.appId === app.id).length;
   const unboundGroups = app.unboundGroups;
   const unboundAccess = groupAccessOf(unboundGroups?.access);
   const selectableConfigs = fixableConfigs(state.agentConfigs, unboundAccess, unboundGroups?.agentConfigId);
+  const ownerGroup = permCheck?.groups.find((g) => g.key === 'owner');
+  const ownerPermMissing = ownerGroup ? !ownerGroup.granted : false;
+  const ownerLogin = app.ownerLogin;
+  const activeOwnerLogin = state.ownerLoginFlow?.appId === app.id && isFlowActive(state.ownerLoginFlow);
+
+  const checkPermissions = useCallback(async () => {
+    const seq = (checkSeqRef.current += 1);
+    setPermLoading(true);
+    setPermError('');
+    try {
+      const result = await request<PermissionCheck>('/apps/permissions', { id: app.id });
+      if (!mountedRef.current || checkSeqRef.current !== seq) return;
+      setPermCheck(result);
+    } catch (e) {
+      if (!mountedRef.current || checkSeqRef.current !== seq) return;
+      setPermError((e as Error).message);
+    } finally {
+      if (mountedRef.current && checkSeqRef.current === seq) setPermLoading(false);
+    }
+  }, [app.id]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void checkPermissions();
+    return () => {
+      mountedRef.current = false;
+      checkSeqRef.current += 1;
+    };
+  }, [checkPermissions]);
+
+  useEffect(() => {
+    const grant = state.permissionGrant;
+    if (grant && grant.appId === app.id && grant.status === 'granted' && seenGrantedIdRef.current !== grant.id) {
+      seenGrantedIdRef.current = grant.id;
+      void checkPermissions();
+    }
+  }, [state.permissionGrant, app.id, checkPermissions]);
 
   useEffect(() => {
     setEditingCustom(false);
     setCustomDraft(app.domain.startsWith('https://') ? app.domain : '');
     setCustomError('');
   }, [app.id, app.domain]);
+
+  async function startPermissionGrant(key: PermissionKey) {
+    setStartingGrant(key);
+    try {
+      const flow = await request<PermissionGrant>('/apps/permissions/add', { id: app.id, key });
+      setAuthDialog({ kind: 'permission', key, flow });
+      await refresh();
+    } catch (e) {
+      showError((e as Error).message);
+    } finally {
+      setStartingGrant(null);
+    }
+  }
+
+  async function cancelPermissionGrant(flowId: string) {
+    try {
+      await request('/apps/permissions/cancel', { id: flowId });
+      await refresh();
+    } catch (e) {
+      showError((e as Error).message);
+      throw e;
+    }
+  }
+
+  async function startOwnerLogin() {
+    setStartingOwnerLogin(true);
+    setLogoutWarning('');
+    try {
+      const flow = await request<OwnerLoginFlow>('/apps/owner-login/start', { id: app.id });
+      setAuthDialog({ kind: 'owner-login', flow });
+      await refresh();
+    } catch (e) {
+      showError((e as Error).message);
+    } finally {
+      setStartingOwnerLogin(false);
+    }
+  }
+
+  async function cancelOwnerLogin(flowId: string) {
+    try {
+      await request('/apps/owner-login/cancel', { id: flowId });
+      await refresh();
+    } catch (e) {
+      showError((e as Error).message);
+      throw e;
+    }
+  }
+
+  function confirmRemoveOwnerLogin() {
+    confirm({
+      title: '退出登录？',
+      body: '之后的消息改经所有者通道发送。',
+      confirmLabel: '退出登录',
+      onConfirm: async () => {
+        const res = await request<OwnerLoginRemoval>('/apps/owner-login/remove', { id: app.id });
+        setLogoutWarning(res.warning ?? '');
+        if (!res.warning) toast('已退出登录');
+        await refresh();
+      },
+    });
+  }
+
+  const dialogFlow = (() => {
+    if (!authDialog) return null;
+    if (authDialog.kind === 'permission') {
+      const live =
+        state.permissionGrant?.appId === app.id && state.permissionGrant.key === authDialog.key
+          ? state.permissionGrant
+          : null;
+      if (authDialog.flow && live?.id !== authDialog.flow.id) {
+        return live && isFlowActive(live) ? live : authDialog.flow;
+      }
+      return live ?? authDialog.flow ?? null;
+    }
+    const live = state.ownerLoginFlow?.appId === app.id ? state.ownerLoginFlow : null;
+    if (authDialog.flow && live?.id !== authDialog.flow.id) {
+      return live && isFlowActive(live) ? live : authDialog.flow;
+    }
+    return live ?? authDialog.flow ?? null;
+  })();
 
   useEffect(() => {
     const key = `app:${app.id}:customDomain`;
@@ -308,6 +454,155 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
           <PropRow label="凭证状态">{app.verifiedAt ? '凭证已验证' : '尚未验证凭证'}</PropRow>
           <PropRow label="授权用户">{`${app.allowedUsers.length} 位`}</PropRow>
           <PropRow label="会话绑定">{`${bindingCount} 个`}</PropRow>
+        </PropSection>
+
+        <PropSection
+          title="权限"
+          action={
+            <button
+              type="button"
+              className="secondary prop-section-action"
+              disabled={permLoading}
+              onClick={() => void checkPermissions()}
+            >
+              {permLoading ? '检查中…' : '重新检查'}
+            </button>
+          }
+        >
+          {permError && <div className="card-error">{permError}</div>}
+          {!permCheck && permLoading && <p className="prop-hint">正在检查权限…</p>}
+          {permCheck?.groups.map((group) => {
+            const grantForGroup =
+              state.permissionGrant?.appId === app.id && state.permissionGrant.key === group.key
+                ? state.permissionGrant
+                : null;
+            const waiting = isFlowActive(grantForGroup);
+            const submitted = grantForGroup?.status === 'submitted';
+            return (
+              <PropRow key={group.key} label={group.name}>
+                <div className="perm-group">
+                  <div className="perm-group-head">
+                    <span className={group.granted ? 'perm-status perm-status-ok' : 'perm-status'}>
+                      {group.granted ? '已开通' : `缺少 ${group.missing.length} 项`}
+                    </span>
+                    {!group.granted &&
+                      (waiting ? (
+                        <button
+                          type="button"
+                          className="secondary prop-inline-action"
+                          onClick={() => setAuthDialog({ kind: 'permission', key: group.key })}
+                        >
+                          等待确认
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="secondary prop-inline-action"
+                          disabled={isCustomDomain || startingGrant === group.key}
+                          onClick={() => void startPermissionGrant(group.key)}
+                        >
+                          {startingGrant === group.key ? '发起中…' : '申请权限'}
+                        </button>
+                      ))}
+                  </div>
+                  {!group.granted && (
+                    <ul className="perm-missing-list">
+                      {group.missing.map((m) => (
+                        <li key={`${m.identity}:${m.scope}`} className="mono">
+                          {m.scope}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {!group.granted && submitted && <p className="prop-hint">已提交申请，等管理员审批</p>}
+                </div>
+              </PropRow>
+            );
+          })}
+          {isCustomDomain && <p className="prop-hint">自定义域名不支持在线申请，请在开发者后台操作</p>}
+        </PropSection>
+
+        <PropSection title="以你的身份发送">
+          <p className="prop-hint">
+            登录后，你确认过的消息由这个应用以你的身份发出，飞书会标明由哪个应用发送。没有登录时照旧经所有者通道发送。
+          </p>
+          {ownerLogin ? (
+            <>
+              <PropRow label="登录账号">
+                <div className="perm-group">
+                  <div className="perm-group-head">
+                    <span>{ownerLogin.name}</span>
+                    <div className="inline-actions">
+                      {!ownerLogin.valid &&
+                        (activeOwnerLogin ? (
+                          <button
+                            type="button"
+                            className="secondary prop-inline-action"
+                            onClick={() => setAuthDialog({ kind: 'owner-login' })}
+                          >
+                            等待确认
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="secondary prop-inline-action"
+                            disabled={isCustomDomain || ownerPermMissing || startingOwnerLogin}
+                            onClick={() => void startOwnerLogin()}
+                          >
+                            {startingOwnerLogin ? '发起中…' : '重新登录'}
+                          </button>
+                        ))}
+                      <button type="button" className="secondary prop-inline-action" onClick={confirmRemoveOwnerLogin}>
+                        退出登录
+                      </button>
+                    </div>
+                  </div>
+                  {!ownerLogin.valid && !isCustomDomain && ownerPermMissing && (
+                    <p className="prop-hint">先申请上面的权限</p>
+                  )}
+                </div>
+              </PropRow>
+              <PropRow label="登录时间">{formatDateTime(ownerLogin.authorizedAt)}</PropRow>
+              <PropRow label="状态">
+                {ownerLogin.valid ? (
+                  <span className="perm-status perm-status-ok">有效，自动续期</span>
+                ) : (
+                  <span className="inline-error">{ownerLogin.reason || '飞书登录已失效，请重新授权。'}</span>
+                )}
+              </PropRow>
+            </>
+          ) : (
+            <PropRow label="登录账号">
+              <div className="perm-group-head">
+                <span className="muted-cell">未登录</span>
+                {activeOwnerLogin ? (
+                  <button
+                    type="button"
+                    className="secondary prop-inline-action"
+                    onClick={() => setAuthDialog({ kind: 'owner-login' })}
+                  >
+                    等待确认
+                  </button>
+                ) : (
+                  <div className="inline-actions">
+                    <button
+                      type="button"
+                      className="secondary prop-inline-action"
+                      disabled={isCustomDomain || ownerPermMissing || startingOwnerLogin}
+                      onClick={() => void startOwnerLogin()}
+                    >
+                      {startingOwnerLogin ? '发起中…' : '登录'}
+                    </button>
+                    {!isCustomDomain && ownerPermMissing && (
+                      <span className="prop-hint inline-hint">先申请上面的权限</span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </PropRow>
+          )}
+          {isCustomDomain && <p className="prop-hint">自定义域名不支持在线申请，请在开发者后台操作</p>}
+          {logoutWarning && <div className="card-error">{logoutWarning}</div>}
         </PropSection>
 
         <PropSection
@@ -512,6 +807,17 @@ function AppDetail({ app, state, refresh, toast, confirm, onDeleted, onDirtyChan
           )}
         </PropSection>
       </div>
+      {authDialog && (
+        <FeishuAuthDialog
+          kind={authDialog.kind}
+          app={app}
+          flow={dialogFlow}
+          groupKey={authDialog.kind === 'permission' ? authDialog.key : undefined}
+          onCancel={authDialog.kind === 'permission' ? cancelPermissionGrant : cancelOwnerLogin}
+          onRetry={authDialog.kind === 'permission' ? () => startPermissionGrant(authDialog.key) : startOwnerLogin}
+          onClose={() => setAuthDialog(null)}
+        />
+      )}
     </>
   );
 }

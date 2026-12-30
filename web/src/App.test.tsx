@@ -1375,6 +1375,7 @@ test('sessions page shows no task badge and creates no task when opening a topic
   const user = userEvent.setup();
   render(<App />);
   await user.click(await screen.findByRole('button', { name: '会话2' }));
+  fetch.mockClear();
 
   const detail = () => document.querySelector<HTMLElement>('.md-detail')!;
   const taskSection = () => within(detail()).getByRole('heading', { level: 3, name: '任务' }).closest('section')!;

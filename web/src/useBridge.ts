@@ -13,6 +13,8 @@ const emptyState: BridgeState = {
   release: null,
   update: null,
   registration: null,
+  permissionGrant: null,
+  ownerLoginFlow: null,
   machines: [],
   apps: [],
   projects: [],
@@ -72,11 +74,17 @@ export function useBridge({ fastPoll = false }: { fastPoll?: boolean } = {}) {
     return () => clearInterval(timer);
   }, [poll]);
 
+  const activeAuthFlow =
+    state.permissionGrant?.status === 'starting' ||
+    state.permissionGrant?.status === 'pending' ||
+    state.ownerLoginFlow?.status === 'starting' ||
+    state.ownerLoginFlow?.status === 'pending';
+
   useEffect(() => {
-    if (!fastPoll) return undefined;
+    if (!fastPoll && !activeAuthFlow) return undefined;
     const timer = setInterval(() => void poll(), 1200);
     return () => clearInterval(timer);
-  }, [fastPoll, poll]);
+  }, [fastPoll, activeAuthFlow, poll]);
 
   return { state, online, authed, refresh };
 }
