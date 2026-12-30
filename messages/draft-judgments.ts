@@ -57,6 +57,9 @@ export class Judgments {
     this.#db = openDatabase(path);
     this.#db.exec(schema);
   }
+  close() {
+    this.#db.close();
+  }
   #all(sql: string, ...params: SQLInputValue[]): Row[] {
     return this.#db.prepare(sql).all(...params) as Row[];
   }

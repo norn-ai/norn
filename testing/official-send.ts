@@ -226,9 +226,15 @@ export function fixture(
     return { tasks, judgments, messages, ids, changeLogins };
   };
   let running = open();
+  // A database that stays open keeps its file, also once that is deleted.
+  const close = async () => {
+    await running.tasks.close();
+    running.judgments.close();
+    running.ids.close();
+  };
   t.after(async () => {
     await flush();
-    await running.tasks.close();
+    await close();
     fs.rmSync(dir, { recursive: true });
   });
   const flush = async () => {
@@ -274,7 +280,7 @@ export function fixture(
     advance: (ms: number) => void (clock += ms),
     // Bridge stops wherever it is, and starts again on the same state.
     async restart() {
-      await running.tasks.close();
+      await close();
       running = open();
       await flush();
     },

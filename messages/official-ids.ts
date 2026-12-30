@@ -35,6 +35,9 @@ export class OfficialIds {
     this.#db = openDatabase(path);
     this.#db.exec(schema);
   }
+  close() {
+    this.#db.close();
+  }
   // The official id of what the channel calls id, if it is known.
   of({ app, channel, kind }: Realm, id: string): string | undefined {
     const row = this.#db

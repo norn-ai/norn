@@ -32,7 +32,8 @@ export type Fault = 'lost' | 'unanswered' | 'stuck' | 'stuckAfter' | { status: n
 const hour = 3600000;
 const ok = (data: object = {}) => ({ status: 200, body: { code: 0, data } });
 
-const never = new Promise<never>(() => {});
+// One of its own for each request: whatever waits for a promise is kept as long as that is.
+const never = () => new Promise<never>(() => {});
 
 export class FakeMessageApi {
   // The open_id of a person differs from app to app.
@@ -71,11 +72,11 @@ export class FakeMessageApi {
   async step<T>(name: string, work: () => T): Promise<T | { status: number; body: object }> {
     const fault = this.fault(name, this.steps.push(name) - 1);
     if (fault === 'lost') throw TypeError('fetch failed');
-    if (fault === 'stuck') return never;
+    if (fault === 'stuck') return never();
     if (typeof fault === 'object') return fault;
     const done = work();
     if (fault === 'unanswered') throw TypeError('fetch failed');
-    return fault === 'stuckAfter' ? never : done;
+    return fault === 'stuckAfter' ? never() : done;
   }
   // Takes an image or a file from the app, and resolves to its key.
   async upload(kind: 'image' | 'file') {
