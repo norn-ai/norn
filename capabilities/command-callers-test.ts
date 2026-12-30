@@ -20,6 +20,8 @@ import { Outbox } from '../messages/outbox.ts';
 import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { Skills } from '../skill-platform/skills.ts';
+import { AgentSettings } from '../settings/agent-settings.ts';
+import { Settings } from '../settings/settings.ts';
 import { ServiceCalls } from './service-calls.ts';
 import { askFixture, assert, fixtureApp, listed, otherApp, ownerWaitsOf, route } from '../testing/fixtures.ts';
 import type { NormalizedMessage } from '@larksuite/channel';
@@ -34,6 +36,18 @@ import type { TranscriptResult } from '../machines/link.ts';
 // wired as server.ts wires it; the registry is the one way in, as the link hands every request in.
 
 type World = Awaited<ReturnType<typeof world>>;
+
+// A setting for norn setting to change.
+const digest = {
+  key: 'digest',
+  name: '每日小结',
+  about: '打开时每天写一份小结，关闭后不写。',
+  values: [
+    { value: 'on', label: '打开' },
+    { value: 'off', label: '关闭' },
+  ],
+  default: 'on',
+};
 
 // A control plane with one agent of each kind of caller, as refs[kind] names it, over the fixture of the asks: f.t is a topic of the group
 // 个人助手 whose agent is a1, and the owner's direct chat 私聊, 评审群 and the bindings around them are there.
@@ -157,6 +171,8 @@ async function world() {
     runs: schedules,
     asks: f.asks,
   });
+  const settings = new Settings(':memory:', { own: [digest], log: () => {} });
+  const agentSettings = new AgentSettings(settings, { topics: f.topics, asks: f.asks, runs: schedules });
   // The registry of the commands, as server.ts builds it.
   const commands = fixtureCommands(new Commands({ sessions: f.sessions }), f.sessions, (_, ref) => ref === 'w9:p9');
   for (const module of [
@@ -168,6 +184,7 @@ async function world() {
     agentSchedules,
     skills,
     agentKnowledge,
+    agentSettings,
     serviceCalls,
   ])
     module.register(commands);
@@ -296,6 +313,9 @@ const commands = (w: World): [string, string, string, Record<string, unknown>][]
   ['knowledge search', 'knowledge', 'search', { query: '登录' }],
   ['knowledge read', 'knowledge', 'read', { id: 'nope' }],
   ['knowledge nope', 'knowledge', 'nope', {}],
+  ['setting list', 'settings', 'list', {}],
+  ['setting set', 'settings', 'set', { key: 'digest', value: 'off' }],
+  ['setting nope', 'settings', 'nope', {}],
   ['call --list', 'services', 'list', {}],
   ['call', 'services', 'call', { service: 'nope' }],
   ['call nope', 'services', 'nope', {}],
@@ -613,6 +633,29 @@ const answers: Record<string, [string[], string][]> = {
     [['outside'], notInSession('norn knowledge')],
   ],
   'knowledge nope': [[all, unknownOp]],
+  'setting list': [
+    [['direct', 'resident'], 'ok:settings'],
+    [
+      ['group', 'run', 'api', 'ask'],
+      '设置只能在回复不会到群里的会话里看：所有者单聊里的话题、它的后台会话和挂在这个单聊上的自动化任务。',
+    ],
+    [['unknown'], noRef('norn setting')],
+    [['disconnected'], disconnected],
+    [['outside'], notInSession('norn setting')],
+  ],
+  'setting set': [
+    [['direct'], 'ok:previous,setting'],
+    // The owner's message joined the turn in which the resident agent reads its instructions, and the agent has not shown yet that it has it.
+    [['resident'], '所有者的消息还没确认归入本轮，请稍后再试。'],
+    [
+      ['group', 'run', 'api', 'ask'],
+      '只有所有者单聊里的话题能改设置，而且它的回复不能还转给群里的话题。群里的话题、后台会话和自动化任务的运行都不能改，请所有者在单聊里提出。',
+    ],
+    [['unknown'], noRef('norn setting')],
+    [['disconnected'], disconnected],
+    [['outside'], notInSession('norn setting')],
+  ],
+  'setting nope': [[all, unknownOp]],
   'call --list': [[all, 'ok:services']],
   call: [[all, '没有机器提供服务「nope」；现在没有任何服务']],
   'call nope': [[all, unknownOp]],

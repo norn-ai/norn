@@ -65,9 +65,10 @@ export function privateOutput(deps: Deps, place: UpstreamPlace) {
   return !upstreamBlock(deps, place, (t) => deps.topics.chats.of(t)?.chatType === 'p2p');
 }
 
-// Diagnostics may be relayed by any follower, including a nested ask. A group
-// remains a public destination even when only its owners can address the bot.
-export function readsDiagnostic(
+// Whether what the session of caller reads stays in direct chats of the owner. What an
+// agent reads may be relayed by any follower, including a nested ask. A group remains a
+// public destination even when only its owners can address the bot.
+export function repliesPrivately(
   deps: Deps & { topics: Pick<Topics, 'topicOf'>; asks: Pick<Asks, 'askOf'> },
   caller: SessionCaller,
 ) {

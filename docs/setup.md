@@ -115,6 +115,12 @@ npm start
 - **不认识的值**：存着的值对应的设置不存在，或者设置不再允许这个值时，它不起作用，按默认值算，控制面照常启动。
 - **日志**：每次改动写一条日志（类别「设置」），写明哪一项、从什么改成什么、谁改的。
 
+### 在哪里改
+
+所有者在和机器人的单聊里对 Agent 说要打开或关掉什么，Agent 用 `norn setting list` 找到对应的那一项，用 `norn setting set <键> <取值>` 改，再告诉所有者原来的值和现在的值。这和让一个话题负责任务（`norn goal lead`）是同一条规则（`topics/owner-turn.ts`）：只有所有者单聊里的话题、在所有者亲自提出要求的那一轮才能改，话题的回复也不能还转给群里的话题。群里的话题、有群成员参与的一轮、后台会话和自动化任务的运行都不能改，命令会说缺什么。`norn setting list` 会列出这个部署用了哪些功能，所以只能在回复不会到群里的会话里用：单聊里的话题、它的后台会话，和挂在这个单聊上的自动化任务。
+
+脚本用访问密钥调用 `POST /api/settings/set`（见 [HTTP 接口](api.md) 的「设置」）。
+
 ### 外部程序的设置
 
 和 norn 配合的外部程序也可以把自己的开关登记到这里，这样所有者在同一个地方改，程序不用自己存、也不用重启。例如一个同步日历的程序，来源叫 `calendar`：它启动时用 `POST /api/settings/define` 交出自己的全部设置，每次要用时用 `GET /api/settings` 读现在的值（见 [HTTP 接口](api.md) 的「设置」）。
@@ -154,7 +160,7 @@ BRIDGE_MODEL_NAME=<模型名>
 
 Bridge 在机器上做的每件事（调用 Herdr CLI、建目录、写入和删除附件、准备和删除话题的工作目录、准备 Agent 的启动、起分支名和挑项目、放置 skill）都经这条连接交给客户端，由客户端在本机完成，见 [机器和客户端](machines.md)的「机器上的操作」。Bridge 自己不执行 ssh，也不在本机直接操作机器，所以 Bridge 所在的这台机器同样要装客户端。
 
-客户端还在本机打开一个 Unix socket，把这台机器上 `norn schedule`、`norn skill`、`norn message`、`norn task`、`norn call` 和 `norn knowledge` 的请求转给 Bridge。socket 的位置、权限、字符上限和请求怎么走，见 [机器和客户端](machines.md) 的「本机命令的 socket」；这几个命令各自的行为分别见 [自动化任务](automation.md)、[以所有者身份发消息](messages.md)、[Skill 平台](skills.md)和 [知识库](knowledge.md)。
+客户端还在本机打开一个 Unix socket，把这台机器上 `norn schedule`、`norn skill`、`norn message`、`norn task`、`norn goal`、`norn setting`、`norn call` 和 `norn knowledge` 的请求转给 Bridge。socket 的位置、权限、字符上限和请求怎么走，见 [机器和客户端](machines.md) 的「本机命令的 socket」；这几个命令各自的行为分别见 [自动化任务](automation.md)、[以所有者身份发消息](messages.md)、[Skill 平台](skills.md)和 [知识库](knowledge.md)。
 
 客户端也注册为本机 Herdr server 的 relay，把 Herdr 交给它的跨机器请求和调用通知经这条连接转给 Bridge，见 [机器和客户端](machines.md)的「跨机器调用 Agent」。
 
@@ -423,7 +429,7 @@ Bridge 在飞书里发的消息都是卡片：
 
 状态文件各集合的结构由负责写入的模块定义，管理台也从这些模块的 `contracts.ts` 读取类型。机器与待送达的通知归 `machines/`，项目、Agent 配置和默认配置归 `capabilities/`，应用和绑定归 `feishu/`，话题、定时任务、后台会话和 skill 索引分别归 `topics/`、`schedules/`、`asks/` 和 `skill-platform/`。日志由 `store/core.ts` 脱敏并保留最近 200 条。
 
-设置的实现：`settings/definitions.ts` 定义一项设置是什么，并检查外部程序交来的登记；`settings/settings.ts` 的 `Settings` 存取值，每次读都查一次 `tasks.db`，不留缓存。值按来源和键存，所以外部程序的值不会用在同名的 norn 设置上。
+设置的实现：`settings/definitions.ts` 定义一项设置是什么，并检查外部程序交来的登记；`settings/settings.ts` 的 `Settings` 存取值，每次读都查一次 `tasks.db`，不留缓存。值按来源和键存，所以外部程序的值不会用在同名的 norn 设置上。`settings/agent-settings.ts` 的 `AgentSettings` 登记 `norn setting` 的两个操作并检查谁能用，命令行在 `settings/command.ts`。
 
 `server/storage.ts` 将各模块的初始集合和可选的默认配置 ID 组成一份快照。各模块只写自己的集合，其他模块通过只读视图查询。替换数组后，各视图都能读到新数组。跨模块的检查和写入由入口用同步回调协调，保存时用临时文件替换整个 `state.json`。迁移后的文件不能直接交给旧版本，回滚须恢复完整备份，见 [发布版](releases.md)。
 

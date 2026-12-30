@@ -1,4 +1,4 @@
-import { readsDiagnostic } from '../tasks/upstream.ts';
+import { repliesPrivately } from '../tasks/upstream.ts';
 import { skillFiles, attachmentRoot } from '../capabilities/machine-files.ts';
 import strictAssert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1906,7 +1906,7 @@ export async function askFixture(kind?: 'claude' | 'codex' | 'agy') {
       now,
     });
   let asks = buildAsks();
-  f.fake.readsDiagnostic = (session) => readsDiagnostic({ topics: f.topics, asks }, session);
+  f.fake.readsDiagnostic = (session) => repliesPrivately({ topics: f.topics, asks }, session);
   asks.start();
   f.deps.appOfSession = (session) => asks.appOf(session);
   const withAsks = Object.defineProperties(f, { asks: { get: () => asks } }) as typeof f & { asks: Asks };

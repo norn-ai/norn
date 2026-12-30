@@ -1,4 +1,4 @@
-import { privateOutput, readsDiagnostic } from '../tasks/upstream.ts';
+import { privateOutput, repliesPrivately } from '../tasks/upstream.ts';
 import { LeadMonitor } from '../goals/monitor.ts';
 import { ApiGoals } from './api-goals.ts';
 import { GoalStore, TodoChanged } from '../goals/store.ts';
@@ -62,6 +62,7 @@ import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { ApiDrafts } from '../messages/api-drafts.ts';
 import { Outbox } from '../messages/outbox.ts';
 import { Settings } from '../settings/settings.ts';
+import { AgentSettings } from '../settings/agent-settings.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
@@ -298,7 +299,7 @@ const sessions = new Sessions({
   },
   // Which agents may read what the events on the links of their tasks say (see AgentRefs, made below); it is asked only once the sessions run.
   readsFull: (session) => agentRefs.readsFull(session),
-  readsDiagnostic: (session) => readsDiagnostic({ topics, asks }, session),
+  readsDiagnostic: (session) => repliesPrivately({ topics, asks }, session),
   retryHint: askRetryHint,
   restartSettings: store.restartSettings,
   database: path.join(dir, 'tasks.db'),
@@ -677,6 +678,7 @@ for (const module of [
   skills,
   agentKnowledge,
   agentGoals,
+  new AgentSettings(settings, { topics, asks, runs: schedules }),
   serviceCalls,
 ])
   module.register(commands);
@@ -719,6 +721,7 @@ const clients = new Clients(store.machines, {
     services: command('services'),
     knowledge: command('knowledge'),
     goals: command('goals'),
+    settings: command('settings'),
     // Their refusals keep their code, which the relay passes on to its runtime, and say nothing secret.
     forward: (m, params) => network.forward(m, params),
     listAgents: (m) => network.listAgents(m),

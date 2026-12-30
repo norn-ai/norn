@@ -117,6 +117,9 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // Still 24: a client whose owner channel has docAccessAt says so in its hello, and is asked for it as ownerDocAccessAt. A client from before, or
 // one with an older channel, does not say so: a draft that opens docs then goes out through the channel as before, and its card says why.
 // An older control plane ignores the flag and never asks.
+// Still 24: clients forward norn setting as settings. A client from before rejects /settings/<op> on its socket, but the norn command of
+// its machine comes from the same release and lacks norn setting too. It connects as before and follows the running release from the hello,
+// which brings both. An older control plane answers the command with unknown_method.
 export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
@@ -352,6 +355,7 @@ export type ControlApi = {
   tasks: { params: CommandEnvelope; result: unknown };
   services: { params: CommandEnvelope; result: unknown };
   goals: { params: CommandEnvelope; result: unknown };
+  settings: { params: CommandEnvelope; result: unknown };
   knowledge: { params: CommandEnvelope; result: unknown };
 };
 // The other side of a link (see link).
