@@ -4,61 +4,59 @@ import type { App, PermissionCheck, PermissionGrant, PermissionKey } from './con
 import { Confirmations } from './confirmation.ts';
 import { accountsHost, openPlatformUrl, request } from './auth-http.ts';
 
-type Requirement = { scope: string; alternatives?: string[][] };
+// alternatives are single permissions that Feishu accepts in place of scope.
+type Requirement = { scope: string; alternatives?: string[] };
 
-// The references below are relative to https://open.feishu.cn/document/. The im-v1 pages are
-// under uAjLw4CM/ukTMukTMukTM/reference/ and authentication-management is under uAjLw4CM/ukTMukTMukTM/.
-// A substitute must cover all operations that use a permission, under the same identity.
+// An alternative counts only when the documentation of every endpoint that norn calls with the permission, or of the event that it
+// receives with it, names it under the same identity. When in doubt the permission is reported as missing: asking for one too many costs
+// the owner a click, while a wrong "granted" hides why a feature fails.
+//
+// The references below are relative to https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/, and reference/ in it holds the im-v1 pages.
 const bot: Requirement[] = [
-  // The im-v1/message/{create,reply,patch} endpoints all accept im:message.
-  // The older send scope can create and reply but also needs update to patch a card.
-  { scope: 'im:message:send_as_bot', alternatives: [['im:message'], ['im:message:send', 'im:message:update']] },
-  // im-v1/message/events/receive lists the older direct and mention scopes. All user messages include
-  // mentions, whereas the group scope for users alone cannot deliver messages from other bots.
-  { scope: 'im:message.p2p_msg:readonly', alternatives: [['im:message.p2p_msg']] },
+  // reference/im-v1/message/{create,reply,patch} all accept im:message. The older im:message:send and im:message:update cover these calls
+  // only together, and nothing says that they cover the COT messages, whose endpoints document no permission.
+  { scope: 'im:message:send_as_bot', alternatives: ['im:message'] },
+  // reference/im-v1/message/events/receive says which messages each permission delivers. This one names the older scope as equal.
+  { scope: 'im:message.p2p_msg:readonly', alternatives: ['im:message.p2p_msg'] },
+  // The same page: the mentions by users come with the older scope, with the mentions by users and bots, and with every message of the
+  // users. It lists im:message.group_msg:readonly without saying what it delivers.
   {
     scope: 'im:message.group_at_msg:readonly',
     alternatives: [
-      ['im:message.group_at_msg'],
-      ['im:message.group_at_msg.include_bot:readonly'],
-      ['im:message.group_msg'],
-      ['im:message.group_msg:readonly'],
-      ['im:message.group_msg.include_bot:read'],
+      'im:message.group_at_msg',
+      'im:message.group_at_msg.include_bot:readonly',
+      'im:message.group_msg',
+      'im:message.group_msg.include_bot:read',
     ],
   },
-  // ukTMukTMukTM/uAjMxEjLwITMx4CMyETM lists no required scope for bot/v3/info. It establishes no
-  // substitute for the bot scope requested at registration, so check that grant literally.
+  // The page of bot/v3/info asks for no permission, so it names nothing in place of the one requested at registration.
   { scope: 'application:bot.basic_info:read' },
-  // im-v1/message-reaction/{create,delete} each accept im:message.
-  { scope: 'im:message.reactions:write_only', alternatives: [['im:message']] },
-  // The public scope list (server-docs/application-scope/scope-list) did not establish that one
-  // slash command grant covers both listing and changing commands. Keep checking each separately.
+  // reference/im-v1/message-reaction/{create,delete} both accept im:message.
+  { scope: 'im:message.reactions:write_only', alternatives: ['im:message'] },
+  // The commands are listed with one permission and changed with the other. Neither is known to have a substitute.
   { scope: 'application:app_slash_command:read' },
   { scope: 'application:app_slash_command:write' },
-  // im-v1/message/list and im-v1/message-resource/get accept either of these for history and downloads.
-  { scope: 'im:message:readonly', alternatives: [['im:message'], ['im:message.history:readonly']] },
-  // server-docs/group/chat/get and chat/events/updated cover reading names and following renames.
-  { scope: 'im:chat:readonly', alternatives: [['im:chat'], ['im:chat.moderation:read', 'im:chat:read']] },
-  // im-v1/image/create also accepts the upload scope. Downloads use message-resource/get above.
-  { scope: 'im:resource', alternatives: [['im:resource:upload']] },
-  // im-v1/message/events/receive lists separate scopes for all user messages and all bot messages.
-  {
-    scope: 'im:message.group_msg.include_bot:read',
-    alternatives: [
-      ['im:message.group_msg', 'im:message.group_bot_msg:readonly'],
-      ['im:message.group_msg:readonly', 'im:message.group_bot_msg:readonly'],
-    ],
-  },
+  // reference/im-v1/message/{get,list} and message-resource/get all accept im:message. im:message.history:readonly is not among the
+  // permissions of message/get, with which norn reads the message that a thread or a chain of replies starts from.
+  { scope: 'im:message:readonly', alternatives: ['im:message'] },
+  // reference/im-v1/chat/get, chat-members/get and chat/events/updated all accept im:chat. im:chat:read is not enough for the members of
+  // a group, which norn reads for the names of the senders.
+  { scope: 'im:chat:readonly', alternatives: ['im:chat'] },
+  // norn only uploads images with this permission, and reference/im-v1/image/create accepts the upload scope. Downloads go through
+  // message-resource/get above.
+  { scope: 'im:resource', alternatives: ['im:resource:upload'] },
+  // reference/im-v1/message/events/receive names this permission alone for the messages of users and other bots together.
+  { scope: 'im:message.group_msg.include_bot:read' },
 ];
 const owner: Requirement[] = [
-  // im-v1/message/{create,reply} explicitly require both scopes for sending as a user.
+  // reference/im-v1/message/{create,reply} require both permissions together for sending as a user.
   { scope: 'im:message' },
   { scope: 'im:message.send_as_user' },
-  // im-v1/message/list requires an additional user scope for each chat type.
+  // reference/im-v1/message/{get,list} require one more permission for each type of chat.
   { scope: 'im:message.group_msg:get_as_user' },
   { scope: 'im:message.p2p_msg:get_as_user' },
-  // server-docs/group/chat-member/get accepts any of these four scopes to list members.
-  { scope: 'im:chat.members:read', alternatives: [['im:chat'], ['im:chat:readonly'], ['im:chat.group_info:readonly']] },
+  // reference/im-v1/chat-members/get accepts any of these four permissions.
+  { scope: 'im:chat.members:read', alternatives: ['im:chat', 'im:chat:readonly', 'im:chat.group_info:readonly'] },
   // authentication-management/access-token/refresh-user-access-token-v3 requires offline_access for renewal.
   { scope: 'offline_access' },
 ];
@@ -70,8 +68,7 @@ const groups = [
 export const botScopes = () => bot.map((r) => r.scope);
 
 function select(r: Requirement, granted: Set<string>) {
-  if (granted.has(r.scope)) return [r.scope];
-  return r.alternatives?.find((scopes) => scopes.every((s) => granted.has(s)));
+  return [r.scope, ...(r.alternatives ?? [])].find((scope) => granted.has(scope));
 }
 export function missingOwnerScopes(granted: Set<string>) {
   return owner.filter((r) => !select(r, granted)).map((r) => r.scope);
@@ -117,7 +114,7 @@ async function grantedScopes(fetch: typeof globalThis.fetch, a: App, signal: Abo
 // Request the actual member scope the app has when it already uses a documented equivalent.
 export async function loginScopes(fetch: typeof globalThis.fetch, a: App, signal: AbortSignal) {
   const { user } = await grantedScopes(fetch, a, signal);
-  return owner.flatMap((r) => select(r, user) ?? [r.scope]);
+  return owner.map((r) => select(r, user) ?? r.scope);
 }
 
 export class Permissions extends Confirmations<PermissionGrant> {

@@ -7,6 +7,7 @@ import type { RegisterAppOptions, RegisterAppResult } from '@larksuite/channel';
 import { fakeChannel, platformFixture, registered } from '../testing/fixtures.ts';
 import { Store } from '../server/storage.ts';
 import { OwnerLogins } from './owner-login.ts';
+import { botScopes } from './permissions.ts';
 import { normalizeApp } from './platform.ts';
 
 const owner = [
@@ -168,7 +169,7 @@ function fixture(t: TestContext) {
   return { ...f, fake, sdk, a, permissions, logins, file, tick, begin, login, restart };
 }
 
-test('checks the identity, grant status and documented combinations for each capability', async (t) => {
+test('checks the identity, grant status and documented substitutes for each capability', async (t) => {
   const { fake, a, permissions } = fixture(t);
   fake.granted = [
     ...scopes(
@@ -193,16 +194,38 @@ test('checks the identity, grant status and documented combinations for each cap
     { key: 'bot', name: '收发消息', missing: [], granted: true },
     { key: 'owner', name: '以你的身份发送', missing: [{ scope: 'im:message', identity: 'user' }], granted: false },
   ]);
-  fake.granted = scopes(
-    ['im:message.history:readonly', 'im:message.group_msg', 'im:message:send', 'im:message:update'],
-    'tenant',
-  );
-  const missing = (await permissions.check(a)).groups[0].missing.map((m) => m.scope);
-  assert.ok(missing.includes('im:message.group_msg.include_bot:read'));
-  assert.ok(!missing.includes('im:message.group_at_msg:readonly'));
-  assert.ok(!missing.includes('im:message:readonly'));
-  assert.ok(!missing.includes('im:message:send_as_bot'));
   assert.equal(fake.requests[1].headers.get('authorization'), 'Bearer private-tenant');
+});
+
+test('an app is not reported as ready on the strength of scopes that Feishu does not document for every call it makes', async (t) => {
+  const { fake, a, permissions } = fixture(t);
+  // What a bot asks for when it is created, except for one permission, which the app has something similar to instead.
+  const missingWith = async (without: string, instead: string[]) => {
+    fake.granted = scopes([...botScopes().filter((s) => s !== without), ...instead], 'tenant');
+    return (await permissions.check(a)).groups[0].missing.map((m) => m.scope);
+  };
+  for (const [scope, instead] of [
+    // These read a chat and who may speak in it, but not the members of a group.
+    ['im:chat:readonly', ['im:chat.moderation:read', 'im:chat:read']],
+    // This lists messages and downloads files, but does not read a single message.
+    ['im:message:readonly', ['im:message.history:readonly']],
+    // Nothing says that these older scopes cover the messages that show the progress of a turn.
+    ['im:message:send_as_bot', ['im:message:send', 'im:message:update']],
+    // The documentation of the event names one scope alone for the messages of other bots.
+    ['im:message.group_msg.include_bot:read', ['im:message.group_msg', 'im:message.group_bot_msg:readonly']],
+    ['im:message.group_msg.include_bot:read', ['im:message.group_msg:readonly', 'im:message.group_bot_msg:readonly']],
+  ] as const)
+    assert.deepEqual(await missingWith(scope, [...instead]), [scope], instead.join(' + '));
+  for (const [scope, instead] of [
+    ['im:chat:readonly', 'im:chat'],
+    ['im:message.p2p_msg:readonly', 'im:message.p2p_msg'],
+    ['im:message.group_at_msg:readonly', 'im:message.group_msg'],
+    ['im:message:readonly', 'im:message'],
+    ['im:message:send_as_bot', 'im:message'],
+    ['im:message.reactions:write_only', 'im:message'],
+    ['im:resource', 'im:resource:upload'],
+  ])
+    assert.deepEqual(await missingWith(scope, [instead]), [], instead);
 });
 
 for (const status of ['granted', 'submitted', 'denied', 'expired', 'cancelled', 'error']) {

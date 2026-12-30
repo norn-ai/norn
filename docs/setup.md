@@ -320,7 +320,7 @@ exec '<node>' '<安装目录>/current/bin/norn.ts' "$@"
 手动添加应用时，请配置下列机器人权限、事件和回调。
 
 - 发送消息（`im:message:send_as_bot`）、接收单聊消息（`im:message.p2p_msg:readonly`）和群内提及（`im:message.group_at_msg:readonly`），以及读取机器人基本信息（`application:bot.basic_info:read`）；
-- 下载消息里图片和文件的权限（`im:message:readonly`，已有 `im:message` 或 `im:message.history:readonly` 也可以）；
+- 读取消息、下载消息里图片和文件的权限（`im:message:readonly`，已有 `im:message` 也可以）；
 - 发送和删除消息表情回复的权限（`im:message.reactions:write_only`）；
 - 上传图片的权限（`im:resource`）：Agent 在回复里写的图片（见 [话题](topics.md) 的「Agent 在回复里发图」）由机器人上传到飞书。没有它时上传被飞书拒绝，卡片里原来写图片的地方换成「[图片未能发送：应用缺少权限 im:resource，请所有者在飞书开发者后台开通并发布新版本]」，其余内容照常发出；
 - 斜杠命令的读写权限（`application:app_slash_command:read`、`application:app_slash_command:write`）；
@@ -331,9 +331,9 @@ exec '<node>' '<安装目录>/current/bin/norn.ts' "$@"
 
 发送和更新卡片使用发消息的权限（`im:message:send_as_bot`），不需要另加权限。COT（见 [话题](topics.md)的「执行过程」）接口的文档没有写所需权限，Bridge 按发消息的权限使用；如果实测需要别的权限，COT 创建会失败并退回表情，日志里有飞书返回的错误码。
 
-官方接入流程已订阅卡片回调和群信息变更事件，并申请斜杠命令的读写权限、`im:resource`、`im:message:readonly`、`im:chat:readonly` 和 `im:message.group_msg.include_bot:read`（这一项在有的租户里要管理员审批，批下来之前「收到消息时」的任务不会触发）；已有应用可以按组补权限，事件和回调仍需在开发者后台订阅并发布。缺少 `im:message:readonly` 时图片和文件下载失败，话题里会提示，读不到话题里的其他消息（读话题用同一个权限，已有 `im:message.history:readonly` 也可以），消息不带上下文发给 Agent，日志里有一行原因；缺少 `im:chat:readonly` 时读不到群名，绑定保持原名（建绑定卡片上的群聊叫「群聊」），连接日志里有一条说明；按「新群的默认设置」自动绑定时同样读不到群名，建出来的绑定也叫「群聊」。
+官方接入流程已订阅卡片回调和群信息变更事件，并申请斜杠命令的读写权限、`im:resource`、`im:message:readonly`、`im:chat:readonly` 和 `im:message.group_msg.include_bot:read`（这一项在有的租户里要管理员审批，批下来之前「收到消息时」的任务不会触发）；已有应用可以按组补权限，事件和回调仍需在开发者后台订阅并发布。缺少 `im:message:readonly` 时图片和文件下载失败，话题里会提示，读不到话题里的其他消息（读话题用同一个权限），消息不带上下文发给 Agent，日志里有一行原因；缺少 `im:chat:readonly` 时读不到群名，绑定保持原名（建绑定卡片上的群聊叫「群聊」），连接日志里有一条说明；按「新群的默认设置」自动绑定时同样读不到群名，建出来的绑定也叫「群聊」。
 
-检查按身份区分权限。同一身份下已满足操作要求的权限不会重复申请。例如，应用身份的 `im:message` 同时满足发送消息、更新卡片、读消息和操作表情的要求，`im:chat` 可以代替 `im:chat:readonly`。检查结果只反映已开通的权限，无法确认机器人能力、订阅配置或实际可访问的聊天范围。
+检查按身份区分权限。同一身份下已满足操作要求的权限不会重复申请。例如，应用身份的 `im:message` 同时满足发送消息、更新卡片、读消息和操作表情的要求，`im:chat` 可以代替 `im:chat:readonly`。只有飞书文档写明 Bridge 用到的每个接口都接受的权限才算满足，其余按缺少处理，所以有的权限可能多报一项，申请后即可消除。例如 `im:message.history:readonly` 能下载文件和列出历史消息，但读取单条消息的接口没有列出它，`im:chat:read` 能读群名称，但读不到群成员，两者都不能代替上面列出的权限。检查结果只反映已开通的权限，无法确认机器人能力、订阅配置或实际可访问的聊天范围。
 
 ### 所有者登录
 
