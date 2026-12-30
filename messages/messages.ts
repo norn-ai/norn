@@ -588,36 +588,39 @@ export class Messages {
       body = d.body as Body;
     return boundRoute(progress, body) ?? this.deps.routes.expected({ ...this.originOf(d.id), to, body });
   }
-  // The version of draft d as the owner sees it on its card or on the web page: all that decides what people get when it is sent now. That is
-  // what it says and carries, where it goes, by which way and as which account, what of it went out, and whether more may have. It is made
-  // of nothing that a restart changes, so a card stays good through one.
+  // The version of draft d as the owner sees it on its card or on the web page: all that decides what people get when it is sent now, and
+  // whether they get it once more. That is what it says and carries, where it goes, by which way and as which account, whom Feishu's API
+  // mentions, what of it went out, and which requests may have; and the key, under which Feishu and the owner channel tell a repetition from
+  // another message, so that a text that was changed back is not the one from before. It is made of nothing that a restart changes, so a card
+  // stays good through one.
   versionOf(d: Delivery): string {
     const progress = this.progress(d);
+    const { text, attachments, unanswered } = progress;
     const way = this.wayOf(d, progress);
     const { to } = d.target as { to: Address };
-    const { text, mentions, attachments = [], docAccess } = d.body as Body;
+    const body = d.body as Body;
+    const sender = senderToMention({ to, body, quoted: this.quoted(d.task, to.replyTo) });
     const seen = [
+      d.key,
       [to.chatId, to.openChatId, to.replyTo, to.thread],
-      [text, this.prefixed(d, progress), mentions.map(({ id, name }) => [id, name])],
-      [attachments.map(({ id }) => id), docAccess],
-      way.by === 'official' ? [way.app, way.account.id] : [],
-      [Boolean(progress.text), Object.keys(progress.attachments), Boolean(unansweredSend(d, progress))],
+      [body.text, this.prefixed(d, progress), body.mentions.map(({ id, name }) => [id, name])],
+      [(body.attachments ?? []).map(({ id }) => id), body.docAccess],
+      way.by === 'official' ? [way.app, way.account.id, sender?.id, sender?.name] : [],
+      [Boolean(text), Object.keys(attachments), unanswered?.id, unanswered?.at, body.unansweredBefore],
     ];
     return createHash('sha256').update(JSON.stringify(seen)).digest('hex').slice(0, versionLength);
   }
   // Throws changed, and brings the card of draft d of topic t up to date, unless d is still what the owner saw as version when they decided to
-  // send it. It can have become something else since: they sent another text from elsewhere, a send ended without an answer, or another
-  // account logged in, and Feishu may not have taken the card that says so. What names no version was drawn by a release that did not know
-  // them, or comes from a page that does not send it: it is good for a draft that is as it was drafted and that surely did not go out. Such
-  // a card (onCard) shows the text as the channel sends it, so it does not send the draft by Feishu's own API either.
-  checkShown(t: TopicRoute, d: Delivery, version: unknown, { onCard = false } = {}): void {
-    if (version !== undefined) {
-      if (version === this.versionOf(d)) return;
-    } else {
+  // send it, or to change its text when sending is false. It can have become something else since: they sent another text from elsewhere, a
+  // send ended without an answer, or another account logged in, and Feishu may not have taken the card that says so. What names no version was
+  // drawn by a release that did not know them, or is a page that does not send it. The owner then saw the draft as it was drafted, on its way
+  // through the channel, and can send no other; the form that changes the text shows the way again.
+  checkShown(t: TopicRoute, d: Delivery, version: unknown, { sending = true } = {}): void {
+    if (version === undefined) {
       const progress = this.progress(d);
-      const asDrafted = !this.edited(d) && !unansweredSend(d, progress);
-      if (asDrafted && !(onCard && this.wayOf(d, progress).by === 'official')) return;
-    }
+      const byChannel = this.wayOf(d, progress).by === 'channel';
+      if (this.asDrafted(d) && !unansweredSend(d, progress) && (byChannel || !sending)) return;
+    } else if (version === this.versionOf(d)) return;
     this.editing.delete(d.id);
     void this.draw(t, d, 'pending');
     throw refused('changed', '内容或发送方式已经变了，请看最新的卡片');
@@ -765,6 +768,13 @@ export class Messages {
   edited(d: Delivery): boolean {
     return (d.body as Body).text !== (this.deps.tasks.output(d.output).body as Body).text;
   }
+  // Whether the text of draft d never changed. One that was changed back is another message for whoever gets it (see Tasks.revise). The text is
+  // compared too, since a release before did not write down that it changed it.
+  asDrafted(d: Delivery): boolean {
+    if (this.edited(d)) return false;
+    for (const r of this.recordsOf(d)) if (r.type === 'delivery.revised') return false;
+    return true;
+  }
   // How draft d ended or stands, for its agent and the log, and the name of that. A send without a result has a name of its own: it says
   // more than one that failed, and has to reach an agent that heard of such a one before (see tell). When the progress of d cannot be read,
   // nobody knows what went out, and that is all there is to say.
@@ -886,9 +896,13 @@ export class Messages {
   }
   // The record of the decision on delivery d: of what sent it the last time, or ended it.
   decisionOn(d: Delivery): JournalRecord | undefined {
+    for (const r of this.recordsOf(d)) if (r.type === 'delivery.sending' || r.type === 'delivery.rejected') return r;
+  }
+  // The records about delivery d, the latest first. Every one comes after that of the output that d hands over, so none is before it.
+  *recordsOf(d: Delivery): Generator<JournalRecord, void> {
     for (const r of this.deps.tasks.journalBack(d.task)) {
-      if (r.data.delivery === d.id && (r.type === 'delivery.sending' || r.type === 'delivery.rejected')) return r;
-      if (r.type === 'output.added' && r.data.output === d.output) return undefined;
+      if (r.data.delivery === d.id) yield r;
+      if (r.type === 'output.added' && r.data.output === d.output) return;
     }
   }
   // Replaces the card of delivery d of topic t, and each of its copies (see MessageCards.ids), as view (see cardOf). A delivery that has no card
@@ -936,29 +950,24 @@ export class Messages {
     if (v.draft === 'correct') return this.correct(topic, d);
     const notWaiting = this.notWaiting(d);
     if (notWaiting !== undefined) return toast('info', notWaiting);
-    if (v.draft === 'edit') {
-      let progress: Progress;
-      try {
-        progress = this.progress(d);
-      } catch (e) {
-        return toast('error', brief(e));
-      }
-      if (progress.text) return toast('info', textWentOut);
-      this.editing.add(d.id);
-      void this.draw(topic, d, 'editing');
-      return toast('info', '请修改正文');
-    }
-    this.editing.delete(d.id);
+    if (v.draft !== 'edit') this.editing.delete(d.id);
     if (v.draft === 'cancel') {
       void this.draw(topic, d, 'pending');
       return toast('info', '已取消修改');
     }
-    if (v.draft === 'send') {
+    if (v.draft === 'send' || v.draft === 'edit') {
       try {
-        this.checkShown(topic, d, v.version, { onCard: true });
+        // A card that names its version has no 修改 once the text went out.
+        if (v.draft === 'edit' && v.version === undefined && this.progress(d).text) return toast('info', textWentOut);
+        this.checkShown(topic, d, v.version, { sending: v.draft === 'send' });
       } catch (e) {
         return toast('error', brief(e));
       }
+    }
+    if (v.draft === 'edit') {
+      this.editing.add(d.id);
+      void this.draw(topic, d, 'editing');
+      return toast('info', '请修改正文');
     }
     void this.applyClick(topic, d, v.draft === 'send', evt.action.formValue?.text);
     return toast('info', v.draft === 'send' ? '正在发送' : '已取消发送');

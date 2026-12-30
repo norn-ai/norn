@@ -759,9 +759,8 @@ test('a text that is taken fits on its card with the longest reason to go throug
     if (isTaken) taken = length;
     else refused = length;
   }
-  await f.draft('reply', { messageId: 'm1', text: '长'.repeat(taken) });
-  assert.match(f.card(), /发送走所有者通道：缺少权限/);
-  assert.ok(fits(f.cards.at(-1)!));
+  assert.ok(taken > 1 && f.cards.every(fits));
+  assert.ok(f.cards.every((card) => /发送走所有者通道：缺少权限/.test(JSON.stringify(card))));
 });
 test('what the owner did not confirm, and what needs the message id of the channel, goes through the channel, and nothing is said about it', async (t) => {
   const f = fixture(t, { judge: true });
@@ -912,7 +911,7 @@ const changes: Record<string, Change> = {
   },
 };
 for (const [name, { logins, request = {}, given, goes }] of Object.entries(changes))
-  for (const where of ['card', 'web page', 'form'])
+  for (const where of ['card', 'web page', 'form', 'button to edit'])
     test(`${name}: what the ${where} showed before does not send it, and what it shows then does`, async (t) => {
       const f = fixture(t, { logins });
       const id = await f.draft('send', request);
@@ -929,8 +928,10 @@ for (const [name, { logins, request = {}, given, goes }] of Object.entries(chang
           code: 'changed',
           message: outdated,
         });
+      else if (where === 'button to edit') assert.equal(await f.clickEdit(old), outdated);
       else assert.equal(await f.clickSend(old, where === 'form' ? '填在旧表单里的' : undefined), outdated);
       await f.flush();
+      assert.doesNotMatch(f.card(), /"tag":"form"/);
       assert.equal(f.feishu.seen.length + f.channel.seen.length, seen);
       assert.ok(f.cards.length > drawn, 'the card is brought up to date');
       if (where === 'web page') assert.equal(await f.send(id), undefined);
@@ -938,6 +939,69 @@ for (const [name, { logins, request = {}, given, goes }] of Object.entries(chang
       assert.equal(f.deliveryOf(id).state, 'delivered');
       assert.deepEqual([...f.feishu.contents(), ...f.channel.seen].slice(-goes.length), goes);
     });
+test('a text that is changed and changed back is not what a card showed before, which may have gone out once', async (t) => {
+  const f = fixture(t, { logins: [] });
+  const id = await f.draft('send', { text: '甲' });
+  // The client of the owner's machine took the text, and its answer was lost.
+  f.channel.fault = () => ({ error: coded('channel_unreachable', ''), received: true });
+  await f.send(id);
+  const card = newest(f);
+  assert.match(f.card(), /原样重发不会重复/);
+  f.channel.fault = () => ({ error: coded('channel_refused', 'no'), received: false });
+  for (const text of ['乙', '甲']) await f.send(id, text);
+  f.channel.fault = () => undefined;
+  assert.equal(await f.clickSend(card), outdated);
+  assert.deepEqual(f.channel.seen, [agentPrefix + '甲']);
+  assert.match(f.card(), /再发可能会多发一条/);
+  assert.equal(await f.clickSend(newest(f)), '正在发送');
+  assert.equal(f.deliveryOf(id).state, 'delivered');
+});
+test('the form in which the owner changes a text says what became of the last send and what the next one does', async (t) => {
+  const f = fixture(t, { logins: [] });
+  const id = await f.draft('send', {});
+  f.channel.fault = () => ({ error: coded('channel_unreachable', ''), received: true });
+  await f.send(id);
+  await f.clickEdit(newest(f));
+  assert.match(f.card(), /"tag":"form"/);
+  assert.ok(f.card().includes(JSON.stringify(await f.failure(id)).slice(1, -1)));
+  assert.match(f.card(), /可能已经发出：.*改了正文再发，可能会多发一条/);
+});
+test('a web page that names no version sends a draft only by the channel, as it was drafted', async (t) => {
+  const cases: Record<string, { logins?: Options['logins']; given?: (f: Fixture, id: string) => unknown }> = {
+    'it goes out by Feishu': {},
+    'somebody logged in since': { logins: [], given: (f) => f.running.changeLogins([login(appA)]) },
+    'the text may have gone out': {
+      logins: [],
+      given: async (f, id) => {
+        f.channel.fault = () => ({ error: coded('channel_unreachable', ''), received: true });
+        await f.send(id);
+      },
+    },
+    'the text was changed, and changed back': {
+      logins: [],
+      given: async (f, id) => {
+        f.channel.fault = () => ({ error: coded('channel_refused', 'no'), received: false });
+        await f.send(id, '改过的');
+        await f.send(id, '正文');
+      },
+    },
+  };
+  for (const [name, { logins, given }] of Object.entries(cases)) {
+    const f = fixture(t, { logins });
+    const id = await f.draft('send', {});
+    await given?.(f, id);
+    f.channel.fault = () => undefined;
+    const before = f.channel.seen.length;
+    for (const text of [undefined, '别的'])
+      await assert.rejects(f.running.messages.decide(id, { action: 'send', text }), { code: 'changed' }, name);
+    await f.flush();
+    assert.deepEqual([f.feishu.steps, f.channel.seen.length], [[], before], name);
+  }
+  const f = fixture(t, { logins: [] });
+  const id = await f.draft('send', {});
+  await f.running.messages.decide(id, { action: 'send' });
+  assert.deepEqual(f.channel.seen, [agentPrefix + '正文']);
+});
 test('a send of the web page that is refused as out of date also closes the form of the card, so that the agent can take the draft back', async (t) => {
   const f = fixture(t);
   const id = await f.draft('send', {});
@@ -1002,6 +1066,25 @@ test('a card of a version before this one sends a draft that is as it was drafte
     assert.equal(await g.clickSend(newest(g)), '正在发送', name);
     assert.equal(g.deliveryOf(id).state, 'delivered');
   }
+});
+test('修改 of a card of a version before this one opens the form of a draft that is as it was drafted, and that surely did not go out', async (t) => {
+  const value = (id: string): ButtonValue => ({ draft: 'edit', deliveryId: id, render: 1 });
+  // The form tells how the draft goes out, whatever that card said.
+  for (const logins of [[], [login(appA)]]) {
+    const f = fixture(t, { logins });
+    const id = await f.draft('send', {});
+    assert.equal(await f.clickEdit({}, value(id)), '请修改正文');
+    assert.match(f.card(), logins.length ? /飞书会标明由/ : /"tag":"form"/);
+  }
+  const f = fixture(t);
+  const id = await f.draft('send', {});
+  f.feishu.fault = (step) => (step === 'send' ? 'unanswered' : undefined);
+  await f.send(id);
+  f.advance(3600000);
+  assert.equal(await f.clickEdit({}, value(id)), outdated);
+  assert.doesNotMatch(f.card(), /"tag":"form"/);
+  assert.match(f.card(), /可能已经发出/);
+  assert.equal(f.feishu.seen.length, 1);
 });
 
 // ---- never twice, never by two ways

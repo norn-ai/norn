@@ -229,16 +229,16 @@ export function draftNotes(
   };
 }
 // The card of delivery d, a message for the owner's channel, as view, where quoted is the message that a reply quotes. pending: where it
-// goes and as whom (with 发在话题里 for a reply into a thread), the text, what it carries besides (see carried), 发送, 修改 and 不发, and failure
-// above the text, which says why the last attempt did not succeed. textOut says that the text went out; it has no 修改 any more then. ended
-// is what the owner's decision not to send it left, which dropped says. Both failure and ended are complete lines (see send-words.ts).
-// editing: a form whose input, named text, holds the text, with 发送, which submits it, and 取消; it holds the body without the agent prefix,
-// which prefix shows on the other views while it is on. sentBy and notOfficial say how the draft goes out (see Outlook); the receipt says it
-// once it is sent. Both views also say whom it mentions (see draftNotes), and so does what became of one that was sent. sent, dropped
-// and withdrawn keep the text but have no buttons; sent says what became of the doc access. Every button carries
+// goes and as whom (with 发在话题里 for a reply into a thread), the text, what it carries besides (see carried), and 发送, 修改 and 不发. textOut says
+// that the text went out, which has no 修改 any more. editing: a form whose input, named text, holds the text, with 发送, which submits it, and
+// 取消; it holds the body without the agent prefix, which prefix shows on the other views while it is on. Both views say how the draft goes out
+// (sentBy and notOfficial, see Outlook), whom it mentions (see draftNotes), and with failure why the last attempt did not succeed; what became
+// of one that was sent says the first two by its receipt. sent, dropped and withdrawn keep the text but have no buttons; sent says what became
+// of the doc access, and dropped what the owner's decision not to send it left (ended). Both failure and ended are complete lines (see
+// send-words.ts). onWeb says that the owner sent it on the web page, which sent then tells. Every button carries
 // {draft:<its action>,deliveryId:d.id,render}: every drawing of a card that can be clicked needs its own render number (see pending in
-// request-cards.ts). 发送 also carries version, by which Bridge sends only what this card shows (see versionOf in messages.ts). onWeb says
-// that the owner sent it on the web page, which sent then tells.
+// request-cards.ts). 发送 and 修改 also carry version, by which Bridge sends only what this card shows, and changes only the text that it shows
+// (see versionOf in messages.ts).
 export function draftCard(
   d: Delivery,
   view: DraftView,
@@ -292,6 +292,7 @@ export function draftCard(
   ].join('，');
   const channel = receipt?.notOfficial ? `没有走飞书官方接口：${receipt.notOfficial}` : notes.channel;
   const other = channel ? [grey(channel)] : [];
+  const failed = waits && failure ? [plain(failure)] : [];
   const topicLine = grey(`话题：${topic}`);
   const send: ButtonValue = { draft: 'send', deliveryId, render, ...(version && { version }) };
   if (view === 'editing') {
@@ -302,7 +303,7 @@ export function draftCard(
       send,
     );
     form.elements.push(click('取消', 'default', { draft: 'cancel', deliveryId, render }));
-    return untitled(title, [heading(title), topicLine, grey(about), ...other, ...carried(body), form], {
+    return untitled(title, [heading(title), topicLine, grey(about), ...other, ...failed, ...carried(body), form], {
       update_multi: true,
     });
   }
@@ -339,7 +340,7 @@ export function draftCard(
     grey(about),
     ...other,
     ...(verdict ? [plain(verdict)] : []),
-    ...(view === 'pending' && failure ? [plain(failure)] : []),
+    ...failed,
     quote(outgoingText(text, view === 'sent' ? Boolean((d.receipt as Receipt).prefixed) : prefix)),
     ...carried(body),
   ];
@@ -349,7 +350,7 @@ export function draftCard(
       horizontal_spacing: '8px',
       columns: [
         column('发送', 'primary', send),
-        ...(!textOut ? [column('修改', 'default', { draft: 'edit', deliveryId, render })] : []),
+        ...(!textOut ? [column('修改', 'default', { ...send, draft: 'edit' })] : []),
         column('不发', 'default', { draft: 'drop', deliveryId, render }),
       ],
     });
