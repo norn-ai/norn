@@ -117,10 +117,14 @@ export async function loginScopes(fetch: typeof globalThis.fetch, a: App, signal
   return owner.map((r) => select(r, user) ?? r.scope);
 }
 
+// The secret that Feishu returned for an app at the end of a grant. It belongs to the App ID and the domain that the app had when the grant
+// began, and is of use only as long as signal, which ends with the grant, has not aborted.
+export type ReturnedSecret = { appId: string; domain: App['domain']; secret: string; signal: AbortSignal };
+
 export class Permissions extends Confirmations<PermissionGrant> {
   private readonly fetch: typeof globalThis.fetch;
   private readonly register: typeof registerApp;
-  private readonly rotate: (app: App, secret: string) => Promise<void>;
+  private readonly rotate: (app: App, returned: ReturnedSecret) => Promise<void>;
   private readonly lifetime = new AbortController();
   constructor(fetch: typeof globalThis.fetch, rotate: Permissions['rotate'], register = registerApp) {
     super();
@@ -145,7 +149,9 @@ export class Permissions extends Confirmations<PermissionGrant> {
     };
   }
   start(a: App, key: PermissionKey) {
-    const domain = accountsHost(a.domain);
+    const host = accountsHost(a.domain);
+    // The owner may edit the app before Feishu answers.
+    const { appId, domain } = a;
     const group = groups.find((g) => g.key === key);
     if (!group) throw Error('权限组无效');
     const active = this.active();
@@ -162,16 +168,16 @@ export class Permissions extends Confirmations<PermissionGrant> {
         if (!missing.length) return run.finish('granted', '权限已开通。');
         const result = await this.register({
           source: 'herdr-bridge',
-          domain,
-          appId: a.appId,
+          domain: host,
+          appId,
           signal: run.signal,
           addons: { preset: false, scopes: { [group.identity]: missing.map((m) => m.scope) } },
           onQRCodeReady: (info) => run.pending(info.url, info.expireIn, '请扫码或打开链接，确认权限申请。'),
         });
         run.confirmed();
-        if (result.client_id !== a.appId) return run.finish('error', '飞书返回的 App ID 与当前应用不一致。');
+        if (result.client_id !== appId) return run.finish('error', '飞书返回的 App ID 与当前应用不一致。');
         if (!result.client_secret) throw Error('缺少应用密钥');
-        if (result.client_secret !== a.appSecret) await this.rotate(a, result.client_secret);
+        await this.rotate(a, { appId, domain, secret: result.client_secret, signal: run.signal });
         run.signal.throwIfAborted();
         if ((await check()).granted) run.finish('granted', '权限已开通。');
         else run.finish('submitted', '权限申请已提交，尚未全部开通。请在飞书查看审批进度。');
