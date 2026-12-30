@@ -664,3 +664,52 @@ test('pending owner checks the resolved todo and goal even with padded IDs after
   await run('done', { id: id + ' ', todo: todo + ' ' });
   assert.ok(store.read(target).todos[0].done);
 });
+
+test('a topic names itself, organizers name other topics, every topic is listed with its name', async (t) => {
+  const { f, run, store } = await setup(t);
+  const id = (await run('new', spec)).goals[0].id;
+  assert.equal((await run('label', { text: '主要开发' })).goals[0].places[0].label, '主要开发');
+  for (const text of ['字'.repeat(17), '两\n行', ' ']) await assert.rejects(run('label', { text }));
+  await run('label', { text: '字'.repeat(16) });
+  store.join({ owner: true }, id, 'other');
+  await assert.rejects(run('label', { text: '评审', topic: 'other' }));
+  await assert.rejects(run('join', { id, topic: f.t.id, label: '评审' }));
+  f.store.data.bindings[0].chatType = 'p2p';
+  await run('join', { id, topic: f.t.id, label: '评审 !310' });
+  const goal = (await run('show')).goals[0];
+  assert.deepEqual(
+    goal.places.map((p: any) => p.label),
+    ['评审 !310'],
+  );
+  assert.equal(goal.labels, undefined);
+  await assert.rejects(run('join', { id, topic: f.t.id, label: '字'.repeat(17) }));
+  await run('label', { text: '群里的原始反馈', topic: f.t.id });
+  assert.deepEqual(store.read(id).labels, { [f.t.id]: '群里的原始反馈' });
+  store.move({ owner: true }, id, f.t.id, null);
+  await assert.rejects(run('label', { id, text: '加回', topic: f.t.id }));
+  await assert.rejects(run('join', { id, topic: f.t.id, label: '加回' }));
+  assert.deepEqual(store.ids(f.t.id), []);
+});
+
+test('a member turn cannot name sessions', async (t) => {
+  const { f, run, store } = await setup(t);
+  const id = (await run('new', spec)).goals[0].id;
+  await run('label', { text: '主要开发' });
+  f.t.memberMessages = [{ messageId: 'om_member', sender: { id: 'member', owner: false } }];
+  await assert.rejects(run('label', { text: '改掉' }));
+  f.store.data.bindings[0].chatType = 'p2p';
+  await assert.rejects(run('join', { id, topic: f.t.id, label: '改掉' }));
+  assert.deepEqual(store.read(id).labels, { [f.t.id]: '主要开发' });
+});
+
+test('a name is visible only where the topic title is', async (t) => {
+  const { f, run, store } = await setup(t);
+  const id = (await run('new', spec)).goals[0].id;
+  f.store.data.bindings[0].chatType = 'p2p';
+  await run('label', { text: '私聊里的名称' });
+  await f.ask();
+  const agent = refOf(f, await f.asked());
+  assert.ok(!JSON.stringify(await run('show', {}, agent)).includes('私聊里的名称'));
+  assert.ok(JSON.stringify(await run('show')).includes('私聊里的名称'));
+  assert.equal(store.read(id).labels[f.t.id], '私聊里的名称');
+});

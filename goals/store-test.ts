@@ -221,3 +221,81 @@ for (const direction of ['source', 'target']) {
     }
   });
 }
+
+test('a session is named per goal, renaming leaves membership and the goal time alone', () => {
+  let now = 1;
+  const store = new GoalStore(':memory:', () => now++);
+  const id = store.create(first, spec, 'A'),
+    other = store.create(first, { ...spec, name: '复查' }, 'A');
+  store.join(first, id, 'B', '主要开发');
+  store.label(first, other, 'A', '群里的原始反馈');
+  assert.deepEqual(store.read(id).labels, { B: '主要开发' });
+  assert.deepEqual(store.read(other).labels, { A: '群里的原始反馈' });
+  const { updatedAt, topicIds } = store.read(id);
+  const n = store.history().length;
+  store.join(second, id, 'B', '评审 !310');
+  store.join(second, id, 'B', '评审 !310');
+  store.join(second, id, 'B');
+  assert.deepEqual(store.read(id).labels, { B: '评审 !310' });
+  assert.deepEqual(store.read(id).topicIds, topicIds);
+  assert.equal(store.read(id).updatedAt, updatedAt);
+  assert.equal(store.history().length, n + 1);
+});
+
+test('writing a name cannot bring back a topic the owner removed, and only members of a goal are named', () => {
+  const store = new GoalStore(':memory:');
+  const id = store.create(first, spec, 'A');
+  assert.throws(() => store.label(first, id, 'B', '评审'));
+  store.join(first, id, 'B', '评审');
+  store.move(owner, id, 'B', null);
+  assert.throws(() => store.join(second, id, 'B', '新名称'));
+  assert.throws(() => store.label(second, id, 'B', '新名称'));
+  assert.throws(() => store.label(owner, id, 'B', '新名称'));
+  assert.deepEqual(store.ids('B'), []);
+  store.join(owner, id, 'B');
+  assert.deepEqual(store.read(id).labels, { B: '评审' });
+  store.join(first, id, 'C', '临时');
+  store.move(first, id, 'C', null);
+  store.join(first, id, 'C');
+  assert.equal(store.read(id).labels.C, undefined);
+});
+
+test('merging keeps the target name, lead and inherited memberships do not invent or drop names', () => {
+  const store = new GoalStore(':memory:');
+  const source = store.create(first, spec, 'A'),
+    target = store.create(first, { ...spec, name: '目标' }, 'A');
+  store.join(first, source, 'B', '来源独有');
+  store.join(first, source, 'C', '来源名称');
+  store.join(first, target, 'C', '目标名称');
+  store.label(first, source, 'A', '两边一方');
+  store.merge(second, source, target);
+  assert.deepEqual(store.read(target).labels, { A: '两边一方', B: '来源独有', C: '目标名称' });
+  store.assign(owner, target, 'C');
+  store.assign(owner, target, 'D');
+  store.inherit(first, 'B', 'child', false);
+  store.inherit(first, 'B', 'C', false);
+  assert.deepEqual(store.read(target).labels, { A: '两边一方', B: '来源独有', C: '目标名称' });
+});
+
+test('a database from before names works, and still takes the writes of the previous release after a rollback', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'goal-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'tasks.db');
+  const old = new DatabaseSync(path);
+  old.exec(`
+    create table goals(id text primary key,name text not null,goal text not null,head text not null,state text not null,
+      updatedAt integer not null, endedAt integer, endedByOwner integer not null default 0, merged text, creationKey text unique);
+    create table goal_places(goalId text,topicId text,membership text not null,primary key(goalId,topicId));
+    insert into goals(id,name,goal,head,state,updatedAt) values('g','发布','交付版本','','open',1);
+    insert into goal_places values('g','A','agent_added');`);
+  old.close();
+  const store = new GoalStore(path);
+  assert.deepEqual(store.read('g').topicIds, ['A']);
+  assert.deepEqual(store.read('g').labels, {});
+  store.label(first, 'g', 'A', '主要开发');
+  const previous = new DatabaseSync(path);
+  t.after(() => previous.close());
+  previous.prepare('insert or replace into goal_places values(?,?,?)').run('g', 'B', 'agent_added');
+  assert.deepEqual(store.read('g').topicIds.sort(), ['A', 'B']);
+  assert.deepEqual(new GoalStore(path).read('g').labels, { A: '主要开发' });
+});

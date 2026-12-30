@@ -12,6 +12,7 @@ export const usage = `用法：
   norn goal todo --who <owner|agent|姓名> --text <待办> [--option <选项>]... [--url <链接>] [--id <任务 ID>] [--topic <话题 ID>]
   norn goal done --todo <待办 ID> [--answer <回答>] [--id <任务 ID>]
   norn goal link --url <链接> --title <名称> [--id <任务 ID>]
+  norn goal label --text <名称> [--id <任务 ID>] [--topic <话题 ID>]
   norn goal end (--achieved | --dropped) --reason <原因> [--id <任务 ID>]
 
 一个任务可以涉及几个话题。先用 norn goal 看本话题的任务、现状和待办 ID。后台会话按发起话题算。
@@ -29,6 +30,11 @@ export const usage = `用法：
   end   目标达到并且已经交付用 --achieved，放弃用 --dropped，--reason 写结果或原因（最多 500 字）。
         norn task end 只结束本话题的工作。替群成员做事时，不能结束任务、不能完成所有者的待办。
         所有者已结束的任务保留他的结果，改结果请所有者处理。
+  label 用 --text 给本话题起一个会话名称，写清这个会话在任务里做什么，最多 16 字，一行。
+        好的名称如「主要开发」「评审 !310」「群里的原始反馈」，不要照抄聊天里的原话。再写一次即改名。
+        同一话题在不同任务里可以有不同的名称。整理时可用 --topic 给别的话题写。替群成员做事时不能改。
+        话题要已经在任务里，写名称不会把移走的话题加回来。改名称不算任务有变化。
+        任务里每个话题后面是它的名称，没有的写「未命名」。能看到话题标题的会话都能看到名称。
   --id  选任务。一个话题属于多个任务时，修改前从 norn goal 的结果里选一个，写完整 ID。
 
 整理（只限所有者单聊里的话题、常驻 Agent 和挂在该单聊上的自动化任务运行）：
@@ -42,7 +48,9 @@ export const usage = `用法：
         看这个时间之后有变化的话题、群、所属任务和最近的消息。时间写带时区的 ISO 时间或毫秒时间戳。
         每页 --limit 条（默认 20，最多 50），下一页按返回的 --offset 跳过前面的条数，其他参数不变。
         只有标为所有者的消息才可作为他的答复。来源不明时回原话题核实。
-  norn goal join --topic <话题 ID> --id <任务 ID>    把话题加入任务。所有者移走的话题只有所有者能加回。
+  norn goal join --topic <话题 ID> --id <任务 ID> [--label <名称>]
+        把话题加入任务。所有者移走的话题只有所有者能加回。--label 同时写会话名称，已加入的话题
+        再运行一次只更新名称。
   norn goal leave --topic <话题 ID> --id <任务 ID>   移走 Agent 加入的话题。所有者加入的请他移走。
   norn goal merge --id <任务 ID> --into <任务 ID>    把重复任务并入 --into 指定的任务，旧 ID 仍可用。
         任何一边是所有者结束的任务，都请所有者合并。
@@ -71,7 +79,8 @@ const flags: Record<Operation, string> = {
   end: 'achieved dropped reason! id',
   list: 'all',
   topics: 'since! limit offset',
-  join: 'topic! id!',
+  join: 'topic! id! label',
+  label: 'text! id topic',
   leave: 'topic! id!',
   merge: 'id! into!',
   rename: 'name! id!',
@@ -129,12 +138,15 @@ function describeTodo(t: Todo) {
   const answer = t.done?.answer ? ' 回答：' + t.done.answer : '';
   return `${status} ${t.id} ${who(t.who)}：${t.text}${options}${link}${answer}`;
 }
+function describePlace(p: VisibleGoal['places'][number]) {
+  return `${p.lead ? '负责会话' : '话题'} ${p.topicId} ${p.title}（名称：${p.label ?? '未命名'}）`;
+}
 function describe(g: VisibleGoal) {
   return [
     g.name + '（' + g.id + '，' + groups[g.group] + '）',
     '目标：' + g.goal,
     '现状：' + (g.head || '尚未记录'),
-    ...g.places.map((p) => (p.lead ? '负责会话' : '话题') + ' ' + p.topicId + ' ' + p.title),
+    ...g.places.map(describePlace),
     ...g.todos.map(describeTodo),
     ...(g.otherTodoCount ? ['另有 ' + g.otherTodoCount + ' 条待办在别的会话'] : []),
     ...(g.privateTopicCount ? ['另有 ' + g.privateTopicCount + ' 个会话在所有者单聊里'] : []),
