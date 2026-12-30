@@ -530,6 +530,83 @@ test('a disabled app takes a new secret without connecting, and uses it once it 
   await platforms.setEnabled(a, true);
   assert.deepEqual(fake.connections, ['private-rotated']);
 });
+// Feishu returns a new secret while another change of the app is still going on, so that what is asked for meanwhile waits.
+async function secretWhileBusy(t: TestContext) {
+  const f = fixture(t);
+  const { a, platforms, permissions, fake, sdk } = f;
+  permissions.start(a, 'bot');
+  await setImmediate();
+  const held = Promise.withResolvers<void>();
+  const { info } = fake;
+  fake.info = async () => {
+    await held.promise;
+    return info();
+  };
+  const verified = platforms.verify(a);
+  await setImmediate();
+  return {
+    ...f,
+    confirm: async () => {
+      sdk.resolve({ client_id: 'cli_example', client_secret: 'private-rotated' });
+      await setImmediate();
+    },
+    release: async () => {
+      held.resolve();
+      await Promise.allSettled([verified, permissions.current!.done]);
+    },
+    // The settings that count: those in memory, which have to be the ones on the disk.
+    settled: () => {
+      const { appId, appSecret, allowedUsers } = new Store(f.dir).data.apps[0];
+      assert.deepEqual([a.appId, a.appSecret, a.allowedUsers], [appId, appSecret, allowedUsers]);
+      return { appId, appSecret, allowedUsers };
+    },
+  };
+}
+test('a new secret is not given to an app that has got another App ID meanwhile', async (t) => {
+  const { a, platforms, permissions, confirm, release, settled } = await secretWhileBusy(t);
+  const edited = platforms.saveApp({ ...a, appId: 'cli_changed', appSecret: 'private-secret-changed' });
+  await confirm();
+  await release();
+  await edited;
+  assert.deepEqual(settled(), {
+    appId: 'cli_changed',
+    appSecret: 'private-secret-changed',
+    allowedUsers: ['ou_owner'],
+  });
+  assert.equal(permissions.status()?.status, 'cancelled');
+});
+for (const order of ['before', 'after']) {
+  test(`a new secret and an edit that was asked for ${order} it are both kept`, async (t) => {
+    const { a, platforms, confirm, release, settled } = await secretWhileBusy(t);
+    if (order === 'after') await confirm();
+    const edited = platforms.saveApp({ ...a, allowedUsers: ['ou_owner', 'ou_other'] });
+    if (order === 'before') await confirm();
+    await release();
+    await edited;
+    assert.deepEqual(settled(), {
+      appId: 'cli_example',
+      appSecret: 'private-rotated',
+      allowedUsers: ['ou_owner', 'ou_other'],
+    });
+  });
+}
+test('a new secret is dropped when the owner stops waiting for the permission before it is saved', async (t) => {
+  const { permissions, fake, confirm, release, settled } = await secretWhileBusy(t);
+  await confirm();
+  permissions.cancel(permissions.status()!.id);
+  await release();
+  assert.equal(settled().appSecret, 'private-secret');
+  assert.deepEqual(fake.connections, []);
+});
+test('a new secret does not bring back an app that was removed before it was saved', async (t) => {
+  const { a, platforms, fake, store, confirm, release } = await secretWhileBusy(t);
+  const removed = platforms.remove(a.id);
+  await confirm();
+  await release();
+  await removed;
+  assert.deepEqual(store.data.apps, []);
+  assert.deepEqual(fake.connected, []);
+});
 // Enabling an app first connects it and then reads its bot. Each test below asks for another change at one of these points.
 for (const point of ['connecting', 'reading the bot'] as const) {
   const enabling = (f: ReturnType<typeof fixture>) => {

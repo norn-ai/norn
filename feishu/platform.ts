@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Permissions } from './permissions.ts';
+import { Permissions, type ReturnedSecret } from './permissions.ts';
 import { OwnerLogins } from './owner-login.ts';
 import { openPlatformUrl } from './auth-http.ts';
 import { createLarkChannel, type registerApp } from '@larksuite/channel';
@@ -580,7 +580,7 @@ export class Platforms {
     this.received = received;
     this.channelFactory = channelFactory;
     this.fetch = fetch;
-    this.permissions = new Permissions(fetch, (a, secret) => this.rotateSecret(a, secret), register);
+    this.permissions = new Permissions(fetch, (a, returned) => this.replaceSecret(a, returned), register);
     this.ownerLogins = new OwnerLogins(store, fetch);
     this.runtime = new Map();
     this.autoBinding = new Map();
@@ -760,23 +760,28 @@ export class Platforms {
       throw e;
     }
     this.ownerLogins.changed(id);
+  }
+  // Ends the permission grant of app id, which was removed or is another app in Feishu now. Any other edit leaves the grant alone, because
+  // the secret that Feishu may return at its end is still the one of this app.
+  private endGrant(id: string) {
     const grant = this.permissions.status();
     if (grant?.appId === id) this.permissions.cancel(grant.id);
   }
 
-  // Takes the secret that Feishu returned for app a in place of the one it has. The secret is stored at once, since the old one may be void
-  // already, and an enabled app is then stopped and started again with it. That interrupts the app for a moment, which is acceptable because
-  // Feishu returns the same secret when it only adds permissions.
-  private async rotateSecret(a: App, secret: string) {
-    const saved = a.appSecret;
-    a.appSecret = secret;
-    try {
-      this.store.save();
-    } catch (e) {
-      a.appSecret = saved;
-      throw e;
-    }
-    await this.inTurn(a, async () => {
+  // Puts the secret that Feishu returned for app a in place of the one it has, and connects an enabled app again with it. That interrupts
+  // the app for a moment, which is acceptable because Feishu returns the same secret when it only adds permissions, and then nothing is
+  // done. The changes that were asked for before this one run first, so only then does it show whether the secret is still wanted.
+  private replaceSecret(a: App, { appId, domain, secret, signal }: ReturnedSecret) {
+    return this.inTurn(a, async () => {
+      const saved = a.appSecret;
+      if (signal.aborted || a.appId !== appId || a.domain !== domain || saved === secret) return;
+      a.appSecret = secret;
+      try {
+        this.store.save();
+      } catch (e) {
+        a.appSecret = saved;
+        throw e;
+      }
       await this.stop(a.id);
       // A failed attempt schedules the usual retries, and the check of the permissions does not need the connection.
       if (a.enabled) await this.start(a).catch(() => {});
@@ -785,7 +790,10 @@ export class Platforms {
   // Adds an app, or changes the disabled app that b names with its id.
   async saveApp(b: Parameters<typeof normalizeApp>[0] & { id?: string }) {
     const old = b.id ? this.app(b.id) : undefined;
-    return old ? this.inTurn(old, () => this.writeApp(b, old)) : this.writeApp(b);
+    if (!old) return this.writeApp(b);
+    // The secret that the app has already is not a change. By the time this edit has its turn, Feishu may have returned a newer one.
+    const unchanged = b.appId === old.appId && b.appSecret === old.appSecret;
+    return this.inTurn(old, () => this.writeApp(unchanged ? { ...b, appSecret: undefined } : b, old));
   }
   private async writeApp(b: Parameters<typeof normalizeApp>[0], old?: App) {
     if (old?.enabled) throw Error('请先停用应用再编辑');
@@ -797,6 +805,7 @@ export class Platforms {
       const before = { ...old };
       Object.assign(old, a);
       this.commit(a.id, () => Object.assign(old, before));
+      if (before.appId !== a.appId || before.domain !== a.domain) this.endGrant(a.id);
     } else {
       const { apps } = this.store.data;
       this.store.data.apps = [...apps, a];
@@ -844,6 +853,7 @@ export class Platforms {
       const { apps } = this.store.data;
       this.store.data.apps = apps.filter((x) => x !== a);
       this.commit(id, () => (this.store.data.apps = apps));
+      this.endGrant(id);
       await this.stop(id);
       try {
         fs.rmSync(this.avatarFile(id), { force: true });
