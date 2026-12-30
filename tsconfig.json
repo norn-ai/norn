@@ -34,6 +34,7 @@
     "schedules/**/*.ts",
     "knowledge/**/*.ts",
     "goals/**/*.ts",
+    "settings/**/*.ts",
     "skill-platform/**/*.ts",
     "machines/**/*.ts",
     "testing/**/*.ts",

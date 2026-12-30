@@ -1,6 +1,6 @@
 # HTTP 接口
 
-这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，读写跨话题任务的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，网页客户端读会话关系图、自动化任务详情和聊天列表的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
+这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，读写跨话题任务的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，读和改设置的接口，网页客户端读会话关系图、自动化任务详情和聊天列表的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
 
 外部系统给「收到外部事件时」触发的自动化任务交事件的接收地址 `POST /hooks/<任务 ID>` 不在 `/api/` 下，只认那个任务自己的密钥，见下面「外部事件的接收地址」。
 
@@ -765,6 +765,57 @@ type Place = {
 
 客户端还用两个只认机器 token 的接口取控制面运行的发布版和它的安装包（`GET /api/client/release`、`GET /api/client/release/<ID>`），它们不随版本变化，见 [发布和更新](releases.md)的「不随版本变化的部分」。
 
+## 设置
+
+读和改控制面的设置，以及外部程序登记自己的设置。设置是什么、什么时候生效，见 [部署和配置](setup.md) 的「设置」。
+
+| 接口 | 请求体 | 回答 |
+| --- | --- | --- |
+| `GET /api/settings` | 无 | `{settings: [...]}`，norn 的在前，然后是各个来源登记的。 |
+| `POST /api/settings/set` | `{key, value}` | `{setting}`，改过以后的这一项。没有这项设置，或者取值不对时 400，`error` 里写出可以用的键或取值，什么也不改。 |
+| `POST /api/settings/define` | `{source, settings: [{key, name, about, values, default}]}` | `{settings: [...]}`，这个来源现在的全部设置。只接受访问密钥。 |
+
+前两个接口登录或访问密钥都可以。每一项设置的字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `key` | 键，小写字母、数字和连字符。 |
+| `name`、`about` | 给所有者看的名称和说明，说明写清每个取值的效果。 |
+| `values` | 可以选的取值，至少两个，每个是 `{value, label}`，`label` 给人看。 |
+| `default` | 默认值，是 `values` 里的一个。 |
+| `value` | 现在的值。 |
+| `source` | 登记它的来源，norn 自己的是 `norn`。 |
+| `changed` | 最近一次改动 `{at, by}`：`at` 是毫秒，`by` 是可以直接显示的文字，例如「管理台」「访问密钥」。没有改过时没有这一项。 |
+
+例如一个同步日历的外部程序启动时登记自己的开关，之后每次同步之前读 `GET /api/settings` 里 `syncing` 的 `value`：
+
+```json
+{
+  "source": "calendar",
+  "settings": [
+    {
+      "key": "syncing",
+      "name": "同步日历",
+      "about": "打开时每小时同步一次；试运行时只写日志，不改日历；关闭后不同步。",
+      "values": [
+        { "value": "on", "label": "打开" },
+        { "value": "dry-run", "label": "试运行" },
+        { "value": "off", "label": "关闭" }
+      ],
+      "default": "off"
+    }
+  ]
+}
+```
+
+`define` 的请求写的是这个来源的全部设置，整个替换它之前的登记；`settings` 为空数组就是不再有设置。下面这些情况回答 400，之前的登记和值都不变：
+
+- `source` 是 `norn`，或者不是小写字母、数字和连字符；
+- 一个键写了两次，或者已经由 norn 或别的来源登记；
+- 字段不对：`name` 最多 60 个字、`about` 最多 500 个字，都写成一行；取值少于两个、写了两次、带空格或者超过 64 个字符，`label` 超过 40 个字，`default` 不在 `values` 里。
+
+还在、而且取值仍然允许的设置保留改过的值，其他改过的值删掉。
+
 ## skill 的管理接口
 
 这组接口要求登录或访问密钥，和其他 `/api/*` 一样。skill 平台本身见 [Skill 平台](skills.md)。
@@ -803,11 +854,12 @@ type Place = {
 | `GET /api/graph/roots`、`GET /api/graph/tree` | `tasks/session-graph.ts` 的 `SessionGraph` 向话题、后台会话和自动化任务取事实，`tasks/graph.ts` 的 `graphRoots` 和 `graphTree` 推出上游、根和树；字段的类型是 `tasks/graph-types.ts`。 |
 | `GET /api/sessions/events` | `server/server.ts` 的 `sessionEvents`：检查会话 ID 的个数和 `limit`，按 2,000,000 个字符的上限裁剪；读事件和其余参数的检查在 `sessions/sessions.ts` 的 `Sessions.events`。 |
 | `POST /api/resident/notice` | `topics/api-resident.ts` 的 `ApiResident`，目标是唯一一个开启了常驻 Agent 的启用绑定（`topics/resident.ts` 的 `hasResident`），交给会话用 `ResidentSessions.notice`（`topics/resident-sessions.ts`）。 |
+| `GET /api/settings`、`POST /api/settings/set`、`POST /api/settings/define` | `settings/settings.ts` 的 `Settings`，登记的检查在 `settings/definitions.ts` 的 `definitionsIn`。 |
 | `GET /api/pending`、`POST /api/pending/decide` | `server/api-pending.ts` 的 `ApiPending`。列表的来源是 `tasks/owner-waits.ts` 的 `OwnerWaits`，和 `norn task waiting` 共用；`root` 来自 `SessionGraph.rootKeys`；处理按 ID 的种类交给 `Messages.decide`、`RequestCards.decide`、`Asks.decide` 或 `AgentSchedules.decide`，拒绝的种类是 `tasks/decisions.ts` 的 `Refusal`。请求的读取和回答在 `topics/session-requests.ts`，话题和后台会话共用。路由在跨站检查之前，没有密钥的请求一律得到 401。 |
 
 设计上的几个选择，原因已经写在各节里：
 
-- 访问密钥专用的接口不给管理台会话用，因为它们要么不经所有者确认就生效（`/api/schedules/add`），要么给出能往任务里交事件的密钥（`/api/schedules/secret`），要么返回或写入所有者聊天里的内容（助手转交、常驻通知），要么以所有者的身份处理事情（`/api/pending/decide`）。
+- 访问密钥专用的接口不给管理台会话用，因为它们要么是程序自己的事（`/api/settings/define`），要么不经所有者确认就生效（`/api/schedules/add`），要么给出能往任务里交事件的密钥（`/api/schedules/secret`），要么返回或写入所有者聊天里的内容（助手转交、常驻通知），要么以所有者的身份处理事情（`/api/pending/decide`）。
 - `/api/topics/open` 以发根消息的结果为准，而不事先查机器人能否发消息，并且在发根消息之前不写任何东西，所以失败后重试是安全的。
 - 助手转交的摘要先落进话题记录再交付，Bridge 重启后不丢，并且至多交一次。
 

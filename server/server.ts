@@ -61,6 +61,7 @@ import { ApiKnowledge, knowledgeImportLimit } from '../knowledge/api-knowledge.t
 import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { ApiDrafts } from '../messages/api-drafts.ts';
 import { Outbox } from '../messages/outbox.ts';
+import { Settings } from '../settings/settings.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
@@ -210,6 +211,11 @@ async function refresh(m: Machine, again = false) {
     listings.set(m.id, retry);
   }
 }
+// The settings that the owner changes while the control plane runs, of norn and of the programs that work with it (see docs/setup.md).
+const settings = new Settings(path.join(dir, 'tasks.db'), {
+  own: [],
+  log: (message) => store.log('设置', message),
+});
 const owner = () => clients.owner(),
   channel = () => clients.channelName();
 // The images and files of drafts, in outbox of the state directory, until the owner sent them or did not (see outbox.ts).
@@ -938,6 +944,13 @@ const server = http.createServer(async (req, res) => {
       if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
       return json(res, 200, apiKnowledge.importEntries(await body(req, knowledgeImportLimit)));
     }
+    // A program outside norn hands in its own settings (see Settings.define), with the access key only: the console has none to hand in.
+    if (p === '/api/settings/define') {
+      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
+      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
+      return json(res, 200, { settings: settings.define(await body(req)) });
+    }
+    if (p === '/api/settings' && req.method === 'GET') return json(res, 200, { settings: settings.list() });
     if (p === '/api/state' && req.method === 'GET') return json(res, 200, await state());
     if (p === '/api/apps/avatar' && req.method === 'GET') {
       const avatar = await platforms.avatar(url.searchParams.get('id'));
@@ -1022,6 +1035,11 @@ const server = http.createServer(async (req, res) => {
     // The config of the machine's client with a new token, shown once: for the control plane at BRIDGE_URL, else where the browser reached it.
     else if (p === '/api/machines/token') {
       result = { config: configText(bridgeUrl || 'http://' + req.headers.host, clients.issue(machine(b.id))) };
+    }
+    // The owner turns something on or off, in the console or with a program that has the access key.
+    else if (p === '/api/settings/set') {
+      const { setting } = settings.set(b.key, b.value, bearer(req) ? '访问密钥' : '管理台');
+      result = { setting };
     }
     // An update to the latest release or to that of commit to, which only the owner asks for: the access key or the console, never the
     // token of a machine or an agent (see updates.ts). It answers once the control plane staged the release; the rest goes on after.
