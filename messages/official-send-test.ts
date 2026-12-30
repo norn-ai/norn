@@ -19,6 +19,7 @@ import { Commands } from '../capabilities/commands.ts';
 import { Store } from '../server/storage.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { coded } from '../testing/fixtures.ts';
+import { fits } from '../feishu/message-cards.ts';
 import { FakeMessageApi, type Fault, type Person } from '../testing/fake-message-api.ts';
 import type { Call } from '../machines/operations.ts';
 import type { App } from '../feishu/contracts.ts';
@@ -301,13 +302,14 @@ test('a draft that the owner confirms goes out through Feishu as written, withou
   const id = await f.draft('send', { text: '第一行\n\n见 https://example.com/a?b=1。谢谢' });
   const waiting = (await f.running.messages.waitingDrafts()).items[0];
   assert.equal(waiting.prefix, undefined);
-  assert.match(f.card(), /以你的身份发送，飞书会标明由 机器人 A 发送/);
+  assert.match(f.card(), /以你的身份（所有者）发送，飞书会标明由 机器人 A 发送/);
+  assert.deepEqual(waiting.notes, ['以你的身份（所有者）发送，飞书会标明由 机器人 A 发送']);
   assert.doesNotMatch(f.card(), /【Agent 消息】/);
   assert.equal(await f.send(id), undefined);
   assert.deepEqual(f.feishu.contents(), ['第一行\n \n见 https://example.com/a?b=1。谢谢']);
   assert.equal(f.feishu.seen[0].chat, 'oc_1');
   nothingBy(f, 'channel');
-  assert.match(f.card(), /飞书会标明由 机器人 A 发送/);
+  assert.match(f.card(), /以你的身份（所有者）发送，飞书会标明由 机器人 A 发送/);
   assert.match(f.card(), /已在网页上发送给 示例小组/);
   assert.doesNotMatch(f.card(), /【Agent 消息】|没有走飞书官方接口/);
   assert.deepEqual(f.receipt(id), {
@@ -379,11 +381,13 @@ type Reply = {
   message?: Partial<OwnerMessage>;
   // What people read.
   says: string;
+  // Whom the cards say that the reply mentions, besides the text itself.
+  tells?: string;
 };
 const fromSun = { from: sun, message: { sender: { id: 'u-sun', name: '孙七' } } };
 const replies: Record<string, Reply> = {
-  'the sender of the message is mentioned first': { says: '<ou_a_zhao> 正文' },
-  'a sender who is no owner of the app is mentioned too': { ...fromSun, says: '<ou_a_sun> 正文' },
+  'the sender of the message is mentioned first': { says: '<ou_a_zhao> 正文', tells: '赵六' },
+  'a sender who is no owner of the app is mentioned too': { ...fromSun, says: '<ou_a_sun> 正文', tells: '孙七' },
   'whom the draft mentions is not mentioned twice': {
     text: '请 @赵六 看',
     mentions: [{ id: 'u-zhao', name: '赵六' }],
@@ -392,10 +396,12 @@ const replies: Record<string, Reply> = {
   'the name of the sender after an @ in the text mentions them there': {
     text: '收到，@赵六 请看',
     says: '收到，<ou_a_zhao> 请看',
+    tells: '赵六',
   },
   'a longer name that starts with that of the sender is somebody else': {
     text: '@赵六六 请看',
     says: '<ou_a_zhao> @赵六六 请看',
+    tells: '赵六',
   },
   'a longer name that starts with that of somebody mentioned is somebody else too': {
     text: '@赵六 和 @赵六六 请看',
@@ -405,16 +411,17 @@ const replies: Record<string, Reply> = {
   'only a place of its own mentions them, not a link or an address that has their name': {
     text: '@赵六 看 https://example.org/@赵六，a@赵六.com',
     says: '<ou_a_zhao> 看 https://example.org/@赵六，a@赵六.com',
+    tells: '赵六',
   },
-  'the mention does not break a list': { text: '1. 甲\n2. 乙', says: '<ou_a_zhao>\n1. 甲\n2. 乙' },
+  'the mention does not break a list': { text: '1. 甲\n2. 乙', says: '<ou_a_zhao>\n1. 甲\n2. 乙', tells: '赵六' },
   'the owner is not mentioned in a reply to a message of their own': {
     from: me,
-    message: { sender: { id: 'u-me', name: '所有者' } },
+    message: { sender: { id: 'u-me', name: '所有者' }, own: true },
     says: '正文',
   },
   'nobody is mentioned in a direct chat': { message: { chatType: 'p2p', chatName: '赵六' }, says: '正文' },
 };
-for (const [name, { text = '正文', mentions = [], from, message, says }] of Object.entries(replies))
+for (const [name, { text = '正文', mentions = [], from, message, says, tells }] of Object.entries(replies)) {
   test(`a reply through Feishu: ${name}, and the cards show the text as the agent wrote it`, async (t) => {
     const f = fixture(t);
     f.message('m1', message, { from });
@@ -427,6 +434,60 @@ for (const [name, { text = '正文', mentions = [], from, message, says }] of Ob
     assert.ok(f.card().includes(`"${shown}"`));
     nothingBy(f, 'channel');
   });
+  test(`the cards tell whom a reply mentions, whichever way it goes: ${name}`, async (t) => {
+    for (const logins of [[login(appA)], []]) {
+      const f = fixture(t, { logins });
+      f.message('m1', message, { from });
+      await f.attach('m1');
+      const id = await f.draft('reply', { messageId: 'm1', text, mentions });
+      const before = tells ? [`回复会 @ ${tells}`] : [];
+      assert.deepEqual(f.card().match(/回复[^，"]*@[^，"]*/g) ?? [], before);
+      const { notes = [] } = (await f.running.messages.waitingDrafts()).items[0];
+      assert.deepEqual(
+        notes.filter((x) => x.startsWith('回复')),
+        before,
+      );
+      await f.send(id);
+      assert.deepEqual(f.card().match(/回复[^，"]*@[^，"]*/g) ?? [], tells ? [`回复 @ 了 ${tells}`] : []);
+    }
+  });
+}
+test('a draft that the judgment sent says whom the reply mentioned', async (t) => {
+  const f = fixture(t, { judge: true });
+  f.message('m1');
+  await f.attach('m1');
+  const id = await f.draft('reply', { messageId: 'm1' });
+  await f.running.messages.judge(id, { send: true, reason: '只是进度', dryRun: false });
+  await f.flush();
+  assert.match(f.card(), /回复 @ 了 赵六/);
+});
+test('once the text of a reply went out, what is left of it mentions nobody', async (t) => {
+  const f = fixture(t);
+  f.message('m1');
+  await f.attach('m1');
+  const id = await f.draft('reply', { messageId: 'm1', attachments: files });
+  let sends = 0;
+  f.feishu.fault = (step) => (step === 'send' && ++sends === 2 ? 'lost' : undefined);
+  await f.send(id);
+  assert.doesNotMatch(f.card(), /回复会 @/);
+  assert.equal(await f.send(id), undefined);
+  assert.match(f.card(), /回复 @ 了 赵六/);
+});
+test('the owner of the channel and the account of the login have to be one person, as far as a reply shows it', async (t) => {
+  // The channel says whether the owner wrote the message, and Feishu who did.
+  for (const [own, from] of [
+    [true, zhao],
+    [false, me],
+  ] as const) {
+    const f = fixture(t);
+    f.message('m1', { own }, { from });
+    await f.attach('m1');
+    const id = await f.draft('reply', { messageId: 'm1' });
+    assert.equal(await f.send(id), undefined);
+    nothingBy(f, 'official');
+    assert.match(f.receipt(id).notOfficial!, /不是同一个账号/);
+  }
+});
 test('a second reply in a thread mentions the sender without looking for the message again', async (t) => {
   const f = fixture(t);
   await inThread(f);
@@ -754,6 +815,55 @@ test('a text that the owner changed mentions only whom it still names in full', 
     }
 });
 
+test('a reason to go through the channel that is known beforehand is on the card before the first send', async (t) => {
+  const reasons: [RegExp, (f: Fixture) => void, object?][] = [
+    [
+      /^发送走所有者通道：所有者通道没有给出这个聊天的官方 ID$/,
+      (f) => void (f.channel.chats['chat-1'] = { ...chat, openChatId: undefined }),
+    ],
+    [/^发送走所有者通道：飞书登录已失效/, (f) => f.running.changeLogins([login(appA, { invalid: true })])],
+    [/^发送走所有者通道：正文太长/, () => {}, { text: '短\n'.repeat(1500) }],
+  ];
+  for (const [reason, given, request = {}] of reasons) {
+    const f = fixture(t);
+    given(f);
+    const id = await f.draft('send', request);
+    const { notes, prefix } = (await f.running.messages.waitingDrafts()).items[0];
+    assert.match(notes![0], reason);
+    assert.equal(prefix, agentPrefix);
+    assert.ok(f.card().includes(`"${notes![0]}"`));
+    f.running.messages.click(appA, {
+      messageId: 'om_dm_1',
+      operator: { openId: appA.allowedUsers[0] },
+      action: { value: { draft: 'edit', deliveryId: id } },
+    });
+    await f.flush();
+    assert.ok(f.card().includes(`"${notes![0]}"`), 'also while the text is changed');
+    // Nobody sent it, so nothing is said of a way that it took.
+    await f.running.messages.decide(id, { action: 'drop' });
+    await f.flush();
+    assert.doesNotMatch(f.card(), /所有者通道|官方接口/);
+  }
+});
+test('a text that is taken fits on its card with the longest reason to go through the channel', async (t) => {
+  const missing = Array.from({ length: 40 }, (_, i) => `im:message.some_permission_with_a_long_name_${i}`);
+  const f = fixture(t, { logins: [{ ...login(appA), missing: missing as never[] }] });
+  f.message('m1');
+  await f.attach('m1');
+  let [taken, refused] = [1, 30000];
+  while (refused - taken > 1) {
+    const length = Math.floor((taken + refused) / 2);
+    const isTaken = await f.draft('reply', { messageId: 'm1', text: '长'.repeat(length) }).then(
+      () => true,
+      () => false,
+    );
+    if (isTaken) taken = length;
+    else refused = length;
+  }
+  await f.draft('reply', { messageId: 'm1', text: '长'.repeat(taken) });
+  assert.match(f.card(), /发送走所有者通道：缺少权限/);
+  assert.ok(fits(f.cards.at(-1)!));
+});
 test('what the owner did not confirm, and what needs the message id of the channel, goes through the channel, and nothing is said about it', async (t) => {
   const f = fixture(t, { judge: true });
   const judged = await f.draft('send', {});

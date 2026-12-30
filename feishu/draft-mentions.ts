@@ -1,7 +1,5 @@
 import { linksIn } from './outbound-cards.ts';
-import type { Address, Body } from './outbound-cards.ts';
 import type { Mention } from '../capabilities/owner-channel.ts';
-import type { OwnerMessage } from '../capabilities/owner-channel.ts';
 
 // Whom the text of a draft mentions, and where. Everything that has to know goes by this one reading: the check of a new draft, which people
 // a text that the owner changed still mentions, whom a reply mentions besides, and the message for Feishu's own API. What people get is then
@@ -25,7 +23,7 @@ const matchesAt = (pattern: RegExp, text: string, at: number) => {
   return pattern.test(text);
 };
 
-// The places in text that mention one of people, or answered, the person whom a reply mentions besides (see senderToMention). The longest
+// The places in text that mention one of people, or answered, the person whom a reply mentions besides (see senderToMention in outbound-cards.ts). The longest
 // name wins, since one name can start with another. Where the name is that of two people nobody can tell who is meant, and the place mentions
 // none of them.
 export function mentionsIn(text: string, people: Mention[], answered?: Mention): MentionPlace[] {
@@ -67,19 +65,4 @@ function codeIn(text: string): { at: number; end: number }[] {
         code.push({ at: at + index, end: at + index + span.length });
   }
   return block === undefined ? code : [...code, { at: block, end: text.length }];
-}
-
-// The sender of the message that a draft answers, if the reply mentions them besides the people of the draft: in a group a reply mentions
-// whom it answers, or they would not be notified (see reply in machines/owner-channel.ts).
-export function senderToMention({
-  to,
-  body,
-  quoted,
-}: {
-  to: Address;
-  body: Body;
-  quoted?: OwnerMessage;
-}): OwnerMessage['sender'] | undefined {
-  if (!quoted?.sender.name || !to.replyTo || to.chatType === 'p2p') return undefined;
-  return body.mentions.some(({ id }) => id === quoted.sender.id) ? undefined : quoted.sender;
 }

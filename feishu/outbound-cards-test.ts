@@ -187,7 +187,7 @@ test('a reply that goes into the thread of its source says so after the quoted s
     { text: '跟进一下', mentions: [] },
   );
   const title = '发到 示例小组',
-    about = '以你的身份发送，引用 赵六 1月2日 10:49 的消息，发在话题里';
+    about = '以你的身份发送，引用 赵六 1月2日 10:49 的消息，回复会 @ 赵六，发在话题里';
   assert.deepEqual(
     draftCard(d, 'pending', { topic: '整理周报', render: 4, now, quoted: groupSource }),
     untitled(title, [heading(title), grey('话题：整理周报'), grey(about), quote('跟进一下'), actions(d, 4)], true),

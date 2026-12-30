@@ -24,7 +24,8 @@ export type Timed<P> = P & { timeoutMs?: number };
 
 // A message as the channel reads it: its chat, its id, the sender, when it was sent (ms) and what it says as text, where what is not text
 // is written as [图片] or [文件] <file name>. link opens it in the chat application, when the channel can give one. inThread is true for a
-// reply inside a thread (in a topic group, inside a topic); the root of a thread is not inside it. For such a reply root is the message that
+// reply inside a thread (in a topic group, inside a topic); the root of a thread is not inside it. own is whether the owner sent it, when the
+// channel tells: Bridge shows the owner whom a reply will mention (see reply below). For such a reply root is the message that
 // the thread hangs under, with its id and when it was sent (ms), when the channel can tell it. Bridge finds a message on the open platform by
 // the time at which it was sent, so at and root.at are exact to the millisecond.
 export type OwnerMessage = OwnerChat & {
@@ -33,6 +34,7 @@ export type OwnerMessage = OwnerChat & {
   at: number;
   text: string;
   link?: string;
+  own?: boolean;
   inThread?: boolean;
   root?: { messageId: string; at: number };
 };

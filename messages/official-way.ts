@@ -53,7 +53,12 @@ export function officialWay(
     receipt: ({ messageId, at, owner }, attachments) => ({
       at,
       owner,
-      official: { app: route.appName, messageId, ...(attachments && { attachments }) },
+      official: {
+        app: route.appName,
+        messageId,
+        ...(attachments && { attachments }),
+        ...(route.answered && { mentioned: route.answered.name }),
+      },
     }),
   };
 }

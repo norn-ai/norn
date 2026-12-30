@@ -3,12 +3,14 @@ import {
   agentPrefix,
   sourceCard,
   draftCard,
+  draftNotes,
   judgmentLine,
   linksIn,
   oversized,
   reasonLimit,
+  senderToMention,
 } from '../feishu/outbound-cards.ts';
-import { mentionsIn, senderToMention } from '../feishu/draft-mentions.ts';
+import { mentionsIn } from '../feishu/draft-mentions.ts';
 import { latestForTask } from '../topics/task-routing.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
@@ -24,12 +26,20 @@ import type { Topics } from '../topics/topics.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
-import type { Address, Attachment, Body, DraftView, DocRole, Receipt } from '../feishu/outbound-cards.ts';
+import type { Address, Attachment, Body, DraftView, DocRole, Outlook, Receipt } from '../feishu/outbound-cards.ts';
 import { ownerRef } from '../capabilities/owner-channel.ts';
 import type { OwnerMessage } from '../capabilities/owner-channel.ts';
 import { brief, failure, imageType, noChannel } from './channel-way.ts';
 import type { Expected, Origin, Routes } from './routes.ts';
-import { attachmentsOut, endedUnsent, failedSend, nextMessage, notOut, unansweredSend } from './send-words.ts';
+import {
+  attachmentsOut,
+  endedUnsent,
+  failedSend,
+  longestReason,
+  nextMessage,
+  notOut,
+  unansweredSend,
+} from './send-words.ts';
 import { boundRoute, type Outbox, type Progress } from './outbox.ts';
 import { cutShort, unsettled } from '../tasks/task-core.ts';
 import { refused } from '../tasks/decisions.ts';
@@ -312,7 +322,8 @@ export class Messages {
     const target = { sink: sinkName, to },
       sized = files.map((f) => ({ kind: f.kind, name: f.name, size: f.bytes.length }));
     const whole = { ...body, ...(files.length && { attachments: sized.map((a) => ({ ...a, id: anyId })) }) };
-    if (!this.cardFits(to, whole, topic, quoted)) throw Error(`${cardTooLong}后重新提交`);
+    const app = this.appOf(latestForTask(this.store.routes(), this.store.links, task));
+    if (!this.cardFits(to, whole, { title: topic, app }, quoted)) throw Error(`${cardTooLong}后重新提交`);
     const attachments: Attachment[] = sized.map((a, i) => ({ ...a, id: this.deps.outbox.put(files[i].bytes) }));
     const { tasks } = this.deps;
     let delivery;
@@ -336,9 +347,13 @@ export class Messages {
     return tasks.delivery(delivery.id)!;
   }
   // Whether the card of a draft to address that says body, of the topic with the title topic, fits into a Feishu message, which every draft
-  // has to: on it the owner sees what goes out and decides.
-  cardFits(address: Address, body: Body, topic: string, quoted?: OwnerMessage): boolean {
+  // has to: on it the owner sees what goes out and decides. app is that of the topic.
+  cardFits(address: Address, body: Body, { title, app }: { title: string; app?: App }, quoted?: OwnerMessage): boolean {
     const now = this.deps.now();
+    // With a login the card says how the draft goes out, and a reason can come up at any time until it did; measure both.
+    const way = this.deps.routes.expected({ app, confirmed: true, quoted, to: address, body });
+    const saysHow = way.by === 'official' || way.reason !== undefined;
+    const sentBy = { app: app?.name ?? '', account: way.by === 'official' ? way.account.name : '' };
     // The ids that the card shows are UUIDs, so a probe with one of that length measures the real card.
     const probe: Delivery = {
       id: anyId,
@@ -353,11 +368,12 @@ export class Messages {
       createdAt: now,
     };
     const card = draftCard(probe, 'pending', {
-      topic,
+      topic: title,
       render: this.renders + 1,
       now,
       quoted,
       prefix: this.deps.prefix,
+      ...(saysHow && { sentBy, notOfficial: longestReason }),
       // The card that a judgment to ask or a dry run gives has one more line; measure the longest.
       ...(this.deps.judge && { judgment: { send: false, reason: '字'.repeat(reasonLimit), dryRun: true, at: now } }),
     });
@@ -537,24 +553,30 @@ export class Messages {
   // Where delivery id comes from, which decides the way it goes out (see Routes).
   originOf(id: string): Origin {
     const d = this.deps.tasks.delivery(id)!;
-    const topic = this.topicOf(d.task, id);
-    let app: App | undefined;
-    try {
-      app = topic && this.deps.app(topic.appId);
-    } catch {
-      // An app that was removed has no login, and the owner can still send what waits.
-    }
     return {
-      app,
+      app: this.appOf(this.topicOf(d.task, id)),
       confirmed: this.deps.judgments.get(id)?.state !== 'sent',
       quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
     };
+  }
+  // The app of topic, unless it was removed: such a one has no login, and the owner can still send what waits.
+  appOf(topic: Pick<TopicRoute, 'appId'> | undefined): App | undefined {
+    try {
+      return topic && this.deps.app(topic.appId);
+    } catch {
+      return undefined;
+    }
   }
   // The way of draft d: the one that it goes on, else the one that it will probably take.
   wayOf(d: Delivery, progress: Progress): Expected {
     const { to } = d.target as { to: Address },
       body = d.body as Body;
     return boundRoute(progress, body) ?? this.deps.routes.expected({ ...this.originOf(d.id), to, body });
+  }
+  // What the owner has to know of way, by which a draft goes out: a draft without a login takes the usual way, of which nothing is said.
+  outlook(way: Expected): Outlook {
+    if (way.by === 'official') return { sentBy: { app: way.appName, account: way.account.name } };
+    return way.reason === undefined ? {} : { notOfficial: way.reason };
   }
   // Whether the text of draft d goes out behind the agent prefix, with progress for what of its send went out: a text that went out keeps the
   // prefix that it went out with, whatever the switch says now.
@@ -578,6 +600,10 @@ export class Messages {
       const progress = this.progress(d);
       const judgment = judgmentLine(this.deps.judgments.get(d.id)?.judgment ?? undefined);
       const failure = this.failureOf(d);
+      const editable = !progress.text;
+      const notes = Object.values(
+        draftNotes(d, { ...this.outlook(this.wayOf(d, progress)), quoted, editable }),
+      ) as string[];
       const draft: DraftWait = {
         kind: 'draft',
         topic,
@@ -589,9 +615,10 @@ export class Messages {
         ...(to.thread && { thread: true }),
         attachments: attachments.map(({ kind, name, size }) => ({ kind, name, size })),
         ...(docAccess && { docAccess }),
+        ...(notes.length && { notes }),
         ...(judgment && { judgment }),
         ...(failure !== undefined && { failure }),
-        editable: !progress.text,
+        editable,
         since: d.createdAt,
       };
       return [draft];
@@ -786,16 +813,13 @@ export class Messages {
     const failure = [this.failureOf(d), notBegun && `这次没有发送：${notBegun}`].filter(Boolean).join('\n');
     const stoppedSending = onWeb ? '已在网页上取消发送' : '已取消发送';
     const unsent = onWeb ? stoppedSending : '未发送';
-    const way = this.wayOf(d, progress);
     return draftCard(d, view, {
       topic: t.title,
       render: ++this.renders,
       now: this.deps.now(),
       quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
       prefix: this.prefixed(d, progress),
-      ...(way.by === 'official' && { sentBy: way.appName }),
-      // Until the way is chosen, what stands in the way of the official one may still change.
-      ...(way.by === 'channel' && way === progress.route && { notOfficial: way.reason }),
+      ...this.outlook(this.wayOf(d, progress)),
       editable: !progress.text,
       ...(failure && { failure }),
       ...(view === 'dropped' && { ended: endedUnsent(d, progress, { unsent, stoppedSending }) }),
@@ -955,7 +979,8 @@ export class Messages {
       mentions: body.mentions.filter(({ id }) => places.some(({ person }) => person.id === id)),
       ...(unansweredSend(d, progress) && { unansweredBefore: true }),
     };
-    if (!this.cardFits(to, changed, this.topicOf(d.task, d.id)?.title ?? '', quoted))
+    const topic = this.topicOf(d.task, d.id);
+    if (!this.cardFits(to, changed, { title: topic?.title ?? '', app: this.appOf(topic) }, quoted))
       throw refused('invalid_request', cardTooLong);
     return changed;
   }

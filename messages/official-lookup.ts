@@ -1,5 +1,6 @@
-import { mentionsIn, senderToMention } from '../feishu/draft-mentions.ts';
+import { mentionsIn } from '../feishu/draft-mentions.ts';
 import type { App } from '../feishu/contracts.ts';
+import { senderToMention } from '../feishu/outbound-cards.ts';
 import type { Address, Body } from '../feishu/outbound-cards.ts';
 import { isId } from '../feishu/owner-messages.ts';
 import type { OfficialMessage, OwnerMessages, Place, Somebody } from '../feishu/owner-messages.ts';
@@ -106,9 +107,13 @@ export class OfficialLookup {
   // The person whom the draft answers and has to mention besides (see senderToMention), once place found the message. The account that sends
   // the reply is not mentioned in one to its own message.
   answered(wanted: Wanted, account: string): Somebody | undefined {
+    const { app, quoted } = wanted;
+    const openId = quoted && this.#known(app, 'user', quoted.sender.id);
+    // The card says whom the reply mentions by what the channel knows of its own account.
+    if (openId && quoted.own !== undefined && quoted.own !== (openId === account))
+      throw Error('所有者通道和飞书登录用的不是同一个账号');
     const sender = senderToMention(wanted);
     if (!sender) return undefined;
-    const openId = this.#known(wanted.app, 'user', sender.id);
     if (!openId) throw Error('飞书官方接口没有给出被引用消息的发送人（可能是机器人），不能 @ 对方');
     return openId === account ? undefined : { id: openId, name: sender.name };
   }

@@ -19,7 +19,13 @@ const causeOf = (error: string | null) => (error === null || error === cutShort 
 
 // What another side says in an error, for the owner and the agent to read among other words: without credentials, of a length that leaves
 // room for these, and without the full stop at its end, since they go on after it.
-export const explained = (message: unknown) => clip(publicText(message), 500).replace(/[\s.。]+$/, '');
+const longest = 500;
+export const explained = (message: unknown) => clip(publicText(message), longest).replace(/[\s.。]+$/, '');
+
+// Why a draft that Feishu refused goes through the channel when the owner sends it again, and the longest reason for the channel, for
+// measuring a card.
+export const refusedBefore = (reason: string) => `上一次发送被拒绝，${reason}`;
+export const longestReason = refusedBefore('字'.repeat(longest));
 
 // What a person calls attachment a: 图片 <name> or 文件 <name>.
 export const label = (a: Attachment) => `${a.kind === 'image' ? '图片' : '文件'} ${a.name}`;

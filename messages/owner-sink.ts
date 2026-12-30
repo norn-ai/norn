@@ -3,7 +3,7 @@ import type { Address, Attachment, Body, DocRole, Receipt } from '../feishu/outb
 import type { Sink } from '../tasks/task-types.ts';
 import { channelWay, type ChannelDeps } from './channel-way.ts';
 import { officialWay, type OfficialDeps } from './official-way.ts';
-import { nextMessage, notBegun, notOut } from './send-words.ts';
+import { nextMessage, notBegun, notOut, refusedBefore } from './send-words.ts';
 import { boundRoute, type Outbox, type Progress, type Route } from './outbox.ts';
 import type { Origin, Routes } from './routes.ts';
 
@@ -97,7 +97,7 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
           else delete progress.unanswered;
           // Feishu would refuse the same message again, so while surely nothing went out, the owner can send it through the channel.
           if (route.by === 'official' && !progress.text && !progress.unanswered && !unansweredBefore)
-            progress.route = { by: 'channel', reason: '上一次发送被拒绝，' + reason };
+            progress.route = { by: 'channel', reason: refusedBefore(reason) };
           outbox.record(key, progress);
           throw Error(what + reason);
         }

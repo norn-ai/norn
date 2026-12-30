@@ -2367,6 +2367,7 @@ test('a draft that waits for the owner is listed whole: where it goes, its text 
     to: { chatId: 'chat-1', name: '示例小组', direct: false },
     text,
     replyTo: { sender: '赵六', text: '原消息', at: message.at },
+    notes: ['回复会 @ 赵六'],
     attachments: [
       { kind: 'image', name: '截图.png', size: png.length },
       { kind: 'file', name: '季度报告.pdf', size: pdf.length },
@@ -2381,7 +2382,9 @@ test('a draft that waits for the owner is listed whole: where it goes, its text 
   });
   const failure = '发送失败：正文已发出，图片 截图.png 没有发出去：所有者通道拒绝了这次发送：图片太大';
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed', message: failure });
-  assert.deepEqual((await f.messages.waitingDrafts()).items, [{ ...whole, failure, editable: false }]);
+  // What is left are the attachments, which mention nobody.
+  const { notes: _, ...left } = whole;
+  assert.deepEqual((await f.messages.waitingDrafts()).items, [{ ...left, failure, editable: false }]);
 });
 test('a draft is listed with the rest of what its card tells the owner, in the words of the card: that it goes into a thread, what every message starts with, the role on the docs, and what the judge made of it', async (t) => {
   const f = fixture({ judge: true, prefix: true });
