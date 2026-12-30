@@ -457,6 +457,7 @@ type Todo = {
 }
 type Place = {
   lead?: true
+  label?: string
   topicId: string
   title: string
   chatId: string
@@ -477,7 +478,7 @@ type Place = {
 
 - `state` 记录是否结束。`group` 由服务端依次判断是否结束、是否等所有者、是否等其他人，其余在做。等所有者时，`since` 取最早一条未完成的所有者待办的 `askedAt`，其他分段取 `updatedAt`。
 - 未完成的所有者待办排最前，其次是其他未完成的待办，最后是已完成的待办。各组按提问时间从早到晚排列。`topicId` 指向提问的话题。所属话题及它发起的后台会话里的待处理项，读取时作为所有者待办一起返回，`pendingId` 是 `/api/pending` 的条目 ID。原条目没有时间时 `askedAt` 为 0。这些条目不存进任务库，在原处处理后自动消失。
-- `places` 跳过已清理或解绑的话题。负责推进这个任务的话题带 `lead: true`，其余省略。用 `norn goal lead` 指定，每个任务最多一个。`chatId` 是 `oc_…`，`requiresMention` 表示发消息时是否需要 @ 机器人。`lastAt` 取话题创建和任务日志最近活动中较晚的时间。根消息位置和回复串只用本地缓存，缺少时可再查 `/api/topics/detail?id=<话题 ID>`。有本地消息可用、能确定归属时附 `lastMessage`。没有可靠的发送人记录时省略 `senderName`。列表批量读取最近的输入和输出，不读整份话题任务，不请求飞书或机器客户端。
+- `places` 跳过已清理或解绑的话题。`label` 是这个会话在这个任务里的短名称（最多 16 字），没写过时省略，页面有它时优先显示它而不是 `title`，见[会话名称](goals.md#会话名称)。负责推进这个任务的话题带 `lead: true`，其余省略。用 `norn goal lead` 指定，每个任务最多一个。`chatId` 是 `oc_…`，`requiresMention` 表示发消息时是否需要 @ 机器人。`lastAt` 取话题创建和任务日志最近活动中较晚的时间。根消息位置和回复串只用本地缓存，缺少时可再查 `/api/topics/detail?id=<话题 ID>`。有本地消息可用、能确定归属时附 `lastMessage`。没有可靠的发送人记录时省略 `senderName`。列表批量读取最近的输入和输出，不读整份话题任务，不请求飞书或机器客户端。
 
 ### 修改任务
 

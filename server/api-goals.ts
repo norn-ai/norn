@@ -90,12 +90,13 @@ export class ApiGoals {
     const places = views.places(new Set(goals.flatMap((g) => g.topicIds)), links);
     return {
       ...(missing && { missing }),
-      goals: goals.map(({ topicIds, leadTopicId, ...goal }) => ({
+      goals: goals.map(({ topicIds, leadTopicId, labels, ...goal }) => ({
         ...goal,
         places: topicIds.flatMap((topicId) => {
           const place = places.get(topicId);
           if (!place) return [];
-          return [{ ...place, ...(topicId === leadTopicId && { lead: true as const }) }];
+          const label = labels[topicId];
+          return [{ ...place, ...(label && { label }), ...(topicId === leadTopicId && { lead: true as const }) }];
         }),
       })),
     };

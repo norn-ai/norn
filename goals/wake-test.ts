@@ -747,3 +747,19 @@ test('a wake failure after restart restores only its digest and cannot roll back
   f.at(150);
   assert.equal(f.store.prepareWake(f.id, 'B'), undefined);
 });
+
+test('naming sessions neither wakes the lead nor counts as a change after a restart', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'goal-label-wake-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = fixture(join(dir, 'tasks.db'));
+  f.lead();
+  f.at(10);
+  f.store.label(b, f.id, 'B', '评审');
+  f.store.join(a, f.id, 'B', '主要开发');
+  f.restart();
+  f.store.label(b, f.id, 'A', '群里的原始反馈');
+  f.restart();
+  assert.equal(f.wake(600), undefined);
+  f.change();
+  assert.ok(f.wake(603));
+});

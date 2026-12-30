@@ -60,3 +60,60 @@ test('goal arguments reach the goals socket with repeated options and caller ide
     ['lead', 'unlead'],
   );
 });
+
+test('names are passed through, and the output marks sessions that still lack one', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'goal-cli-')),
+    socket = join(dir, 'client.sock');
+  const calls: any[] = [];
+  const goal = {
+    id: 'g',
+    name: '发布',
+    goal: '交付',
+    head: '',
+    group: 'in_progress',
+    todos: [],
+    links: [],
+    places: [
+      { topicId: 't1', title: '看看为啥', label: '主要开发' },
+      { topicId: 't2', title: '再看看' },
+    ],
+  };
+  const peer = {
+    call: async (_method: string, params: unknown) => {
+      calls.push(params);
+      return { goals: [goal] };
+    },
+  } as unknown as Peer<ControlApi>;
+  const client = await serve(socket, () => peer, fakeCaller);
+  t.after(() => {
+    client.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let output = '';
+  const run = (...args: string[]) => {
+    output = '';
+    return main([...args, '--agent', 'a1'], {
+      env: { BRIDGE_CLIENT_SOCKET: socket },
+      stdout: { write: (text: string) => void (output += text) },
+      stderr: { write: () => {} },
+    });
+  };
+  assert.equal(await run('label', '--text', '评审 !310', '--topic', 't2', '--id', 'g'), 0);
+  assert.equal(await run('join', '--topic', 't2', '--id', 'g', '--label=主要开发'), 0);
+  assert.deepEqual(
+    calls.map((c) => [c.op, c.body]),
+    [
+      ['label', { text: '评审 !310', topic: 't2', id: 'g' }],
+      ['join', { topic: 't2', id: 'g', label: '主要开发' }],
+    ],
+  );
+  assert.equal(await run('label', '--id', 'g'), 2);
+  assert.equal(await run(), 0);
+  assert.match(output, /t1 看看为啥.*主要开发/);
+  assert.match(output, /t2 再看看.*未命名/);
+  assert.equal(await run('show', '--json'), 0);
+  assert.deepEqual(
+    JSON.parse(output).goals[0].places.map((p: any) => p.label),
+    ['主要开发', undefined],
+  );
+});

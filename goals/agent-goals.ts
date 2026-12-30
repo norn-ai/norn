@@ -6,7 +6,7 @@ import type { Topics } from '../topics/topics.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
 import { privateOutput } from '../tasks/upstream.ts';
 import { retryOwner, type Goal, type GoalStore } from './store.ts';
-import { answerOf, goalOf, idOf, line, linkOf, nameOf, todoOf } from './values.ts';
+import { answerOf, goalOf, idOf, labelOf, line, linkOf, nameOf, todoOf } from './values.ts';
 
 type Deps = {
   topics: Pick<
@@ -37,6 +37,7 @@ const operations = [
   'list',
   'topics',
   'join',
+  'label',
   'leave',
   'merge',
   'rename',
@@ -52,8 +53,8 @@ type Access = {
   privateOutput: boolean;
   local: string[];
 };
-export type VisibleGoal = Goal & {
-  places: { topicId: string; title: string; lead?: true }[];
+export type VisibleGoal = Omit<Goal, 'labels'> & {
+  places: { topicId: string; title: string; label?: string; lead?: true }[];
   otherTodoCount?: number;
   privateTopicCount?: number;
 };
@@ -152,7 +153,7 @@ export class AgentGoals {
 
   // Apply the audience restriction before returning JSON, including after mutations.
   #visible(id: string, access: Pick<Access, 'topicId' | 'privateOutput'>, unfinishedOnly = false): VisibleGoal {
-    const { leadTopicId, ...goal } = this.#store.read(id);
+    const { leadTopicId, labels, ...goal } = this.#store.read(id);
     const { topics } = this.#deps;
     let privateTopicCount = 0;
     const places: VisibleGoal['places'] = [];
@@ -164,7 +165,8 @@ export class AgentGoals {
         continue;
       }
       const lead = topicId === leadTopicId && topic.state !== 'closed';
-      places.push({ topicId, title: topic.title, ...(lead && { lead: true }) });
+      const label = labels[topicId];
+      places.push({ topicId, title: topic.title, ...(label && { label }), ...(lead && { lead: true }) });
     }
     const topicIds = places.map((p) => p.topicId);
     const all = unfinishedOnly ? goal.todos.filter((t) => !t.done) : goal.todos;
@@ -234,6 +236,16 @@ export class AgentGoals {
     this.#store.add(access.actor, id, todo, access);
   }
 
+  // Like head, a topic may name itself, but not while it works for a group member.
+  // Like join, naming another topic is organizing.
+  #label({ actor, topicId, member, pendingOwner, organize }: Access, id: string, b: Body) {
+    if (member) throw Error(pendingOwner ? retryOwner : '替群成员做事时不能修改会话名称');
+    if (b.topic !== undefined && !organize) throw Error('只有整理时可以指定话题');
+    const target = b.topic === undefined ? topicId : idOf(b.topic);
+    if (!target) throw Error('请用 --topic 指定话题');
+    this.#store.label(actor, id, target, labelOf(b.text));
+  }
+
   #end({ member, actor }: Access, id: string, b: Body) {
     if (member) throw Error('替群成员做事时不能结束任务');
     if (b.outcome !== 'achieved' && b.outcome !== 'dropped') throw Error('请选择完成或放弃');
@@ -270,8 +282,10 @@ export class AgentGoals {
       case 'join': {
         const target = idOf(b.topic);
         if (!this.#deps.topics.find(target)) throw Error('话题不存在');
-        return store.join(actor, id, target);
+        return store.join(actor, id, target, b.label === undefined ? undefined : labelOf(b.label));
       }
+      case 'label':
+        return this.#label(access, id, b);
       case 'leave':
         return store.move(actor, id, idOf(b.topic), null);
       case 'merge':

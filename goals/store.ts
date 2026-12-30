@@ -34,6 +34,8 @@ export type Goal = Required<Fields> & {
   todos: Todo[];
   links: Link[];
   topicIds: string[];
+  // Short names of what each session does in this goal, keyed by topic ID.
+  labels: Record<string, string>;
   leadTopicId?: string;
 };
 export type Change = { goalId: string; kind: string; item: string; before: unknown; after: unknown };
@@ -89,6 +91,9 @@ create index if not exists goal_todos_by_goal on goal_todos(goalId);
 create table if not exists goal_links(goalId text,url text,title text not null,primary key(goalId,url));
 create table if not exists goal_places(goalId text,topicId text,membership text not null,primary key(goalId,topicId));
 create index if not exists goal_places_by_topic on goal_places(topicId);
+-- Names are not a column of goal_places: earlier releases insert into that table without naming columns,
+-- so a fourth column would make every membership write fail after a rollback.
+create table if not exists goal_place_labels(goalId text,topicId text,label text not null,primary key(goalId,topicId));
 create table if not exists goal_removed_leads(goalId text primary key, topicId text not null);
 create table if not exists goal_history_cursor(id integer primary key, through integer not null);
 create table if not exists goal_history(at integer not null,actor text not null,changes text not null);
@@ -166,7 +171,9 @@ export class GoalStore {
       const w: Write = { actor, at: this.#now(), changes: [] };
       const result = fn(w);
       if (w.changes.length) {
-        for (const id of new Set(w.changes.map((c) => c.goalId)))
+        // Naming a session is bookkeeping. It is audited, but it neither reorders goals nor wakes a lead.
+        const changed = w.changes.filter((c) => c.kind !== 'label');
+        for (const id of new Set(changed.map((c) => c.goalId)))
           db.prepare('update goals set updatedAt=? where id=?').run(w.at, id);
         const history = db
           .prepare('insert into goal_history values(?,?,?)')
@@ -175,7 +182,9 @@ export class GoalStore {
             JSON.stringify('session' in actor ? { session: actor.session } : actor),
             JSON.stringify(w.changes),
           );
-        this.#wakes.modified(history.lastInsertRowid, w.at, actor, w.changes);
+        if (changed.length) this.#wakes.modified(history.lastInsertRowid, w.at, actor, changed);
+        // Recovery replays history rows past this cursor as modifications, also in earlier releases.
+        else db.prepare('insert or replace into goal_history_cursor values(1,?)').run(history.lastInsertRowid);
         // Baseline the new lead after recording its assignment, in this transaction.
         if (w.startWatching) this.#wakes.start(w.startWatching, w.at);
       }
@@ -265,6 +274,7 @@ export class GoalStore {
       updatedAt: row.updatedAt,
       links,
       topicIds,
+      labels: this.#labels(id),
       ...(row.leadTopicId && { leadTopicId: row.leadTopicId }),
       todos,
       group,
@@ -430,8 +440,30 @@ export class GoalStore {
     this.#db.prepare('insert or replace into goal_links values(?,?,?)').run(id, url, title);
     w.changes.push({ goalId: id, kind: 'link', item: url, before, after: title });
   }
-  join(actor: Actor, id: string, topic: string) {
-    this.#write(actor, (w) => this.#place(w, this.resolve(id), topic, addition(actor)));
+  join(actor: Actor, key: string, topic: string, label?: string) {
+    this.#write(actor, (w) => {
+      const id = this.resolve(key);
+      this.#place(w, id, topic, addition(actor));
+      if (label !== undefined) this.#label(w, id, topic, label);
+    });
+  }
+  // Only a member can be named, so a name never brings back a removed topic.
+  label(actor: Actor, key: string, topic: string, label: string) {
+    this.#write(actor, (w) => {
+      const id = this.resolve(key);
+      if (!this.ids(topic).includes(id)) throw Error('话题不在这个任务里，请先用 join 加入');
+      this.#label(w, id, topic, label);
+    });
+  }
+  #labels(id: string): Record<string, string> {
+    const rows = this.#db.prepare('select topicId,label from goal_place_labels where goalId=?').all(id);
+    return Object.fromEntries(rows.map((r) => [String(r.topicId), String(r.label)]));
+  }
+  #label(w: Write, id: string, topic: string, after: string) {
+    const before = this.#labels(id)[topic] ?? null;
+    if (before === after) return;
+    this.#db.prepare('insert or replace into goal_place_labels values(?,?,?)').run(id, topic, after);
+    w.changes.push({ goalId: id, kind: 'label', item: topic, before, after });
   }
   move(actor: Actor, key: string, topic: string, into: string | null) {
     this.#write(actor, (w) => {
@@ -464,7 +496,10 @@ export class GoalStore {
   }
   #setMembership(w: Write, id: string, topic: string, before: Membership | null, after: Membership | null) {
     if (after) this.#db.prepare('insert or replace into goal_places values(?,?,?)').run(id, topic, after);
-    else this.#db.prepare('delete from goal_places where goalId=? and topicId=?').run(id, topic);
+    else {
+      this.#db.prepare('delete from goal_places where goalId=? and topicId=?').run(id, topic);
+      this.#db.prepare('delete from goal_place_labels where goalId=? and topicId=?').run(id, topic);
+    }
     if ((!after || after === 'owner_removed') && this.#lead(id) === topic) this.#setLead(w, id, null);
     w.changes.push({ goalId: id, kind: 'place', item: topic, before, after });
   }
@@ -576,6 +611,11 @@ export class GoalStore {
       this.#setMembership(w, target, topic, old, membership);
     }
     db.prepare('delete from goal_places where goalId=?').run(id);
+    // A session named in both goals keeps the name it has in the target.
+    db.prepare(
+      'insert or ignore into goal_place_labels select ?,topicId,label from goal_place_labels where goalId=?',
+    ).run(target, id);
+    db.prepare('delete from goal_place_labels where goalId=?').run(id);
   }
 
   merge(actor: Actor, key: string, into: string) {
