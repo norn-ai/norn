@@ -334,10 +334,10 @@ export class Adoption {
   }
 
   // The thread of topic t hears that the topic took the agent over, and gets the latest reply of the agent. A notice that went out as the
-  // control plane stopped goes out under the same uuid again, which Feishu posts once. Resolves to whether nothing is left of this. Never
-  // rejects.
+  // control plane stopped goes out under the same uuid again, which Feishu posts once. The thread of a topic that ended before Feishu could be
+  // reached has said that the agent is gone, and hears nothing of this any more. Resolves to whether nothing is left of this. Never rejects.
   async #sayTaken(t: Topic) {
-    while (t.takeover!.notices.length) {
+    while (t.state === 'open' && t.takeover!.notices.length) {
       const [text, ...rest] = t.takeover!.notices;
       try {
         const key = messageUuid('taken over', t.session!, rest.length);
@@ -349,7 +349,7 @@ export class Adoption {
       this.#leave(t, { notices: rest });
     }
     const { reply } = t.takeover!;
-    if (reply) {
+    if (t.state === 'open' && reply) {
       await this.#relay(t, reply);
       this.#leave(t, { reply: undefined });
     }

@@ -343,6 +343,24 @@ test('an agent that goes while it is taken over again leaves what waited in the 
   }
 });
 
+test('a topic that ended before Feishu took what its thread was to hear of the takeover does not say it any more, and its picker still says who took the agent over', async (t) => {
+  const f = await readoptFixture(t);
+  const { old, root } = await offered(f, true);
+  const { reply, updateCard } = f.deps;
+  f.deps.reply = f.deps.updateCard = async () => {
+    throw notConnected();
+  };
+  await chosen(f, root);
+  assert.equal(f.holding('w2:p7').id, old!.id);
+  Object.assign(f.deps, { reply, updateCard });
+  await f.quit('w2:p7');
+  await f.tick();
+  await f.settle();
+  assert.equal(f.topic(old!.id).state, 'closed');
+  assert.deepEqual([count(f, old!.rootId, '被接管的 Agent 已退出'), count(f, old!.rootId, '已接管')], [1, 0]);
+  assert.ok(shown(f, root).includes('已接回原来的话题'), shown(f, root));
+});
+
 test('/release in the thread of a topic while its conversation is taken over again comes too early to end it: the topic has the agent then, and the next /release ends it', async (t) => {
   const f = await readoptFixture(t);
   const { old, root } = await offered(f, true);
