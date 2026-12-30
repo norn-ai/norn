@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { OfficialIds } from './official-ids.ts';
+import { OfficialIds, type Found } from './official-ids.ts';
 import { draftsOf } from './context.ts';
 import { coded } from '../testing/fixtures.ts';
 import {
@@ -383,7 +383,7 @@ const unmatched: Record<string, Case> = {
     request: mention,
     given: (f) =>
       void f.running.ids.record({ app: 'cli_a', channel: 'fake-chat' }, [
-        { kind: 'user', id: 'u-zhao', official: 'ou_a_zhao', foundBy: 'sender' },
+        { kind: 'user', id: 'u-zhao', name: '赵六', official: 'ou_a_zhao', foundBy: 'sender' },
       ]),
   },
   'the text does not fit into one message of Feishu': {
@@ -598,7 +598,7 @@ test('the ids of a draft are never taken for those of another channel that came 
     // For the other channel the same ids are of another message and of other people, and that message is a source of the topic too.
     f.running.ids.record({ app: 'cli_a', channel: 'other-chat' }, [
       { kind: 'message', id: 'm1', official: 'om_other', foundBy: 'time' },
-      { kind: 'user', id: 'u-sun', official: 'ou_a_zhao', foundBy: 'sender' },
+      { kind: 'user', id: 'u-sun', name: '孙七', official: 'ou_a_zhao', foundBy: 'sender' },
     ]);
     f.channel.name = 'other-chat';
     f.channel.messages.m1 = { ...original, text: '别的消息', sender: { id: 'u-zhao', name: '王芳' } };
@@ -644,7 +644,7 @@ test('a draft that does not say whose ids it holds is not matched right after Br
   const f = fixture(t);
   // The person whom the group calls 孙七 is somebody else for the channel than the one whom the draft mentions.
   f.running.ids.record({ app: 'cli_a', channel: 'fake-chat' }, [
-    { kind: 'user', id: 'u-other', official: 'ou_a_sun', foundBy: 'sender' },
+    { kind: 'user', id: 'u-other', name: '孙七', official: 'ou_a_sun', foundBy: 'sender' },
   ]);
   const id = await f.draft('send', sunToo);
   f.message('m1');
@@ -665,11 +665,11 @@ test('a draft that does not say whose ids it holds is not matched right after Br
 });
 test('a match that contradicts what was known sends the draft through the channel and forgets all that it is about, and the next draft finds out again', async (t) => {
   // Each time the draft answers m1 of u-zhao in the thread of root-1, which Feishu has as om_m1 from ou_a_zhao under om_root-1.
-  const first = { kind: 'message', id: 'root-1', official: 'om_root-1' } as const;
-  const message = { kind: 'message', id: 'm1', official: 'om_m1' } as const;
-  const sender = { kind: 'user', id: 'u-zhao', official: 'ou_a_zhao' } as const;
+  const first: Found = { kind: 'message', id: 'root-1', official: 'om_root-1', foundBy: 'time' };
+  const message: Found = { kind: 'message', id: 'm1', official: 'om_m1', foundBy: 'time' };
+  const sender: Found = { kind: 'user', id: 'u-zhao', name: '赵六', official: 'ou_a_zhao', foundBy: 'sender' };
   // The wrong one, and what was known besides it, which goes too, since nothing tells what the wrong one led to.
-  const known: Record<string, { kind: 'message' | 'user'; id: string; official: string }[]> = {
+  const known: Record<string, Found[]> = {
     'the sender was somebody else': [{ ...sender, official: 'ou_a_sun' }, first],
     'somebody else was that person': [{ ...sender, id: 'u-other' }, first, message],
     'the message was another one': [{ ...message, official: 'om_other' }, first],
@@ -680,20 +680,19 @@ test('a match that contradicts what was known sends the draft through the channe
     const f = fixture(t);
     await inThread(f);
     const source = { app: 'cli_a', channel: 'fake-chat' };
-    const officialOf = ({ kind, id }: { kind: 'message' | 'user'; id: string }) =>
-      f.running.ids.of({ ...source, kind }, id);
-    for (const row of rows) assert.ok(f.running.ids.record(source, [{ ...row, foundBy: 'time' }]));
+    const officialOf = ({ kind, id }: Found) => f.running.ids.of({ ...source, kind }, id);
+    assert.ok(rows.every((row) => f.running.ids.record(source, [row])));
     const id = await f.draft('reply', { messageId: 'm1' });
     const logs = f.store.data.logs.length;
     await sendThroughChannel(f, id, /和以前查到的不一致/);
     nothingBy(f, 'official');
-    for (const row of [...rows, first, message, sender]) assert.equal(officialOf(row), undefined, name);
+    assert.ok(![...rows, first, message, sender].some(officialOf), name);
     const said = JSON.stringify(f.store.data.logs.slice(logs).filter((x) => /官方 ID/.test(JSON.stringify(x))));
     assert.match(said, /不一致/);
     assert.doesNotMatch(said, /赵六|孙七|原消息|正文/);
     assert.equal(await f.send(await f.draft('reply', { messageId: 'm1', text: '再说一句' })), undefined);
     assert.deepEqual(f.feishu.contents(), ['<ou_a_zhao> 再说一句']);
-    for (const row of [first, message, sender]) assert.equal(officialOf(row), row.official, name);
+    assert.deepEqual([first, message, sender].map(officialOf), ['om_root-1', 'om_m1', 'ou_a_zhao'], name);
   }
 });
 test('a message that was taken for another one is not answered later on, though the draft names its sender itself', async (t) => {
@@ -1682,6 +1681,48 @@ test('the sender of a matched message is known from then on, and a person found 
   const byName = await f.draft('send', { text: '@孙七 看', mentions: [{ id: 'u-sun', name: '孙七' }] });
   await sendThroughChannel(f, byName, /不止一位 孙七/);
 });
+test('a draft whose id and name are of two people mentions the one whom its card names, or nobody', async (t) => {
+  const f = fixture(t);
+  f.message('m1');
+  await f.attach('m1');
+  await f.send(await f.draft('reply', { messageId: 'm1' }));
+  // The channel gave u-zhao as the sender of m1, who is 赵六.
+  const mixed = (name: string) => f.draft('send', { text: `@${name} 看`, mentions: [{ id: 'u-zhao', name }] });
+  const id = await mixed('孙七');
+  assert.equal((await listedDraft(f)).notes!.at(-1), '会 @ 孙七');
+  assert.equal(await f.send(id), undefined);
+  assert.equal(f.feishu.contents().at(-1), '<ou_a_sun> 看');
+  assert.deepEqual(f.receipt(id).official!.mentioned, ['孙七']);
+  await sendThroughChannel(f, await mixed('钱八'), /群成员里没有找到 钱八/);
+  // Now 孙七 is known too, as another one than the draft says.
+  f.message('m2', { sender: { id: 'u-sun', name: '孙七' }, at: f.now() - 1000 }, { from: sun });
+  await f.attach('m2');
+  await f.send(await f.draft('reply', { messageId: 'm2' }));
+  await sendThroughChannel(f, await mixed('孙七'), /群成员里没有找到 孙七/);
+  assert.deepEqual(f.feishu.contents(), ['<ou_a_zhao> 正文', '<ou_a_sun> 看', '<ou_a_sun> 正文']);
+});
+test('a person who is called otherwise by now is still mentioned, and known by the new name once a message of theirs was found', async (t) => {
+  const f = fixture(t);
+  f.message('m1');
+  await f.attach('m1');
+  await f.send(await f.draft('reply', { messageId: 'm1' }));
+  const renamed = { id: 'u-zhao', name: '赵六六' };
+  f.feishu.members.oc_1 = [{ ...zhao, name: renamed.name }, sun];
+  const greet = async () => {
+    const id = await f.draft('send', { text: '@赵六六 看', mentions: [renamed] });
+    const steps = f.feishu.steps.length;
+    assert.equal(await f.send(id), undefined);
+    assert.equal(f.feishu.contents().at(-1), '<ou_a_zhao> 看');
+    assert.deepEqual(f.receipt(id).official!.mentioned, ['赵六六']);
+    return f.feishu.steps.slice(steps);
+  };
+  assert.deepEqual(await greet(), ['members', 'send']);
+  f.message('m2', { sender: renamed, at: f.now() - 1000 });
+  await f.attach('m2');
+  assert.equal(await f.send(await f.draft('reply', { messageId: 'm2' })), undefined);
+  await f.restart();
+  assert.deepEqual(await greet(), ['send']);
+});
 test('each app sends by its own login and its own ids, and never by those of another', async (t) => {
   const f = fixture(t);
   const other = await f.draft('send', {}, appB);
@@ -1725,7 +1766,13 @@ test('the sender of a message that an app sent is no person to mention', async (
 test('what was found belongs to one app and one channel, and goes when something else is found', () => {
   const ids = new OfficialIds(':memory:');
   const source = { app: 'cli_a', channel: 'one' };
-  const person = (id: string, official: string) => ({ kind: 'user', id, official, foundBy: 'sender' }) as const;
+  const person = (id: string, official: string): Found => ({
+    kind: 'user',
+    id,
+    name: '赵六',
+    official,
+    foundBy: 'sender',
+  });
   const of = (id: string, more = {}) => ids.of({ ...source, kind: 'user', ...more }, id);
   assert.equal(ids.record(source, [person('u-1', 'ou_1')]), true);
   assert.equal(ids.record(source, [person('u-1', 'ou_1')]), true);

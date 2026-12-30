@@ -101,7 +101,8 @@ export class OfficialLookup {
         ? this.#inThread(wanted, found, signal)
         : this.#inMainFlow(wanted, signal));
       found.push({ kind: 'message', id: quoted.messageId, official: messageId, foundBy: 'time' });
-      if (senderId) found.push({ kind: 'user', id: sender.id, official: senderId, foundBy: 'sender' });
+      const { id, name } = sender;
+      if (senderId) found.push({ kind: 'user', id, name, official: senderId, foundBy: 'sender' });
       // Whom Feishu knows as a person it names, so a message that does not name the known person who sent this one may be another.
       else if (this.#known(wanted, 'user', sender.id)) throw new Contradiction(noSender);
       checkOwner(quoted, senderId, account);
@@ -150,14 +151,16 @@ export class OfficialLookup {
     }
     return only(matches, '被引用的消息');
   }
-  // The people whom the draft mentions, with their open_id. Who is not known yet is looked for by the name in the text among the members of
-  // the chat, for this draft only.
+  // The people whom the draft mentions, with their open_id. The agent wrote both the id and the name, and the owner sees the name alone: an id
+  // that is not known, or known to be of somebody with another name, does not tell who is meant. Then the name is looked for among the members
+  // of the chat, for this draft only.
   async #people(wanted: Wanted, chatId: string, signal: AbortSignal): Promise<Somebody[]> {
     const { app, body } = wanted;
+    const source = this.#source(wanted);
     const people: Somebody[] = [];
     let members: Somebody[] | undefined;
     for (const { id, name } of body.mentions) {
-      const known = this.#known(wanted, 'user', id);
+      const known = this.#ids.named(source, { id, name });
       if (known) {
         people.push({ id: known, name });
         continue;
@@ -165,9 +168,9 @@ export class OfficialLookup {
       members ??= await this.#messages.members(app, chatId, signal);
       const named = members.filter((m) => m.name === name);
       if (named.length > 1) throw Error(`群成员里有不止一位 ${name}`);
-      // Somebody whom the channel is known to call otherwise only has the same name.
-      const other = named[0] && this.#ids.channelId({ ...this.#source(wanted), kind: 'user' }, named[0].id);
-      if (!named[0] || other) throw Error(`群成员里没有找到 ${name}`);
+      // Somebody whom the channel is known to call otherwise only has the same name. With the id of the draft they changed their name.
+      const theirs = named[0] && this.#ids.channelId({ ...source, kind: 'user' }, named[0].id);
+      if (!named[0] || (theirs && theirs !== id)) throw Error(`群成员里没有找到 ${name}`);
       people.push(named[0]);
     }
     return people;

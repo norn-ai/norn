@@ -40,6 +40,8 @@ const drafts: Drafted[] = [
   { op: 'send', mentions: [mentionSun], files: 2 },
   { op: 'reply', mentions: [mentionSun], files: 1 },
   { op: 'reply', thread: true, mentions: [mentionSun], files: 0 },
+  // The id is that of 赵六.
+  { op: 'send', mentions: [{ id: 'u-zhao', name: '孙七' }], files: 0 },
 ];
 const logins = {
   me: login(appA),
@@ -219,6 +221,8 @@ type Received = {
   // The text with every mention as @<name>, or the name of the attachment.
   content: string;
   mentioned: string[];
+  // Whom the channel mentions by itself, since the message answers one of theirs.
+  answered?: string;
   place: string;
 };
 const personOf = (openId: string) => people.find((p) => openId === FakeMessageApi.openId(appA, p))!.name;
@@ -248,6 +252,9 @@ function received(f: Fixture, from: { official: number; channel: number }): Rece
       what: params.text === undefined ? 'attachment' : 'text',
       content: params.text ?? params.name,
       mentioned: (params.mentions ?? []).map((m: { name: string }) => m.name),
+      ...(replyTo &&
+        params.text !== undefined &&
+        !params.mentions?.some((m: { id: string }) => m.id === 'u-zhao') && { answered: zhao.name }),
       place: replyTo ? `om_${replyTo}${inThread ? ' in its thread' : ''}` : 'oc_1',
     };
   });
@@ -284,9 +291,13 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     await f.attach('m1');
   }
   const place = drafted.op === 'send' ? 'oc_1' : drafted.thread ? 'om_m1 in its thread' : 'om_m1';
+  const ofZhao = { kind: 'user', official: FakeMessageApi.openId(appA, zhao), foundBy: 'sender' } as const;
+  // Somebody whom the topic answered before.
+  if (drafted.op === 'send')
+    f.running.ids.record({ app: appA.appId, channel: 'fake-chat' }, [{ ...ofZhao, id: 'u-zhao', name: '赵六' }]);
   f.running.ids.record({ app: appA.appId, channel: 'other-chat' }, [
     { kind: 'message', id: 'm1', official: 'om_other', foundBy: 'time' },
-    { kind: 'user', id: 'u-sun', official: FakeMessageApi.openId(appA, zhao), foundBy: 'sender' },
+    { ...ofZhao, id: 'u-sun', name: '孙七' },
   ]);
   const id = await f.draft(drafted.op, {
     text: texts[0],
@@ -334,9 +345,9 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
       if (surface.kind !== 'form' && message.content.startsWith(agentPrefix) !== surface.prefixed)
         return 'the prefix is not as the owner saw it';
       if (message.mentioned.some((name) => !text.includes('@' + name))) return 'it mentions others than the owner saw';
-      // The channel mentions the sender of what a message answers by itself.
-      const told = [...surface.mentioned, surface.text, text].some((x) => x.includes('赵六'));
-      if (drafted.op === 'reply' && !told) return 'it mentions others than the owner saw';
+      const { answered = '' } = message;
+      if (![...surface.mentioned, surface.text, text].some((x) => x.includes(answered)))
+        return 'it mentions others than the owner saw';
     }
     const again = sent.some((x) => x.what === message.what && (x.what === 'text' || x.content === message.content));
     if (again && !mayRepeat(surface, message.what, text, now))
@@ -609,6 +620,11 @@ const once: Record<string, Sequence> = {
       { do: 'channel', as: 'other-chat' },
       { ...card, outcome: well },
     ],
+  },
+  'the one whom the draft mentions is known by another name': {
+    draft: 3,
+    first: 'me',
+    ops: [{ ...card, outcome: well }],
   },
 };
 for (const [name, sequence] of Object.entries(once))

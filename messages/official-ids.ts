@@ -14,8 +14,11 @@ export type FoundBy = 'time' | 'sender';
 // Whose ids they are: a person has another open_id in every app, by which app is its App ID (cli_…).
 export type Source = { app: string; channel: string };
 export type Realm = Source & { kind: 'message' | 'user' };
-// What the channel calls id, and Feishu official.
-export type Found = { kind: Realm['kind']; id: string; official: string; foundBy: FoundBy };
+// What the channel calls id, and Feishu official. Of a person also the name that the channel gave with the id, as the message of theirs that
+// was found last has it: people change their names, and never their ids.
+export type Found = { id: string; official: string; foundBy: FoundBy } & (
+  { kind: 'message' } | { kind: 'user'; name: string }
+);
 
 const schema = `
 create table if not exists official_ids(
@@ -23,6 +26,7 @@ create table if not exists official_ids(
   channel text not null,
   kind text not null,
   id text not null,
+  name text,
   official text not null,
   found_by text not null,
   primary key(app, channel, kind, id)) without rowid;
@@ -45,6 +49,13 @@ export class OfficialIds {
       .get(app, channel, kind, id);
     return row?.official as string | undefined;
   }
+  // The official id of the person whom the channel calls id, if they are known, and by that name.
+  named({ app, channel }: Source, { id, name }: { id: string; name: string }): string | undefined {
+    const row = this.#db
+      .prepare("select official from official_ids where app=? and channel=? and kind='user' and id=? and name=?")
+      .get(app, channel, id, name);
+    return row?.official as string | undefined;
+  }
   // What the channel calls the thing with an official id, if it is known.
   channelId({ app, channel, kind }: Realm, official: string): string | undefined {
     const row = this.#db
@@ -52,9 +63,9 @@ export class OfficialIds {
       .get(app, channel, kind, official);
     return row?.id as string | undefined;
   }
-  // Adds what was found together, and returns whether it agrees with itself and with what was known. When either id of a thing belongs to another
-  // one of the two is wrong, and nothing tells which, or what else was found by it: then all that was known of any of these goes, and nothing
-  // is added.
+  // Adds what was found together, or the new name of a person who was known, and returns whether it agrees with itself and with what was
+  // known. When either id of a thing belongs to another one of the two is wrong, and nothing tells which, or what else was found by it: then
+  // all that was known of any of these goes, and nothing is added.
   record(source: Source, found: Found[]): boolean {
     const known = found.flatMap((x) => this.#rows(source, x));
     const agrees = found.every((x) =>
@@ -65,11 +76,14 @@ export class OfficialIds {
       return false;
     }
     const add = this.#db.prepare(
-      'insert or ignore into official_ids(app,channel,kind,id,official,found_by) values(?,?,?,?,?,?)',
+      `insert into official_ids(app,channel,kind,id,name,official,found_by) values(?,?,?,?,?,?,?)
+       on conflict do update set name=excluded.name`,
     );
     this.#together(() => {
-      for (const { kind, id, official, foundBy } of found)
-        add.run(source.app, source.channel, kind, id, official, foundBy);
+      for (const x of found) {
+        const name = x.kind === 'user' ? x.name : null;
+        add.run(source.app, source.channel, x.kind, x.id, name, x.official, x.foundBy);
+      }
     });
     return true;
   }
