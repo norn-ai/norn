@@ -11,6 +11,7 @@ import {
   appA,
   appB,
   apps,
+  buttonOf,
   chat,
   files,
   fixture,
@@ -693,30 +694,31 @@ for (const [name, { op = 'send', text, mentions, reason }] of Object.entries(unc
     assert.deepEqual(sent, Array(2).fill([agentPrefix + text, mentions]));
     nothingBy(g, 'official');
   });
-test('a text that the owner changed mentions only whom it still names in full', async (t) => {
-  const both = [
+test('a text that the owner changed mentions only whom it still names, and by Feishu only where that is sure', async (t) => {
+  const mentions = [
     { id: 'u-zhao', name: '赵六' },
-    { id: 'u-other', name: '赵六六' },
+    { id: 'u-sun', name: '孙七' },
   ];
-  const edits = [
-    { from: '@赵六 请确认', mentions: [both[0]], to: '@赵六六 请确认', says: '@赵六六 请确认', left: [] },
-    {
-      from: '@赵六 @赵六六 请确认',
-      mentions: both,
-      to: '@赵六六 看一下，也请@赵六六确认',
-      says: '<ou_a_other> 看一下，也请@赵六六确认',
-      left: [both[1]],
-    },
-  ];
-  for (const { from, mentions, to, says, left } of edits)
-    for (const logins of [undefined, []]) {
-      const f = fixture(t, { logins });
-      f.feishu.members.oc_1 = [zhao, { name: '赵六六', id: 'other' }];
-      const id = await f.draft('send', { text: from, mentions });
-      assert.equal(await f.send(id, to), undefined);
-      if (logins) assert.deepEqual(f.channel.asked.at(-1)!.params.mentions, left);
-      else assert.deepEqual(f.feishu.contents(), [says]);
-    }
+  // The channel reads the text itself, and gets everybody whose @<name> is there.
+  const edits: Record<string, { to: string; says: string; tells: string[]; byChannel: object[] }> = {
+    'one is gone': { to: '@赵六 看', says: '<ou_a_zhao> 看', tells: ['赵六'], byChannel: [mentions[0]] },
+    'a name goes on': { to: '@赵六看，@孙七', says: '@赵六看，<ou_a_sun>', tells: ['孙七'], byChannel: mentions },
+    'both are gone': { to: '看一下', says: '看一下', tells: [], byChannel: [] },
+  };
+  for (const [name, { to, says, tells, byChannel }] of Object.entries(edits)) {
+    const f = fixture(t);
+    const id = await f.draft('send', { text: '@赵六 @孙七 看', mentions });
+    // Others get a notice than the form said, so the owner sees that first.
+    assert.match((await f.send(id, to))!, /^正文已保存，还没有发送：/, name);
+    nothingBy(f, 'official');
+    assert.equal(/，会 @ ([^，"]*)"/.exec(f.card())?.[1] ?? '', tells.join('、'), name);
+    assert.equal(await f.send(id), undefined);
+    assert.deepEqual([f.feishu.contents(), f.receipt(id).official!.mentioned], [[says], tells], name);
+
+    const g = fixture(t, { logins: [] });
+    assert.equal(await g.send(await g.draft('send', { text: '@赵六 @孙七 看', mentions }), to), undefined);
+    assert.deepEqual(g.channel.asked.at(-1)!.params.mentions, byChannel, name);
+  }
 });
 
 test('a reason to go through the channel that is known beforehand is on the card before the first send', async (t) => {
@@ -1323,7 +1325,6 @@ test('a refusal does not move a draft to the channel when a text of it may have 
   await f.send(id);
   f.feishu.fault = (step) => (step === 'send' ? { status: 400, body: { code: 230020, msg: 'rate' } } : undefined);
   assert.match((await f.send(id))!, /可能已经发出；这次没有发出去：.*230020/);
-  assert.match((await f.send(id, '改过的'))!, /可能已经发出；这次没有发出去：.*230020/);
   f.saveLogins([]);
   await f.restart();
   assert.match((await f.send(id))!, /可能已经发出；这次没有发出去：.*请先授权登录/);
@@ -1331,8 +1332,40 @@ test('a refusal does not move a draft to the channel when a text of it may have 
   await f.restart();
   f.feishu.fault = () => undefined;
   assert.equal(await f.send(id), undefined);
-  assert.deepEqual(f.feishu.contents(), ['正文', '改过的']);
+  assert.deepEqual(f.feishu.contents(), ['正文']);
   nothingBy(f, 'channel');
+});
+test('a text that Feishu sent, or may have, cannot be changed any more, and what is left of it can', async (t) => {
+  const cases: Record<string, { fault: Fault; at: number; says: RegExp }> = {
+    'the text got no answer': { fault: 'unanswered', at: 1, says: /可能已经发出，正文不能再改/ },
+    'the text went out, and the next one was refused': {
+      fault: { status: 400, body: { code: 1, msg: 'x' } },
+      at: 2,
+      says: /^正文已经发出，不能再修改$/,
+    },
+  };
+  for (const [name, { fault, at, says }] of Object.entries(cases)) {
+    const f = fixture(t);
+    const id = await f.draft('send', { attachments: files });
+    let sends = 0;
+    f.feishu.fault = (step) => (step === 'send' && ++sends === at ? fault : undefined);
+    await f.send(id);
+    assert.equal(buttonOf(newest(f), 'edit'), undefined, name);
+    const [{ editable, version, failure }] = (await f.running.messages.waitingDrafts()).items;
+    assert.equal(editable, false);
+    assert.doesNotMatch(failure!, /改了正文/);
+    const seen = f.feishu.seen.length;
+    await assert.rejects(
+      f.running.messages.decide(id, { action: 'send', version, text: '改过的' }),
+      (e: Error & { code?: string }) => e.code === 'changed' && says.test(e.message),
+      name,
+    );
+    assert.equal(f.feishu.seen.length, seen);
+    // What the page shows, sent back as it is, changes nothing.
+    assert.equal(await f.send(id, '正文'), undefined);
+    assert.deepEqual(f.feishu.contents(), ['正文', 'image_key', 'file_key']);
+    nothingBy(f, 'channel');
+  }
 });
 test('the rest of a draft goes out as the account that sent its text, whatever the accounts are called', async (t) => {
   for (const cut of ['refused', 'unanswered']) {
@@ -1395,7 +1428,7 @@ test('a send without an answer is never repeated on its own, and the owner reads
     .join(':')}`;
   const failure = await f.send(id);
   assert.match(failure!, unsure);
-  assert.ok(failure!.includes(`${until} 前原样重发不会重复，之后再发可能会多发一条`), failure);
+  assert.ok(failure!.includes(`${until} 前重发不会重复，之后再发可能会多发一条`), failure);
   assert.equal(f.feishu.seen.length, 1);
   f.advance(2 * 3600000);
   await f.restart();
@@ -1429,7 +1462,7 @@ test('an answer that says yes without naming the message leaves it open, and not
     const f = fixture(t);
     const id = await f.draft('send', { attachments: files });
     f.feishu.fault = (step) => (step === 'send' ? { status: 200, body: { code: 0, data } } : undefined);
-    const until = /\d+月\d+日 \d\d:\d\d 前原样重发不会重复/.exec((await f.send(id))!);
+    const until = /\d+月\d+日 \d\d:\d\d 前重发不会重复/.exec((await f.send(id))!);
     assert.ok(until);
     assert.equal(f.feishu.steps.filter((step) => step === 'send').length, 1);
     f.advance(600000);
@@ -1442,29 +1475,101 @@ test('an answer that says yes without naming the message leaves it open, and not
     nothingBy(f, 'channel');
   }
 });
-test('a text that the owner changes is another message, whose way is chosen anew', async (t) => {
+test('a text that the owner changes goes out as the form said, or not before they saw how', async (t) => {
+  type Edit = { given?: (f: Fixture) => void; to?: string; now: RegExp; goes: string };
+  const refusal = { status: 400, body: { code: 230028, msg: 'refused' } };
+  const cases: Record<string, Edit> = {
+    'another account logged in after the form was opened': {
+      given: (f) => f.running.changeLogins([other]),
+      now: /内容或发送方式已经变了/,
+      goes: '正文',
+    },
+    'the new text does not fit into a message of Feishu': {
+      to: '短\n'.repeat(1500),
+      now: /这次没有发送：正文已保存，但发送方式、账号或者会 @ 的人变了，请看过再发送/,
+      goes: agentPrefix + '短\n'.repeat(1500),
+    },
+  };
+  for (const [name, { given, to = '改过的', now, goes }] of Object.entries(cases)) {
+    const f = fixture(t);
+    await f.draft('send', {});
+    await f.clickEdit(newest(f));
+    const form = newest(f);
+    given?.(f);
+    assert.match((await f.clickSend(form, to)) + f.card(), now, name);
+    nothingBy(f, 'official');
+    nothingBy(f, 'channel');
+    assert.doesNotMatch(f.card(), /"tag":"form"/, name);
+    assert.equal(await f.clickSend(newest(f)), '正在发送');
+    assert.deepEqual([...f.feishu.contents(), ...f.channel.seen], [goes], name);
+  }
+  // Refused by Feishu, so the form says that the draft goes through the channel, and so it does, whoever is logged in by then.
+  for (const where of ['form', 'web page']) {
+    const f = fixture(t);
+    const id = await f.draft('send', {});
+    f.feishu.fault = (step) => (step === 'send' ? refusal : undefined);
+    assert.match((await f.send(id))!, /^发送失败：.*230028/);
+    f.feishu.fault = () => undefined;
+    await f.clickEdit(newest(f));
+    const form = newest(f);
+    const { version } = (await f.running.messages.waitingDrafts()).items[0];
+    assert.match(f.card(), /再次发送走所有者通道/);
+    f.running.changeLogins([other]);
+    if (where === 'form') await f.clickSend(form, '改过的');
+    else await f.running.messages.decide(id, { action: 'send', version, text: '改过的' });
+    assert.deepEqual(f.channel.seen, [agentPrefix + '改过的']);
+    nothingBy(f, 'official');
+    assert.match(f.receipt(id).notOfficial!, /230028/);
+  }
+});
+test('a text that was saved and not sent stays saved, on every card and through a restart', async (t) => {
   const f = fixture(t);
-  const id = await f.draft('send', {});
-  f.feishu.fault = () => ({ status: 400, body: { code: 230028, msg: 'refused' } });
-  assert.match((await f.send(id))!, /^发送失败：.*230028/);
+  const id = await f.draft('send', { ...mention, attachments: files });
+  await f.clickEdit(newest(f));
+  await f.clickSend(newest(f), '改过的');
+  assert.match(f.card(), /这次没有发送：正文已保存，但发送方式、账号或者会 @ 的人变了，请看过再发送/);
+  assert.match(f.card(), /"改过的"/);
+  await assert.rejects(f.ask('withdraw', { draftId: id }), /所有者改过这份草稿/);
+  await f.restart();
+  const [{ text, notes }] = (await f.running.messages.waitingDrafts()).items;
+  assert.deepEqual([text, notes], ['改过的', ['以你的身份（所有者）发送，飞书会标明由 机器人 A 发送']]);
+  assert.equal(await f.clickSend(newest(f)), '正在发送');
+  assert.deepEqual(f.feishu.contents(), ['改过的', 'image_key', 'file_key']);
+  assert.equal(f.feishu.steps.filter((step) => step === 'members').length, 0);
+});
+
+test('a text that was saved and not sent is not said to have gone out because Bridge stopped in the send before', async (t) => {
+  const f = fixture(t);
+  const id = await f.draft('send', { ...mention, attachments: files });
+  f.feishu.fault = (step) => (step.startsWith('upload') ? 'stuck' : undefined);
+  await f.sendStuck(id);
+  await f.restart();
   f.feishu.fault = () => undefined;
-  assert.equal(await f.send(id, '改过的'), undefined);
-  assert.deepEqual(f.feishu.contents(), ['改过的']);
-  assert.equal(f.receipt(id).notOfficial, undefined);
+  assert.match((await f.send(id, '改过的'))!, /^正文已保存，还没有发送/);
+  await f.restart();
+  assert.doesNotMatch(await f.failure(id), unsure);
+  assert.equal(await f.send(id), undefined);
+  assert.deepEqual(f.feishu.contents(), ['改过的', 'image_key', 'file_key']);
   nothingBy(f, 'channel');
 });
 
 test('a changed text that Bridge stopped before it was sent says so, and that the text before may have gone out', async (t) => {
-  const f = fixture(t);
+  const f = fixture(t, { logins: [] });
   f.message('m1');
   await f.attach('m1');
   const id = await f.draft('reply', { messageId: 'm1' });
-  f.feishu.fault = (step) => (step === 'send' ? 'unanswered' : undefined);
+  f.channel.fault = () => ({ error: coded('channel_unreachable', ''), received: true });
   await f.send(id);
-  f.feishu.fault = () => 'stuck';
+  f.channel.fault = () => ({ received: false });
   await f.sendStuck(id, '改过的');
   await f.restart();
-  assert.match(await f.failure(id), /可能已经发出；这次没有发出去：发送时 Bridge 重启了/);
+  assert.match(await f.failure(id), /可能已经发出：发送时 Bridge 重启了。.*再发可能会多发一条/);
+  // Whoever logs in by then: the channel knows what it was asked, and Feishu does not.
+  f.running.changeLogins([login(appA)]);
+  f.channel.fault = () => undefined;
+  assert.equal(await f.send(id), undefined);
+  assert.deepEqual(f.channel.seen, [agentPrefix + '正文', agentPrefix + '改过的']);
+  nothingBy(f, 'official');
 });
 
 // ---- the ids of both sides

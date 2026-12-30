@@ -229,13 +229,13 @@ export function draftNotes(
   };
 }
 // The card of delivery d, a message for the owner's channel, as view, where quoted is the message that a reply quotes. pending: where it
-// goes and as whom (with 发在话题里 for a reply into a thread), the text, what it carries besides (see carried), and 发送, 修改 and 不发. textOut says
-// that the text went out, which has no 修改 any more. editing: a form whose input, named text, holds the text, with 发送, which submits it, and
-// 取消; it holds the body without the agent prefix, which prefix shows on the other views while it is on. Both views say how the draft goes out
-// (sentBy and notOfficial, see Outlook), whom it mentions (see draftNotes), and with failure why the last attempt did not succeed; what became
-// of one that was sent says the first two by its receipt. sent, dropped and withdrawn keep the text but have no buttons; sent says what became
-// of the doc access, and dropped what the owner's decision not to send it left (ended). Both failure and ended are complete lines (see
-// send-words.ts). onWeb says that the owner sent it on the web page, which sent then tells. Every button carries
+// goes and as whom (with 发在话题里 for a reply into a thread), the text, what it carries besides (see carried), and 发送, 修改 and 不发. textOut
+// says that the text went out, and editable whether it can still change, without which there is no 修改. editing: a form whose input, named
+// text, holds the text, with 发送, which submits it, and 取消; it holds the body without the agent prefix, which prefix shows on the other views
+// while it is on. Both views say how the draft goes out (sentBy and notOfficial, see Outlook), whom it mentions while its text did not go out
+// (see draftNotes), and with failure why the last attempt did not succeed; what became of one that was sent says the first two by its receipt.
+// sent, dropped and withdrawn keep the text but have no buttons; sent says what became of the doc access, and dropped what the owner's
+// decision not to send it left (ended). Both failure and ended are complete lines (see send-words.ts). onWeb says that the owner sent it on the web page, which sent then tells. Every button carries
 // {draft:<its action>,deliveryId:d.id,render}: every drawing of a card that can be clicked needs its own render number (see pending in
 // request-cards.ts). 发送 and 修改 also carry version, by which Bridge sends only what this card shows, and changes only the text that it shows
 // (see versionOf in messages.ts).
@@ -250,6 +250,7 @@ export function draftCard(
     quoted,
     failure,
     textOut = false,
+    editable = true,
     ended,
     prefix = false,
     sentBy,
@@ -264,6 +265,7 @@ export function draftCard(
     quoted?: OwnerMessage;
     failure?: string;
     textOut?: boolean;
+    editable?: boolean;
     ended?: string;
     prefix?: boolean;
     judgment?: Judgment;
@@ -350,7 +352,7 @@ export function draftCard(
       horizontal_spacing: '8px',
       columns: [
         column('发送', 'primary', send),
-        ...(!textOut ? [column('修改', 'default', { ...send, draft: 'edit' })] : []),
+        ...(editable ? [column('修改', 'default', { ...send, draft: 'edit' })] : []),
         column('不发', 'default', { draft: 'drop', deliveryId, render }),
       ],
     });

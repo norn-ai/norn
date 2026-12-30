@@ -43,10 +43,10 @@ export type Route =
 // out by Feishu's API, or may have, the rest and every repetition go the same way: the other way knows nothing of what went out, and would
 // send it again. Until then a login that ended must not hold the draft up. The owner channel stays the way in any case.
 export function boundRoute({ route, text, unanswered }: Progress, { unansweredBefore }: Body): Route | undefined {
-  // Begun by a version that knew only the owner channel.
-  if (!route && (text || unanswered)) return { by: 'channel' };
-  if (!route || route === 'choosing') return undefined;
-  return route.by === 'channel' || text || unanswered || unansweredBefore ? route : undefined;
+  if (typeof route === 'object' && (route.by === 'channel' || text || unanswered)) return route;
+  // A version that knew only the owner channel began it, or the owner changed a text that the channel may have sent, which they cannot do with
+  // one that Feishu may have sent (see Messages.editable).
+  return text || unanswered || unansweredBefore ? { by: 'channel' } : undefined;
 }
 // The message id (the delivery key for the text, else the id of the attachment) that was asked to be sent without an answer:
 // it may have gone out. reason is why none came, and is missing when a stop of Bridge cut the send. later is why a later try to send it did

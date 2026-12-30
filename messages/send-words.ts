@@ -87,15 +87,14 @@ export function failedSend(d: Draft, progress: Progress): { said: string; hint?:
 // for the way of a click.
 const onceMs = 55 * 60000;
 // What sending again does after a send that may have gone out: the channel sends a text and an image once under their ids, and a file on
-// every request, Feishu's API sends each once within a time (see at of Unanswered), and a changed text has another id.
+// every request, and Feishu's API sends each once within a time (see at of Unanswered). Only the channel takes a changed text after that (see
+// Messages.editable), which has another id.
 function hintOf({ unansweredBefore }: Body, { at }: Unanswered, attachment?: Attachment) {
+  const more = `再发可能会多发一${attachment ? '个' : '条'}`;
   // The words may be read on a later day, so the time always has its date.
-  const until = at !== undefined && wallTime(at + onceMs, 0);
-  if (until && attachment) return `${until} 前重发不会重复，之后再发可能会多发一个`;
-  if (until && !unansweredBefore)
-    return `${until} 前原样重发不会重复，之后再发可能会多发一条；改了正文再发，也可能会多发一条`;
+  if (at !== undefined) return `${wallTime(at + onceMs, 0)} 前重发不会重复，之后${more}`;
   if (attachment) return attachment.kind === 'image' ? '重发不会重复' : '重发可能会多发一个';
-  return unansweredBefore ? '再发可能会多发一条' : '原样重发不会重复；改了正文再发，可能会多发一条';
+  return unansweredBefore ? more : '原样重发不会重复；改了正文再发，可能会多发一条';
 }
 
 // How draft d ended, which the owner did not send, or not to its end: unsent says so of what surely did not go out, and stoppedSending of

@@ -62,7 +62,7 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
   return {
     async send(to, body, key, delivery) {
       const outgoing = { key, to: to as Address, body: body as Body };
-      const { attachments = [], docAccess, unansweredBefore } = outgoing.body;
+      const { attachments = [], docAccess } = outgoing.body;
       const progress = outbox.progress(key);
       // Records that the draft goes through the channel when it is sent again, for reason: Feishu's API cannot send it, or refused to, and would
       // most likely do so again. The owner confirmed it for that way, so it waits for them to see the other one and to send it again.
@@ -79,7 +79,7 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
       }
       progress.route = route;
       outbox.record(key, progress);
-      const surelyUnsent = () => !progress.text && !progress.unanswered && !unansweredBefore;
+      const surelyUnsent = () => !progress.text && !progress.unanswered;
       const way =
         route.by === 'official'
           ? officialWay(official, route, outgoing)

@@ -427,7 +427,7 @@ test('a sent draft with doc access says how many docs got access and which did n
 test('once the text of a draft went out, its pending card has no 修改', () => {
   const title = '发到 示例小组';
   assert.deepEqual(
-    draftCard(attached, 'pending', { topic: '整理周报', render: 8, now, textOut: true }),
+    draftCard(attached, 'pending', { topic: '整理周报', render: 8, now, textOut: true, editable: false }),
     untitled(
       title,
       [

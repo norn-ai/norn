@@ -134,6 +134,10 @@ const anyId = '0'.repeat(36);
 const versionLength = 16;
 // Why the text of a draft cannot change when only its attachments are left to send.
 const textWentOut = '正文已经发出，不能再修改';
+// Why it cannot when Feishu's own API was asked to send it and gave no answer.
+const textMayBeOut = '这条消息可能已经发出，正文不能再改：可以原样再发，或者不发';
+// Why a text that the owner changed did not go out at once (see Messages.revise).
+const wayChanged = '发送方式、账号或者会 @ 的人变了';
 // How a draft ended, or that its send did not succeed, as its agent is told (see Messages.tell).
 type DraftOutcome = 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed';
 // What a drawing of the card of a draft shows besides the draft (see Messages.cardOf).
@@ -278,7 +282,7 @@ export class Messages {
     const delivery = await this.draft(task, chat, body, { topic: t.title, judging }, files);
     return { delivery, ...(judging && { judging }) };
   }
-  // Takes back draft draftId of the task while it waits for the owner and the owner is not changing its text. Its card is redrawn
+  // Takes back draft draftId of the task while it waits for the owner, who did not change its text and is not doing it. Its card is redrawn
   // from the journal, which records the decision as withdrawn. A draft that was sent, is being sent, failed after the owner's 发送, or was not
   // sent is refused with what the agent can do instead.
   async withdraw(task: string, request: MessageRequest): Promise<Answers['withdraw']> {
@@ -299,6 +303,8 @@ export class Messages {
       throw Error(`所有者点过「发送」但${how}，不能撤回：由所有者在卡片上重试或者点「不发」`);
     }
     if (this.editing.has(d.id)) throw Error('所有者正在修改这份草稿，不能撤回：等所有者改完发送或者取消修改');
+    // What the owner wrote was saved without going out (see revise).
+    if (!this.asDrafted(d)) throw Error('所有者改过这份草稿的正文，不能撤回：由所有者在卡片上发送或者点「不发」');
     const delivery = this.deps.tasks.withdraw(d.id);
     await this.deps.tasks.settled();
     return { delivery };
@@ -588,6 +594,25 @@ export class Messages {
       body = d.body as Body;
     return boundRoute(progress, body) ?? this.deps.routes.expected({ ...this.originOf(d.id), to, body });
   }
+  // The person whom draft d mentions besides those of its text, when it answers a message (see senderToMention).
+  answeredBy(d: Delivery): OwnerMessage['sender'] | undefined {
+    const { to } = d.target as { to: Address };
+    return senderToMention({ to, body: d.body as Body, quoted: this.quoted(d.task, to.replyTo) });
+  }
+  // How draft d goes out, as far as it is not in its text: by Feishu's own API these are the app, the account and everybody whom it mentions.
+  // The owner channel is always the owner's own, and reads the text itself.
+  sentAs(d: Delivery) {
+    const way = this.wayOf(d, this.progress(d));
+    if (way.by === 'channel') return [];
+    const people = [this.answeredBy(d), ...(d.body as Body).mentions].filter((p) => p !== undefined);
+    return [way.app, way.account.id, ...people.map(({ id, name }) => [id, name])];
+  }
+  // Whether the text of draft d can still change, by the progress of its send. Once Feishu's own API was asked to send it without an answer,
+  // the owner can only send the same again, which adds nothing for some time. The channel takes another text, as it always did.
+  editable(d: Delivery, progress: Progress): boolean {
+    if (progress.text) return false;
+    return !progress.unanswered || boundRoute(progress, d.body as Body)?.by === 'channel';
+  }
   // The version of draft d as the owner sees it on its card or on the web page: all that decides what people get when it is sent now, and
   // whether they get it once more. That is what it says and carries, where it goes, by which way and as which account, whom Feishu's API
   // mentions, what of it went out, and which requests may have; and the key, under which Feishu and the owner channel tell a repetition from
@@ -596,16 +621,14 @@ export class Messages {
   versionOf(d: Delivery): string {
     const progress = this.progress(d);
     const { text, attachments, unanswered } = progress;
-    const way = this.wayOf(d, progress);
     const { to } = d.target as { to: Address };
     const body = d.body as Body;
-    const sender = senderToMention({ to, body, quoted: this.quoted(d.task, to.replyTo) });
     const seen = [
       d.key,
       [to.chatId, to.openChatId, to.replyTo, to.thread],
       [body.text, this.prefixed(d, progress), body.mentions.map(({ id, name }) => [id, name])],
       [(body.attachments ?? []).map(({ id }) => id), body.docAccess],
-      way.by === 'official' ? [way.app, way.account.id, sender?.id, sender?.name] : [],
+      this.sentAs(d),
       [Boolean(text), Object.keys(attachments), unanswered?.id, unanswered?.at, body.unansweredBefore],
     ];
     return createHash('sha256').update(JSON.stringify(seen)).digest('hex').slice(0, versionLength);
@@ -638,8 +661,7 @@ export class Messages {
   }
   // The drafts that wait for the decision of an owner (see notWaiting), whether or not their card reached Feishu, each with the topic that
   // shows it (see topicOf) and what the card tells: whom it goes to, all that it says and what it answers, what it carries, what the judge made
-  // of it, and why its last send failed; and since when it waits: when the agent drafted it. Its text can change until it went out, which it
-  // did when only attachments are left to send.
+  // of it, and why its last send failed; and since when it waits: when the agent drafted it.
   waitingDrafts(): Promise<Found<DraftWait>> {
     const drafts = this.deps.tasks.deliveriesTo(sinkName, ['awaiting', 'failed']);
     return foundIn(drafts, draftText, (d) => {
@@ -652,9 +674,8 @@ export class Messages {
       const progress = this.progress(d);
       const judgment = judgmentLine(this.deps.judgments.get(d.id)?.judgment ?? undefined);
       const failure = this.failureOf(d);
-      const editable = !progress.text;
       const notes = Object.values(
-        draftNotes(d, { ...this.outlook(this.wayOf(d, progress)), quoted, textOut: !editable }),
+        draftNotes(d, { ...this.outlook(this.wayOf(d, progress)), quoted, textOut: Boolean(progress.text) }),
       ) as string[];
       const draft: DraftWait = {
         kind: 'draft',
@@ -671,7 +692,7 @@ export class Messages {
         ...(notes.length && { notes }),
         ...(judgment && { judgment }),
         ...(failure !== undefined && { failure }),
-        editable,
+        editable: this.editable(d, progress),
         since: d.createdAt,
       };
       return [draft];
@@ -882,6 +903,7 @@ export class Messages {
       prefix: this.prefixed(d, progress),
       ...this.outlook(this.wayOf(d, progress)),
       textOut: Boolean(progress.text),
+      editable: this.editable(d, progress),
       ...(failure && { failure }),
       ...(view === 'dropped' && { ended: endedUnsent(d, progress, { unsent, stoppedSending }) }),
       ...(judgment && { judgment }),
@@ -969,15 +991,17 @@ export class Messages {
       void this.draw(topic, d, 'editing');
       return toast('info', '请修改正文');
     }
-    void this.applyClick(topic, d, v.draft === 'send', evt.action.formValue?.text);
+    void this.applyClick(topic, d, v.draft === 'send', { text: evt.action.formValue?.text, version: v.version });
     return toast('info', v.draft === 'send' ? '正在发送' : '已取消发送');
   }
   // Applies a click of 发送, with the text of the form when the card showed one, or of 不发 to delivery d. A 发送 that could not even begin shows
   // why on the card, as long as the draft still waits; how a send ended is drawn from the journal (see show). Never rejects.
-  async applyClick(t: TopicRoute, d: Delivery, approve: boolean, text: unknown): Promise<void> {
+  async applyClick(t: TopicRoute, d: Delivery, approve: boolean, seen: { text?: unknown; version?: unknown }) {
     try {
-      await this.settle(d.id, approve, text);
+      await this.settle(d.id, approve, seen);
     } catch (e) {
+      // The card shows by now what changed.
+      if (e.code === 'changed') return;
       const notBegun = brief(e) || '未知错误';
       const { to } = d.target as { to: Address };
       this.store.log('消息', `发到 ${to.chatName}：没有发送，${notBegun}`, 'error');
@@ -987,16 +1011,16 @@ export class Messages {
   }
   // What the owner decided on the web page about the draft with delivery id (see ApiPending): send, with text when they changed it, or drop.
   // version is that of the draft as the page showed it. Resolves once the draft went out or ended, which its card then shows. Rejects with
-  // invalid_request for what cannot be done or sent, with changed when the draft is not what the page showed (see checkShown), with settled
-  // when the draft does not wait for the owner (see notWaiting), and with failed and the reason when the send failed: the draft then waits
-  // to be sent again.
+  // invalid_request for what cannot be done or sent, with changed when the draft is not what the page showed (see checkShown), when it is not
+  // with the new text (see revise), or when its text can only be sent again as it is (see editable), with settled when the draft does not wait
+  // for the owner (see notWaiting), and with failed and the reason when the send failed: the draft then waits to be sent again.
   async decide(id: string, { action, text, version }: WebDecision): Promise<void> {
     if (action !== 'send' && action !== 'drop') throw refused('invalid_request', '草稿只能发送或者取消发送');
     if (action === 'send') {
       const { topic, delivery } = this.waiting(id);
       this.checkShown(topic, delivery, version);
     }
-    const d = await this.settle(id, action === 'send', text, webNote);
+    const d = await this.settle(id, action === 'send', { text, version }, webNote);
     if (d.state === 'failed') throw refused('failed', this.failureOf(d) ?? '');
   }
   // A click of 这条该先问我 on the record of a draft that the judgment sent: the owner's correction, which the judgment reads from then on. It
@@ -1018,20 +1042,29 @@ export class Messages {
   }
   // Decides the draft with delivery id, for a click as for the web page: approve sends it, with text as its new text when given, and otherwise
   // it ends. The state of the draft is read here and moves on before anything is waited for, so of two decisions on it one takes effect,
-  // and the other rejects with settled. A failed draft is put back to waiting first, since the decision is the approval. note goes into the
-  // record of the decision. Resolves to the delivery as the decision left it: sent, failed or ended.
-  async settle(id: string, approve: boolean, text: unknown, note?: string): Promise<Delivery> {
+  // and the other rejects with settled. A failed draft is put back to waiting first, since the decision is the approval. version is what the
+  // owner saw of a draft that they send (see checkShown). note goes into the record of the decision. Resolves to the delivery as the decision
+  // left it: sent, failed or ended.
+  async settle(
+    id: string,
+    approve: boolean,
+    { text, version }: { text?: unknown; version?: unknown },
+    note?: string,
+  ): Promise<Delivery> {
     const { tasks } = this.deps;
-    const { delivery: d } = this.waiting(id);
-    const body = approve && text !== undefined ? this.rewritten(d, text) : d.body;
+    let { topic, delivery: d } = this.waiting(id);
+    // A page may send back the text that it shows, which is no change.
+    const changed = approve && text !== undefined && text !== (d.body as Body).text;
+    const body = changed ? this.rewritten(d, text) : undefined;
     this.editing.delete(id);
     try {
-      if (d.state === 'failed') await tasks.retry(id);
-      if (body !== d.body) {
-        tasks.revise(id, body);
-        // The new text goes out under a key of its own.
-        this.deps.outbox.remove([], [d.key]);
+      if (d.state === 'failed') {
+        await tasks.retry(id);
+        // Another decision or another login can have come first meanwhile.
+        ({ topic, delivery: d } = this.waiting(id));
+        if (approve) this.checkShown(topic, d, version);
       }
+      if (body) this.revise(topic, d, body);
       return await tasks.decide(id, approve, note);
     } catch (e) {
       // Another decision came first while the failed draft was put back.
@@ -1039,27 +1072,53 @@ export class Messages {
       throw e;
     }
   }
-  // The body of draft d with text as its text, and without those mentions that the new text does not name any more. The text that d has is no
-  // change, whatever went out: a page may send back what it shows. The core gives a body that differs a new key, so the body itself keeps
-  // that a send of the text before got no answer. Throws invalid_request for a text that cannot go out, for one whose card would not fit,
-  // as when an agent drafts it (see draft), and once the text of d went out.
+  // Gives draft d of topic t the new body, whose text the owner wrote. The channel stays the way of a draft that goes through it, since it can
+  // know the text from before; everything else is found out anew for the new text. Throws changed when the draft then goes out otherwise than
+  // the owner saw it while they wrote: the text is saved, and its card and the web page show how it goes out, for the owner to send it.
+  revise(t: TopicRoute, d: Delivery, body: Body): void {
+    const { tasks, outbox } = this.deps;
+    const seen = this.sentAs(d);
+    const { route } = this.progress(d);
+    const revised = tasks.revise(d.id, body);
+    // The record says that nothing of the new text went out, also when Bridge stopped during the send before (see markUnanswered).
+    const kept = typeof route === 'object' && route.by === 'channel' ? route : 'choosing';
+    outbox.record(revised.key, { route: kept, attachments: {} });
+    outbox.remove([], [d.key]);
+    if (JSON.stringify(this.sentAs(revised)) === JSON.stringify(seen)) return;
+    void this.draw(t, revised, 'pending', { notBegun: `正文已保存，但${wayChanged}，请看过再发送` });
+    throw refused('changed', `正文已保存，还没有发送：${wayChanged}，请看过最新的卡片再发送`);
+  }
+  // The body of draft d with text as its text, and without those mentions that the new text does not name any more: the channel gets everybody
+  // whose @<name> is in the text, which it reads itself, and Feishu's own API only whom it surely mentions (see mentionsIn). The core gives
+  // another body a new key, so the body itself keeps that a send of the text before got no answer. Throws invalid_request for a text that
+  // cannot go out and for one whose card would not fit, as when an agent drafts it (see draft), and once the text of d went out or may have
+  // (see editable).
   rewritten(d: Delivery, text: unknown): Body {
     const body = d.body as Body;
-    if (text === body.text) return body;
     const progress = this.progress(d);
-    if (progress.text) throw refused('invalid_request', textWentOut);
+    if (!this.editable(d, progress)) {
+      const byChannel = boundRoute(progress, body)!.by === 'channel';
+      throw refused(byChannel ? 'invalid_request' : 'changed', progress.text ? textWentOut : textMayBeOut);
+    }
     if (typeof text !== 'string' || !text.trim()) throw refused('invalid_request', '正文不能为空');
-    const { to } = d.target as { to: Address };
-    const quoted = this.quoted(d.task, to.replyTo);
-    const places = mentionsIn(text, body.mentions, senderToMention({ to, body, quoted }));
-    const changed: Body = {
+    const forChannel: Body = {
       ...body,
       text,
-      mentions: body.mentions.filter(({ id }) => places.some(({ person }) => person.id === id)),
+      mentions: body.mentions.filter(({ name }) => text.includes('@' + name)),
       ...(unansweredSend(d, progress) && { unansweredBefore: true }),
     };
+    const places = mentionsIn(text, forChannel.mentions, this.answeredBy({ ...d, body: forChannel }));
+    const official: Body = {
+      ...forChannel,
+      mentions: forChannel.mentions.filter(({ id, name }) =>
+        places.some(({ person }) => person.id === id && person.name === name),
+      ),
+    };
+    const changed = this.wayOf({ ...d, body: official }, progress).by === 'official' ? official : forChannel;
+    const { to } = d.target as { to: Address };
     const topic = this.topicOf(d.task, d.id);
-    if (!this.cardFits(to, changed, { title: topic?.title ?? '', app: this.appOf(topic) }, quoted))
+    const where = { title: topic?.title ?? '', app: this.appOf(topic) };
+    if (!this.cardFits(to, changed, where, this.quoted(d.task, to.replyTo)))
       throw refused('invalid_request', cardTooLong);
     return changed;
   }
