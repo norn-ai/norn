@@ -8,7 +8,7 @@ import { mayRead, openerTypes } from '../topics/opened-topics.ts';
 import { membersOpenTopics } from '../topics/access.ts';
 import { sameConsumer } from '../topics/lifecycle.ts';
 import { residentKind } from '../topics/resident.ts';
-import { askerTag, delegateeTag, otherAgentTag, sessionRefOf, topicConsumer } from '../topics/topics.ts';
+import { askerTag, delegateeTag, otherAgentTag, topicConsumer } from '../topics/topics.ts';
 import type { Store } from './storage.ts';
 import type { App, Binding, Person } from '../feishu/contracts.ts';
 import type { Ask } from '../asks/contracts.ts';
@@ -182,8 +182,7 @@ type Deps = {
     | 'actingMember'
     | 'takeOver'
     | 'receiving'
-    | 'replyFollowers'
-    | 'conversations'
+    | 'followsReplies'
     | 'chats'
     | 'residentSessions'
   >;
@@ -554,8 +553,8 @@ export class AgentTasks {
   }
   // continue: the calling agent says more in a background ask (see continueAsk) or in a topic, which request.topic names by its id or by the
   // id of one of its sessions, as a hand-off names it. The topic is one that the caller asked in a chat (the caller follows the topic's
-  // replies, see ask and speaksForAny) or one it did not (see messagingTopic, which only an agent in a topic of the owner's direct chat, or
-  // one Bridge has no record of, may do): the target's agent gets the text as its next message, tagged as coming from another agent (see signed), and the bot
+  // replies, see ask) or one it did not (see messagingTopic, which only an agent in a topic of the owner's direct chat, or one Bridge has no
+  // record of, may do): the target's agent gets the text as its next message, tagged as coming from another agent (see signed), and the bot
   // posts it in the target's thread first. It waits behind a turn under way, and a topic that ended and that Bridge started goes on with it.
   // The target must be one that can take a message. What comes of the message goes to the caller (see consumerOf): to a topic whichever
   // session it has then.
@@ -566,7 +565,7 @@ export class AgentTasks {
     const asked = this.deps.topics.find(id) ?? (await this.deps.topics.topicOfSession(id));
     if (!asked) throw Error(`没有这个话题：${id}`);
     const self = this.topicOrAskOf(agent);
-    const asking = Boolean(self && (await this.speaksForAny(self, this.deps.topics.replyFollowers(asked))));
+    const asking = Boolean(self && this.deps.topics.followsReplies(asked, consumerOf(self)));
     const delegatee = !asking && self && delegatedBy(self, { external: topicConsumer(asked.id) }) ? self : undefined;
     const caller = asking
       ? await this.askingCaller(agent)
@@ -594,7 +593,7 @@ export class AgentTasks {
     const self = this.topicOrAskOf(agent);
     if (self && isAsk(self) && self.id === ask.id) throw Error('不能把消息发给自己所在的话题');
     let caller: Consumer, tag: string;
-    if (self && ask.asker && (await this.speaksForAny(self, [ask.asker]))) {
+    if (self && ask.asker && sameConsumer(ask.asker, consumerOf(self))) {
       caller = consumerOf(await this.askingCaller(agent));
       tag = askerTag;
     } else if (self && delegatedBy(self, { session: ask.id })) {
@@ -646,7 +645,7 @@ export class AgentTasks {
     if (!ask.delegation)
       throw Error(`后台会话「${ask.title}」是用 norn task ask 提的请求，不是交办：接着说用 norn task ask --topic`);
     const self = this.topicOrAskOf(agent);
-    if (!self || !(await this.speaksForAny(self, [ask.delegation.delegator])))
+    if (!self || !sameConsumer(ask.delegation.delegator, consumerOf(self)))
       throw Error(`后台会话「${ask.title}」不是你交办的：只有交办它的 Agent 能追加要求`);
     const delegator = await this.askingCaller(agent, delegateRefusals);
     const b = this.deps.topics.chats.of(ask);
@@ -697,17 +696,6 @@ export class AgentTasks {
     } catch (e) {
       throw Error('机器人未能在这个话题里发消息：' + publicText(e.message).split('\n')[0].slice(0, 200));
     }
-  }
-  // Whether caller, the topic or the background ask of an agent, is one of consumers, which asked or delegated something, or a topic that has
-  // the conversation of one of them now, which ended (see AdoptedConversations.standsFor): the agent that did it is the same.
-  async speaksForAny(caller: Topic | Ask, consumers: Consumer[]) {
-    if (consumers.some((consumer) => sameConsumer(consumer, consumerOf(caller)))) return true;
-    if (isAsk(caller)) return false;
-    for (const consumer of consumers) {
-      const ref = sessionRefOf(consumer);
-      if (ref && 'topic' in ref && (await this.deps.topics.conversations.standsFor(caller, ref.topic))) return true;
-    }
-    return false;
   }
   // The topic or the background ask of the calling agent, which gets what comes of what it asks or delegates. An agent without either is told
   // to bind a topic first; one that acts for a member (see Topics.actingMember) is refused: a member's message would make the bot post

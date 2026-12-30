@@ -145,11 +145,41 @@ test('a request that could not start, whose asker is gone, is told to the owner 
   assert.ok(told[0].includes('查日志'), told[0]);
 });
 
-test('the agent goes on with what it asked and delegated in a topic of a group from the topic that has its conversation now in the direct chat, and gets what comes of it', async (t) => {
+test('only the topic that delegated may extend the delegation: an agent of another conversation, and the same conversation in another chat, are strangers to it', async (t) => {
+  const f = await readoptFixture(t);
+  for (const [i, from, others] of [
+    [1, '私聊', ['评审群', '个人助手']],
+    [2, '评审群', ['私聊', '个人助手']],
+  ] as const) {
+    const session = 's-own-' + i;
+    f.start(`w${i}:p1`, { session });
+    await f.adopt(from, `w${i}:p1`);
+    const { topicId } = await f.api.run(f.m, 'delegate', { agent: `w${i}:p1`, title: '修登录', text: '把登录修好' });
+    await f.settle();
+    await f.quit(`w${i}:p1`);
+    const more = (ref: string) => f.api.run(f.m, 'delegate', { agent: ref, topic: topicId, text: '再加上注销' });
+    f.start(`w${i}:p2`, { session: 's-other' });
+    await f.adopt(from, `w${i}:p2`);
+    await assert.rejects(more(`w${i}:p2`), /不是你交办的/);
+    for (const [n, name] of others.entries()) {
+      f.start(`w${i}:p${n + 3}`, { session });
+      await f.adopt(name, `w${i}:p${n + 3}`);
+      await assert.rejects(more(`w${i}:p${n + 3}`), /不是你交办的/, `${from} → ${name}`);
+      await f.quit(`w${i}:p${n + 3}`);
+    }
+    // Adopted again in the chat where it delegated, the agent has its topic back and may go on with the delegation.
+    f.start(`w${i}:p9`, { session });
+    await f.adopt(from, `w${i}:p9`);
+    await more(`w${i}:p9`);
+    await f.quit(`w${i}:p2`);
+  }
+  assert.equal(f.times('再加上注销'), 2);
+});
+
+test('an agent whose conversation goes on in another chat is another agent to one that it asked there', async (t) => {
   const f = await readoptFixture(t);
   f.start('w2:p1');
   await f.adopt('评审群', 'w2:p1');
-  const delegated = await delegate(f, 'w2:p1');
   const { topicId: asked } = await f.api.run(f.m, 'ask', {
     agent: 'w2:p1',
     chat: '个人助手',
@@ -157,37 +187,10 @@ test('the agent goes on with what it asked and delegated in a topic of a group f
     text: '请评审',
   });
   await f.settle();
-  f.endTurn('a3', '没有问题');
-  await f.commit();
   await f.quit('w2:p1');
   f.start('w2:p7');
   await f.adopt('私聊', 'w2:p7');
-  assert.equal(f.times('没有问题'), 1);
-
-  await f.api.run(f.m, 'delegate', { agent: 'w2:p7', topic: delegated, text: '再加上注销' });
   await f.api.run(f.m, 'continue', { agent: 'w2:p7', topic: asked, text: '再看一遍' });
   await f.settle();
-  // Its messages come from the agent that asked, not from another one.
-  assert.equal(f.prompts('a3').at(-1), '[发起话题的 Agent] 再看一遍');
-  await report(f, '注销也加好了');
-  f.endTurn('a3', '第二遍也没有问题');
-  await f.commit();
-  assert.deepEqual([f.times('注销也加好了'), f.times('第二遍也没有问题')], [1, 1]);
-  assert.equal(promptsOf(f).filter((p) => p.includes('注销也加好了')).length, 1);
-});
-
-test('an agent that is not the delegator may not extend a delegation: one of another conversation, and one in a group for what was delegated in the direct chat', async (t) => {
-  const f = await readoptFixture(t);
-  f.start('w2:p1');
-  await f.adopt('私聊', 'w2:p1');
-  const id = await delegate(f, 'w2:p1');
-  await f.quit('w2:p1');
-  const more = (ref: string) => f.api.run(f.m, 'delegate', { agent: ref, topic: id, text: '再加上注销' });
-  f.start('w2:p2', { session: 's-other' });
-  await f.adopt('私聊', 'w2:p2');
-  await assert.rejects(more('w2:p2'), /不是你交办的/);
-  f.start('w2:p7');
-  await f.adopt('评审群', 'w2:p7');
-  await assert.rejects(more('w2:p7'), /不是你交办的/);
-  assert.equal(f.prompts('a2').length, 1);
+  assert.match(f.prompts('a2').at(-1)!, /^\[来自话题「.+」的 Agent\] 再看一遍$/);
 });

@@ -1463,8 +1463,6 @@ Claude 在 auto 模式下由分类器直接放行或拒绝大多数操作，仍�
 
 **告诉所有者。** 东西留下来时记 `held.tellAt`（10 分钟以后），到时由 `tick` 说一次，说成了记 `held.told`；线程和私聊都没发出去时过 10 分钟再试。
 
-**交办方是谁。** `norn task delegate --topic` 和 `norn task ask --topic` 认的是同一段对话，不是同一个话题 ID：调用方的话题就是当时交办、提问的那个，或者那个话题已经结束、它的对话现在在调用方的话题里，而且那边的东西能转过来（`AdoptedConversations.standsFor`，和 `passOn` 同一条规则）。
-
 ### `/stop` 和斜杠命令的实现
 
 `/stop` 在 `topics/lifecycle.ts`（`Lifecycle.stop` / `stopChat`），排在话题队列里，先读一次会话的状态（`Topics.statusOf`），会话为 `working`、`waiting` 或 `stuck` 时才调用 `Sessions.interrupt`，由运行时执行 `agent send-keys <pane> esc`；别的状态回复「Agent 当前空闲，无需停止」。话题没有打开的会话时，`/stop` 不处理（`Topics.take`）。等待运行时确认时会释放话题队列。确认只处理发出中断时的执行过程卡片，新一轮的输入、回复和卡片不受影响。按[会话层的中断规则](sessions.md)，当前轮次立即处理轮末事件，省略上游错误。

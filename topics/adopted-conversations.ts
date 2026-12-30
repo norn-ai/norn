@@ -37,15 +37,6 @@ export class AdoptedConversations {
     return t.state === 'closed' && !t.going && Boolean(t.adopted?.kind && t.machineId && t.conversation);
   }
 
-  // Whether open topic self has the conversation of the topic with id id, so that it may do what only that topic may: it is that topic, or
-  // that topic ended and what comes for it goes to self (see passOn).
-  async standsFor(self: Topic, id: string) {
-    if (self.id === id) return true;
-    const from = this.#topics.find(id);
-    if (!from || !this.waits(from)) return false;
-    return (await this.#openOf(conversationOf(from))).includes(self) && this.#mayTake(from, self);
-  }
-
   // The ended topic of binding b in which conversation goes on when an agent on it is adopted there: the one that ended last. There is none
   // while an open topic has the conversation, since the process that this topic holds is alive and the topic stays its own, and none when
   // the root message of that topic was withdrawn, since nothing can be posted under it.
