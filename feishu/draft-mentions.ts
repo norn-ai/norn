@@ -1,9 +1,10 @@
-import type { Mention } from '../capabilities/owner-channel.ts';
+import { senderToMention } from './outbound-cards.ts';
+import type { Address, Body } from './outbound-cards.ts';
+import type { Mention, OwnerMessage } from '../capabilities/owner-channel.ts';
 
-// Whom the text of a draft mentions, and where. Everything that has to know goes by this one reading: the check of a new draft, which people
-// a text that the owner changed still mentions, whom a reply mentions besides, and the message for Feishu's own API. What people get is then
-// what the owner confirmed. The owner channel reads the texts that it sends itself; it finds every place that is found here, so that a draft
-// is only refused where the channel would refuse it too, or would break a link.
+// Whom the text of a draft mentions, and where, as Feishu's own API sends it. Everything that has to know goes by this one reading: the check
+// of a new draft, which people a text that the owner changed still mentions, whom a reply mentions besides, and the message itself. What
+// people get is then what the owner confirmed. The owner channel reads the texts that it sends itself, by rules of its own.
 
 // The place from the @ at at to end, after the name of person.
 export type MentionPlace = { at: number; end: number; person: Mention };
@@ -52,6 +53,23 @@ export function mentionsIn(text: string, people: Mention[], answered?: Mention):
     if (named.every((p) => p.id === person.id)) places.push({ at, end, person });
   }
   return places;
+}
+
+// Why nobody can tell for sure whom the draft mentions, for the agent that drafts it and for its owner; nothing when each of its people is
+// named in a place that can mean nobody else. The sender of the message that it answers counts as one of them, who has an id and a name too.
+export function unclearMention(draft: { to: Address; body: Body; quoted?: OwnerMessage }): string | undefined {
+  const { text, mentions } = draft.body;
+  const sender = draft.quoted?.sender;
+  const everybody = [...mentions, ...(sender?.name ? [sender] : [])];
+  const places = mentionsIn(text, mentions, senderToMention(draft));
+  for (const { id, name } of mentions) {
+    const alias = everybody.find((p) => p.id === id && p.name !== name);
+    if (alias) return `要 @ 的人里，${name} 和 ${alias.name} 的 ID 相同，一个人只能有一个名字`;
+    if (everybody.some((p) => p.name === name && p.id !== id))
+      return `要 @ 的人里不止一个人叫 ${name}，正文里的 @${name} 分不清是谁`;
+    if (!places.some(({ person }) => person.id === id))
+      return `官方接口认不出正文里的 @${name}：名字后面要有空格或标点，也不能写在链接、邮箱或代码里`;
+  }
 }
 
 // The line that opens a block of code, also in a list or a quote, and its fence. What follows a fence of ` has none, or it is code in the line.

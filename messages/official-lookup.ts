@@ -1,4 +1,3 @@
-import { mentionsIn } from '../feishu/draft-mentions.ts';
 import type { App } from '../feishu/contracts.ts';
 import { senderToMention } from '../feishu/outbound-cards.ts';
 import type { Address, Body } from '../feishu/outbound-cards.ts';
@@ -154,10 +153,7 @@ export class OfficialLookup {
     const { app, body } = wanted;
     const people: Somebody[] = [];
     let members: Somebody[] | undefined;
-    const places = mentionsIn(body.text, body.mentions, senderToMention(wanted));
     for (const { id, name } of body.mentions) {
-      // A new draft is refused for this (see Messages.checked), but one from before that check can still wait.
-      if (!places.some(({ person }) => person.id === id)) throw Error(`正文里的 @${name} 对不上唯一的人`);
       const known = this.#known(app, 'user', id);
       if (known) {
         people.push({ id: known, name });

@@ -281,14 +281,6 @@ export function fixture(
     attach: (messageId: string, a = appA) => ask('attach', { messageId }, a),
     draft: async (op: 'reply' | 'send', request: object, a = appA) =>
       (await ask(op, { ...(op === 'send' && { chatId: 'chat-1' }), text: '正文', ...request }, a)).delivery.id,
-    // A draft to the chat as a version before this one took it, which may say what is refused by now.
-    async oldDraft(body: object, to: object = chat) {
-      const { tasks } = running;
-      const task = store.links.ensureFor('topic-a', '整理一下周报', tasks);
-      const { id } = await tasks.deliver(tasks.addOutput(task, body).id, { sink: 'as-owner', to });
-      await flush();
-      return id;
-    },
     // The owner sends what the web page shows of the draft now; resolves to why it did not go out, or nothing when it did.
     async send(id: string, text?: string): Promise<string | undefined> {
       const version = await versionOf(id);

@@ -358,12 +358,11 @@ const unmatched: Record<string, Case> = {
   },
   'the one who has the name is known as somebody else': {
     reason: /群成员里没有找到 赵六/,
-    op: 'reply',
     request: mention,
-    given: async (f) => {
-      f.message('m1');
-      await f.attach('m1');
-    },
+    given: (f) =>
+      void f.running.ids.record({ app: 'cli_a', channel: 'fake-chat' }, [
+        { kind: 'user', id: 'u-zhao', official: 'ou_a_zhao', foundBy: 'sender' },
+      ]),
   },
   'the text does not fit into one message of Feishu': {
     reason: /正文太长/,
@@ -620,24 +619,60 @@ test('a message that was taken for another one is not answered later on, though 
   );
 });
 
-test('a draft names each person in a place of its own; one from before that does not is not guessed at', async (t) => {
-  const f = fixture(t);
-  const namesake = [...mention.mentions, { id: 'u-2', name: '赵六' }];
-  const refusals: [object, RegExp][] = [
-    [{ ...mention, text: '@赵六看一下' }, /正文里的 @赵六/],
-    [{ ...mention, text: '看 https://example.org/@赵六' }, /正文里的 @赵六/],
-    [{ ...mention, mentions: namesake }, /不止一个人叫 赵六/],
-  ];
-  for (const [request, reason] of refusals) await assert.rejects(f.draft('send', request), reason);
-  for (const body of [
-    { ...mention, text: '@赵六六 看一下' },
-    { ...mention, mentions: namesake },
-  ]) {
-    const id = await f.oldDraft(body);
-    await sendThroughChannel(f, id, /正文里的 @赵六 对不上唯一的人/);
-  }
-  nothingBy(f, 'official');
-});
+// Drafts of which nobody can tell for sure whom they mention, and why. The last ones answer a message of 赵六, who is u-zhao for the channel.
+const unclear: Record<
+  string,
+  { op?: 'reply'; text: string; mentions: { id: string; name: string }[]; reason: RegExp }
+> = {
+  'the name goes on': { ...mention, text: '@赵六请看', reason: /认不出正文里的 @赵六：名字后面要有空格或标点/ },
+  'the name is in a link': { ...mention, text: '看 https://example.org/@赵六', reason: /认不出正文里的 @赵六/ },
+  'two people have the name': {
+    ...mention,
+    mentions: [...mention.mentions, { id: 'u-2', name: '赵六' }],
+    reason: /不止一个人叫 赵六/,
+  },
+  'one person has two names': {
+    text: '@赵六 和 @孙七',
+    mentions: ['赵六', '孙七'].map((name) => ({ id: 'u-zhao', name })),
+    reason: /赵六 和 孙七 的 ID 相同/,
+  },
+  'the sender of the message has the name': { op: 'reply', ...mention, reason: /不止一个人叫 赵六/ },
+  'the sender of the message is named otherwise': {
+    op: 'reply',
+    text: '@孙七 看',
+    mentions: [{ id: 'u-zhao', name: '孙七' }],
+    reason: /孙七 和 赵六 的 ID 相同/,
+  },
+};
+for (const [name, { op = 'send', text, mentions, reason }] of Object.entries(unclear))
+  test(`${name}: a draft that would go out by Feishu is refused, and one for the channel is taken as ever`, async (t) => {
+    const request = { text, mentions, ...(op === 'reply' && { messageId: 'm1' }) };
+    const f = fixture(t);
+    f.message('m1');
+    await f.attach('m1');
+    await assert.rejects(f.draft(op, request), reason);
+    // Its docs can only be opened through the channel.
+    const forDocs = { ...request, text: text + ' https://example.org/doc', docAccess: 'view' };
+    assert.equal(await f.send(await f.draft(op, forDocs)), undefined);
+    nothingBy(f, 'official');
+
+    const g = fixture(t, { logins: [] });
+    g.message('m1');
+    await g.attach('m1');
+    const [now, later] = [await g.draft(op, request), await g.draft(op, request)];
+    assert.equal(await g.send(now), undefined);
+    assert.equal(g.receipt(now).notOfficial, undefined);
+    // Somebody logs in, and nothing is guessed about the one that waits.
+    g.running.changeLogins([login(appA)]);
+    await g.restart();
+    const { notes } = (await g.running.messages.waitingDrafts()).items[0];
+    assert.match(notes![0], /^发送走所有者通道：/);
+    assert.match(notes![0], reason);
+    assert.equal(await g.send(later), undefined);
+    const sent = g.channel.asked.slice(-2).map(({ params }) => [params.text, params.mentions]);
+    assert.deepEqual(sent, Array(2).fill([agentPrefix + text, mentions]));
+    nothingBy(g, 'official');
+  });
 test('a text that the owner changed mentions only whom it still names in full', async (t) => {
   const both = [
     { id: 'u-zhao', name: '赵六' },

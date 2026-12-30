@@ -120,7 +120,7 @@ type Deps = {
   updateCard: Platforms['updateCard'];
   outbox: Outbox;
   prefix: boolean;
-  routes: Pick<Routes, 'open' | 'expected'>;
+  routes: Pick<Routes, 'open' | 'expected' | 'unclear'>;
   now?: () => number;
 };
 // An error with a code, which the route of the judgment answers with.
@@ -254,7 +254,7 @@ export class Messages {
       replyTo: messageId,
       ...(inThread && { thread: true }),
     };
-    const { files, ...body } = this.checked(request, { to: address, quoted });
+    const { files, ...body } = this.checked(request);
     const judging = await this.held(t);
     const delivery = await this.draft(task, address, body, { topic: t.title, judging }, files, quoted);
     return { delivery, ...(judging && { judging }) };
@@ -315,7 +315,8 @@ export class Messages {
   }
   // Adds body as an output of task, with files as its attachments, and delivers it to as-owner at address, whose policy leaves it awaiting;
   // its card, which shows the title of topic, is drawn from the journal: held for the judgment first when judging says so (see held). A card
-  // that would not fit is refused before anything is recorded. The bytes of files go into the outbox, and out again when no draft is made; a
+  // that would not fit is refused before anything is recorded, and so is a text of which nobody can tell for sure whom it mentions, when the
+  // draft would go out by Feishu's own API (see Routes.unclear). The bytes of files go into the outbox, and out again when no draft is made; a
   // card that Feishu refuses rejects the delivery again (see view), which removes them.
   async draft(
     task: string,
@@ -330,6 +331,8 @@ export class Messages {
       sized = files.map((f) => ({ kind: f.kind, name: f.name, size: f.bytes.length }));
     const whole = { ...body, ...(files.length && { attachments: sized.map((a) => ({ ...a, id: anyId })) }) };
     const app = this.appOfTask(task);
+    const unclear = this.deps.routes.unclear({ app, confirmed: true, quoted, to, body: whole });
+    if (unclear) throw Error(unclear);
     if (!this.cardFits(to, whole, { title: topic, app }, quoted)) throw Error(`${cardTooLong}后重新提交`);
     const attachments: Attachment[] = sized.map((a, i) => ({ ...a, id: this.deps.outbox.put(files[i].bytes) }));
     const { tasks } = this.deps;
@@ -1050,10 +1053,10 @@ export class Messages {
       throw refused('invalid_request', cardTooLong);
     return changed;
   }
-  // The text and mentions of a new draft, its images and files with their bytes, and its doc access; reply has where a reply goes and what it
-  // quotes. Whitespace-only text is empty, the text must name everybody whom the draft mentions (see mentionsIn), every image must be one
-  // that Feishu shows as a picture, and a doc access needs a link.
-  checked(request: MessageRequest, reply?: { to: Address; quoted: OwnerMessage }) {
+  // The text and mentions of a new draft, its images and files with their bytes, and its doc access. Whitespace-only text is empty, every
+  // mention must be visible as @<name> in the text, every image must be one that Feishu shows as a picture, and a doc access needs a link.
+  // Whether it is clear whom the text mentions depends on where the draft goes (see draft).
+  checked(request: MessageRequest) {
     const { text } = request;
     if (typeof text !== 'string' || !text.trim()) throw Error('正文不能为空');
     const given = request.mentions ?? [];
@@ -1063,16 +1066,7 @@ export class Messages {
     )
       throw Error('提及的人无效，每项都要是 {id,name}');
     const mentions = given.map((m) => ({ id: m.id, name: m.name }));
-    const places = mentionsIn(text, mentions, reply && senderToMention({ ...reply, body: { text, mentions } }));
-    for (const { id, name } of mentions) {
-      if (!text.includes('@' + name)) throw Error(`正文里没有 @${name}`);
-      if (mentions.some((other) => other.name === name && other.id !== id))
-        throw Error(`要 @ 的人里不止一个人叫 ${name}，正文里的 @${name} 分不清是谁`);
-      if (!places.some(({ person }) => person.id === id && person.name === name))
-        throw Error(
-          `正文里的 @${name} 不会提醒对方：名字后面接着别的字，或者写在链接、邮箱、代码里；请单独写出 @${name}`,
-        );
-    }
+    for (const { name } of mentions) if (!text.includes('@' + name)) throw Error(`正文里没有 @${name}`);
     const uploads = request.attachments ?? [];
     if (!Array.isArray(uploads)) throw Error('附件无效');
     const files = uploads.map((u) => {

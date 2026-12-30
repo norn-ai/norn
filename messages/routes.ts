@@ -4,6 +4,7 @@ import type { App } from '../feishu/contracts.ts';
 import type { Address, Attachment, Body } from '../feishu/outbound-cards.ts';
 import type { Account, OwnerMessages, Somebody } from '../feishu/owner-messages.ts';
 import type { OwnerMessage } from '../capabilities/owner-channel.ts';
+import { unclearMention } from '../feishu/draft-mentions.ts';
 import { senderToMention } from '../feishu/outbound-cards.ts';
 import type { OfficialLookup } from './official-lookup.ts';
 import type { Outbox, Route } from './outbox.ts';
@@ -46,6 +47,16 @@ export class Routes {
   }
   // The way that draft takes when the owner sends it now, unless what the official way needs cannot be had (see prepare).
   expected(draft: Draft): Expected {
+    const reason = this.unclear(draft);
+    return reason === undefined ? this.#asMentioned(draft) : { by: 'channel', reason: explained(reason) };
+  }
+  // Why draft cannot go out by Feishu's own API as its text names the people to mention, when nothing else that shows by now is in the way: the
+  // agent that drafts it can write it otherwise. The channel, which reads the text itself, takes it either way.
+  unclear(draft: Draft): string | undefined {
+    return this.#asMentioned(draft).by === 'official' ? unclearMention(draft) : undefined;
+  }
+  // The way of draft, provided that it is clear whom its text mentions.
+  #asMentioned(draft: Draft): Expected {
     const { app } = draft;
     const account = app && this.#deps.account(app);
     // Each message that an app sends as the owner has to be confirmed by them, and only the channel opens docs, by its own ids.
