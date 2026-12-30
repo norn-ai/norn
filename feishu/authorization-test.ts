@@ -185,11 +185,12 @@ function fixture(t: TestContext) {
       .readdirSync(f.dir)
       .filter((name) => name.startsWith('owner-logins'))
       .map((name) => path.join(f.dir, name));
-  // Makes replacing file fail until the returned function is called, as on a full or read-only disk.
-  const failReplacing = (file: string) => {
+  // Makes replacing a file fail until the returned function is called, as on a full or read-only disk.
+  const failReplacing = (broken: string) => {
     const { renameSync } = fs;
     const mocked = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
-      if (to === file) throw Error(leaked);
+      // Whatever goes wrong with the credentials file, its error is not passed on.
+      if (to === broken) throw Error(broken === file ? leaked : 'EIO: i/o error, rename');
       renameSync(from, to);
     });
     return () => mocked.mock.restore();
@@ -591,6 +592,76 @@ test('an app that is being removed is not connected again by a change that was a
   await Promise.all([platforms.remove(a.id), assert.rejects(platforms.setEnabled(a, true), /应用不存在/)]);
   assert.deepEqual(fake.connected, []);
   assert.deepEqual(store.data.apps, []);
+});
+
+// An app and its login are in two files. When either cannot be written, neither changes.
+for (const broken of ['owner-logins.json', 'state.json']) {
+  for (const change of ['removed', 'edited']) {
+    test(`an app that cannot be ${change} because of ${broken} stays as it was and can be ${change} again`, async (t) => {
+      const { a, login, logins, platforms, permissions, store, fake, dir, crash, credentialFiles, failReplacing } =
+        fixture(t);
+      await login();
+      // Only a disabled app can be edited.
+      if (change === 'removed') await platforms.setEnabled(a, true);
+      permissions.start(a, 'bot');
+      await setImmediate();
+      const before = structuredClone(a);
+      const connected = [...fake.connected];
+      const apply = () =>
+        change === 'removed' ? platforms.remove(a.id) : platforms.saveApp({ ...a, appId: 'cli_changed' });
+
+      const repair = failReplacing(path.join(dir, broken));
+      await assert.rejects(apply());
+      assert.deepEqual(store.data.apps, [before]);
+      assert.equal(await logins.accessToken(a.id), 'private-access-1');
+      assert.deepEqual(fake.connected, connected);
+      assert.equal(permissions.status()?.status, 'pending');
+      repair();
+      assert.deepEqual(new Store(dir).data.apps, [before]);
+      assert.equal(await crash().accessToken(a.id), 'private-access-1');
+
+      await apply();
+      assert.deepEqual(
+        new Store(dir).data.apps.map((x) => x.appId),
+        change === 'removed' ? [] : ['cli_changed'],
+      );
+      assert.equal(logins.summary(a), undefined);
+      assert.deepEqual(fake.connected, []);
+      assert.equal(permissions.status()?.status, 'cancelled');
+      for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+    });
+  }
+}
+test('an app that cannot be added because it cannot be saved can be added again', async (t) => {
+  const { platforms, store, failReplacing } = fixture(t);
+  const other = { name: '另一个', appId: 'cli_other', appSecret: 'private-secret', allowedUsers: ['ou_owner'] };
+  const repair = failReplacing(store.file);
+  await assert.rejects(platforms.saveApp(other));
+  assert.equal(store.data.apps.length, 1);
+  repair();
+  await platforms.saveApp(other);
+  assert.equal(store.data.apps.length, 2);
+});
+test('an app whose new state cannot be saved is neither disabled nor enabled', async (t) => {
+  const { a, platforms, store, fake, failReplacing } = fixture(t);
+  await platforms.setEnabled(a, true);
+  const repair = failReplacing(store.file);
+  await assert.rejects(platforms.setEnabled(a, false));
+  assert.equal(platforms.status(a).connection, 'connected');
+  repair();
+  await platforms.setEnabled(a, false);
+  assert.deepEqual(fake.connected, []);
+  // The disk fails after the connection stands, when only the new state is left to save.
+  const { info } = fake;
+  let repairAgain = () => {};
+  fake.info = async () => {
+    repairAgain = failReplacing(store.file);
+    return info();
+  };
+  await assert.rejects(platforms.setEnabled(a, true));
+  repairAgain();
+  assert.equal(a.enabled, false);
+  assert.deepEqual(fake.connected, []);
 });
 
 test('a renewed login that could not be saved is not used until it is, and its refresh token is not exchanged twice', async (t) => {

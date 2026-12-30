@@ -749,10 +749,18 @@ export class Platforms {
     }
   }
 
-  private changed(id: string) {
+  // Saves a change of the apps that was already made in memory and concerns app id, together with its login, which the change may end.
+  // When one of them cannot be saved, undo takes the change back, so that nothing changed and the owner can try again. The caller touches
+  // the connection only after this.
+  private commit(id: string, undo: () => void) {
+    try {
+      this.ownerLogins.changed(id, () => this.store.save());
+    } catch (e) {
+      undo();
+      throw e;
+    }
     const grant = this.permissions.status();
     if (grant?.appId === id) this.permissions.cancel(grant.id);
-    this.ownerLogins.changed(id);
   }
 
   // Takes the secret that Feishu returned for app a in place of the one it has. The secret is stored at once, since the old one may be void
@@ -784,23 +792,32 @@ export class Platforms {
       throw Error('该应用下还有会话绑定，不能更换 App ID，请新建应用');
     const a = normalizeApp(b, old);
     if (this.store.data.apps.some((x) => x.id !== a.id && x.appId === a.appId)) throw Error('该应用已添加');
-    if (old) Object.assign(old, a);
-    else this.store.data.apps.push(a);
-    this.changed(a.id);
+    if (old) {
+      const before = { ...old };
+      Object.assign(old, a);
+      this.commit(a.id, () => Object.assign(old, before));
+    } else {
+      const { apps } = this.store.data;
+      this.store.data.apps = [...apps, a];
+      this.commit(a.id, () => (this.store.data.apps = apps));
+    }
     await this.stop(a.id);
-    this.store.save();
     return a;
   }
   setEnabled(a: App, enabled: boolean) {
     return this.inTurn(a, async () => {
-      if (enabled) {
-        await this.start(a);
-        a.enabled = true;
-      } else {
-        a.enabled = false;
-        await this.stop(a.id);
+      const before = a.enabled;
+      try {
+        if (enabled) await this.start(a);
+        a.enabled = enabled;
+        this.store.save();
+      } catch (e) {
+        a.enabled = before;
+        // A connection must not stand while the app stays disabled. One that failed keeps its error, which the console shows.
+        if (!before && this.runtime.get(a.id)?.state !== 'error') await this.stop(a.id);
+        throw e;
       }
-      this.store.save();
+      if (!enabled) await this.stop(a.id);
     });
   }
   setUnboundGroups(id: string, groups: unknown) {
@@ -823,11 +840,16 @@ export class Platforms {
     const a = this.app(id);
     return this.inTurn(a, async () => {
       if (this.store.data.bindings.some((x) => x.appId === id)) throw Error('请先移除该应用的会话绑定');
-      this.store.data.apps = this.store.data.apps.filter((x) => x !== a);
-      this.changed(id);
+      const { apps } = this.store.data;
+      this.store.data.apps = apps.filter((x) => x !== a);
+      this.commit(id, () => (this.store.data.apps = apps));
       await this.stop(id);
-      this.store.save();
-      fs.rmSync(this.avatarFile(id), { force: true });
+      try {
+        fs.rmSync(this.avatarFile(id), { force: true });
+      } catch (e) {
+        // The app is gone by now, so this is no reason to report that removing it failed.
+        this.store.log('应用信息', `${a.name}：头像未删除，${e.message}`, 'error');
+      }
     });
   }
   async dispose(channel: LarkChannel) {

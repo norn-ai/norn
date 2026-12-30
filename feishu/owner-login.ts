@@ -234,12 +234,24 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     }
   }
 
-  changed(id: string) {
+  // Saves a change of app id, which save does, and deletes the login if it does not fit the changed app. Both happen or neither: when one
+  // of them fails, this throws and the login is as before.
+  changed(id: string, save: () => void) {
     const login = this.logins.get(id);
-    if (login && !matches(login, this.app(id))) {
-      this.replace(id);
-      this.forgetFlow(id);
-    } else if (this.active()?.appId === id) this.cancel(this.current!.view.id);
+    const ended = login && !matches(login, this.app(id));
+    if (ended) this.replace(id);
+    try {
+      save();
+    } catch (e) {
+      if (ended) {
+        this.logins.set(id, login);
+        this.unsaved.add(id);
+        this.retrySave();
+      }
+      throw e;
+    }
+    if (ended) this.forgetFlow(id);
+    else if (this.active()?.appId === id) this.cancel(this.current!.view.id);
   }
 
   private token(a: App, grant: Record<string, string>, signal: AbortSignal) {
