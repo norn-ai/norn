@@ -5,6 +5,18 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 const run = promisify(execFile);
 
+// The file of the durable runtime tests that holds the tests whose title starts with title.
+export function durableSuite(title) {
+  const dir = path.resolve(import.meta.dirname, '../runtimes/herdr');
+  const found = fs.readdirSync(dir).filter((file) => {
+    if (!/^durable-runtime-.*-test\.ts$/.test(file)) return false;
+    const source = fs.readFileSync(path.join(dir, file), 'utf8');
+    return [...source.matchAll(/^\s*test\(\s*['`]([^'`$]*)/gm)].some(([, name]) => name.startsWith(title));
+  });
+  if (found.length !== 1) throw Error('expected one durable runtime suite for ' + title + ', found ' + found.join(' '));
+  return 'runtimes/herdr/' + found[0];
+}
+
 // Resolve the selected assertion against the unmodified suite, so moving a
 // test doesn't invalidate the list. Reject ambiguous or missing selectors.
 function assertionLocation(dir, suite, title, selector) {
