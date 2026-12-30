@@ -98,7 +98,8 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
     })),
   );
   store.save();
-  const saveLogins = (list: object[]) => fs.writeFileSync(path.join(dir, 'owner-logins.json'), JSON.stringify(list));
+  const saveLogins = (list: object[]) =>
+    fs.writeFileSync(path.join(dir, 'owner-logins.json'), JSON.stringify({ revision: 1, logins: list }));
   if (logins.length) saveLogins(logins);
   const feishu = new FakeMessageApi(() => clock);
   feishu.members.oc_1 = [zhao, sun];

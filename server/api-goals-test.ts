@@ -96,6 +96,12 @@ test('goals HTTP requires bearer for every operation, keyed imports, retries, un
   assert.deepEqual(first.links, input.links);
   assert.deepEqual(first.todos[0].options, ['继续', '暂停']);
   const goalId = first.id;
+  assert.equal(first.places[0].label, undefined);
+  store.label({ owner: true }, goalId, 't', '主要开发');
+  const named = (await call()).data.goals[0];
+  assert.equal(named.places[0].label, '主要开发');
+  assert.equal(named.labels, undefined);
+  assert.equal(named.updatedAt, first.updatedAt);
   const done = await repeat('/todos/done', { goalId, todoId: first.todos[0].id, answer: '继续' });
   assert.equal(done.group, 'waiting_other');
   assert.equal(done.todos.at(-1).done.answer, '继续');

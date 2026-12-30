@@ -6,7 +6,9 @@ import { setImmediate } from 'node:timers/promises';
 import type { RegisterAppOptions, RegisterAppResult } from '@larksuite/channel';
 import { fakeChannel, platformFixture, registered } from '../testing/fixtures.ts';
 import { Store } from '../server/storage.ts';
+import { isRecord } from '../store/core.ts';
 import { OwnerLogins } from './owner-login.ts';
+import { botScopes } from './permissions.ts';
 import { normalizeApp } from './platform.ts';
 
 const owner = [
@@ -42,20 +44,22 @@ function fixture(t: TestContext) {
     openId: 'ou_owner',
     name: '示例用户',
     poll: [] as string[],
+    confirmUrl: 'https://open.feishu.cn/confirm?user_code=test',
     initial: tokens(1),
     renew: async (): Promise<unknown> => tokens(2),
     requests: [] as Request[],
     options: undefined as RegisterAppOptions | undefined,
     connections: [] as string[],
     refreshes: [] as string[],
+    used: new Set<string>(),
     codes: [] as string[],
     checks: [] as string[],
     connect: async () => {},
-    disconnected: [] as string[],
-    info: () => ({ code: 0, bot: { open_id: 'ou_bot' }, data: { items: registered } }),
+    // The secrets of the connections that stand.
+    connected: [] as string[],
+    info: async () => ({ code: 0, bot: { open_id: 'ou_bot' }, data: { items: registered } }),
   };
-  const fetch: typeof globalThis.fetch = async (url, init) => {
-    const r = new Request(url, init);
+  const answer = async (r: Request) => {
     fake.requests.push(r);
     const { pathname } = new URL(r.url);
     if (pathname.endsWith('/tenant_access_token/internal')) {
@@ -84,8 +88,13 @@ function fixture(t: TestContext) {
     if (pathname.endsWith('/authen/v2/oauth/token')) {
       const data = await r.formData();
       if (data.get('grant_type') === 'refresh_token') {
-        fake.refreshes.push(String(data.get('refresh_token')));
-        return Response.json(await fake.renew());
+        const token = String(data.get('refresh_token'));
+        fake.refreshes.push(token);
+        // Feishu exchanges a refresh token once.
+        if (fake.used.has(token)) return Response.json({ code: 20073, error: 'invalid_grant' }, { status: 400 });
+        const renewed = await fake.renew();
+        if (isRecord(renewed) && renewed.access_token) fake.used.add(token);
+        return Response.json(renewed);
       }
       assert.equal(data.get('device_code'), 'private-device');
       assert.equal(data.get('grant_type'), 'urn:ietf:params:oauth:grant-type:device_code');
@@ -96,27 +105,41 @@ function fixture(t: TestContext) {
       return Response.json({ code: 0, data: { open_id: fake.openId, name: fake.name } });
     throw Error('unexpected request');
   };
+  // Like the real fetch, it gives up as soon as its signal aborts.
+  const fetch: typeof globalThis.fetch = (url, init) => {
+    const r = new Request(url, init);
+    const aborted = new Promise<never>((_, reject) =>
+      init!.signal!.addEventListener('abort', () => reject(Error('aborted')), { once: true }),
+    );
+    return Promise.race([answer(r), aborted]);
+  };
   const f = platformFixture({
     fetch,
     register: async (o) => {
       fake.options = o;
-      o.onQRCodeReady({ url: 'https://open.feishu.cn/confirm?user_code=test', expireIn: 3600 });
+      o.onQRCodeReady({ url: fake.confirmUrl, expireIn: 3600 });
       return sdk.promise;
     },
-    channelFactory: (o) =>
-      fakeChannel({
+    channelFactory: (o) => {
+      const secret = o.appSecret!;
+      let connected = false;
+      return fakeChannel({
         on() {},
         onRawEvent() {},
         disconnect: async () => {
-          fake.disconnected.push(o.appSecret!);
+          connected = false;
+          fake.connected = fake.connected.filter((x) => x !== secret);
         },
         connect: async () => {
-          fake.connections.push(o.appSecret!);
+          fake.connections.push(secret);
           await fake.connect();
+          connected = true;
+          fake.connected.push(secret);
         },
-        getConnectionStatus: () => ({ state: 'connected' }),
+        getConnectionStatus: () => (connected ? { state: 'connected' } : undefined),
         rawClient: { request: async () => fake.info() },
-      }),
+      });
+    },
   });
   const a = normalizeApp({
     name: '测试',
@@ -146,12 +169,31 @@ function fixture(t: TestContext) {
     await logins.current!.done;
     assert.equal(logins.status()?.status, 'completed');
   };
-  const restart = () => {
-    logins.stop();
-    const store = new Store(f.dir);
-    const next = new OwnerLogins(store.feishu, fetch);
+  // The logins as a control plane finds them that starts after this one crashed.
+  const crash = () => {
+    const next = new OwnerLogins(new Store(f.dir).feishu, fetch);
     t.after(() => next.stop());
     return next;
+  };
+  const restart = async () => {
+    await logins.stop();
+    return crash();
+  };
+  // Every file of the state directory that holds a login.
+  const credentialFiles = () =>
+    fs
+      .readdirSync(f.dir)
+      .filter((name) => name.startsWith('owner-logins'))
+      .map((name) => path.join(f.dir, name));
+  // Makes replacing a file fail until the returned function is called, as on a full or read-only disk.
+  const failReplacing = (broken: string) => {
+    const { renameSync } = fs;
+    const mocked = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      // Whatever goes wrong with the credentials file, its error is not passed on.
+      if (to === broken) throw Error(broken === file ? leaked : 'EIO: i/o error, rename');
+      renameSync(from, to);
+    });
+    return () => mocked.mock.restore();
   };
   t.after(async () => {
     permissions.stop();
@@ -164,10 +206,25 @@ function fixture(t: TestContext) {
     assert.doesNotMatch(fs.readFileSync(f.store.file, 'utf8'), /private-(access|refresh|device|tenant)/);
     f.close();
   });
-  return { ...f, fake, sdk, a, permissions, logins, file, tick, begin, login, restart };
+  return {
+    ...f,
+    fake,
+    sdk,
+    a,
+    permissions,
+    logins,
+    file,
+    tick,
+    begin,
+    login,
+    crash,
+    restart,
+    credentialFiles,
+    failReplacing,
+  };
 }
 
-test('checks the identity, grant status and documented combinations for each capability', async (t) => {
+test('checks the identity, grant status and documented substitutes for each capability', async (t) => {
   const { fake, a, permissions } = fixture(t);
   fake.granted = [
     ...scopes(
@@ -192,16 +249,38 @@ test('checks the identity, grant status and documented combinations for each cap
     { key: 'bot', name: '收发消息', missing: [], granted: true },
     { key: 'owner', name: '以你的身份发送', missing: [{ scope: 'im:message', identity: 'user' }], granted: false },
   ]);
-  fake.granted = scopes(
-    ['im:message.history:readonly', 'im:message.group_msg', 'im:message:send', 'im:message:update'],
-    'tenant',
-  );
-  const missing = (await permissions.check(a)).groups[0].missing.map((m) => m.scope);
-  assert.ok(missing.includes('im:message.group_msg.include_bot:read'));
-  assert.ok(!missing.includes('im:message.group_at_msg:readonly'));
-  assert.ok(!missing.includes('im:message:readonly'));
-  assert.ok(!missing.includes('im:message:send_as_bot'));
   assert.equal(fake.requests[1].headers.get('authorization'), 'Bearer private-tenant');
+});
+
+test('an app is not reported as ready on the strength of scopes that Feishu does not document for every call it makes', async (t) => {
+  const { fake, a, permissions } = fixture(t);
+  // What a bot asks for when it is created, except for one permission, which the app has something similar to instead.
+  const missingWith = async (without: string, instead: string[]) => {
+    fake.granted = scopes([...botScopes().filter((s) => s !== without), ...instead], 'tenant');
+    return (await permissions.check(a)).groups[0].missing.map((m) => m.scope);
+  };
+  for (const [scope, instead] of [
+    // These read a chat and who may speak in it, but not the members of a group.
+    ['im:chat:readonly', ['im:chat.moderation:read', 'im:chat:read']],
+    // This lists messages and downloads files, but does not read a single message.
+    ['im:message:readonly', ['im:message.history:readonly']],
+    // Nothing says that these older scopes cover the messages that show the progress of a turn.
+    ['im:message:send_as_bot', ['im:message:send', 'im:message:update']],
+    // The documentation of the event names one scope alone for the messages of other bots.
+    ['im:message.group_msg.include_bot:read', ['im:message.group_msg', 'im:message.group_bot_msg:readonly']],
+    ['im:message.group_msg.include_bot:read', ['im:message.group_msg:readonly', 'im:message.group_bot_msg:readonly']],
+  ] as const)
+    assert.deepEqual(await missingWith(scope, [...instead]), [scope], instead.join(' + '));
+  for (const [scope, instead] of [
+    ['im:chat:readonly', 'im:chat'],
+    ['im:message.p2p_msg:readonly', 'im:message.p2p_msg'],
+    ['im:message.group_at_msg:readonly', 'im:message.group_msg'],
+    ['im:message:readonly', 'im:message'],
+    ['im:message:send_as_bot', 'im:message'],
+    ['im:message.reactions:write_only', 'im:message'],
+    ['im:resource', 'im:resource:upload'],
+  ])
+    assert.deepEqual(await missingWith(scope, [instead]), [], instead);
 });
 
 for (const status of ['granted', 'submitted', 'denied', 'expired', 'cancelled', 'error']) {
@@ -235,6 +314,17 @@ for (const status of ['granted', 'submitted', 'denied', 'expired', 'cancelled', 
     assert.doesNotMatch(JSON.stringify(store.data.logs), secrets);
   });
 }
+test('a permission link outside the open platform is refused instead of waiting for a confirmation', async (t) => {
+  const { a, permissions, fake } = fixture(t);
+  // The host of the login pages is only for logins.
+  for (const url of ['https://accounts.feishu.cn/confirm?user_code=test', 'https://open.example.com/confirm']) {
+    fake.confirmUrl = url;
+    permissions.start(a, 'bot');
+    await permissions.current!.done;
+    assert.equal(permissions.status()?.status, 'error');
+    assert.equal(permissions.status()?.url, undefined);
+  }
+});
 test('custom platforms only support checking, and errors cannot echo the request', async (t) => {
   const { a, fake, permissions, logins } = fixture(t);
   a.domain = 'https://open.example.com';
@@ -285,7 +375,7 @@ test('device login honors pending and slow_down, persists privately and survives
     valid: true,
     missing: [],
   });
-  assert.equal(await restart().accessToken(a.id), 'private-access-1');
+  assert.equal(await (await restart()).accessToken(a.id), 'private-access-1');
 });
 for (const [outcome, status] of Object.entries({
   access_denied: 'denied',
@@ -339,13 +429,13 @@ test('concurrent callers share rotation, keep the old credentials on no answer a
   fake.renew = async () => ({ code: 20073, error: 'invalid_grant', error_description: leaked });
   await assert.rejects(get(), /重新授权/);
   assert.equal(fake.refreshes.at(-1), 'private-refresh-2');
-  assert.equal(restart().summary(a)?.valid, false);
+  assert.equal((await restart()).summary(a)?.valid, false);
 });
 test('idle logins renew after downtime and periodically until stopped', async (t) => {
   const { a, fake, login, restart, tick } = fixture(t);
   await login();
   await tick(4 * day);
-  const next = restart();
+  const next = await restart();
   next.schedule();
   await setImmediate();
   assert.equal(await next.accessToken(a.id), 'private-access-2');
@@ -360,7 +450,7 @@ test('restart after refresh expiry asks for authorization without trying the exp
   const { a, login, restart, tick, fake } = fixture(t);
   await login();
   await tick(14 * day);
-  const next = restart();
+  const next = await restart();
   assert.equal(next.summary(a)?.valid, false);
   await assert.rejects(next.accessToken(a.id), /重新授权/);
   assert.deepEqual(fake.refreshes, []);
@@ -396,10 +486,21 @@ for (const change of ['appId', 'allowlist', 'delete', 'logout']) {
   });
 }
 
-test('rotation keeps serving on the old channel until the replacement connects and hides SDK errors', async (t) => {
+test('the secret that an app already has does not touch its connection', async (t) => {
+  const { a, platforms, fake, sdk, permissions } = fixture(t);
+  await platforms.setEnabled(a, true);
+  const channel = platforms.connected(a);
+  permissions.start(a, 'bot');
+  await setImmediate();
+  sdk.resolve({ client_id: a.appId, client_secret: 'private-secret' });
+  await permissions.current!.done;
+  assert.equal(permissions.status()?.status, 'submitted');
+  assert.equal(platforms.connected(a), channel);
+  assert.deepEqual(fake.connections, ['private-secret']);
+});
+test('a new secret replaces the connection, and a failed attempt with it is retried without showing it', async (t) => {
   const { a, platforms, fake, sdk, permissions, tick } = fixture(t);
   await platforms.setEnabled(a, true);
-  const old = platforms.connected(a);
   fake.connect = async () => {
     throw Error('private-rotated');
   };
@@ -407,31 +508,320 @@ test('rotation keeps serving on the old channel until the replacement connects a
   await setImmediate();
   sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
   await permissions.current!.done;
-  assert.equal(platforms.connected(a), old);
-  assert.deepEqual(fake.disconnected, ['private-rotated']);
+  assert.equal(platforms.status(a).connection, 'error');
+  assert.deepEqual(fake.connected, []);
   fake.connect = async () => {};
-  fake.info = () => {
+  fake.info = async () => {
     throw Error('private-rotated');
   };
   await tick(5000);
-  assert.notEqual(platforms.connected(a), old);
-  assert.deepEqual(fake.disconnected, ['private-rotated', 'private-secret']);
+  assert.equal(platforms.status(a).connection, 'connected');
+  assert.deepEqual(fake.connected, ['private-rotated']);
+});
+test('a disabled app takes a new secret without connecting, and uses it once it is enabled', async (t) => {
+  const { a, platforms, fake, sdk, permissions } = fixture(t);
+  // Checking the credentials opens a channel with the old secret, which must not be used any more.
+  await platforms.verify(a);
+  permissions.start(a, 'bot');
+  await setImmediate();
+  sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
+  await permissions.current!.done;
+  assert.deepEqual(fake.connections, []);
+  await platforms.setEnabled(a, true);
+  assert.deepEqual(fake.connections, ['private-rotated']);
+});
+// Enabling an app first connects it and then reads its bot. Each test below asks for another change at one of these points.
+for (const point of ['connecting', 'reading the bot'] as const) {
+  const enabling = (f: ReturnType<typeof fixture>) => {
+    const held = Promise.withResolvers<void>();
+    const { info } = f.fake;
+    if (point === 'connecting') f.fake.connect = () => held.promise;
+    else
+      f.fake.info = async () => {
+        await held.promise;
+        return info();
+      };
+    return { enabled: f.platforms.setEnabled(f.a, true), release: held.resolve };
+  };
+  test('a new secret while an app is being enabled leaves it enabled and connected: ' + point, async (t) => {
+    const f = fixture(t);
+    const { a, platforms, fake, sdk, permissions, dir } = f;
+    const { enabled, release } = enabling(f);
+    permissions.start(a, 'bot');
+    await setImmediate();
+    sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
+    await setImmediate();
+    release();
+    await Promise.all([enabled, permissions.current!.done]);
+    assert.equal(platforms.status(a).connection, 'connected');
+    assert.deepEqual(fake.connected, ['private-rotated']);
+    const [saved] = new Store(dir).data.apps;
+    assert.deepEqual([saved.enabled, saved.appSecret], [true, 'private-rotated']);
+  });
+  test('disabling, editing and removing an app wait until it is enabled: ' + point, async (t) => {
+    const f = fixture(t);
+    const { a, platforms, fake, store } = f;
+    const { enabled, release } = enabling(f);
+    await setImmediate();
+    const edited = assert.rejects(platforms.saveApp({ ...a, appId: 'cli_changed' }), /先停用/);
+    await setImmediate();
+    release();
+    await Promise.all([enabled, edited]);
+    assert.equal(a.appId, 'cli_example');
+    assert.deepEqual(fake.connected, ['private-secret']);
+    await platforms.setEnabled(a, false);
+
+    for (const change of ['disable', 'remove']) {
+      const { enabled, release } = enabling(f);
+      await setImmediate();
+      const changed = change === 'disable' ? platforms.setEnabled(a, false) : platforms.remove(a.id);
+      await setImmediate();
+      release();
+      await Promise.all([enabled, changed]);
+      assert.deepEqual(fake.connected, []);
+      assert.deepEqual(
+        store.data.apps.map((x) => x.enabled),
+        change === 'disable' ? [false] : [],
+      );
+    }
+  });
+}
+test('an app that is being removed is not connected again by a change that was asked for later', async (t) => {
+  const { a, platforms, fake, store } = fixture(t);
+  await platforms.setEnabled(a, true);
+  await Promise.all([platforms.remove(a.id), assert.rejects(platforms.setEnabled(a, true), /应用不存在/)]);
+  assert.deepEqual(fake.connected, []);
+  assert.deepEqual(store.data.apps, []);
 });
 
-test('a failed rename does not expose the new token or consume the same refresh token again', async (t) => {
-  const { login, logins, a, fake, tick, file } = fixture(t);
+// An app and its login are in two files. When either cannot be written, neither changes.
+for (const broken of ['owner-logins.json', 'state.json']) {
+  for (const change of ['removed', 'edited']) {
+    test(`an app that cannot be ${change} because of ${broken} stays as it was and can be ${change} again`, async (t) => {
+      const { a, login, logins, platforms, permissions, store, fake, dir, crash, credentialFiles, failReplacing } =
+        fixture(t);
+      await login();
+      // Only a disabled app can be edited.
+      if (change === 'removed') await platforms.setEnabled(a, true);
+      permissions.start(a, 'bot');
+      await setImmediate();
+      const before = structuredClone(a);
+      const connected = [...fake.connected];
+      const apply = () =>
+        change === 'removed' ? platforms.remove(a.id) : platforms.saveApp({ ...a, appId: 'cli_changed' });
+
+      const repair = failReplacing(path.join(dir, broken));
+      await assert.rejects(apply());
+      assert.deepEqual(store.data.apps, [before]);
+      assert.equal(await logins.accessToken(a.id), 'private-access-1');
+      assert.deepEqual(fake.connected, connected);
+      assert.equal(permissions.status()?.status, 'pending');
+      repair();
+      assert.deepEqual(new Store(dir).data.apps, [before]);
+      assert.equal(await crash().accessToken(a.id), 'private-access-1');
+
+      await apply();
+      assert.deepEqual(
+        new Store(dir).data.apps.map((x) => x.appId),
+        change === 'removed' ? [] : ['cli_changed'],
+      );
+      assert.equal(logins.summary(a), undefined);
+      assert.deepEqual(fake.connected, []);
+      assert.equal(permissions.status()?.status, 'cancelled');
+      for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+    });
+  }
+}
+test('an app that cannot be added because it cannot be saved can be added again', async (t) => {
+  const { platforms, store, failReplacing } = fixture(t);
+  const other = { name: '另一个', appId: 'cli_other', appSecret: 'private-secret', allowedUsers: ['ou_owner'] };
+  const repair = failReplacing(store.file);
+  await assert.rejects(platforms.saveApp(other));
+  assert.equal(store.data.apps.length, 1);
+  repair();
+  await platforms.saveApp(other);
+  assert.equal(store.data.apps.length, 2);
+});
+test('an app whose new state cannot be saved is neither disabled nor enabled', async (t) => {
+  const { a, platforms, store, fake, failReplacing } = fixture(t);
+  await platforms.setEnabled(a, true);
+  const repair = failReplacing(store.file);
+  await assert.rejects(platforms.setEnabled(a, false));
+  assert.equal(platforms.status(a).connection, 'connected');
+  repair();
+  await platforms.setEnabled(a, false);
+  assert.deepEqual(fake.connected, []);
+  // The disk fails after the connection stands, when only the new state is left to save.
+  const { info } = fake;
+  let repairAgain = () => {};
+  fake.info = async () => {
+    repairAgain = failReplacing(store.file);
+    return info();
+  };
+  await assert.rejects(platforms.setEnabled(a, true));
+  repairAgain();
+  assert.equal(a.enabled, false);
+  assert.deepEqual(fake.connected, []);
+});
+
+test('a renewed login that could not be saved is not used until it is, and its refresh token is not exchanged twice', async (t) => {
+  const { login, logins, a, fake, tick, file, failReplacing } = fixture(t);
   await login();
   const saved = fs.readFileSync(file, 'utf8');
   await tick(7200000);
-  const rename = t.mock.method(fs, 'renameSync', () => {
-    throw Error(leaked);
-  });
-  await assert.rejects(logins.accessToken(a.id), (e) => !secrets.test(String(e)));
+  const repair = failReplacing(file);
+  await assert.rejects(logins.accessToken(a.id), (e) => /状态目录/.test(String(e)) && !secrets.test(String(e)));
   assert.equal(fs.readFileSync(file, 'utf8'), saved);
-  rename.mock.restore();
+  repair();
   assert.equal(await logins.accessToken(a.id), 'private-access-2');
   assert.deepEqual(fake.refreshes, ['private-refresh-1']);
   assert.match(fs.readFileSync(file, 'utf8'), /private-refresh-2/);
+});
+test('a renewed login that could not replace the credentials file survives a crash', async (t) => {
+  const { login, logins, a, fake, tick, file, crash, credentialFiles, failReplacing } = fixture(t);
+  await login();
+  await tick(7200000);
+  const repair = failReplacing(file);
+  await assert.rejects(logins.accessToken(a.id));
+  // The timer keeps trying. However often it fails, one file waits for the next start, and only its owner can read it.
+  logins.schedule();
+  await tick(60000);
+  await tick(60000);
+  assert.equal(credentialFiles().length, 2);
+  for (const name of credentialFiles()) assert.equal(fs.statSync(name).mode & 0o777, 0o600);
+  // The directory is still broken at the first start after the crash, which must not keep the control plane down.
+  await assert.rejects(crash().accessToken(a.id), /状态目录/);
+  repair();
+  const next = crash();
+  assert.equal(await next.accessToken(a.id), 'private-access-2');
+  assert.deepEqual(fake.refreshes, ['private-refresh-1']);
+  assert.deepEqual(credentialFiles(), [file]);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+test('a renewed login waiting to be saved outlives the refresh token it replaced', async (t) => {
+  const { login, logins, a, fake, tick, file, crash, failReplacing } = fixture(t);
+  await login();
+  await tick(7 * day - 60000);
+  const repair = failReplacing(file);
+  await assert.rejects(logins.accessToken(a.id), /状态目录/);
+  // The old refresh token has expired by now, so only the login that waits is worth anything.
+  await tick(120000);
+  assert.equal(logins.summary(a)?.valid, true);
+  repair();
+  logins.schedule();
+  assert.equal(await crash().accessToken(a.id), 'private-access-2');
+  assert.equal(await logins.accessToken(a.id), 'private-access-2');
+  assert.deepEqual(fake.refreshes, ['private-refresh-1']);
+});
+test('saving the login of another app also saves one that waits', async (t) => {
+  const { login, logins, a, store, tick, file, crash, failReplacing } = fixture(t);
+  await login();
+  await tick(7200000);
+  const repair = failReplacing(file);
+  await assert.rejects(logins.accessToken(a.id));
+  repair();
+  const other = normalizeApp({ ...a, appId: 'cli_other' });
+  store.data.apps.push(other);
+  store.save();
+  logins.start(other);
+  await setImmediate();
+  await tick(5000);
+  await logins.current!.done;
+  assert.equal(logins.status()?.status, 'completed');
+  const next = crash();
+  assert.equal(await next.accessToken(a.id), 'private-access-2');
+  assert.equal(await next.accessToken(other.id), 'private-access-1');
+});
+test('a file whose write was cut short is ignored at the next start and deleted', async (t) => {
+  const { login, logins, a, tick, crash, file, credentialFiles } = fixture(t);
+  await login();
+  await tick(7200000);
+  // The process ends in the middle of the write, so nothing cleans up after it.
+  const { writeFileSync } = fs;
+  const write = t.mock.method(fs, 'writeFileSync', (name: string, text: string, options: fs.WriteFileOptions) => {
+    writeFileSync(name, text.slice(0, 20), options);
+    throw Error(leaked);
+  });
+  const remove = t.mock.method(fs, 'rmSync', () => {
+    throw Error(leaked);
+  });
+  await assert.rejects(logins.accessToken(a.id));
+  write.mock.restore();
+  remove.mock.restore();
+  assert.equal(credentialFiles().length, 2);
+  const next = crash();
+  assert.deepEqual(credentialFiles(), [file]);
+  assert.equal(next.summary(a)?.name, '示例用户');
+  // The answer never reached the disk, and Feishu does not take the old token again. Only a new login helps, and the owner is told so.
+  await assert.rejects(next.accessToken(a.id), /重新授权/);
+});
+test('logging out deletes a renewed login that could not be saved, and revokes it', async (t) => {
+  const { login, logins, a, fake, tick, file, crash, credentialFiles, failReplacing } = fixture(t);
+  await login();
+  await tick(7200000);
+  const repair = failReplacing(file);
+  await assert.rejects(logins.accessToken(a.id));
+  assert.equal(credentialFiles().length, 2);
+  repair();
+  assert.deepEqual(await logins.remove(a.id), { ok: true });
+  assert.deepEqual(fake.revoked, ['private-refresh-2']);
+  for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+  assert.equal(crash().summary(a), undefined);
+});
+test('a logout that cannot be saved leaves the login as it was, also after a crash', async (t) => {
+  const { login, logins, a, fake, file, crash, failReplacing } = fixture(t);
+  await login();
+  const repair = failReplacing(file);
+  await assert.rejects(logins.remove(a.id), (e) => /状态目录/.test(String(e)) && !secrets.test(String(e)));
+  assert.equal(await logins.accessToken(a.id), 'private-access-1');
+  assert.deepEqual(fake.revoked, []);
+  repair();
+  assert.equal(await crash().accessToken(a.id), 'private-access-1');
+  assert.deepEqual(await logins.remove(a.id), { ok: true });
+  assert.equal(logins.summary(a), undefined);
+});
+test('a new login that cannot be saved says why and keeps the login before it', async (t) => {
+  const { login, logins, a, fake, file, tick, begin, failReplacing } = fixture(t);
+  await login();
+  failReplacing(file);
+  fake.initial = tokens(3);
+  await begin();
+  await tick(5000);
+  await logins.current!.done;
+  assert.equal(logins.status()?.status, 'error');
+  assert.match(logins.status()!.message, /状态目录/);
+  assert.equal(await logins.accessToken(a.id), 'private-access-1');
+});
+test('stopping waits for a renewal that Feishu may already have carried out, and starts no other', async (t) => {
+  const { login, logins, a, fake, tick, crash } = fixture(t);
+  await login();
+  await tick(7200000);
+  const answer = Promise.withResolvers<unknown>();
+  fake.renew = () => answer.promise;
+  const waiting = assert.rejects(logins.accessToken(a.id));
+  await setImmediate();
+  const stopped = logins.stop();
+  answer.resolve(tokens(2));
+  await Promise.all([stopped, waiting]);
+  assert.equal(await crash().accessToken(a.id), 'private-access-2');
+  await tick(7200000);
+  await assert.rejects(logins.accessToken(a.id));
+  assert.deepEqual(fake.refreshes, ['private-refresh-1']);
+});
+test('stopping gives up on an answer that does not come before the launcher would kill the process', async (t) => {
+  const { login, logins, a, fake, tick, crash } = fixture(t);
+  await login();
+  await tick(7200000);
+  fake.renew = () => new Promise(() => {});
+  const waiting = assert.rejects(logins.accessToken(a.id));
+  await setImmediate();
+  const stopped = logins.stop();
+  // releases/launcher.mts kills after 5 seconds.
+  await tick(4500);
+  await Promise.all([stopped, waiting]);
+  // Feishu may not have taken the token, so the next start tries it again.
+  fake.renew = async () => tokens(2);
+  assert.equal(await crash().accessToken(a.id), 'private-access-2');
 });
 
 test('equivalent member permission is used for authorization and missing offline access requires new consent', async (t) => {

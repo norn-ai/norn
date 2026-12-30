@@ -6,13 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { durableSuite } from './mutation-runner.mjs';
 const run = promisify(execFile);
 const sessions = 'sessions/sessions.ts',
   runs = 'topics/independent-run.ts',
   herdr = 'runtimes/herdr/durable-runtime.ts';
 const check = (n, from, to, title, file = sessions) => [n, file, from, to, title, 'sessions/sessions-test.ts'];
 const fixture = (from, to) => check(6, from, to, 'the machine fixture starts a turn', 'testing/fake-agent-runtime.ts');
-const local = (n, from, to, title) => [n, herdr, from, to, title, 'runtimes/herdr/durable-runtime-test.ts'];
+const local = (n, from, to, title) => [n, herdr, from, to, title, durableSuite(title)];
 const continuation = 'a continuation hands its final reply';
 const rows = [
   [

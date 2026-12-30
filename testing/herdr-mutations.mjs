@@ -1065,11 +1065,22 @@ const checks = [
 ];
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-'));
 const cwd = path.join(root, 'runtimes/herdr');
+const suites = fs.readdirSync('runtimes/herdr').filter((file) => /^durable-runtime-.*-test\.ts$/.test(file));
 try {
-  for (const dir of ['runtimes', 'machines', 'sessions', 'store', 'server', 'bin', 'releases', 'package.json'])
+  for (const dir of [
+    'runtimes',
+    'machines',
+    'sessions',
+    'store',
+    'server',
+    'bin',
+    'releases',
+    'testing',
+    'package.json',
+  ])
     fs.cpSync(dir, path.join(root, dir), { recursive: true });
   fs.symlinkSync(path.resolve('node_modules'), path.join(root, 'node_modules'), 'dir');
-  const baseline = spawnSync(process.execPath, ['--test', '--test-reporter=spec', 'durable-runtime-test.ts'], {
+  const baseline = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...suites], {
     cwd,
     encoding: 'utf8',
     timeout: 180000,
@@ -1092,7 +1103,7 @@ try {
     fs.writeFileSync(file, changed);
     const result = spawnSync(
       process.execPath,
-      ['--test', '--test-reporter=spec', '--test-name-pattern=' + pattern, 'durable-runtime-test.ts'],
+      ['--test', '--test-reporter=spec', '--test-name-pattern=' + pattern, ...suites],
       { cwd, encoding: 'utf8', timeout: 30000 },
     );
     fs.writeFileSync(file, original);

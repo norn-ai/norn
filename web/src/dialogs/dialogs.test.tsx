@@ -1,8 +1,10 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, test, vi } from 'vitest';
+import type { OwnerLoginFlow, PermissionGrant } from '../../../feishu/contracts.ts';
 import type { ConsoleState } from '../../../server/console-state.ts';
 import { ClientTokenDialog } from './ClientTokenDialog.tsx';
+import { FeishuAuthDialog } from './FeishuAuthDialog.tsx';
 import { RegistrationDialog } from './RegistrationDialog.tsx';
 import { bodyOf, deferred, reply, sampleState, stubFetch } from '../test/fixtures.ts';
 
@@ -97,4 +99,110 @@ test('registration dialog links to Feishu and switches to the QR code for phones
 
   await user.click(screen.getByRole('button', { name: '手动接入' }));
   expect(props.onManual).toHaveBeenCalled();
+});
+
+test('FeishuAuthDialog renders pending QR/link/countdown/cancel, granted, submitted, completed, and retryable errors', async () => {
+  const user = userEvent.setup();
+  const app = {
+    ...sampleState().apps[0],
+    ownerLogin: {
+      name: '林雾',
+      authorizedAt: Date.UTC(2026, 9, 12, 2, 15, 0),
+      expiresAt: Date.UTC(2026, 9, 12, 4, 15, 0),
+      valid: true,
+      missing: [],
+    },
+  };
+  const onCancel = vi.fn().mockResolvedValue(undefined);
+  const onRetry = vi.fn().mockResolvedValue(undefined);
+  const onClose = vi.fn();
+
+  const pendingGrant: PermissionGrant = {
+    id: 'g-1',
+    appId: app.id,
+    key: 'bot',
+    status: 'pending',
+    url: 'https://accounts.feishu.cn/grant',
+    qr: 'data:image/png;base64,qrdata',
+    expiresAt: Date.now() + 125_000,
+    message: '请扫码或打开链接，确认权限申请。',
+  };
+  const view = render(
+    <FeishuAuthDialog
+      kind="permission"
+      app={app}
+      flow={pendingGrant}
+      groupKey="bot"
+      onCancel={onCancel}
+      onRetry={onRetry}
+      onClose={onClose}
+    />,
+  );
+  expect(screen.getByAltText('飞书扫码').getAttribute('src')).toBe(pendingGrant.qr);
+  expect(screen.getByRole('link', { name: /在飞书打开/ }).getAttribute('href')).toBe(pendingGrant.url);
+  expect(screen.getByText(/剩余/)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: '取消' }));
+  expect(onCancel).toHaveBeenCalledWith('g-1');
+  expect(onClose).toHaveBeenCalled();
+
+  view.rerender(
+    <FeishuAuthDialog
+      kind="permission"
+      app={app}
+      flow={{ ...pendingGrant, status: 'granted', url: undefined, qr: undefined, message: '权限已开通。' }}
+      groupKey="bot"
+      onCancel={onCancel}
+      onRetry={onRetry}
+      onClose={onClose}
+    />,
+  );
+  expect(screen.getByText('权限已开通')).toBeTruthy();
+
+  view.rerender(
+    <FeishuAuthDialog
+      kind="permission"
+      app={app}
+      flow={{ ...pendingGrant, status: 'submitted', url: undefined, qr: undefined, message: '已提交。' }}
+      groupKey="bot"
+      onCancel={onCancel}
+      onRetry={onRetry}
+      onClose={onClose}
+    />,
+  );
+  expect(screen.getByText('已提交申请，等管理员审批')).toBeTruthy();
+
+  for (const status of ['denied', 'expired', 'error'] as const) {
+    view.rerender(
+      <FeishuAuthDialog
+        kind="permission"
+        app={app}
+        flow={{ ...pendingGrant, status, url: undefined, qr: undefined, message: `失败：${status}` }}
+        groupKey="bot"
+        onCancel={onCancel}
+        onRetry={onRetry}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.getByText(`失败：${status}`)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '重新申请' }));
+  }
+  expect(onRetry).toHaveBeenCalledTimes(3);
+
+  const completedLogin: OwnerLoginFlow = {
+    id: 'l-1',
+    appId: app.id,
+    status: 'completed',
+    message: '已授权登录。',
+  };
+  view.rerender(
+    <FeishuAuthDialog
+      kind="owner-login"
+      app={app}
+      flow={completedLogin}
+      onCancel={onCancel}
+      onRetry={onRetry}
+      onClose={onClose}
+    />,
+  );
+  expect(screen.getByText('已登录为 林雾')).toBeTruthy();
 });

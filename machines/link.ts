@@ -105,6 +105,8 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // and older control planes ignore it. Both settle the same inputs as before.
 // Still 24: lead and unlead use the existing goals envelope. Older clients forward
 // any operation name. Their CLI lacks these commands and omits the new place details.
+// Still 24: session names use the same envelope, with a label operation and an optional label on join. Older CLIs
+// lack both and omit the names that places now carry.
 // Still 24: ownerChat and ownerMessage can include openChatId and topicGroup of the chat, and root of a message in a
 // thread. An owner channel or a client from before omits them, and drafts to that chat or thread go out through the
 // channel as before. An older control plane ignores them.
