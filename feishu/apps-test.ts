@@ -13,6 +13,7 @@ import {
   allowed,
   type ApiRequest,
   assert,
+  atOnce,
   botFixture,
   type DepsOf,
   fakeChannel,
@@ -26,7 +27,9 @@ import {
   route,
   runtimeOf,
   slashPath,
+  startSynced,
   type Thrown,
+  until,
 } from '../testing/fixtures.ts';
 type Connect = NonNullable<DepsOf<typeof Registrations>['connect']>;
 const ready = (o: Parameters<RegisterApp>[0]) =>
@@ -44,7 +47,7 @@ test('connecting and verifying take the name and open_id from Feishu and store t
     avatar: () => new Response(png, { headers: { 'content-type': 'image/png' } }),
   });
   try {
-    await f.platforms.start(f.a);
+    await startSynced(f.platforms, f.a);
     assert.deepEqual(f.requests, [
       { url: '/open-apis/bot/v3/info', method: 'GET' },
       { method: 'GET', url: slashPath },
@@ -141,6 +144,23 @@ test('an svg avatar is rejected because it can carry script; the old avatar stay
     } finally {
       f.close();
     }
+  }
+});
+test('an app whose avatar is still being downloaded is disabled at once, and the avatar that comes later is not stored', async () => {
+  const image = Promise.withResolvers<Response>();
+  const f = botFixture({ info: botInfo(), avatar: () => image.promise });
+  try {
+    const started = assert.rejects(f.platforms.start(f.a), /连接已停止/);
+    await until(() => f.downloads.length, 'the avatar is being downloaded');
+    await atOnce(f.platforms.setEnabled(f.a, false));
+    await atOnce(started);
+    const before = structuredClone(f.store.data);
+    image.resolve(new Response(png, { headers: { 'content-type': 'image/png' } }));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(fs.existsSync(f.file), false);
+    assert.deepEqual(f.store.data, before);
+  } finally {
+    f.close();
   }
 });
 test('a failed bot info request is only logged after connecting but fails a credential check', async () => {
@@ -347,7 +367,7 @@ test('channel startup and shutdown do not revive a cancelled connection', async 
   try {
     store.data.bindings = [route];
     const pending = p.start(a);
-    const rejected = assert.rejects(pending, /连接失败/);
+    const rejected = assert.rejects(pending, /连接已停止/);
     assert.equal(options.safety!.batch!.text!.delayMs, 0);
     await p.stop(a.id);
     resolve();

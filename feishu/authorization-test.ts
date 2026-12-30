@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import type { RegisterAppOptions, RegisterAppResult } from '@larksuite/channel';
-import { fakeChannel, platformFixture, registered } from '../testing/fixtures.ts';
+import { atOnce, fakeChannel, platformFixture, registered } from '../testing/fixtures.ts';
 import { Store } from '../server/storage.ts';
 import { isRecord } from '../store/core.ts';
 import { OwnerLogins } from './owner-login.ts';
@@ -635,9 +635,9 @@ for (const point of ['connecting', 'reading the bot'] as const) {
     const [saved] = new Store(dir).data.apps;
     assert.deepEqual([saved.enabled, saved.appSecret], [true, 'private-rotated']);
   });
-  test('disabling, editing and removing an app wait until it is enabled: ' + point, async (t) => {
+  test('editing an app waits until it is enabled, and is refused then: ' + point, async (t) => {
     const f = fixture(t);
-    const { a, platforms, fake, store } = f;
+    const { a, platforms, fake } = f;
     const { enabled, release } = enabling(f);
     await setImmediate();
     const edited = assert.rejects(platforms.saveApp({ ...a, appId: 'cli_changed' }), /先停用/);
@@ -646,23 +646,71 @@ for (const point of ['connecting', 'reading the bot'] as const) {
     await Promise.all([enabled, edited]);
     assert.equal(a.appId, 'cli_example');
     assert.deepEqual(fake.connected, ['private-secret']);
-    await platforms.setEnabled(a, false);
-
-    for (const change of ['disable', 'remove']) {
-      const { enabled, release } = enabling(f);
-      await setImmediate();
-      const changed = change === 'disable' ? platforms.setEnabled(a, false) : platforms.remove(a.id);
-      await setImmediate();
-      release();
-      await Promise.all([enabled, changed]);
-      assert.deepEqual(fake.connected, []);
-      assert.deepEqual(
-        store.data.apps.map((x) => x.enabled),
-        change === 'disable' ? [false] : [],
-      );
-    }
+  });
+  for (const change of ['disabled', 'removed']) {
+    test(
+      `an app is ${change} at once although Feishu does not answer while it is being enabled: ` + point,
+      async (t) => {
+        const f = fixture(t);
+        const { a, platforms, fake, store, dir } = f;
+        const { enabled, release } = enabling(f);
+        const interrupted = assert.rejects(enabled, /连接已停止/);
+        await setImmediate();
+        // Feishu answers only after both have ended.
+        await atOnce(change === 'disabled' ? platforms.setEnabled(a, false) : platforms.remove(a.id));
+        await interrupted;
+        const before = structuredClone([a, store.data]);
+        assert.deepEqual(
+          new Store(dir).data.apps.map((x) => x.enabled),
+          change === 'disabled' ? [false] : [],
+        );
+        release();
+        await setImmediate();
+        assert.deepEqual(fake.connected, []);
+        assert.deepEqual([a, store.data], before);
+      },
+    );
+  }
+  test('an app that cannot be disabled because that cannot be saved goes on being enabled: ' + point, async (t) => {
+    const f = fixture(t);
+    const { a, platforms, fake, store } = f;
+    const { enabled, release } = enabling(f);
+    await setImmediate();
+    const repair = f.failReplacing(store.file);
+    await assert.rejects(atOnce(platforms.setEnabled(a, false)), /EIO/);
+    repair();
+    release();
+    await enabled;
+    assert.equal(platforms.status(a).connection, 'connected');
+    assert.deepEqual(fake.connected, ['private-secret']);
   });
 }
+test('an app that is disabled while enabling it still waits stays disabled', async (t) => {
+  const { a, platforms, fake, dir } = fixture(t);
+  fake.info = () => new Promise(() => {});
+  const verified = assert.rejects(platforms.verify(a), /连接已停止/);
+  const enabled = assert.rejects(platforms.setEnabled(a, true), /连接已停止/);
+  await setImmediate();
+  await atOnce(platforms.setEnabled(a, false));
+  await Promise.all([verified, enabled]);
+  assert.deepEqual([a.enabled, new Store(dir).data.apps[0].enabled], [false, false]);
+  assert.deepEqual(fake.connections, []);
+});
+test('an app that is disabled while it connects with a new secret keeps the secret and has no connection', async (t) => {
+  const f = fixture(t);
+  const { a, platforms, fake, sdk, permissions, dir } = f;
+  await platforms.setEnabled(a, true);
+  fake.connect = () => new Promise(() => {});
+  permissions.start(a, 'bot');
+  await setImmediate();
+  sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
+  await setImmediate();
+  assert.deepEqual(fake.connections, ['private-secret', 'private-rotated']);
+  await atOnce(platforms.setEnabled(a, false));
+  await permissions.current!.done;
+  assert.equal(new Store(dir).data.apps[0].appSecret, 'private-rotated');
+  assert.deepEqual([fake.connected, platforms.status(a).connection], [[], 'disabled']);
+});
 test('an app that is being removed is not connected again by a change that was asked for later', async (t) => {
   const { a, platforms, fake, store } = fixture(t);
   await platforms.setEnabled(a, true);

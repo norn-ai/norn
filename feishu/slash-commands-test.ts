@@ -9,6 +9,7 @@ import {
   registered,
   type Sent,
   slashPath,
+  startSynced,
 } from '../testing/fixtures.ts';
 // The /wt that earlier versions registered, which an app may still list.
 const oldWt = { command_id: 'c-wt', command: 'wt', description: described('在新的 Git worktree 里开一个话题') };
@@ -30,7 +31,7 @@ test('connecting offers the commands in the slash command panel of the app: a mi
     commands: (o) => (o.method === 'GET' ? { code: 0, data: { items } } : { code: 0, data: { command_id: 'c-new' } }),
   });
   try {
-    await f.platforms.start(f.a);
+    await startSynced(f.platforms, f.a);
     assert.deepEqual(f.requests.slice(1), [
       { method: 'GET', url: slashPath },
       {
@@ -68,12 +69,12 @@ test('without the slash command scopes, or when Feishu refuses a command, connec
     const f = botFixture({ info: botInfo({ avatar_url: '' }), avatar: () => assert.fail('no download'), commands });
     try {
       const logs = () => f.store.data.logs.filter((l) => l.kind === '斜杠命令').map((l) => [l.level, l.message]);
-      await f.platforms.start(f.a);
+      await startSynced(f.platforms, f.a);
       assert.equal(f.platforms.status(f.a).connection, 'connected', message);
       assert.deepEqual(logs(), [['error', message]]);
       assert.equal(f.requests.length - 1, calls, message);
       await f.platforms.stop(f.a.id);
-      await f.platforms.start(f.a);
+      await startSynced(f.platforms, f.a);
       assert.equal(logs().length, 2, message);
     } finally {
       f.close();
@@ -103,7 +104,7 @@ test('connecting deletes the /wt that earlier versions registered and keeps ever
     },
   });
   try {
-    await f.platforms.start(f.a);
+    await startSynced(f.platforms, f.a);
     assert.deepEqual(seen, [
       { method: 'GET', url: slashPath },
       { method: 'DELETE', url: slashPath + '/c-wt' },

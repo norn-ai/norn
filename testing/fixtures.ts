@@ -71,7 +71,7 @@ export type Thrown = Error & { code?: unknown; timedOut?: boolean; usage?: boole
 // The runtime of an app whose channel has only what a test gives it (see Runtime in platform.ts).
 type Runtime = Platforms['runtime'] extends Map<string, infer R> ? R : never;
 export const fakeChannel = (channel: object) => channel as LarkChannel,
-  runtimeOf = (channel: object) => ({ channel: fakeChannel(channel) }) as Runtime;
+  runtimeOf = (channel: object) => ({ channel: fakeChannel(channel), stopping: new AbortController() }) as Runtime;
 // What Bridge sends a fake of a machine's client, read field by field (see ClientApi in link.ts).
 export type Sent = Record<string, any>;
 // JSON that a test reads as it arrives, from a response of Bridge or a frame of a link.
@@ -104,6 +104,21 @@ export function platformFixture(options?: Partial<DepsOf<typeof Platforms>>) {
       removeDir(dir);
     },
   };
+}
+// Resolves to what work gives, which has to be there as soon as everything that already has its answer has run, without waiting for Feishu.
+export async function atOnce<T>(work: Promise<T>) {
+  let done = false;
+  const settled = work.finally(() => (done = true));
+  settled.catch(() => {});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(done, 'still waiting');
+  return settled;
+}
+// Starts app a and waits until what follows on its own once it is connected is done too: the names of its bindings and its slash commands.
+export async function startSynced(platforms: Platforms, a: App) {
+  const synced = new Promise<void>((resolve) => (platforms.onConnected = () => resolve()));
+  await platforms.start(a);
+  await synced;
 }
 // The project and the agent configuration of the binding below: a project that adopted ~/work on machine m, and Claude there.
 export const routeProject: Project = {
