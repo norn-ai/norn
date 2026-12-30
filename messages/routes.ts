@@ -38,6 +38,10 @@ export class Routes {
   constructor(deps: Deps) {
     this.#deps = deps;
   }
+  // Whether a draft from a topic of app can go out by Feishu's own API at all: the owner is logged in to app, and that login works.
+  open(app: App | undefined): boolean {
+    return Boolean(app && this.#deps.account(app)?.valid);
+  }
   // The way that draft will probably take, as far as that shows without asking Feishu.
   expected(draft: Draft): Expected {
     const { app } = draft;

@@ -943,6 +943,29 @@ test('without a login nothing is asked of Feishu and nothing is said about it', 
   );
 });
 
+test('the channel is asked for the ids of the open platform only when the app of the topic has a login that works', async (t) => {
+  const cases: [string, Options['logins'], object][] = [
+    ['no login', [], {}],
+    ['only another app has one', [login(appB)], {}],
+    ['a login that does not work any more', [login(appA, { invalid: true })], {}],
+    ['a login that works', [login(appA)], { officialIds: true }],
+  ];
+  for (const [name, logins, more] of cases) {
+    const f = fixture(t, { logins });
+    f.message('m1');
+    await f.attach('m1');
+    await f.draft('send', {});
+    assert.deepEqual(
+      f.channel.asked,
+      [
+        { method: 'ownerMessage', params: { messageId: 'm1', ...more } },
+        { method: 'ownerChat', params: { chatId: 'chat-1', ...more } },
+      ],
+      name,
+    );
+  }
+});
+
 // ---- what goes out is what the owner saw
 
 const outdated = '内容或发送方式已经变了，请看最新的卡片';

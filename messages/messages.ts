@@ -120,7 +120,7 @@ type Deps = {
   updateCard: Platforms['updateCard'];
   outbox: Outbox;
   prefix: boolean;
-  routes: Pick<Routes, 'expected'>;
+  routes: Pick<Routes, 'open' | 'expected'>;
   now?: () => number;
 };
 // An error with a code, which the route of the judgment answers with.
@@ -218,13 +218,17 @@ export class Messages {
       }
     });
   }
+  // What a read of the owner channel for task asks besides: the ids of the open platform, when a draft of task can go out by it.
+  officialIds(task: string): { officialIds?: true } {
+    return this.deps.routes.open(this.appOfTask(task)) ? { officialIds: true } : {};
+  }
   // Brings message messageId into the task: reads it through the owner's channel and adds it as an input, whose ref is its id. The
   // core returns the same input for a message that is already one; its source card is drawn from the journal.
   async attach(task: string, request: MessageRequest, owner: Machine): Promise<Answers['attach']> {
     const messageId = this.id(request.messageId, '消息');
     let m: OwnerMessage;
     try {
-      m = await this.deps.channelOps.ownerMessage(owner, { messageId });
+      m = await this.deps.channelOps.ownerMessage(owner, { messageId, ...this.officialIds(task) });
     } catch (e) {
       throw Error(failure(owner, e));
     }
@@ -266,7 +270,7 @@ export class Messages {
       { files, ...body } = this.checked(request);
     let chat;
     try {
-      chat = await this.deps.channelOps.ownerChat(owner, { chatId });
+      chat = await this.deps.channelOps.ownerChat(owner, { chatId, ...this.officialIds(task) });
     } catch (e) {
       throw Error(failure(owner, e));
     }
@@ -325,7 +329,7 @@ export class Messages {
     const target = { sink: sinkName, to },
       sized = files.map((f) => ({ kind: f.kind, name: f.name, size: f.bytes.length }));
     const whole = { ...body, ...(files.length && { attachments: sized.map((a) => ({ ...a, id: anyId })) }) };
-    const app = this.appOf(latestForTask(this.store.routes(), this.store.links, task));
+    const app = this.appOfTask(task);
     if (!this.cardFits(to, whole, { title: topic, app }, quoted)) throw Error(`${cardTooLong}后重新提交`);
     const attachments: Attachment[] = sized.map((a, i) => ({ ...a, id: this.deps.outbox.put(files[i].bytes) }));
     const { tasks } = this.deps;
@@ -570,6 +574,10 @@ export class Messages {
     } catch {
       return undefined;
     }
+  }
+  // The app from whose topic a draft made for task now goes out (see topicOf).
+  appOfTask(task: string): App | undefined {
+    return this.appOf(latestForTask(this.store.routes(), this.store.links, task));
   }
   // The way of draft d: the one that it goes on, else the one that it will probably take.
   wayOf(d: Delivery, progress: Progress): Expected {

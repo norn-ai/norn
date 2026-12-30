@@ -273,6 +273,8 @@ Bridge 以所有者身份读飞书消息和聊天，都经一个「所有者通�
 
 `at` 和 `root.at` 要精确到毫秒：两边的消息靠发送时间对上。
 
+`message` 和 `chat` 的参数带 `officialIds: true` 时，才要为 `openChatId` 和 `root` 另发请求去查。Bridge 只在话题所在的应用有有效的所有者登录时带上它；不带时，通道只做读取本身要做的请求，手上已经有的可以照样给出。以前的通道模块不认识这个参数，照旧回答。
+
 通道是一个模块文件，由所在机器的客户端按自己的配置加载。模块的默认导出是一个函数，参数是配置里的 `settings`，返回（或异步返回）一个实现了上述接口的对象；模块只引用 `machines/owner-channel.ts` 的类型，运行时不依赖 Bridge 的任何文件，可以放在 Bridge 仓库之外。在那台机器的 `~/.config/herdr-bridge/client.json` 里加一项：
 
 ```json

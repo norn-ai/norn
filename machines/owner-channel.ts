@@ -21,6 +21,10 @@ export type OwnerChannelErrorCode = 'channel_unconfigured' | 'channel_unreachabl
 
 // A call carries timeoutMs, the most that it may take, in ms.
 export type Timed<P> = P & { timeoutMs?: number };
+// A read carries officialIds when Bridge can send by the open platform, which it cannot without a login of the owner there: the channel then
+// also looks up openChatId of a chat and root of a message. Without it a channel asks nobody more than the read itself needs, and leaves out
+// what it does not have by then.
+export type Read<P> = Timed<P> & { officialIds?: true };
 
 // A message as the channel reads it: its chat, its id, the sender, when it was sent (ms) and what it says as text, where what is not text
 // is written as [图片] or [文件] <file name>. link opens it in the chat application, when the channel can give one. inThread is true for a
@@ -51,8 +55,8 @@ export type OwnerChannel = {
   // channel keeps it.
   name: string;
   // Reads message messageId, and chat chatId.
-  message(params: Timed<{ messageId: string }>): Promise<OwnerMessage>;
-  chat(params: Timed<{ chatId: string }>): Promise<OwnerChat>;
+  message(params: Read<{ messageId: string }>): Promise<OwnerMessage>;
+  chat(params: Read<{ chatId: string }>): Promise<OwnerChat>;
   // Sends a reply that quotes message messageId in its chat, inside the thread of that message when thread is true. In a group the channel
   // mentions the sender of that message before the text, as Feishu's own client does, unless the text mentions them already or the message is
   // the owner's: they would not be notified otherwise. Bridge does the same where it sends a reply without the channel.

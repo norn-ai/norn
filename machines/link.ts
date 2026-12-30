@@ -107,9 +107,10 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // any operation name. Their CLI lacks these commands and omits the new place details.
 // Still 24: session names use the same envelope, with a label operation and an optional label on join. Older CLIs
 // lack both and omit the names that places now carry.
-// Still 24: ownerChat and ownerMessage can include openChatId and topicGroup of the chat, and root and own of a message.
-// An owner channel or a client from before omits them. Drafts to that chat or thread then go out through the channel as
-// before, and the card of a reply to the owner's own message says that it mentions them. An older control plane ignores them.
+// Still 24: ownerChat and ownerMessage can include openChatId and topicGroup of the chat, and root and own of a message. They can carry
+// officialIds, which asks for those that the channel has to look up. An owner channel or a client from before ignores it and omits them.
+// Drafts to that chat or thread then go out through the channel as before, and the card of a reply to the owner's own message says that it
+// mentions them. An older control plane never asks, and ignores what it gets.
 export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
