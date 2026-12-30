@@ -10,13 +10,14 @@ import type { Platforms } from './platform.ts';
 // find out what the ids of the owner channel are called there, and sending messages, which Feishu shows as theirs, sent by way of the app.
 // Images and files are uploaded by the app itself, and the owner may send what it uploaded.
 
-// A message as Feishu lists it. create_time is in ms.
+// A message that Feishu lists: when it was sent (ms), the thread that hangs under it or that it is in, whether it was withdrawn, and the
+// open_id of the person who sent it, which one of an app or a bot does not have.
 export type OfficialMessage = {
-  message_id: string;
-  create_time: string;
-  thread_id?: string;
-  deleted?: boolean;
-  sender?: { id?: string; id_type?: string; sender_type?: string };
+  messageId: string;
+  at: number;
+  threadId?: string;
+  withdrawn: boolean;
+  senderId?: string;
 };
 // Where a message goes: a chat, or as a reply to a message, inside its thread when thread is true.
 export type Place = { chatId: string; replyTo?: string; thread?: true };
@@ -34,6 +35,8 @@ const readMs = 15000;
 const sendMs = 30000;
 const uploadMs = 120000;
 const pageSize = 50;
+// Where reading a list ends when Feishu never says that it does. No chat has as many members as this, and a search has long run out of time.
+const mostPages = 200;
 // Feishu is still sending an earlier request with the same uuid.
 const stillSending = 230049;
 
@@ -58,22 +61,25 @@ export class OwnerMessages {
     const second = Math.floor(at / 1000);
     const range = { container_id_type: 'chat', container_id: chatId, start_time: second, end_time: second + 1 };
     const messages: OfficialMessage[] = [];
-    for await (const m of this.#pages<OfficialMessage>(a, '/im/v1/messages', { ...range, page_size: pageSize }, signal))
-      messages.push(m);
+    for await (const m of this.#pages(a, '/im/v1/messages', { ...range, page_size: pageSize }, signal))
+      messages.push(messageOf(m));
     return messages;
   }
   // The messages of a thread, the newest first. Feishu takes no range of time for a thread.
-  threadMessages(a: App, threadId: string, signal: AbortSignal): AsyncGenerator<OfficialMessage> {
+  async *threadMessages(a: App, threadId: string, signal: AbortSignal): AsyncGenerator<OfficialMessage> {
     const query = { container_id_type: 'thread', container_id: threadId, sort_type: 'ByCreateTimeDesc' };
-    return this.#pages(a, '/im/v1/messages', { ...query, page_size: pageSize }, signal);
+    for await (const m of this.#pages(a, '/im/v1/messages', { ...query, page_size: pageSize }, signal))
+      yield messageOf(m);
   }
   // The people of a chat.
   async members(a: App, chatId: string, signal: AbortSignal): Promise<Somebody[]> {
     const query = { member_id_type: 'open_id', page_size: 100 };
     const path = `/im/v1/chats/${encodeURIComponent(chatId)}/members`;
     const members: Somebody[] = [];
-    for await (const m of this.#pages<{ member_id: string; name: string }>(a, path, query, signal))
+    for await (const m of this.#pages(a, path, query, signal)) {
+      if (!isRecord(m) || !isId(m.member_id, 'ou') || typeof m.name !== 'string') throw Error(incomplete);
       members.push({ id: m.member_id, name: m.name });
+    }
     return members;
   }
   // Uploads an image or a file as the app, and resolves to its key, which a message names. It sends nothing.
@@ -84,7 +90,9 @@ export class OwnerMessages {
     const timer = setTimeout(() => late.reject(Error('飞书没有响应')), uploadMs);
     timer.unref();
     try {
-      return await Promise.race([uploading, late.promise]);
+      const key = await Promise.race([uploading, late.promise]);
+      if (typeof key !== 'string' || !key) throw Error('飞书没有给出上传后的 key');
+      return key;
     } catch (e) {
       throw Error(redacted(String(e?.message ?? e), a));
     } finally {
@@ -98,8 +106,7 @@ export class OwnerMessages {
       headers: { 'Content-Type': 'multipart/form-data' },
       data: { file_type: 'stream', file_name: name, file: bytes },
     });
-    if (typeof answer?.file_key !== 'string') throw Error('飞书没有返回 file_key');
-    return answer.file_key;
+    return answer?.file_key;
   }
   // Sends message to place as the owner whose token it is. Feishu sends one message for a uuid however often it is asked within an hour.
   // Rejects with an error for which mayBeSent is true when nobody can tell whether the message went out.
@@ -116,14 +123,19 @@ export class OwnerMessages {
         }));
     return { messageId: String(data.message_id ?? ''), at: Number(data.create_time) || Date.now() };
   }
-  async *#pages<T>(a: App, path: string, query: Record<string, string | number>, signal: AbortSignal) {
-    let next: string | undefined;
-    do {
+  // The items of every page of a list. It rejects when it cannot read them all: what is missing could be a second match, or the only one.
+  async *#pages(a: App, path: string, query: Record<string, string | number>, signal: AbortSignal) {
+    let next = '';
+    for (let pages = 0; pages < mostPages; pages++) {
       const token = await this.#deps.token(a);
-      const page = await this.#call(a, token, path, readMs, { query: { ...query, page_token: next ?? '' }, signal });
-      if (Array.isArray(page.items)) yield* page.items as T[];
-      next = page.has_more && typeof page.page_token === 'string' ? page.page_token : undefined;
-    } while (next);
+      const page = await this.#call(a, token, path, readMs, { query: { ...query, page_token: next }, signal });
+      if (!Array.isArray(page.items) || typeof page.has_more !== 'boolean') throw Error(incomplete);
+      yield* page.items as unknown[];
+      if (!page.has_more) return;
+      if (typeof page.page_token !== 'string' || !page.page_token) throw Error(incomplete);
+      next = page.page_token;
+    }
+    throw Error(incomplete);
   }
   // One request with a token of the owner: a POST when it has a body. The words of Feishu in an error are for the owner to read, so they
   // never carry the token, whatever Feishu repeats.
@@ -159,6 +171,34 @@ export class OwnerMessages {
     const refused = status < 500 && ![408, 499].includes(status) && ![0, stillSending].includes(answer.code);
     throw refused ? Error(words) : new Unanswered(words);
   }
+}
+
+const incomplete = '飞书给出的列表不完整';
+// Whether value is an id of Feishu's open platform with the prefix kind. Another kind of id of the same thing has another prefix.
+export const isId = (value: unknown, kind: 'oc' | 'om' | 'omt' | 'ou'): value is string =>
+  typeof value === 'string' && value.startsWith(kind + '_');
+
+// An item of a list of messages. It throws for one of which something is missing: it could be the message that is looked for.
+function messageOf(item: unknown): OfficialMessage {
+  if (!isRecord(item)) throw Error(incomplete);
+  const { message_id: messageId, create_time: at, thread_id: threadId = '', deleted: withdrawn = false, sender } = item;
+  if (
+    !isId(messageId, 'om') ||
+    typeof at !== 'string' ||
+    !/^\d+$/.test(at) ||
+    !(threadId === '' || isId(threadId, 'omt')) ||
+    typeof withdrawn !== 'boolean'
+  )
+    throw Error(incomplete);
+  const isPerson =
+    isRecord(sender) && sender.sender_type === 'user' && sender.id_type === 'open_id' && isId(sender.id, 'ou');
+  return {
+    messageId,
+    at: Number(at),
+    ...(threadId && { threadId }),
+    withdrawn,
+    ...(isPerson && { senderId: sender.id as string }),
+  };
 }
 
 // What Feishu says, at a length that fits among other words and without credentials: neither those of this request nor anything else as

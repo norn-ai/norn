@@ -1,18 +1,18 @@
 import { openDatabase } from '../store/sqlite.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
-// What the chats, messages and people of an owner channel are called on Feishu's open platform. The two give the same thing different ids,
-// and once the ids of a thing are known they never change, so a row is only ever added. The table can be lost: what it held is found again
-// (see OfficialLookup). It lives in the database of the task core, and only this class reads and writes it.
+// What the messages and people of an owner channel are called on Feishu's open platform. The two give the same thing different ids, and once
+// the ids of a thing are known they never change. The table can be lost: what it held is found again (see OfficialLookup). It lives in the
+// database of the task core, and only this class reads and writes it.
 //
-// Only what is certain belongs here, since a wrong row would stay wrong for good. The way in which a row was found is one of:
-//   channel  the channel named the official id of the chat
+// Only what is certain belongs here, since a wrong row would go on to name the wrong person. The way in which a row was found is one of:
 //   time     the only message of the chat, or of the thread, that was sent at that millisecond
 //   sender   the sender of a message that was found by its time
-// A person found by the name in a list of members is not certain, and is never recorded.
-export type FoundBy = 'channel' | 'time' | 'sender';
+// A person found by the name in a list of members is not certain, and is never recorded. The channel gives the official id of a chat with
+// every chat that it reads, so that one is not kept either.
+export type FoundBy = 'time' | 'sender';
 // Whose ids they are: a person has another open_id in every app, by which app is its App ID (cli_…).
-export type Realm = { app: string; channel: string; kind: 'chat' | 'message' | 'user' };
+export type Realm = { app: string; channel: string; kind: 'message' | 'user' };
 
 const schema = `
 create table if not exists official_ids(
@@ -46,10 +46,20 @@ export class OfficialIds {
       .get(app, channel, kind, official);
     return row?.id as string | undefined;
   }
-  // Adds what was found. A row that is there stays as it is.
-  record({ app, channel, kind }: Realm, id: string, official: string, foundBy: FoundBy) {
+  // Adds what was found, and returns whether it agrees with what was known. When either id is known to belong to another, one of the two is
+  // wrong and nothing tells which, so what was known of both goes, and nothing is added.
+  record({ app, channel, kind }: Realm, id: string, official: string, foundBy: FoundBy): boolean {
+    const either = 'app=? and channel=? and kind=? and (id=? or official=?)';
+    const known = this.#db
+      .prepare(`select id, official from official_ids where ${either}`)
+      .all(app, channel, kind, id, official);
+    if (known.some((row) => row.id !== id || row.official !== official)) {
+      this.#db.prepare(`delete from official_ids where ${either}`).run(app, channel, kind, id, official);
+      return false;
+    }
     this.#db
       .prepare('insert or ignore into official_ids(app,channel,kind,id,official,found_by) values(?,?,?,?,?,?)')
       .run(app, channel, kind, id, official, foundBy);
+    return true;
   }
 }

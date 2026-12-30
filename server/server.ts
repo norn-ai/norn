@@ -227,7 +227,12 @@ const ownerMessages = new OwnerMessages({
 });
 const routes = new Routes({
   account: ownerAccount,
-  lookup: new OfficialLookup({ ids: new OfficialIds(path.join(dir, 'tasks.db')), channel, messages: ownerMessages }),
+  lookup: new OfficialLookup({
+    ids: new OfficialIds(path.join(dir, 'tasks.db')),
+    channel,
+    messages: ownerMessages,
+    log: (text) => store.log('消息', text, 'error'),
+  }),
   messages: ownerMessages,
   outbox,
 });
