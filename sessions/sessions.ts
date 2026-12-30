@@ -955,6 +955,14 @@ export class Sessions {
     return this.#store.consumerEvents(consumer, this.#store.consumerCursor(consumer), 1).length === 0;
   }
 
+  // Whether session id closed and external consumer consumer has handled everything that it said, up to its close, which is its last event.
+  // The events of a session that is gone went with it.
+  hasReadOut(id: SessionId, consumer: string) {
+    const s = this.#store.session(id);
+    if (s && s.closedAt === undefined) return false;
+    return this.#store.sessionEvents(id, { after: this.#store.consumerCursor(consumer), limit: 1 }).length === 0;
+  }
+
   async get(id: SessionId): Promise<SessionState> {
     return this.#stateOf(this.#session(id));
   }

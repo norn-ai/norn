@@ -225,6 +225,83 @@ test('what an agent took before it quit is not given again when it is handed ove
   assert.equal(f.times('已经看过的结果'), 1);
 });
 
+test('what an agent took in any of the sessions that its topic had is not given again when it is handed over once more', async (t) => {
+  const f = await readoptFixture(t);
+  f.start('w2:p1');
+  await f.adopt('私聊', 'w2:p1');
+  const old = f.holding('w2:p1');
+  await f.hand(old.id, 'r1', '第一个会话看过的');
+  // An agent that waits on a request takes nothing until it is answered, so the second result reaches only the next one.
+  f.rt.requests['w2:p1'] = [bash];
+  f.rt.stream('w2:p1').open(bash.id as number);
+  await f.commit();
+  await f.hand(old.id, 'r2', '第二个会话看过的');
+  await f.quit('w2:p1');
+  const again = async () => {
+    await f.hand(old.id, 'r1', '第一个会话看过的');
+    await f.hand(old.id, 'r2', '第二个会话看过的');
+  };
+  for (const ref of ['w2:p7', 'w2:p8']) {
+    await again();
+    f.start(ref);
+    await f.adopt('私聊', ref);
+    await again();
+    await f.restartAsks();
+    f.endTurn(ref);
+    await f.quit(ref);
+  }
+  assert.deepEqual([f.times('第一个会话看过的'), f.times('第二个会话看过的')], [1, 1]);
+});
+
+const crashes = ['as the conversation is adopted again', 'as it comes'].flatMap((given) =>
+  ['before the session has it', 'once the agent has it'].flatMap((when) =>
+    ['goes on', 'quits before the restart', 'quits after the restart'].map((agent) => ({ given, when, agent })),
+  ),
+);
+for (const { given, when, agent } of crashes) {
+  test(`a message of the thread that the topic gives its session ${given} reaches the agent once when the control plane stops ${when} and the agent ${agent}`, async (t) => {
+    const f = await readoptFixture(t);
+    const old = await f.ended('私聊');
+    f.start('w2:p7');
+    const write = () => f.say('私聊', '所有者写的', { rootId: old.rootId });
+    const bind = () => f.api.run(f.m, 'bind', { agent: 'w2:p7', chat: '私聊', title: '接着做' });
+    await (given === 'as it comes' ? bind() : write());
+    await f.settle();
+    // The session has the message or not, and the topic never hears of it, as in a control plane that is killed then.
+    const { sessions } = f;
+    const send = sessions.send.bind(sessions);
+    const stopped = new Promise<void>((begun) => {
+      sessions.send = async (...args) => {
+        if (when === 'once the agent has it') {
+          await send(...args);
+          // The machine has said that the agent took it.
+          const took = async () => (await sessions.get(args[0])).turn?.confirmed?.includes(args[1].id);
+          while (!(await took())) await f.runtimes.commit(f.m);
+        }
+        begun();
+        return new Promise(() => {});
+      };
+    });
+    void (given === 'as it comes' ? write() : bind());
+    await stopped;
+    const quits = async () => {
+      f.rt.stream('w2:p7').exit();
+      await f.runtimes.commit(f.m);
+    };
+    await f.runtimes.commit(f.m);
+    if (agent === 'quits before the restart') await quits();
+    await f.restartAsks();
+    if (agent === 'quits after the restart') await quits();
+    await f.settle();
+    if (agent !== 'goes on') {
+      f.start('w2:p8');
+      await f.adopt('私聊', 'w2:p8');
+      assert.equal(f.holding('w2:p8').id, old.id);
+    }
+    assert.equal(f.times('所有者写的'), 1);
+  });
+}
+
 test('what waited in the session as the agent quit, a message of the thread and a result, reaches the agent once it is adopted again', async (t) => {
   const f = await readoptFixture(t);
   f.start('w2:p1');
@@ -569,18 +646,29 @@ test('two processes of one conversation each reply in the thread of their own to
   );
 });
 
-test('an agent that goes while /adopt of the same conversation is under way leaves its topic to the new process', async (t) => {
+test('an agent that goes while /adopt of the same conversation is under way leaves its topic to the new process, once the thread has its last reply and the topic knows what it never got', async (t) => {
   const f = await readoptFixture(t);
   f.start('w2:p1');
   await f.adopt('私聊', 'w2:p1');
   const old = f.holding('w2:p1');
+  await f.say('私聊', '做第一件', { rootId: old.rootId });
+  // An agent that waits on a request takes nothing until it is answered.
+  f.rt.requests['w2:p1'] = [bash];
+  f.rt.stream('w2:p1').open(bash.id as number);
+  await f.commit();
+  await f.hand(old.id, 'r1', '没读到的结果');
   f.start('w2:p7');
+  f.replies.length = 0;
   // The first list is for the picker, the second for the takeover of what the owner chose.
   f.rt.on.list = async (params, own) => {
     f.rt.on.list = async (again, list) => {
-      // The topic is busy as its agent goes, and gets to read that its session closed only after the takeover asked how the session is.
+      // The topic is busy as its agent goes, and gets to read what the agent said last and that its session closed only after the takeover
+      // asked how the session is.
       const busy = Promise.withResolvers<void>();
       void f.topics.queue(old, () => busy.promise);
+      // It has much to read, one event after the other.
+      for (let i = 0; i < 30; i++) f.says('w2:p1', '进展 ' + i);
+      f.endTurn('w2:p1', '最后的回复');
       f.rt.stream('w2:p1').exit();
       await f.runtimes.commit(f.m);
       const get = f.sessions.get.bind(f.sessions);
@@ -595,8 +683,13 @@ test('an agent that goes while /adopt of the same conversation is under way leav
   };
   await f.adopt('私聊', 'w2:p7');
   assert.deepEqual([f.holding('w2:p7').id, f.openTopics()], [old.id, [old.id]]);
-  await f.hand(old.id, 'r1', '后来的结果');
-  assert.deepEqual(f.prompts('w2:p7'), ['后来的结果']);
+  const said = f.inThread(old.rootId).map((card) => words([card]));
+  const at = ['最后的回复', '被接管的 Agent 已退出', '已接管 machine-b'].map((text) =>
+    said.findIndex((card) => card.includes(text)),
+  );
+  assert.ok(at[0] >= 0 && at[0] < at[1] && at[1] < at[2], said.join('\n'));
+  await f.hand(old.id, 'r2', '后来的结果');
+  assert.deepEqual([f.times('没读到的结果'), f.prompts('w2:p7').length], [1, 2]);
 });
 
 test('a schedule that runs in the topic takes no run while the topic is ended, and reaches the agent again once it is adopted again', async (t) => {

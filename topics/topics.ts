@@ -180,6 +180,7 @@ export type TopicSessions = Pick<
   | 'machineWaits'
   | 'pause'
   | 'inputAcceptedAt'
+  | 'hasReadOut'
 >;
 
 // What a delivery of a message carries besides the message: the reaction that marks it, added outside the queue (see Reactions.add), and the
@@ -375,12 +376,14 @@ export class Topics {
     return (this.deps.now ?? Date.now)();
   }
 
-  // Goes on from the records: every topic reads under its consumer again, also one without a session, for which what other sessions hand it
-  // may wait (see handOff); those that follow each open topic follow its session; it starts again the topics that were starting, a topic
+  // Goes on from the records: the messages that the topics were giving their sessions as the control plane stopped are where they belong (see
+  // settleUnread), and every topic reads under its consumer again, also one without a session, for which what other sessions hand it may
+  // wait (see handOff); those that follow each open topic follow its session; it starts again the topics that were starting, a topic
   // whose takeover of an agent was cut off goes on with it (see Adoption.start), and the residents whose day is over renew (see
   // ResidentSessions.start). Resolves once that is done; what fails is logged.
   async start() {
     for (const t of visibleTopics(this.store.data)) {
+      this.#settleUnread(t);
       this.follow(t);
     }
     await this.lifecycle.start();
@@ -790,6 +793,20 @@ export class Topics {
     this.store.save();
   }
 
+  // At the start of the topics, before topic t reads any event: the control plane may have stopped after the topic recorded that its session
+  // gets a message (see unread) and before the session had it, or before the message left those that wait. The inbox of the session tells
+  // the two apart. A message that is not in it waits again. One that is in it waits no more, since the events of the session, which the
+  // topic is about to read, say what became of it.
+  #settleUnread(t: Topic) {
+    const given = (t.unread ?? []).map((m) => messageInput(m.messageId));
+    if (!given.length) return;
+    const had = given.filter((id) => t.session && this.deps.sessions.inputAcceptedAt(t.session, id));
+    const lost = given.filter((id) => !had.includes(id));
+    if (t.pending) this.update(t, { pending: t.pending.filter((m) => !had.includes(messageInput(m.messageId))) });
+    this.#waitAgain(t, lost);
+    this.#forgetUnread(t, lost);
+  }
+
   // The messages among inputs that the closed session of topic t never gave its agent wait for the next session, before those that came
   // after them, and the agent has read the thread only as far as before the first of them.
   #waitAgain(t: Topic, inputs: string[]) {
@@ -896,20 +913,20 @@ export class Topics {
   // topic outlives its sessions. A topic whose start failed keeps input without trying again, so that a topic that cannot start does not
   // try, and say so, for each thing that other sessions hand it; a message of its thread starts it again (see Lifecycle.restart), and so
   // does input with startAgain, which is as good as one (see promptRun). The resident gets it as what Bridge tells it (see ResidentSessions.tell).
-  // A topic that adopted an agent and ended keeps input until the conversation of the agent is adopted again (see AdoptedConversations); its
-  // last session may have had input before. A topic that is going, one of before the projects that ended, one
-  // whose root message was withdrawn, and one that waits for an agent to adopt, take nothing, which is logged. Resolves to whether the agent
-  // of the topic gets it.
+  // A topic that adopted an agent and ended keeps input until the conversation of the agent is adopted again (see AdoptedConversations), and
+  // takes none that a session of its had before (see hadBefore). A topic that is going, one of before the projects that ended, one whose
+  // root message was withdrawn, and one that waits for an agent to adopt, take nothing, which is logged. Resolves to whether the agent of
+  // the topic gets it.
   async relay(t: Topic, input: SessionInput, { startAgain = false } = {}) {
     if (t.going) return false;
     if (this.store.residents.has(t.id)) return this.#tellResident(t, input);
+    if (t.adopted && (await this.#hadBefore(t, input.id))) return true;
     if (t.state === 'open' || t.state === 'starting') {
       this.#carry(t, input);
       if (t.state === 'open') await this.giveCarried(t);
       return true;
     }
     if (this.conversations.waits(t)) {
-      if (t.session && this.deps.sessions.inputAcceptedAt(t.session, input.id)) return true;
       this.#carry(t, input);
       return true;
     }
@@ -920,6 +937,17 @@ export class Topics {
     this.#carry(t, input);
     if (t.state === 'closed' || startAgain) this.lifecycle.reopen(t);
     return true;
+  }
+
+  // Whether a session of topic t, of the present one and those that ended, had input id in its inbox, also under an id under which the topic
+  // gave it again (see againId): the agent took it, or the topic keeps it for the next session. A session takes an id once, but each
+  // adoption of a conversation is a new session on it, and all of them are one agent.
+  async #hadBefore(t: Topic, id: string) {
+    const sessions = await this.deps.sessions.list({ labels: topicLabels(t.id) });
+    const ids = [id];
+    // The topic gives an input again at most once for each session that closed with it.
+    for (let i = 0; i < sessions.length; i++) ids.push(againId(ids.at(-1)!));
+    return sessions.some((s) => ids.some((x) => this.deps.sessions.inputAcceptedAt(s.session, x)));
   }
 
   // Gives input to the resident of topic t, as what Bridge tells it (see ResidentSessions.tell), outside the queue of t, which that takes

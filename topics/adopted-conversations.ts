@@ -2,6 +2,7 @@ import { isRootWithdrawn } from '../feishu/platform.ts';
 import { agentNameOf } from './agent-name.ts';
 import { slash } from './commands.ts';
 import { adoptedGone } from './lifecycle.ts';
+import { topicConsumer } from './topics.ts';
 import { brief } from './notices.ts';
 import { visibleTopics } from './storage.ts';
 import { latestForTask } from './task-routing.ts';
@@ -13,6 +14,10 @@ import type { Topics } from './topics.ts';
 // How long what came for an ended topic waits for its conversation before the owner hears of it, and how long a notice that did not go out
 // waits before it is tried again: the owner usually quits an agent to open its conversation again at once.
 const tellAfterMs = 10 * 60000;
+// How long a takeover waits for the topic to read what its last session said, and how often it looks. The events are on disk, so this takes
+// as long as the thread takes to show them.
+const readOutMs = 60000;
+const lookEveryMs = 20;
 
 // The conversation of an agent that a topic took over: its machine, the kind of the agent, and the id that the agent gives it.
 export type Conversation = { machineId: string; kind: string; conversation: string };
@@ -46,15 +51,29 @@ export class AdoptedConversations {
     for (const t of await this.#openOf(conversation)) {
       if (t.bindingId !== b.id) continue;
       if ((await topics.statusOf(t)) !== 'closed') return undefined;
-      // The process is gone, which the topic has not read yet.
+      // The process is gone, which the topic has not read yet. It ends once it does.
+      await this.#readOut(t);
       await topics.queue(t, () => topics.lifecycle.end(t, adoptedGone, 'Agent 会话已结束'));
     }
     const last = this.#lastEnded(b.id, conversation);
     if (!last || last.rootWithdrawn || !this.#latestOfTask(last)) return undefined;
     if (this.#holdersOfTask(last).some((t) => t !== last && t.state === 'open')) return undefined;
+    await this.#readOut(last);
     if (!(await this.#rootGone(a, last))) return last;
     topics.update(last, { rootWithdrawn: true });
     return undefined;
+  }
+
+  // Resolves once topic t has read all that its last session said, which closed: only then the thread has the last replies of the agent, and
+  // the topic knows which of its inputs the agent never got (see Topics.inputsFailed), which its next session is to get. Rejects when it
+  // takes too long, so that the owner tries again.
+  async #readOut(t: Topic) {
+    const topics = this.#topics;
+    const read = () => !t.session || topics.sessions.hasReadOut(t.session, topicConsumer(t.id));
+    for (let waited = 0; !read(); waited += lookEveryMs) {
+      if (waited >= readOutMs) throw Error(`${agentNameOf(t)}：话题还没有读完上一个会话的事件`);
+      await new Promise((resolve) => setTimeout(resolve, lookEveryMs));
+    }
   }
 
   // Whether the root message of topic t is known to be gone. Feishu that cannot be asked says nothing of it.
@@ -185,5 +204,8 @@ export const recorded = (t: Topic, { machineId, kind, conversation }: Conversati
 // A topic of an earlier release may have ended without a time.
 const endOf = (t: Topic) => t.endedAt ?? t.createdAt;
 
-// How many inputs and messages wait in topic t.
-const waitingIn = (t: Topic) => (t.carry?.length ?? 0) + (t.pending?.length ?? 0);
+// How many inputs and messages wait in topic t, with those that its last session had and that the topic has yet to read the outcome of.
+const waitingIn = (t: Topic) => {
+  const messages = new Set([...(t.pending ?? []), ...(t.unread ?? [])].map((m) => m.messageId));
+  return (t.carry?.length ?? 0) + messages.size;
+};

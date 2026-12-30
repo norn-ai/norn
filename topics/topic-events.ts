@@ -24,9 +24,9 @@ export const resumeFailedLine = '未能恢复之前的 Agent 会话，已启动�
 // What a topic does with what it reads under its consumer (see Topics.follow), in the topic's queue. The events of its session: the thread
 // shows the final replies, the requests and what goes wrong, the COT of each turn shows how it goes (see TurnReplies), and the task log
 // keeps the replies and the end (see docs/topics.md). The events of other sessions that are addressed to the topic, as the outcomes of what
-// its agent asked or how a topic that it follows goes, are handed to its agent (see handOff). Events of an earlier session of the topic only
-// settle what the topic gave that session (see settleEarlier). Never rejects: what Feishu refuses is logged, since an event whose handling
-// fails would be read again and again (see Sessions.consume).
+// its agent asked or how a topic that it follows goes, are handed to its agent (see handOff). Events of an earlier session of the topic are
+// left as they are. Never rejects: what Feishu refuses is logged, since an event whose handling fails would be read again and again (see
+// Sessions.consume).
 export class TopicEvents {
   #store: Store;
   #topics: Topics;
@@ -47,7 +47,7 @@ export class TopicEvents {
         // A session of t that it has not recorded yet, whose start is under way (its first events, as resume.failed, come as it opens), is
         // its own; one that closed is an earlier session of t.
         if (source.status !== 'closed') return await this.#handle(t, event);
-        return await this.#settleEarlier(t, event);
+        return;
       }
       await this.#handOff(t, event, source);
     } catch (e) {
@@ -151,16 +151,6 @@ export class TopicEvents {
       default:
         return;
     }
-  }
-
-  // Event of an earlier session of topic t, which closed before the topic read all of it, as when the owner adopts a conversation again right
-  // after quitting its agent: what a turn took is done, and what never reached the agent goes to the session that the topic has now, or
-  // waits for the next one.
-  async #settleEarlier(t: Topic, event: SessionEvent) {
-    if (event.type === 'turn.started' || event.type === 'turn.ended') this.#topics.inputsTaken(t, event.inputs);
-    if (event.type !== 'failed') return;
-    this.#topics.inputsFailed(t, event.inputs, event.reason);
-    await this.#topics.lifecycle.giveWaiting(t);
   }
 
   // The machine cannot read what the agent of topic t says any more. The thread of an adopted topic hears it, since the agent goes on in its

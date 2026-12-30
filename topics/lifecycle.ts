@@ -141,16 +141,11 @@ export class Lifecycle {
     }
   }
 
-  // In the queue of topic t, whose session is session and open: who follows the topic follows the session (see subscribeFollowers), and what
-  // waited for the session goes to it (see giveWaiting).
+  // In the queue of topic t, whose session is session and open: who follows the topic follows the session (see subscribeFollowers), the
+  // messages that waited go to the session in order (see flush), and so does what was handed to the agent while the topic had no open
+  // session (see Topics.giveCarried).
   async handOn(t: Topic, session: string) {
     await this.#subscribeFollowers(t, session);
-    await this.giveWaiting(t);
-  }
-
-  // In the queue of topic t: while it is open, the messages that waited go to its session in order (see flush), and so does what was handed
-  // to the agent while the topic had no open session (see Topics.giveCarried).
-  async giveWaiting(t: Topic) {
     await this.flush(t);
     await this.#topics.giveCarried(t);
   }
