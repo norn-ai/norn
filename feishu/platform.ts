@@ -749,16 +749,17 @@ export class Platforms {
     }
   }
 
-  // Saves a change of the apps that was already made in memory and concerns app id, together with its login, which the change may end.
-  // When one of them cannot be saved, undo takes the change back, so that nothing changed and the owner can try again. The caller touches
-  // the connection only after this.
+  // Saves a change of the apps that was already made in memory and concerns app id. When it cannot be saved, undo takes it back, so that
+  // nothing changed and the owner can try again. The login, which the change may end, and the connection, which is the caller's, are
+  // touched only after this.
   private commit(id: string, undo: () => void) {
     try {
-      this.ownerLogins.changed(id, () => this.store.save());
+      this.store.save();
     } catch (e) {
       undo();
       throw e;
     }
+    this.ownerLogins.changed(id);
     const grant = this.permissions.status();
     if (grant?.appId === id) this.permissions.cancel(grant.id);
   }

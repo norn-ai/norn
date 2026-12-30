@@ -195,11 +195,14 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     this.unsaved.clear();
     for (const file of [this.temporary(), ...this.leftovers()]) discard(file);
   }
+  // Saves what a failed write left unsaved, and tells whether that worked. If not, the timer tries again, and the owner sees the reason
+  // when the login is needed (see accessToken).
   private retrySave() {
     try {
       this.save(true);
+      return true;
     } catch {
-      // The timer tries again, and the owner sees the reason when the login is needed (see accessToken).
+      return false;
     }
   }
   // Puts next in place of the login of app id, or deletes the login without next. A change that cannot be saved is not made.
@@ -229,7 +232,8 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     const a = this.app(id);
     const login = this.logins.get(id);
     const pending = this.renewing.get(id);
-    if (login) this.replace(id);
+    // The login of an app that changed may still be on the disk (see changed), and logging out has to delete that as well.
+    if (login || this.unsaved.has(id)) this.replace(id);
     this.forgetFlow(id);
     if (!a || !login || !matches(login, a)) return { ok: true };
     const { appId, appSecret, domain } = a;
@@ -261,24 +265,19 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     }
   }
 
-  // Saves a change of app id, which save does, and deletes the login if it does not fit the changed app. Both happen or neither: when one
-  // of them fails, this throws and the login is as before.
-  changed(id: string, save: () => void) {
+  // Deletes the login of app id if it no longer fits the app, whose change or removal has been saved. This cannot fail: a login that is
+  // still on the disk does no harm, because it is compared with the app at every start and use, and the timer goes on trying to delete it.
+  changed(id: string) {
     const login = this.logins.get(id);
-    const ended = login && !matches(login, this.app(id));
-    if (ended) this.replace(id);
-    try {
-      save();
-    } catch (e) {
-      if (ended) {
-        this.logins.set(id, login);
-        this.unsaved.add(id);
-        this.retrySave();
-      }
-      throw e;
+    if (!login || matches(login, this.app(id))) {
+      if (this.active()?.appId === id) this.cancel(this.current!.view.id);
+      return;
     }
-    if (ended) this.forgetFlow(id);
-    else if (this.active()?.appId === id) this.cancel(this.current!.view.id);
+    this.logins.delete(id);
+    this.unsaved.add(id);
+    this.forgetFlow(id);
+    if (!this.retrySave())
+      this.log('应用已变更，它的所有者登录已失效，但凭证文件未能更新，正在自动重试，请检查状态目录。');
   }
 
   private token(a: App, grant: Record<string, string>, signal: AbortSignal) {

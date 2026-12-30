@@ -594,44 +594,103 @@ test('an app that is being removed is not connected again by a change that was a
   assert.deepEqual(store.data.apps, []);
 });
 
-// An app and its login are in two files. When either cannot be written, neither changes.
-for (const broken of ['owner-logins.json', 'state.json']) {
-  for (const change of ['removed', 'edited']) {
-    test(`an app that cannot be ${change} because of ${broken} stays as it was and can be ${change} again`, async (t) => {
-      const { a, login, logins, platforms, permissions, store, fake, dir, crash, credentialFiles, failReplacing } =
-        fixture(t);
-      await login();
-      // Only a disabled app can be edited.
-      if (change === 'removed') await platforms.setEnabled(a, true);
-      permissions.start(a, 'bot');
-      await setImmediate();
-      const before = structuredClone(a);
-      const connected = [...fake.connected];
-      const apply = () =>
-        change === 'removed' ? platforms.remove(a.id) : platforms.saveApp({ ...a, appId: 'cli_changed' });
+// An app and its login are in two files. The app is saved first, and what is left of its login is worth nothing without it.
+for (const change of ['removed', 'edited']) {
+  const apply = ({ platforms, a }: ReturnType<typeof fixture>) =>
+    change === 'removed' ? platforms.remove(a.id) : platforms.saveApp({ ...a, appId: 'cli_changed' });
+  const savedApps = (dir: string) => new Store(dir).data.apps.map((x) => x.appId);
+  const changed = change === 'removed' ? [] : ['cli_changed'];
 
-      const repair = failReplacing(path.join(dir, broken));
-      await assert.rejects(apply());
-      assert.deepEqual(store.data.apps, [before]);
-      assert.equal(await logins.accessToken(a.id), 'private-access-1');
-      assert.deepEqual(fake.connected, connected);
-      assert.equal(permissions.status()?.status, 'pending');
-      repair();
-      assert.deepEqual(new Store(dir).data.apps, [before]);
-      assert.equal(await crash().accessToken(a.id), 'private-access-1');
+  test(`an app that cannot be ${change} because it cannot be saved stays as it was and can be ${change} again`, async (t) => {
+    const f = fixture(t);
+    const { a, login, logins, platforms, permissions, store, fake, dir, file, crash, credentialFiles } = f;
+    await login();
+    // Only a disabled app can be edited.
+    if (change === 'removed') await platforms.setEnabled(a, true);
+    permissions.start(a, 'bot');
+    await setImmediate();
+    const before = structuredClone(a);
+    const connected = [...fake.connected];
+    const saved = fs.readFileSync(file, 'utf8');
+    const repair = f.failReplacing(store.file);
+    await assert.rejects(apply(f));
+    assert.deepEqual(store.data.apps, [before]);
+    assert.equal(await logins.accessToken(a.id), 'private-access-1');
+    assert.equal(fs.readFileSync(file, 'utf8'), saved);
+    assert.deepEqual(fake.connected, connected);
+    assert.equal(permissions.status()?.status, 'pending');
+    repair();
+    assert.deepEqual(new Store(dir).data.apps, [before]);
+    assert.equal(await crash().accessToken(a.id), 'private-access-1');
 
-      await apply();
-      assert.deepEqual(
-        new Store(dir).data.apps.map((x) => x.appId),
-        change === 'removed' ? [] : ['cli_changed'],
-      );
-      assert.equal(logins.summary(a), undefined);
-      assert.deepEqual(fake.connected, []);
-      assert.equal(permissions.status()?.status, 'cancelled');
-      for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+    await apply(f);
+    assert.deepEqual(savedApps(dir), changed);
+    assert.equal(logins.summary(a), undefined);
+    assert.deepEqual(fake.connected, []);
+    assert.equal(permissions.status()?.status, 'cancelled');
+    for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+  });
+  test(`an app is ${change} although its login cannot be deleted from the disk, which is tried again`, async (t) => {
+    const f = fixture(t);
+    const { a, login, logins, store, dir, file, tick, credentialFiles } = f;
+    await login();
+    const repair = f.failReplacing(file);
+    await apply(f);
+    assert.deepEqual(savedApps(dir), changed);
+    assert.equal(logins.summary(a), undefined);
+    await assert.rejects(logins.accessToken(a.id), /先授权登录/);
+    assert.equal(store.data.logs.filter((l) => l.level === 'error').length, 1);
+    logins.schedule();
+    repair();
+    await tick(60000);
+    for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+  });
+  test(`an app that was ${change} right before the process ended has no login at the next start`, async (t) => {
+    const f = fixture(t);
+    const { login, dir, file, crash, credentialFiles } = f;
+    await login();
+    const saved = fs.readFileSync(file, 'utf8');
+    await apply(f);
+    // The process ended before it came to the login.
+    fs.writeFileSync(file, saved);
+    const next = crash();
+    assert.deepEqual(savedApps(dir), changed);
+    for (const app of new Store(dir).data.apps) assert.equal(next.summary(app), undefined);
+    for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+  });
+  test(`an app that was ${change} has no login after a restart while the credentials cannot be written at all`, async (t) => {
+    const f = fixture(t);
+    const { a, login, dir, file, tick, crash, credentialFiles } = f;
+    await login();
+    const { writeFileSync } = fs;
+    const write = t.mock.method(fs, 'writeFileSync', (name: string, text: string, options: fs.WriteFileOptions) => {
+      if (name.startsWith(file)) throw Error(leaked);
+      writeFileSync(name, text, options);
     });
-  }
+    await apply(f);
+    for (let i = 0; i < 2; i++) {
+      const next = crash();
+      next.schedule();
+      await tick(60000);
+      assert.deepEqual(savedApps(dir), changed);
+      for (const app of new Store(dir).data.apps) assert.equal(next.summary(app), undefined);
+      await assert.rejects(next.accessToken(a.id), /先授权登录/);
+    }
+    write.mock.restore();
+    crash();
+    for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+  });
 }
+test('logging out of an app whose login is still on the disk succeeds only once it is gone from there', async (t) => {
+  const { a, login, logins, platforms, file, credentialFiles, failReplacing } = fixture(t);
+  await login();
+  const repair = failReplacing(file);
+  await platforms.saveApp({ ...a, appId: 'cli_changed' });
+  await assert.rejects(logins.remove(a.id), /状态目录/);
+  repair();
+  assert.deepEqual(await logins.remove(a.id), { ok: true });
+  for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+});
 test('an app that cannot be added because it cannot be saved can be added again', async (t) => {
   const { platforms, store, failReplacing } = fixture(t);
   const other = { name: '另一个', appId: 'cli_other', appSecret: 'private-secret', allowedUsers: ['ou_owner'] };
