@@ -742,6 +742,21 @@ for (const [name, { step, data, mentions }] of Object.entries(incomplete))
     assert.equal(f.channel.seen.length, 1);
     assert.ok(f.receipt(id).notOfficial);
   });
+test('a message of which Feishu does not say that a known person sent it is not taken for theirs', async (t) => {
+  const f = fixture(t);
+  f.message('m1');
+  await f.attach('m1');
+  assert.equal(await f.send(await f.draft('reply', { messageId: 'm1' })), undefined);
+  const { at } = f.message('m2', { at: f.now() - 30000 });
+  await f.attach('m2');
+  f.feishu.fault = (step) =>
+    step === 'list chat'
+      ? { status: 200, body: { code: 0, data: inList(listed({ message_id: 'om_m2', sender: undefined }))(at) } }
+      : undefined;
+  const id = await f.draft('reply', { messageId: 'm2' });
+  assert.equal(await f.send(id), undefined);
+  assert.deepEqual([f.feishu.contents(), f.channel.seen], [['<ou_a_zhao> 正文'], [agentPrefix + '正文']]);
+});
 test('a thread whose messages cannot be read to the end has no match, though one was sent at that time', async (t) => {
   const f = fixture(t);
   await inThread(f);
@@ -767,6 +782,25 @@ test('the id of a chat is the one that the channel gives with the draft, and non
     ['oc_1', 'oc_2'],
   );
   assert.equal(f.channel.seen.length, 3);
+});
+test('while nobody knows whose ids a draft holds, right after Bridge started, nothing is matched, and a card from before is good again afterwards', async (t) => {
+  const f = fixture(t);
+  // The person whom the group calls 孙七 is somebody else for the channel than the one whom the draft mentions.
+  f.running.ids.record({ app: 'cli_a', channel: 'fake-chat', kind: 'user' }, 'u-other', 'ou_a_sun', 'sender');
+  const id = await f.draft('send', { text: '@孙七 看', mentions: [{ id: 'u-sun', name: '孙七' }] });
+  f.message('m1');
+  await f.attach('m1');
+  const reply = await f.draft('reply', { messageId: 'm1' });
+  const card = newest(f);
+  f.channel.name = null;
+  await f.restart();
+  assert.equal(await f.send(id), undefined);
+  assert.deepEqual([f.feishu.steps, f.channel.seen], [[], [agentPrefix + '@孙七 看']]);
+  assert.match(f.receipt(id).notOfficial!, /所有者通道还没有连上/);
+  assert.equal(await f.clickSend(card), outdated);
+  f.channel.name = 'fake-chat';
+  assert.equal(await f.clickSend(card), '正在发送');
+  assert.ok(f.receipt(reply).official);
 });
 test('a match that contradicts what was known sends the draft through the channel and forgets both, and the next draft finds out again', async (t) => {
   // Each time the draft answers m1, of u-zhao, which Feishu has as om_m1 from ou_a_zhao.

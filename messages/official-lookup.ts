@@ -12,6 +12,8 @@ import type { FoundBy, OfficialIds, Realm } from './official-ids.ts';
 // message was sent, exact to the millisecond, and the names of people. Whatever does not match exactly one thing, or contradicts what was
 // found before, rejects with the reason, for the owner to read: a guess could answer somebody else's message or mention a stranger.
 
+const noSender = '飞书官方接口没有给出被引用消息的发送人（可能是机器人），不能 @ 对方';
+
 // The draft to find these for: the app whose login reads them, where it goes and what it says, and the message it quotes, if any.
 export type Wanted = { app: App; to: Address; body: Body; quoted?: OwnerMessage };
 
@@ -33,6 +35,7 @@ export class OfficialLookup {
     this.#log = deps.log;
   }
   #realm(app: App, kind: Realm['kind']): Realm {
+    // A draft whose ids matter is not asked for while the channel has no name (see missing).
     return { app: app.appId, channel: this.#channel() ?? '', kind };
   }
   #known(app: App, kind: Realm['kind'], id: string) {
@@ -54,7 +57,10 @@ export class OfficialLookup {
   }
   // What is missing of what the channel has to tell for a draft, which can be said without asking Feishu.
   missing(wanted: Wanted): string | undefined {
-    const { to, quoted } = wanted;
+    const { to, body, quoted } = wanted;
+    // Until a client named the channel after Bridge started, nothing tells what the ids of the draft were found to be, or belie.
+    if ((to.replyTo || body.mentions.length) && this.#channel() === null)
+      return '所有者通道还没有连上，不能核对消息和人的官方 ID';
     // The channel gives it with every draft: another one, or one from before, is that of another chat.
     if (!isId(to.openChatId, 'oc')) return '所有者通道没有给出这个聊天的官方 ID';
     if (!to.replyTo) return;
@@ -99,8 +105,10 @@ export class OfficialLookup {
     this.#found(app, quoted, message);
     return message.messageId;
   }
-  // Records a message that was found by its time, and with it who sent it.
+  // Records a message that was found by its time, and with it who sent it. Whom Feishu knows as a person it names, so a message that does not
+  // name the known person who sent the one that the channel quotes may be another.
   #found(app: App, quoted: OwnerMessage, { messageId, senderId }: OfficialMessage) {
+    if (!senderId && this.#known(app, 'user', quoted.sender.id)) throw Error(noSender);
     this.#record(app, 'message', quoted.messageId, messageId, 'time');
     if (senderId) this.#record(app, 'user', quoted.sender.id, senderId, 'sender');
   }
@@ -114,7 +122,7 @@ export class OfficialLookup {
       throw Error('所有者通道和飞书登录用的不是同一个账号');
     const sender = senderToMention(wanted);
     if (!sender) return undefined;
-    if (!openId) throw Error('飞书官方接口没有给出被引用消息的发送人（可能是机器人），不能 @ 对方');
+    if (!openId) throw Error(noSender);
     return openId === account ? undefined : { id: openId, name: sender.name };
   }
   // The people whom the draft mentions, with their open_id. Who is not known yet is looked for by the name in the text among the members of
