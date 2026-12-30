@@ -122,6 +122,8 @@ export const linksIn = (text: string) =>
     const url = found.replace(/[.,;:!?]+$/, '');
     return { at, end: at + url.length, url };
   });
+// The addresses whose docs a sent body opens to its chat: those in its text, when it asks for a doc access.
+export const docLinks = ({ text, docAccess }: Body) => (docAccess ? linksIn(text).map(({ url }) => url) : []);
 // A size in bytes as the owner reads it: 900 B, 120 KB, 3.2 MB.
 const bytes = (n: number) =>
   n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;

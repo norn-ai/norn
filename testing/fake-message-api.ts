@@ -21,6 +21,7 @@ export type Seen = {
   type: string;
   content: any;
   uuid: string;
+  at: number;
 };
 // What a step does instead of answering as it should.
 // - lost: the request never arrives, and the connection ends.
@@ -167,6 +168,7 @@ export class FakeMessageApi {
       type: body.msg_type,
       content: JSON.parse(body.content),
       uuid: body.uuid,
+      at: this.now(),
     });
     return ok({ message_id: id, create_time: String(this.now()) });
   }

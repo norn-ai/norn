@@ -15,8 +15,9 @@ import type { Origin, Routes } from './routes.ts';
 export type Outgoing = { key: string; to: Address; body: Body };
 // A way to send the messages of one draft.
 export type Way = {
-  // Does what has to be done before the first message that is left, and rejects with the reason when none of them can go out now.
-  ready(): Promise<void>;
+  // Does what has to be done before what is left of the draft, and rejects with the reason when none of it can be done now. sends says that
+  // messages are left, and not only the docs to open.
+  ready(sends: boolean): Promise<void>;
   // Sends the text, behind the agent prefix when prefixed, or attachment a after it, where text is what the text became. Asking again for
   // a message that may have gone out sends it under the same id.
   text(prefixed: boolean): Promise<Sent>;
@@ -24,8 +25,8 @@ export type Way = {
   // Why a send failed, and whether it may have gone out all the same.
   failure(e: unknown): string;
   unsure(e: unknown): boolean;
-  // Gives the chat the role on the docs of the sent text. A way without this never gets a draft that asks for it.
-  openDocs?(text: Sent, role: DocRole): Promise<{ docs: DocGrant[]; docsError?: string }>;
+  // Gives the chat the role on the docs of the sent text. That it could not does not undo the send, so it says so instead of rejecting.
+  openDocs(text: Sent, role: DocRole): Promise<{ docs: DocGrant[]; docsError?: string }>;
   // Whether the agent prefix belongs on this way.
   takesPrefix: boolean;
   // Whether an id counts only for some time after the first request, so that asking later can send the message twice.
@@ -82,12 +83,12 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
       const surelyUnsent = () => !progress.text && !progress.unanswered;
       const way =
         route.by === 'official'
-          ? officialWay(official, route, outgoing)
+          ? officialWay({ ...official, channel }, route, outgoing)
           : channelWay({ ...channel, outbox }, route, outgoing);
       const left = nextMessage(outgoing, progress);
       if (left || docAccess) {
         try {
-          await way.ready();
+          await way.ready(left !== undefined);
         } catch (e) {
           const reason: string = e.message;
           if (route.by === 'official' && surelyUnsent()) leaveOfficial(reason);
@@ -130,7 +131,7 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
         progress.attachments[a.id] = await attempt(a.id, notOut(i, a), () => way.attachment(a, text));
         outbox.record(key, progress);
       }
-      const docs = docAccess && (await way.openDocs?.(text, docAccess));
+      const docs = docAccess && (await way.openDocs(text, docAccess));
       const ids = attachments.length ? attachments.map((a) => progress.attachments[a.id] ?? null) : undefined;
       return { ...way.receipt(text, ids), ...(prefixed && { prefixed }), ...docs };
     },

@@ -19,6 +19,8 @@ export function ownerChannel(call: Call) {
       call(m, 'ownerFile', params, options),
     ownerDocAccess: (m: Machine, params: ClientApi['ownerDocAccess']['params'], options?: { timeoutMs?: number }) =>
       call(m, 'ownerDocAccess', params, options),
+    ownerDocAccessAt: (m: Machine, params: ClientApi['ownerDocAccessAt']['params'], options?: { timeoutMs?: number }) =>
+      call(m, 'ownerDocAccessAt', params, options),
     ownerMessage: (m: Machine, params: ClientApi['ownerMessage']['params'], options?: { timeoutMs?: number }) =>
       call(m, 'ownerMessage', params, options),
     ownerChat: (m: Machine, params: ClientApi['ownerChat']['params'], options?: { timeoutMs?: number }) =>

@@ -34,8 +34,9 @@ export function failure(owner: Machine | null, e: any) {
 // answer came back, or the channel could not tell.
 const mayHaveGoneOut = (e: any) =>
   e?.timedOut === true || e?.code === 'channel_unreachable' || e?.code === 'disconnected';
-// How long an image or a file may take to reach Feishu through the owner channel, in ms.
+// How long an image or a file may take to reach Feishu through the owner channel, and how long it may take to open the docs of a message, in ms.
 const uploadMs = 120000;
+export const docsMs = 60000;
 // The type of an image by its first bytes, for the kinds that Feishu shows as pictures; undefined for anything else.
 export function imageType(b: Buffer) {
   if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
@@ -94,7 +95,7 @@ export function channelWay(
     // That the docs could not be opened does not undo the send, and the receipt says so.
     async openDocs({ messageId }, role) {
       try {
-        return await channelOps.ownerDocAccess(machine!, { messageId, role }, { timeoutMs: 60000 });
+        return await channelOps.ownerDocAccess(machine!, { messageId, role }, { timeoutMs: docsMs });
       } catch (e) {
         return { docs: [], docsError: failure(machine, e) };
       }

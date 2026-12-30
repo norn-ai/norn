@@ -2106,6 +2106,7 @@ export const noLogins = {
     }),
     messages: unaskedMessages,
     outbox: { read: unasked },
+    opensDocsAt: unasked,
   }),
   official: { app: unasked, account: () => undefined, messages: unaskedMessages },
 };

@@ -128,7 +128,10 @@ test('a module that is missing, throws, has no function as its default export, o
 });
 
 test('the link methods call the channel with their params and resolve to what it answers', async () => {
-  const { channel, calls } = fakeChannel({ docAccess: async () => ({ docs: [] }) });
+  const { channel, calls } = fakeChannel({
+    docAccess: async () => ({ docs: [] }),
+    docAccessAt: async ({ links }) => ({ docs: links.map((url) => ({ url, title: '方案', granted: true })) }),
+  });
   const methods = ownerChannelMethods(channel);
   assert.equal((await methods.ownerMessage({ messageId: 'm1' })).messageId, 'm1');
   assert.deepEqual(await methods.ownerChat({ chatId: 'c1' }), { chatId: 'c1', chatName: '群', chatType: 'group' });
@@ -146,6 +149,12 @@ test('the link methods call the channel with their params and resolve to what it
   });
   assert.deepEqual(await methods.ownerDocAccess({ messageId: 's1', role: 'view' }), { docs: [] });
   assert.deepEqual(
+    await methods.ownerDocAccessAt({ chatId: 'c1', at: 1, links: ['https://a.example/d'], role: 'view' }),
+    {
+      docs: [{ url: 'https://a.example/d', title: '方案', granted: true }],
+    },
+  );
+  assert.deepEqual(
     calls.map(([name]) => name),
     ['message', 'chat', 'reply', 'send', 'image', 'file'],
   );
@@ -157,6 +166,10 @@ test('a channel without docAccess refuses it, and a client without a channel ans
   await assert.rejects(Promise.resolve(methods.ownerDocAccess({ messageId: 's1', role: 'view' })), {
     code: 'channel_refused',
     message: '这个所有者通道不能开放文档权限',
+  });
+  await assert.rejects(Promise.resolve(methods.ownerDocAccessAt({ chatId: 'c1', at: 1, links: [], role: 'view' })), {
+    code: 'channel_refused',
+    message: '这个所有者通道不能给不经它发出的消息开放文档权限',
   });
   const none = ownerChannelMethods(undefined);
   const params = {
@@ -178,6 +191,7 @@ test('a channel without docAccess refuses it, and a client without a channel ans
     'ownerImage',
     'ownerFile',
     'ownerDocAccess',
+    'ownerDocAccessAt',
   ] as const)
     await assert.rejects(
       Promise.resolve((none[name] as (p: object) => unknown)(params)),

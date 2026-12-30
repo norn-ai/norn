@@ -318,11 +318,13 @@ export function run(
     token,
     services = {},
     ownerChannel,
+    docAccessAt,
     runtime,
     runtimeUpdate,
     runtimeUpdateEnabled,
   }: Pick<Config, 'url' | 'token' | 'services'> & {
     ownerChannel?: string;
+    docAccessAt?: boolean;
     runtime: string;
     runtimeUpdate?: boolean;
     runtimeUpdateEnabled?: boolean;
@@ -371,6 +373,7 @@ export function run(
             host: os.hostname(),
             services: Object.keys(services),
             ...(ownerChannel && { ownerChannel }),
+            ...(docAccessAt && { docAccessAt }),
             runtime,
             ...(runtimeUpdate && { runtimeUpdate: true, runtimeUpdateEnabled: runtimeUpdateEnabled === true }),
             ...release.hello(),
@@ -549,6 +552,7 @@ export async function main(argv: string[], env = process.env) {
     {
       ...config,
       ownerChannel: ownerChannel?.name,
+      docAccessAt: typeof ownerChannel?.docAccessAt === 'function',
       runtime: runtime.name,
       runtimeUpdate: !!runtime.updater,
       runtimeUpdateEnabled: runtime.updateEnabled,

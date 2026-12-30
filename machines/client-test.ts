@@ -77,6 +77,7 @@ test('the client loads the owner channel module of its config, names the channel
       name: 'fake-chat',
       message: async () => ({}), chat: async () => ({}), reply: async () => ({}), image: async () => ({}), file: async () => ({}),
       send: async ({ text }) => ({ messageId: settings.prefix + text, at: 1, owner: 'o' }),
+      ...(settings.docs && { docAccessAt: async () => ({ docs: [] }) }),
     });\n`,
   );
   const url = `ws://127.0.0.1:${(wss.address() as AddressInfo).port}/api/client`;
@@ -135,6 +136,16 @@ test('the client loads the owner channel module of its config, names the channel
     plain.ws.send(JSON.stringify({ id: 6, method: 'ownerChat', params: { chatId: 'c' } }));
     const refused = await plain.frames.wait((x) => x.id === 6 && !x.method);
     assert.equal(refused.error.code, 'channel_unconfigured');
+    const settings = { prefix: '', docs: true };
+    clients.push(
+      bridgeClient(
+        configFile(dir, 'docs.json', JSON.stringify({ url, token: 't', ownerChannel: { module, settings } })),
+        { BRIDGE_CLIENT_SOCKET: path.join(dir, 'docs.sock') },
+      ),
+    );
+    const docs = await until(() => connections[2], 'a third connection'),
+      { params } = await docs.frames.wait((x) => x.method === 'hello');
+    assert.deepEqual([params.ownerChannel, params.docAccessAt], ['fake-chat', true]);
   } finally {
     for (const client of clients) client.kill();
     wss.close();

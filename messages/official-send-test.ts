@@ -260,6 +260,144 @@ test('a source is only read again for a reply when it lacks something and the ap
   assert.equal(reads(f), 1);
 });
 
+// ---- the docs of a text that went out by Feishu
+
+const doc = 'https://example.com/docx/a?from=chat';
+const withDoc = { text: `见 ${doc}。`, docAccess: 'view' };
+const granted = { url: doc, title: '方案', granted: true };
+const docAsks = (f: Fixture) => f.channel.asked.filter(({ method }) => method.startsWith('ownerDocAccess'));
+const docPlaces: Record<string, { given?: (f: Fixture) => unknown; request?: object; place: object }> = {
+  'a message': { place: { chatId: 'chat-1' } },
+  'a message with attachments': { request: { attachments: files }, place: { chatId: 'chat-1' } },
+  'a reply': {
+    given: (f) => {
+      f.message('m1');
+      return f.attach('m1');
+    },
+    place: { chatId: 'chat-1', replyTo: 'm1' },
+  },
+  'a reply inside a thread': { given: inThread, place: { chatId: 'chat-1', replyTo: 'm1', thread: true } },
+};
+for (const [name, { given, request, place }] of Object.entries(docPlaces))
+  test(`${name} that opens docs goes out by Feishu, and the channel opens them where it went, as its card said`, async (t) => {
+    const f = fixture(t);
+    await given?.(f);
+    const id = await f.draft(given ? 'reply' : 'send', { ...withDoc, ...request, ...(given && { messageId: 'm1' }) });
+    assert.match(f.card(), /飞书会标明由 机器人 A 发送/);
+    assert.match(f.card(), /发出后给这个聊天开放文档的查看权限：.*https:\/\/example\.com\/docx\/a/);
+    assert.equal(await f.send(id), undefined);
+    const { at, docs, docsError, official, notOfficial } = f.receipt(id);
+    assert.deepEqual([docs, docsError, notOfficial], [[granted], undefined, undefined]);
+    assert.ok(official);
+    nothingBy(f, 'channel');
+    assert.deepEqual(docAsks(f), [
+      { method: 'ownerDocAccessAt', params: { ...place, at, links: [doc], role: 'view' } },
+    ]);
+    assert.match(f.card(), /已给这个聊天开放 1 个文档的查看权限/);
+  });
+const docFailures: Record<string, { fails: (f: Fixture) => unknown; says: RegExp }> = {
+  'the channel does not find the message': {
+    fails: (f) => (f.channel.docsFault = () => Promise.reject(coded('channel_refused', '没有找到刚发出的这条消息'))),
+    says: /^没有找到刚发出的这条消息$/,
+  },
+  'the channel does not answer': {
+    fails: (f) => (f.channel.docsFault = () => Promise.reject(coded('channel_unreachable', ''))),
+    says: /^所有者通道没有响应$/,
+  },
+  'the machine of the channel went away meanwhile': {
+    fails: (f) => (f.channel.docsFault = () => Promise.reject(coded('client_offline', ''))),
+    says: /^machine-b 的 Bridge 客户端不在线$/,
+  },
+};
+for (const [name, { fails, says }] of Object.entries(docFailures))
+  test(`a text that went out by Feishu stays sent when ${name}, and the card says why the docs are not open`, async (t) => {
+    const f = fixture(t);
+    fails(f);
+    const id = await f.draft('send', { ...withDoc, attachments: files });
+    assert.equal(await f.send(id), undefined);
+    assert.match(f.receipt(id).docsError!, says);
+    assert.match(f.card(), /文档权限没有开放：/);
+    assert.equal(f.feishu.seen.length, 3);
+    assert.equal(docAsks(f).length, 1);
+    assert.deepEqual(f.channel.opened, []);
+  });
+test('when Bridge stops while the docs are opened, the card says so, and another send only opens them, whoever is logged in by then', async (t) => {
+  for (const later of [[login(appA)], [], [login(appA, { as: zhao })]]) {
+    const f = fixture(t);
+    const never = (f.channel.docsFault = () => new Promise<never>(() => {}));
+    const id = await f.draft('send', withDoc);
+    await f.sendStuck(id);
+    assert.equal(f.deliveryOf(id).state, 'sending');
+    f.saveLogins(later);
+    await f.restart();
+    assert.equal(await f.failure(id), '正文已发出，开放文档权限时 Bridge 重启了');
+    // Nothing of it is lost while the machine of the channel is out.
+    f.channel.offline = true;
+    assert.match((await f.send(id))!, /没有在线的机器提供所有者通道/);
+    assert.match(await f.failure(id), /^正文已发出，这次没有做完：没有在线的机器提供所有者通道$/);
+    f.channel.offline = false;
+    assert.equal(f.channel.docsFault, never);
+    f.channel.docsFault = undefined;
+    assert.equal(await f.send(id), undefined);
+    assert.deepEqual(f.receipt(id).docs, [granted]);
+    assert.equal(f.feishu.seen.length, 1);
+    nothingBy(f, 'channel');
+  }
+  const f = fixture(t);
+  f.channel.docsFault = () => new Promise<never>(() => {});
+  const id = await f.draft('send', withDoc);
+  await f.sendStuck(id);
+  await f.restart();
+  await f.running.messages.decide(id, { action: 'drop' });
+  await f.flush();
+  assert.match(f.card(), /不能确定文档权限有没有开放/);
+});
+test('a draft that opens docs goes through a channel that only opens those of its own messages, and its card says why', async (t) => {
+  const f = fixture(t);
+  f.channel.opensDocsAt = false;
+  const id = await f.draft('send', withDoc);
+  const reason = '所有者通道不能给不经它发出的消息开放文档权限';
+  assert.match(f.card(), RegExp('发送走所有者通道：' + reason));
+  assert.match(f.card(), /【Agent 消息】见/);
+  assert.equal(await f.send(id), undefined);
+  nothingBy(f, 'official');
+  assert.equal(f.receipt(id).notOfficial, reason);
+  assert.deepEqual(f.receipt(id).docs, [granted]);
+  assert.equal(docAsks(f)[0].method, 'ownerDocAccess');
+});
+test('nothing of a draft that opens docs goes out by Feishu while nobody could open them, and the owner sees the other way first', async (t) => {
+  const causes: [(f: Fixture) => unknown, RegExp][] = [
+    [(f) => (f.channel.offline = true), /没有在线的机器提供所有者通道/],
+    // After a restart an older channel comes back, which the card does not know until then.
+    [(f) => (f.feishu.fault = () => void (f.channel.opensDocsAt = false)), /不能给不经它发出的消息开放文档权限/],
+  ];
+  for (const [given, reason] of causes) {
+    const f = fixture(t);
+    const id = await f.draft('send', { ...withDoc, attachments: files });
+    given(f);
+    assert.match((await f.send(id))!, reason);
+    nothingBy(f, 'official');
+    nothingBy(f, 'channel');
+    assert.match(f.card(), /再次发送走所有者通道：/);
+    f.channel.offline = false;
+    assert.equal(await f.send(id), undefined);
+    assert.equal(f.channel.seen[0], agentPrefix + withDoc.text);
+    assert.deepEqual(f.receipt(id).docs, [granted]);
+  }
+});
+test('the docs are those of the text that the owner wrote, and none when it links none', async (t) => {
+  const f = fixture(t);
+  const other = 'https://example.com/docx/b';
+  const id = await f.draft('send', withDoc);
+  assert.equal(await f.send(id, `改成 ${other}`), undefined);
+  assert.deepEqual(docAsks(f).at(-1)!.params.links, [other]);
+  const none = await f.draft('send', withDoc);
+  assert.equal(await f.send(none, '不用看文档了'), undefined);
+  assert.equal(docAsks(f).length, 1);
+  assert.deepEqual(f.receipt(none).docs, []);
+  assert.match(f.card(), /没有找到可以开放权限的文档/);
+});
+
 // What stands in the way of Feishu is on the card before the first send when it is known by then. What only shows as the owner sends the draft
 // keeps it back: nothing goes out, the card says that it goes through the channel and why, and the owner sends it again.
 async function sendThroughChannel(f: Fixture, id: string, reason: RegExp) {
@@ -913,7 +1051,8 @@ for (const [name, { op = 'send', text, mentions, reason }] of Object.entries(unc
     f.message('m1');
     await f.attach('m1');
     await assert.rejects(f.draft(op, request), reason);
-    // Its docs can only be opened through the channel.
+    // This channel only opens the docs of what it sends itself.
+    f.channel.opensDocsAt = false;
     const forDocs = { ...request, text: text + ' https://example.org/doc', docAccess: 'view' };
     assert.equal(await f.send(await f.draft(op, forDocs)), undefined);
     nothingBy(f, 'official');
@@ -1005,21 +1144,19 @@ test('a text that is taken fits on its card with the longest reason to go throug
   assert.ok(taken > 1 && f.cards.every(fits));
   assert.ok(f.cards.every((card) => /发送走所有者通道：缺少权限/.test(JSON.stringify(card))));
 });
-test('what the owner did not confirm, and what needs the message id of the channel, goes through the channel, and nothing is said about it', async (t) => {
+test('what the owner did not confirm goes through the channel, and nothing is said about it', async (t) => {
   const f = fixture(t, { judge: true });
   const judged = await f.draft('send', {});
   await f.running.messages.judge(judged, { send: true, reason: '只是进度', dryRun: false });
   await f.flush();
   assert.equal(f.receipt(judged).notOfficial, undefined);
   assert.doesNotMatch(f.card(), /官方接口|标明/);
-  const asked = await f.draft('send', { text: '见 https://example.com/doc', docAccess: 'view' });
-  await f.running.messages.judge(asked, { send: false, reason: '要问', dryRun: false });
-  assert.match(f.card(), /【Agent 消息】见/);
-  assert.doesNotMatch(f.card(), /官方接口|标明/);
-  await f.send(asked);
-  assert.equal(f.receipt(asked).notOfficial, undefined);
-  assert.doesNotMatch(f.card(), /官方接口|标明/);
+  const withDocs = await f.draft('send', { text: '见 https://example.com/doc', docAccess: 'view' });
+  await f.running.messages.judge(withDocs, { send: true, reason: '只是进度', dryRun: false });
+  await f.flush();
+  assert.deepEqual(f.receipt(withDocs).docs, [{ url: 'https://example.com/doc', title: '方案', granted: true }]);
   assert.equal(f.channel.asked.at(-1)!.method, 'ownerDocAccess');
+  assert.doesNotMatch(f.card(), /官方接口|标明/);
   nothingBy(f, 'official');
   assert.deepEqual(f.feishu.steps, []);
 });

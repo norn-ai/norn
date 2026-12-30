@@ -101,6 +101,7 @@ export class Clients {
   declare live: Map<string, Live>;
   declare refusals: Map<string, { error: string; release: string | null }>;
   declare lastChannel: string | null;
+  declare lastOpensDocsAt: boolean;
   declare server: WebSocketServer;
   declare timer: NodeJS.Timeout;
   // allowedHost(req): whether the Host of the request is one the console answers to. methods: what a client may ask of the control
@@ -141,6 +142,7 @@ export class Clients {
     this.live = new Map();
     this.refusals = new Map();
     this.lastChannel = null;
+    this.lastOpensDocsAt = true;
     this.server = new WebSocketServer({ noServer: true });
     this.timer = setInterval(() => {
       for (const c of this.live.values())
@@ -221,6 +223,12 @@ export class Clients {
   channelName() {
     return this.lastChannel;
   }
+  // Whether that channel opens the docs of messages that the owner sent without it (docAccessAt in OwnerChannel). True before any hello
+  // announced a channel since Bridge started, so that the card of a draft stays the same through a restart; a send that needs it needs the
+  // machine of the channel as well (see official-way.ts), whose hello has told by then.
+  opensDocsAt() {
+    return this.lastOpensDocsAt;
+  }
   // The name of the runtime that the client of machine id announced in its hello, while that client is in; none otherwise.
   runtimeName(id: string) {
     return this.live.get(id)?.runtime;
@@ -284,6 +292,7 @@ export class Clients {
       host,
       services,
       ownerChannel,
+      docAccessAt,
       runtime,
       runtimeUpdate,
       runtimeUpdateEnabled,
@@ -348,6 +357,7 @@ export class Clients {
     }
     if (c.ownerChannel) {
       this.lastChannel = c.ownerChannel;
+      this.lastOpensDocsAt = docAccessAt === true;
       const others = this.store.data.machines.filter(
         (x) => x.id !== m.id && x.enabled && this.live.get(x.id)?.ownerChannel,
       );

@@ -229,6 +229,32 @@ test('a client names its owner channel in its hello; the control plane routes to
     f.close();
   }
 });
+test('a client says in its hello whether its owner channel opens the docs of messages that it did not send, and what the last one said stays while it is out', async () => {
+  const f = await clientsFixture();
+  try {
+    // Until a client says so, nothing tells, and the cards of the drafts from before a restart stay as they are.
+    assert.equal(f.clients.opensDocsAt(), true);
+    const cases: [object, boolean][] = [
+      [{ ownerChannel: 'fake-chat' }, false],
+      [{ ownerChannel: 'fake-chat', docAccessAt: true }, true],
+      // A client without a channel says nothing about it.
+      [{}, true],
+      [{ ownerChannel: 'fake-chat', docAccessAt: 'yes' }, false],
+      [{ docAccessAt: true }, false],
+    ];
+    for (const [said, opens] of cases) {
+      const ws = await dial(f.url, f.token);
+      hello(ws, { protocol, host: 'a', services: [], runtime: 'herdr', ...said });
+      await framesOf(ws).wait((x) => x.id === 1);
+      assert.equal(f.clients.opensDocsAt(), opens, JSON.stringify(said));
+      ws.close();
+      await until(() => f.clients.status('m').state === 'offline', 'the client is gone');
+      assert.equal(f.clients.opensDocsAt(), opens, JSON.stringify(said));
+    }
+  } finally {
+    f.close();
+  }
+});
 test('a client names its runtime in its hello; the control plane keeps the name of each machine while its client is in, and none for a name that is no runtime name or a client that left', async () => {
   const f = await clientsFixture();
   try {

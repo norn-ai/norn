@@ -14,10 +14,12 @@ import { Outbox } from '../messages/outbox.ts';
 import { OwnerLogins } from '../feishu/owner-login.ts';
 import { OwnerMessages } from '../feishu/owner-messages.ts';
 import { ownerChannel } from '../capabilities/owner-channel.ts';
+import { linksIn } from '../feishu/outbound-cards.ts';
 import { Commands } from '../capabilities/commands.ts';
 import { Store } from '../server/storage.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { FakeMessageApi, type Person } from './fake-message-api.ts';
+import { coded } from './fixtures.ts';
 import type { Call } from '../machines/operations.ts';
 import type { App } from '../feishu/contracts.ts';
 import type { OwnerChat } from '../machines/contracts.ts';
@@ -130,22 +132,48 @@ export function fixture(
     received: [] as { method: string; params: any }[],
     messages: {} as Record<string, OwnerMessage>,
     chats: { 'chat-1': chat } as Record<string, OwnerChat>,
+    // Whether the machine of the channel is out, and whether the channel opens the docs of messages that it did not send.
+    offline: false,
+    opensDocsAt: true,
+    // The texts whose docs it opened, with the role, and what it does instead when a test has it.
+    opened: [] as { text: string; links: string[]; role: string }[],
+    docsFault: undefined as (() => Promise<never>) | undefined,
     // What the next reads of a message get instead: an error, or whatever the client answers.
     reads: undefined as (() => unknown) | undefined,
     // How long the reads of messages could take, in ms, as far as they said so.
     readLimits: [] as (number | undefined)[],
   };
+  const opened = (text: string, role: string) => {
+    const links = linksIn(text).map(({ url }) => url);
+    channel.opened.push({ text, links, role });
+    return { docs: links.map((url) => ({ url, title: '方案', granted: true })) };
+  };
   let sends = 0;
   const failed = ({ error }: ChannelFault) => (error ? Promise.reject(error) : new Promise<never>(() => {}));
   const call = (async (_m: unknown, method: string, params: any, { timeoutMs }: { timeoutMs?: number } = {}) => {
     channel.asked.push({ method, params });
+    if (channel.offline) throw coded('client_offline', '');
     if (method === 'ownerMessage') {
       channel.readLimits.push(timeoutMs);
       return channel.reads ? channel.reads() : channel.messages[params.messageId];
     }
     if (method === 'ownerChat') return channel.chats[params.chatId];
     if (channel.fails) throw channel.fails;
-    if (method === 'ownerDocAccess') return { docs: [] };
+    if (method === 'ownerDocAccess') {
+      const text = channel.seen[Number(params.messageId.replace('sent-', '')) - 1];
+      return channel.docsFault?.() ?? opened(text, params.role);
+    }
+    // The channel finds the message as people see it: there, from the owner, at that time.
+    if (method === 'ownerDocAccessAt') {
+      if (!channel.opensDocsAt) throw coded('channel_refused', '不支持');
+      const replyTo = params.replyTo && 'om_' + params.replyTo;
+      const found = feishu.seen.filter(
+        (m) => m.type === 'post' && m.at === params.at && m.replyTo === replyTo && m.inThread === params.thread,
+      );
+      const text = found.length === 1 ? feishu.contents()[feishu.seen.indexOf(found[0])] : '';
+      if (params.chatId !== 'chat-1' || !text) throw coded('channel_refused', '没有找到刚发出的这条消息');
+      return channel.docsFault?.() ?? opened(text, params.role);
+    }
     const fault = channel.fault(sends++);
     if (fault && !fault.received) return failed(fault);
     channel.seen.push(params.text ?? params.name);
@@ -184,6 +212,7 @@ export function fixture(
       }),
       messages: official,
       outbox,
+      opensDocsAt: () => channel.opensDocsAt,
     });
     const app = (id: string) => store.data.apps.find((a) => a.id === id)!;
     const tasks: Tasks = new Tasks(file, {
@@ -194,7 +223,7 @@ export function fixture(
           routes,
           originOf: (id) => messages.originOf(id),
           now: () => clock,
-          channel: { owner: () => machine, channelOps: ownerChannel(call) },
+          channel: { owner: () => (channel.offline ? null : machine), channelOps: ownerChannel(call) },
           official: { app, account: (a) => ownerLogins.account(a), messages: official },
         }),
       },

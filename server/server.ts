@@ -236,6 +236,7 @@ const routes = new Routes({
   }),
   messages: ownerMessages,
   outbox,
+  opensDocsAt: () => clients.opensDocsAt(),
 });
 // The task core, in tasks.db of the state directory. Its only sink sends as the owner, and what goes there needs the owner's approval; every
 // other delivery and every end goes ahead.

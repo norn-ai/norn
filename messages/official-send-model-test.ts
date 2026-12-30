@@ -25,6 +25,7 @@ import {
 } from '../testing/official-send.ts';
 import { FakeMessageApi, type Fault, type Person } from '../testing/fake-message-api.ts';
 import type { ButtonValue } from '../feishu/request-cards.ts';
+import type { Receipt } from '../feishu/outbound-cards.ts';
 
 // Every sequence has a state directory of its own, less than a megabyte that goes with it. Its files are synced many times, which takes most
 // of the time on a disk.
@@ -35,7 +36,11 @@ const people = [me, wang, zhao, sun];
 
 // ---- the drafts and what can happen to them
 
-const texts = ['@孙七 请看', '改过的正文', '@孙七请看一下', '@赵六 @孙七 再看一下'];
+const plainTexts = ['@孙七 请看', '改过的正文', '@孙七请看一下', '@赵六 @孙七 再看一下'];
+// The same for a draft that opens docs. One of them links none.
+const doc = 'https://example.com/docx/a';
+const docTexts = plainTexts.map((text, i) => (i === 2 ? text : `${text} ${doc}`));
+const texts = [...new Set([...plainTexts, ...docTexts])];
 type Drafted = {
   op: 'send' | 'reply';
   thread?: true;
@@ -45,6 +50,8 @@ type Drafted = {
   old?: true;
   mentions: { id: string; name: string }[];
   files: number;
+  // Whether its chat gets to view the docs that it links.
+  docs?: true;
 };
 const mentionSun = { id: 'u-sun', name: '孙七' };
 const drafts: Drafted[] = [
@@ -54,6 +61,8 @@ const drafts: Drafted[] = [
   // The id is that of 赵六.
   { op: 'send', mentions: [{ id: 'u-zhao', name: '孙七' }], files: 0 },
   { op: 'reply', thread: true, toBot: true, old: true, mentions: [mentionSun], files: 0 },
+  { op: 'send', mentions: [mentionSun], files: 1, docs: true },
+  { op: 'reply', thread: true, mentions: [mentionSun], files: 0, docs: true },
 ];
 const logins = {
   me: login(appA),
@@ -66,11 +75,12 @@ type LoginName = keyof typeof logins;
 // The channel that the draft is made with, and one for which its ids are of others.
 const channels = ['fake-chat', 'other-chat'] as const;
 
-// How the requests of one send end: well, or the one that at names does not. That is a message by its number, or what is asked for before the
-// first one.
+// How the requests of one send end: well, or the one that at names does not. That is a message by its number, what is asked for before the
+// first one, or the docs after the last one.
 const sendEnds = ['refused', 'refused', 'unanswered', 'unanswered', 'lost', 'stuck', 'stuckAfter'] as const;
 type Early = { at: 'list' | 'members' | 'renew' | 'upload'; end: 'refused' | 'stuck' };
-type Outcome = 'well' | { at: number; end: (typeof sendEnds)[number] } | Early;
+type Late = { at: 'docs'; end: 'refused' | 'stuck' };
+type Outcome = 'well' | { at: number; end: (typeof sendEnds)[number] } | Early | Late;
 // A renewal that is stuck is not among them, since its timer would keep the process waiting.
 const early: Early[] = [
   { at: 'renew', end: 'refused' },
@@ -96,9 +106,10 @@ type Op =
   | { do: 'edit'; pick: number; unversioned?: true }
   | { do: 'drop' }
   | { do: 'login'; as: LoginName }
-  // away says that no client has named its channel yet when Bridge is back.
+  // away says that the client of the machine with the channel is not back when Bridge is.
   | { do: 'restart'; away?: true }
-  | { do: 'channel'; as: (typeof channels)[number] }
+  // A client comes with that channel. closed says that it only opens the docs of the messages that it sent itself.
+  | { do: 'channel'; as: (typeof channels)[number]; closed?: true }
   | { do: 'wait'; minutes: number };
 type Sequence = { draft: number; first: LoginName; ops: Op[] };
 
@@ -119,8 +130,12 @@ function sequenceOf(seed: number): Sequence {
   // Mostly the newest or the oldest.
   const pick = () => one([0, 0, 0, 0, -1, -2, -2, 1 + below(9)]);
   // What goes well ends the draft, so little does.
-  const outcome = (): Outcome =>
-    chance(0.1) ? 'well' : chance(0.15) ? one(early) : { at: one([0, 0, 0, 0, 1, 2]), end: one(sendEnds) };
+  const draft = below(drafts.length);
+  const outcome = (): Outcome => {
+    if (drafts[draft].docs && chance(0.15)) return { at: 'docs', end: one(['refused', 'stuck', 'stuck'] as const) };
+    if (chance(0.1)) return 'well';
+    return chance(0.15) ? one(early) : { at: one([0, 0, 0, 0, 1, 2]), end: one(sendEnds) };
+  };
   const click = (): Click => ({
     on: one(['card', 'card', 'page'] as const),
     pick: pick(),
@@ -146,12 +161,12 @@ function sequenceOf(seed: number): Sequence {
     if (n < 0.78) return { do: 'drop' };
     if (n < 0.88) return { do: 'login', as: someLogin() };
     if (n < 0.92) return { do: 'restart', ...(chance(0.4) && { away: true }) };
-    if (n < 0.95) return { do: 'channel', as: one(channels) };
+    if (n < 0.95) return { do: 'channel', as: one(channels), ...(chance(0.3) && { closed: true }) };
     return { do: 'wait', minutes: one([10, 50, 61]) };
   };
   const ops = Array.from({ length: 4 + below(9) }, op).filter((x) => !never || x.do !== 'login');
   return {
-    draft: below(drafts.length),
+    draft,
     first: never ? 'none' : one(['me', 'me', 'me', 'wang', 'renewed', 'none']),
     ops,
   };
@@ -159,12 +174,13 @@ function sequenceOf(seed: number): Sequence {
 
 // ---- what the owner sees
 
-// A card, its form, or the page as the owner saw it: the text, whether it answers a message, how it goes out and as whom, whom it mentions
-// beside or in the text, that and whether sending again can repeat something, and what the buttons send back.
+// A card, its form, or the page as the owner saw it: the text, whether it answers a message, whether it says that docs are opened, how it goes
+// out and as whom, whom it mentions beside or in the text, that and whether sending again can repeat something, and what the buttons send back.
 type Surface = {
   kind: 'card' | 'form' | 'page';
   text: string;
   answers: boolean;
+  opens: boolean;
   prefixed: boolean;
   way: 'official' | 'channel';
   account?: string;
@@ -201,13 +217,16 @@ function cardSurface(card: object): Surface | undefined {
     : texts.find((x) => lines.includes((prefixed ? agentPrefix : '') + x));
   assert.ok(text !== undefined, 'the card shows the text');
   const answers = lines.some((line) => /，引用 (赵六|小助手) /.test(line));
-  return { kind: input ? 'form' : 'card', text, answers, prefixed, ...said(lines), send, edit: button('edit') };
+  const opens = lines.some((line) => line.startsWith('发出后给这个聊天开放文档的查看权限：'));
+  const common = { text, answers, opens, prefixed, ...said(lines) };
+  return { kind: input ? 'form' : 'card', ...common, send, edit: button('edit') };
 }
 type Item = Awaited<ReturnType<Fixture['running']['messages']['waitingDrafts']>>['items'][number];
-const pageSurface = ({ text, replyTo, prefix, notes = [], failure = '', version }: Item): Surface => ({
+const pageSurface = ({ text, replyTo, prefix, docAccess, notes = [], failure = '', version }: Item): Surface => ({
   kind: 'page',
   text,
   answers: replyTo !== undefined,
+  opens: docAccess === 'view',
   prefixed: prefix !== undefined,
   ...said([...notes, failure]),
   version,
@@ -298,6 +317,7 @@ async function run({ draft: which, first, ops }: Sequence): Promise<void> {
 
 async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promise<void> {
   const drafted = drafts[which];
+  const written = drafted.docs ? docTexts : plainTexts;
   const attach = drafted.old ? attachBeforeLogin(f) : f.attach;
   if (drafted.thread) await inThread(f, drafted.toBot && { sender: someBot }, attach);
   else if (drafted.op === 'reply') {
@@ -314,10 +334,11 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     { ...ofZhao, id: 'u-sun', name: '孙七' },
   ]);
   const id = await f.draft(drafted.op, {
-    text: texts[0],
+    text: written[0],
     mentions: drafted.mentions,
     ...(drafted.op === 'reply' && { messageId: 'm1' }),
     ...(drafted.files && { attachments: files.slice(0, drafted.files) }),
+    ...(drafted.docs && { docAccess: 'view' }),
   });
 
   // Whether a message was asked for without an answer so far.
@@ -343,11 +364,16 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
 
   const sent: Received[] = [];
   let loggedIn = first;
+  // Whether nothing keeps the channel from opening docs.
+  let docsSurelyOpen = true;
+  // Whether the draft was seen to be done.
+  let done = false;
   // What is wrong with message when the owner sent text from surface at the time now.
   const wrong = (message: Received, { surface, text }: Cause, now: number): string | undefined => {
     if (message.way !== surface.way) return 'it went another way than the owner saw';
     if (message.account !== surface.account) return 'it went out as another account than the owner saw';
     if (surface.answers !== (drafted.op === 'reply')) return 'the owner did not see which message it answers';
+    if (surface.opens !== Boolean(drafted.docs)) return 'the owner did not see that docs are opened';
     if (message.what === 'text' && message.way === 'official') {
       const beside = message.mentioned.filter((name) => !text.includes('@' + name));
       if (message.content !== beside.map((name) => `@${name} `).join('') + text)
@@ -368,8 +394,14 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
       return 'it went out twice, and the owner did not see that it could';
   };
   // Checks what people got since before, which one of the causes has to account for.
-  const count = () => ({ official: f.feishu.seen.length, channel: f.channel.received.length });
+  const count = () => ({
+    official: f.feishu.seen.length,
+    channel: f.channel.received.length,
+    opened: f.channel.opened.length,
+  });
   const check = (before: ReturnType<typeof count>, now: number, causes: Cause[] = []) => {
+    const opened = f.channel.opened.slice(before.opened);
+    if (opened.length && !causes.length) violated('docs were opened though nobody sent anything', { opened });
     for (const message of received(f, before)) {
       if (!causes.length) violated('something went out though nobody sent it', { message });
       if (message.place !== place) violated('it went somewhere else', { message });
@@ -379,6 +411,24 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
         violated('one draft went out by two ways or as two accounts', { message, causes, sent });
       sent.push(message);
     }
+    for (const { role, links } of opened) {
+      const text = sent.findLast((x) => x.what === 'text')?.content ?? '';
+      const own = links.every((link) => text.includes(link));
+      if (!drafted.docs || role !== 'view' || !own) violated('docs were opened that the owner did not see', { opened });
+    }
+    // Once the draft is done, the docs of the text that went out are open, or the card says that they are not.
+    const { state, receipt } = f.deliveryOf(id);
+    if (!drafted.docs || done || state !== 'delivered') return;
+    done = true;
+    const { docs = [], docsError } = receipt as Receipt;
+    const { content, way } = sent.findLast((x) => x.what === 'text')!;
+    const links = String(content.includes(doc) ? [doc] : []);
+    // Another channel can come between the text and its docs, too late for the text to go through it.
+    const canOpen = docsSurelyOpen && (way === 'channel' || f.channel.opensDocsAt);
+    if (docsError === undefined ? String(docs.map(({ url }) => url)) !== links : canOpen)
+      violated('the docs of what went out are not open', { docs, docsError, sent });
+    if (docsError === undefined && String(f.channel.opened.at(-1)?.links ?? []) !== links)
+      violated('it says that docs are open, and they are not', { docs, opened: f.channel.opened });
   };
 
   const changeLogin = (as: LoginName) => {
@@ -387,6 +437,13 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     f.running.changeLogins(now ? [now] : []);
   };
   const faultOf = (outcome: Outcome, login?: Send['login']) => {
+    docsSurelyOpen = outcome === 'well' || outcome.at !== 'docs';
+    f.channel.docsFault = docsSurelyOpen
+      ? undefined
+      : () =>
+          outcome !== 'well' && outcome.end === 'refused'
+            ? Promise.reject(coded('channel_refused', 'no'))
+            : new Promise<never>(() => {});
     let sends = 0;
     let steps = 0;
     f.feishu.fault = (step): Fault | undefined => {
@@ -416,8 +473,10 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
   };
   // The owner sends what shown shows, with written in place of its text where it can be changed. Returns what they saw and sent.
   const send = (shown: Surface, written?: string, unversioned = false): Cause => {
-    // What has no version is from before the versions, and showed every draft as one for the channel.
-    const surface: Surface = unversioned ? { ...shown, way: 'channel', account: undefined, prefixed: true } : shown;
+    // What has no version is from before the versions, and showed every draft as one for the channel, which mentions a bot as well.
+    const mentioned = drafted.toBot ? [...shown.mentioned, someBot.name] : shown.mentioned;
+    const before: Surface = { ...shown, way: 'channel', account: undefined, prefixed: true, mentioned };
+    const surface = unversioned ? before : shown;
     const text = surface.kind === 'card' ? undefined : written;
     if (surface.kind === 'page')
       f.running.messages
@@ -445,7 +504,9 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     const cause = send(surface);
     await f.flush();
     check(before, f.now(), [cause]);
-    if (isCurrent && surface.way === 'official' && surface.account === working() && (await look()))
+    // Without the machine of the channel the docs could not be opened, which the owner is told instead.
+    const possible = !drafted.docs || !f.channel.offline;
+    if (isCurrent && possible && surface.way === 'official' && surface.account === working() && (await look()))
       violated('it says that it goes out by Feishu, and does not', { surface });
   };
   // Whether a send is under way that never ends.
@@ -468,7 +529,7 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
         const surface = pickFrom(on === 'card' ? cards : pages, pick);
         // A card without a version is from before there was another way than the channel.
         const old = Boolean(unversioned) && (surface.kind === 'page' || surface.way === 'channel');
-        return send(surface, text === undefined ? undefined : texts[text], old);
+        return send(surface, text === undefined ? undefined : written[text], old);
       });
       await f.flush();
       check(before, f.now(), causes);
@@ -490,9 +551,10 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     } else if (op.do === 'login') {
       changeLogin(op.as);
     } else if (op.do === 'restart') {
-      if (op.away) f.channel.name = null;
+      if (op.away) Object.assign(f.channel, { name: null, offline: true, opensDocsAt: true });
       await restart();
-    } else if (op.do === 'channel') f.channel.name = op.as;
+    } else if (op.do === 'channel')
+      Object.assign(f.channel, { name: op.as, offline: false, opensDocsAt: op.closed === undefined });
     else f.advance(op.minutes * 60000);
     await look();
   }
@@ -503,7 +565,10 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     if (!(await look())) break;
     await sendAlone(surface);
   }
-  // Nothing fails any more: whatever happened, the owner can send the draft, or end it when its account is not logged in.
+  // Nothing fails any more, and the channel is there: whatever happened, the owner can send the draft, or end it when its account is not
+  // logged in.
+  f.channel.offline = false;
+  f.channel.name ??= 'fake-chat';
   let page = await look();
   for (let tries = 0; page && tries < 3; tries++) {
     const newest = tries % 2 ? page : cards.at(-1)!;
@@ -511,7 +576,11 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     page = await look();
   }
   if (page) {
-    if (page.way === 'channel' || page.account === working()) violated('it cannot be sent any more', { page });
+    // When every message is out, and an answer came to each, only the docs are left, which takes no login.
+    const out = (what: Received['what']) => sent.filter((x) => x.what === what).length;
+    const onlyDocs = !mayBeOut && out('text') > 0 && out('attachment') === drafted.files;
+    if (page.way === 'channel' || page.account === working() || onlyDocs)
+      violated('it cannot be sent any more', { page });
     await f.running.messages.decide(id, { action: 'drop' });
     await f.flush();
     if (await look()) violated('it cannot be ended', { page });
@@ -535,7 +604,7 @@ const failureOf = (sequence: Sequence) =>
 function* shorterThan({ ops, ...rest }: Sequence): Generator<Sequence> {
   for (const [i, op] of ops.entries()) {
     yield { ...rest, ops: ops.toSpliced(i, 1) };
-    for (const beside of ['also', 'login', 'cardsFail', 'hangs', 'unversioned', 'text', 'away'])
+    for (const beside of ['also', 'login', 'cardsFail', 'hangs', 'unversioned', 'text', 'away', 'closed'])
       if (beside in op) yield { ...rest, ops: ops.with(i, { ...op, [beside]: undefined }) };
   }
 }
@@ -637,6 +706,28 @@ const once: Record<string, Sequence> = {
     first: 'me',
     ops: [
       { do: 'channel', as: 'other-chat' },
+      { ...card, outcome: well },
+    ],
+  },
+  'the channel that came since does not open the docs of what Feishu sent': {
+    draft: 5,
+    first: 'me',
+    ops: [{ do: 'channel', as: 'fake-chat', closed: true }],
+  },
+  'the machine that opens the docs is not back after a restart': {
+    draft: 5,
+    first: 'me',
+    ops: [
+      { do: 'restart', away: true },
+      { ...card, outcome: well },
+    ],
+  },
+  'Bridge stops while the docs are opened': {
+    draft: 6,
+    first: 'me',
+    ops: [
+      { ...card, outcome: { at: 'docs', end: 'stuck' } },
+      { do: 'login', as: 'none' },
       { ...card, outcome: well },
     ],
   },

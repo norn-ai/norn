@@ -5,7 +5,7 @@ import type { Address, Attachment, Body } from '../feishu/outbound-cards.ts';
 import type { Account, OwnerMessages, Somebody } from '../feishu/owner-messages.ts';
 import type { OwnerMessage } from '../capabilities/owner-channel.ts';
 import { unclearMention } from '../feishu/draft-mentions.ts';
-import { personToMention } from '../feishu/outbound-cards.ts';
+import { docLinks, personToMention } from '../feishu/outbound-cards.ts';
 import type { OfficialLookup } from './official-lookup.ts';
 import type { Outbox, Route } from './outbox.ts';
 import { explained, label } from './send-words.ts';
@@ -34,6 +34,8 @@ type Deps = {
   lookup: OfficialLookup;
   messages: OwnerMessages;
   outbox: Pick<Outbox, 'read'>;
+  // Whether the owner channel can open the docs of a text that goes out by Feishu's own API (see Clients.opensDocsAt).
+  opensDocsAt: () => boolean;
 };
 
 export class Routes {
@@ -59,8 +61,8 @@ export class Routes {
   #asMentioned(draft: Draft): Expected {
     const { app } = draft;
     const account = app && this.#deps.account(app);
-    // Each message that an app sends as the owner has to be confirmed by them, and only the channel opens docs, by its own ids.
-    if (!account || !draft.confirmed || draft.body.docAccess) return { by: 'channel' };
+    // Each message that an app sends as the owner has to be confirmed by them.
+    if (!account || !draft.confirmed) return { by: 'channel' };
     const reason = this.#obstacle({ ...draft, app }, account);
     if (reason) return { by: 'channel', reason: explained(reason) };
     return {
@@ -78,7 +80,11 @@ export class Routes {
     const sender = personToMention(draft);
     if (!fits(postOf(text, mentions.map(known), sender && known(sender)).content))
       return '正文太长，官方接口的一条消息放不下';
-    return this.#deps.lookup.missing(draft);
+    return this.#deps.lookup.missing(draft) ?? this.#closedDocs(draft.body);
+  }
+  // Why the docs of body could not be opened after it went out by Feishu's own API, which opens none itself.
+  #closedDocs(body: Body): string | undefined {
+    if (docLinks(body).length && !this.#deps.opensDocsAt()) return '所有者通道不能给不经它发出的消息开放文档权限';
   }
   // The route of draft by the official way, as whom and by which app expected says: the owner confirmed it for these. Nothing of the draft goes
   // out here. Rejects with why it cannot go this way, for the owner to read.
@@ -92,6 +98,9 @@ export class Routes {
       const targets = await lookup.find({ ...draft, app }, expected.account.id, signal);
       const keys: Record<string, string> = {};
       for (const a of draft.body.attachments ?? []) keys[a.id] = await this.#upload(app, a);
+      // Another channel can have come during all this, or the first one since Bridge started.
+      const closed = this.#closedDocs(draft.body);
+      if (closed) throw Error(closed);
       return { ...expected, ...targets, keys };
     } catch (e) {
       throw Error(explained(e?.message) || '未知错误');

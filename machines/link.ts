@@ -114,6 +114,9 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // Still 24: the sender of an ownerMessage can say whether it is a bot (bot). An owner channel or a client from before omits it: a reply to a
 // message of a bot is then taken for one to a person, whom Feishu does not name, and goes out through the channel after a click that does
 // not send it. An older control plane ignores it.
+// Still 24: a client whose owner channel has docAccessAt says so in its hello, and is asked for it as ownerDocAccessAt. A client from before, or
+// one with an older channel, does not say so: a draft that opens docs then goes out through the channel as before, and its card says why.
+// An older control plane ignores the flag and never asks.
 export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
@@ -306,9 +309,10 @@ export type ClientApi = OwnerApi & {
 // What the client of a machine asks of the control plane (see Clients): the hello with which its connection gets in, and the requests of
 // norn schedule, norn skill, norn message, norn task and norn call, which the client passes on without looking into them (see serve in client.ts).
 // The hello names the services of the client's config (services; the names only), the owner channel that it loaded (ownerChannel, the
-// channel's name, left out when it has none), the runtime that it loaded (runtime, the runtime's name), the release that it runs (release,
-// null when it does not run an installed release) and the releases that did not come up on its machine (failedReleases), and its answer
-// the machine and the release that the control plane runs (null when it does not run an installed release).
+// channel's name, left out when it has none, and docAccessAt, true when the channel has that operation), the runtime that it loaded
+// (runtime, the runtime's name), the release that it runs (release, null when it does not run an installed release) and the releases that
+// did not come up on its machine (failedReleases), and its answer the machine and the release that the control plane runs (null when it does
+// not run an installed release).
 // forward, listAgents and notice are what the Herdr of the client's machine hands its relay (see Network): forward runs request on the
 // Herdr of machine and resolves to its response; listAgents resolves to the agents of every machine in the network, each with its machine;
 // notice delivers notice to the calling agent on machine, or keeps it to deliver later. They reject with code unknown_machine for a machine
@@ -320,6 +324,7 @@ export type ControlApi = {
       host: string;
       services: string[];
       ownerChannel?: string;
+      docAccessAt?: boolean;
       runtime: string;
       runtimeUpdate?: boolean;
       runtimeUpdateEnabled?: boolean;

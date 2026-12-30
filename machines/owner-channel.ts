@@ -96,11 +96,27 @@ export type OwnerChannel = {
   // Optional. Gives the chat of message messageId, a message the owner sent, the role on each doc that the channel finds in it, and
   // resolves to what became of each. It rejects only when it could not list the docs. Without it, a draft cannot ask for docs to be opened.
   docAccess?(params: Timed<{ messageId: string; role: 'view' | 'edit' }>): Promise<{ docs: DocGrant[] }>;
+  // Optional. The same for the docs of a text that the owner sent without the channel, by Feishu's own API, whose id of it the channel does not
+  // know. The text was sent at the time at (ms) to chat chatId, where a reply to message replyTo would go when given, inside the thread of
+  // replyTo when thread is true, and links are the addresses in it. The channel finds it as the one message there that is the owner's and was
+  // sent at that very time, and waits for it for up to half of timeoutMs, since it may reach the channel later than the control plane. It
+  // opens nothing and rejects with the reason when there is none or more than one, or when the message has a doc that is not among links.
+  // Without it, such a text goes out through the channel.
+  docAccessAt?(
+    params: Timed<{
+      chatId: string;
+      at: number;
+      replyTo?: string;
+      thread?: boolean;
+      links: string[];
+      role: 'view' | 'edit';
+    }>,
+  ): Promise<{ docs: DocGrant[] }>;
 };
 export type OwnerChannelFactory = (settings: unknown) => OwnerChannel | Promise<OwnerChannel>;
 // The operations as the control plane asks them of a client (see ClientApi in link.ts): ownerMessage for message, and so on. docAccess is
-// asked for on every machine, and a channel without it refuses.
-type Operation = 'message' | 'chat' | 'reply' | 'send' | 'image' | 'file' | 'docAccess';
+// asked for on every machine, and a channel without it refuses. Whether a channel has docAccessAt is said in the hello of its client.
+type Operation = 'message' | 'chat' | 'reply' | 'send' | 'image' | 'file' | 'docAccess' | 'docAccessAt';
 export type OwnerApi = {
   [K in Operation as `owner${Capitalize<K>}`]: {
     params: Parameters<Required<OwnerChannel>[K]>[0];

@@ -9,9 +9,16 @@ import type { OwnerChannel, OwnerChannelErrorCode } from './owner-channel.ts';
 export type OwnerChannelConfig = { module: string; settings: unknown };
 type OwnerMethods = Pick<
   Methods<ClientApi>,
-  'ownerMessage' | 'ownerChat' | 'ownerReply' | 'ownerSend' | 'ownerImage' | 'ownerFile' | 'ownerDocAccess'
+  | 'ownerMessage'
+  | 'ownerChat'
+  | 'ownerReply'
+  | 'ownerSend'
+  | 'ownerImage'
+  | 'ownerFile'
+  | 'ownerDocAccess'
+  | 'ownerDocAccessAt'
 >;
-// The operations that every channel has. docAccess is the one that a channel may leave out.
+// The operations that every channel has. A channel may leave out docAccess and docAccessAt.
 const required = ['message', 'chat', 'reply', 'send', 'image', 'file'] as const;
 const channelName = /^[a-z][a-z0-9-]{0,31}$/;
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -61,6 +68,7 @@ export function ownerChannelMethods(channel: OwnerChannel | undefined): OwnerMet
       ownerImage: missing,
       ownerFile: missing,
       ownerDocAccess: missing,
+      ownerDocAccessAt: missing,
     };
   }
   return {
@@ -73,6 +81,10 @@ export function ownerChannelMethods(channel: OwnerChannel | undefined): OwnerMet
     ownerDocAccess: async (params) => {
       if (!channel.docAccess) throw coded('channel_refused', '这个所有者通道不能开放文档权限');
       return channel.docAccess(params);
+    },
+    ownerDocAccessAt: async (params) => {
+      if (!channel.docAccessAt) throw coded('channel_refused', '这个所有者通道不能给不经它发出的消息开放文档权限');
+      return channel.docAccessAt(params);
     },
   };
 }
