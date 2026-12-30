@@ -1,0 +1,67 @@
+import test from 'node:test';
+import { assert, promptsOf } from '../testing/fixtures.ts';
+import { readoptFixture } from '../testing/readopt.ts';
+
+// What an agent asked and delegated in a topic that adopted it stays its own once the owner adopts its conversation again (see
+// readoptFixture): what comes of it reaches the agent once, and the agent may go on with it.
+
+type Fixture = Awaited<ReturnType<typeof readoptFixture>>;
+
+// The agent ref delegates 修登录, whose agent is a2 in a fixture without another topic; resolves to the id of the background session.
+async function delegate(f: Fixture, ref: string) {
+  const { topicId } = await f.api.run(f.m, 'delegate', { agent: ref, title: '修登录', text: '把登录修好' });
+  await f.settle();
+  return topicId;
+}
+// The delegated agent a2 reports what and ends its turn.
+async function report(f: Fixture, what: string) {
+  await f.api.run(f.m, 'end', { agent: 'a2', outcome: 'achieved', reason: what });
+  f.endTurn('a2', '改动都合并了');
+}
+
+test('the agent goes on with what it asked and delegated in a topic of a group from the topic that has its conversation now in the direct chat, and gets what comes of it', async (t) => {
+  const f = await readoptFixture(t);
+  f.start('w2:p1');
+  await f.adopt('评审群', 'w2:p1');
+  const delegated = await delegate(f, 'w2:p1');
+  const { topicId: asked } = await f.api.run(f.m, 'ask', {
+    agent: 'w2:p1',
+    chat: '个人助手',
+    title: '评审 MR',
+    text: '请评审',
+  });
+  await f.settle();
+  f.endTurn('a3', '没有问题');
+  await f.commit();
+  await f.quit('w2:p1');
+  f.start('w2:p7');
+  await f.adopt('私聊', 'w2:p7');
+  assert.equal(f.times('没有问题'), 1);
+
+  await f.api.run(f.m, 'delegate', { agent: 'w2:p7', topic: delegated, text: '再加上注销' });
+  await f.api.run(f.m, 'continue', { agent: 'w2:p7', topic: asked, text: '再看一遍' });
+  await f.settle();
+  // Its messages come from the agent that asked, not from another one.
+  assert.equal(f.prompts('a3').at(-1), '[发起话题的 Agent] 再看一遍');
+  await report(f, '注销也加好了');
+  f.endTurn('a3', '第二遍也没有问题');
+  await f.commit();
+  assert.deepEqual([f.times('注销也加好了'), f.times('第二遍也没有问题')], [1, 1]);
+  assert.equal(promptsOf(f).filter((p) => p.includes('注销也加好了')).length, 1);
+});
+
+test('an agent that is not the delegator may not extend a delegation: one of another conversation, and one in a group for what was delegated in the direct chat', async (t) => {
+  const f = await readoptFixture(t);
+  f.start('w2:p1');
+  await f.adopt('私聊', 'w2:p1');
+  const id = await delegate(f, 'w2:p1');
+  await f.quit('w2:p1');
+  const more = (ref: string) => f.api.run(f.m, 'delegate', { agent: ref, topic: id, text: '再加上注销' });
+  f.start('w2:p2', { session: 's-other' });
+  await f.adopt('私聊', 'w2:p2');
+  await assert.rejects(more('w2:p2'), /不是你交办的/);
+  f.start('w2:p7');
+  await f.adopt('评审群', 'w2:p7');
+  await assert.rejects(more('w2:p7'), /不是你交办的/);
+  assert.equal(f.prompts('a2').length, 1);
+});

@@ -27,7 +27,7 @@ import { Adoption, inTopicAlready } from './adoption.ts';
 import { AdoptedConversations } from './adopted-conversations.ts';
 import { Chats } from './chats.ts';
 import { ResidentSessions } from './resident-sessions.ts';
-import { Lifecycle, idleExitMs, pendingOf, sameConsumer } from './lifecycle.ts';
+import { Lifecycle, idleExitMs, pendingOf } from './lifecycle.ts';
 import { TopicEvents, failedLine } from './topic-events.ts';
 import { OutageNotices } from './outage-notices.ts';
 import { sessionOf } from './topic-detail.ts';
@@ -1244,11 +1244,6 @@ export class Topics {
   // replies goes on to them.
   replyFollowers(t: Topic): Consumer[] {
     return (t.subscribers ?? []).filter((s) => s.types.includes('turn.ended')).map((s) => s.consumer);
-  }
-
-  // Whether consumer follows the final replies of topic t (see replyFollowers).
-  followsReplies(t: Topic, consumer: Consumer) {
-    return this.replyFollowers(t).some((follower) => sameConsumer(follower, consumer));
   }
 
   // Topic t as norn task agents describes the topic of an agent: its title, the name of its chat, its id, and how its task stands in words,
