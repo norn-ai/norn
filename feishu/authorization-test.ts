@@ -755,6 +755,78 @@ test('a file whose write was cut short is ignored at the next start and deleted'
   // The answer never reached the disk, and Feishu does not take the old token again. Only a new login helps, and the owner is told so.
   await assert.rejects(next.accessToken(a.id), /重新授权/);
 });
+test('a file left behind without the fields of a complete one is deleted at the next start', async (t) => {
+  const { login, a, dir, crash, file, credentialFiles } = fixture(t);
+  await login();
+  for (const [i, content] of ['', '{"revision":', '{"revision":99999999999999}', '{"logins":[]}', 'null'].entries())
+    fs.writeFileSync(path.join(dir, 'owner-logins.json.renewed-' + i), content);
+  assert.equal(await crash().accessToken(a.id), 'private-access-1');
+  assert.deepEqual(credentialFiles(), [file]);
+});
+test('a renewed login whose file reports an error after its content was written survives a crash', async (t) => {
+  const { login, logins, a, fake, tick, crash, file, credentialFiles } = fixture(t);
+  await login();
+  await tick(7200000);
+  // As when the disk refuses to flush what was written.
+  const { writeFileSync } = fs;
+  const write = t.mock.method(fs, 'writeFileSync', (name: string, text: string, options: fs.WriteFileOptions) => {
+    writeFileSync(name, text, options);
+    if (name.startsWith(file)) throw Error(leaked);
+  });
+  await assert.rejects(logins.accessToken(a.id), /状态目录/);
+  // The timer keeps trying, which must not fill the directory.
+  logins.schedule();
+  for (let i = 0; i < 5; i++) await tick(60000);
+  assert.equal(credentialFiles().length, 2);
+  write.mock.restore();
+  const next = crash();
+  assert.equal(await next.accessToken(a.id), 'private-access-2');
+  assert.deepEqual(fake.refreshes, ['private-refresh-1']);
+  assert.deepEqual(credentialFiles(), [file]);
+});
+// The first start after a crash cannot read the file that holds the renewed login.
+async function unreadableAtStart(t: TestContext) {
+  const f = fixture(t);
+  await f.login();
+  await f.tick(7200000);
+  const repair = f.failReplacing(f.file);
+  await assert.rejects(f.logins.accessToken(f.a.id));
+  repair();
+  const { readFileSync } = fs;
+  const read = t.mock.method(fs, 'readFileSync', (name: string, options: BufferEncoding) => {
+    if (name.includes('.renewed-')) throw Error(leaked);
+    return readFileSync(name, options);
+  });
+  const next = f.crash();
+  return { ...f, next, readable: () => read.mock.restore() };
+}
+test('a renewed login whose file cannot be read at one start is recovered at a later one', async (t) => {
+  const { a, dir, tick, next, crash, readable, file, credentialFiles } = await unreadableAtStart(t);
+  const logged = new Store(dir).data.logs.filter((l) => l.level === 'error');
+  assert.equal(logged.length, 1);
+  assert.doesNotMatch(JSON.stringify(logged), secrets);
+  // Feishu refuses the old refresh token, which says nothing about the one in the file.
+  next.schedule();
+  await tick(60000);
+  await assert.rejects(next.accessToken(a.id), /重新授权/);
+  assert.equal(credentialFiles().length, 2);
+  readable();
+  assert.equal(await crash().accessToken(a.id), 'private-access-2');
+  assert.deepEqual(credentialFiles(), [file]);
+});
+test('a file that could not be read does not bring back a login that the owner ended meanwhile', async (t) => {
+  const { a, tick, next, crash, readable, credentialFiles } = await unreadableAtStart(t);
+  await tick(1000);
+  const remove = t.mock.method(fs, 'rmSync', () => {
+    throw Error(leaked);
+  });
+  await next.remove(a.id);
+  remove.mock.restore();
+  assert.equal(credentialFiles().length, 2);
+  readable();
+  assert.equal(crash().summary(a), undefined);
+  for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+});
 test('logging out deletes a renewed login that could not be saved, and revokes it', async (t) => {
   const { login, logins, a, fake, tick, file, crash, credentialFiles, failReplacing } = fixture(t);
   await login();
