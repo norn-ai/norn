@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Sent } from '../capabilities/owner-channel.ts';
 import type { Body } from '../feishu/outbound-cards.ts';
-import type { Place } from '../feishu/owner-messages.ts';
+import type { Place, Somebody } from '../feishu/owner-messages.ts';
 // The images and files of drafts that go out as the owner (see Messages), kept in a directory of the control plane's state from the moment
 // the agent drafts them until the draft is sent or not sent, when they are removed. The agent's machine reads them when the draft is made,
 // so that the card shows what really goes out; the client of the owner's machine gets them only when the owner clicks 发送. Next to them is
@@ -25,8 +25,8 @@ export type Progress = {
 };
 // The way of a draft. Through the owner channel, reason is why it was not by Feishu's own API, when the owner has to know. By Feishu's API,
 // it is all that sending the draft takes besides its text: the id of the app and its name, the name of the account that it is sent as, the
-// place, the open_id of each person mentioned by the name in the text, and the key of each uploaded attachment by its id. There is no
-// credential in it.
+// place, the open_id of each person mentioned by the name in the text, the person whom a reply answers and has to mention besides, and the
+// key of each uploaded attachment by its id. There is no credential in it.
 export type Route =
   | { by: 'channel'; reason?: string }
   | {
@@ -36,6 +36,7 @@ export type Route =
       owner: string;
       place: Place;
       people: Record<string, string>;
+      answered?: Somebody;
       keys: Record<string, string>;
     };
 // The way that a draft goes on when it is sent again, by the progress of its send; nothing when the way is to be chosen. Once something went

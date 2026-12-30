@@ -41,7 +41,7 @@ export function officialWay(
     },
     failure: (e) => explained((e as Error | undefined)?.message) || '未知错误',
     unsure: mayBeSent,
-    text: async () => ({ ...(await send(postOf(body.text, route.people), key)), owner: route.owner }),
+    text: async () => ({ ...(await send(postOf(body.text, route.people, route.answered), key)), owner: route.owner }),
     async attachment({ id, kind }) {
       const file_key = route.keys[id];
       const content = kind === 'image' ? { image_key: file_key } : { file_key };

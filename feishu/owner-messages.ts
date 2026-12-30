@@ -19,6 +19,8 @@ export type OfficialMessage = {
 };
 // Where a message goes: a chat, or as a reply to a message, inside its thread when thread is true.
 export type Place = { chatId: string; replyTo?: string; thread?: true };
+// A person and their open_id for the app.
+export type Somebody = { name: string; openId: string };
 export type OutgoingMessage = { msg_type: 'post' | 'image' | 'file'; content: object };
 
 // A call that ended without telling whether Feishu carried it out. Every other failure says that it did not.
@@ -48,6 +50,12 @@ export class OwnerMessages {
   token(a: App): Promise<string> {
     return this.#deps.token(a);
   }
+  // The open_id of the account that is logged in.
+  async account(a: App, signal: AbortSignal): Promise<string> {
+    const { open_id } = await this.#call(a, await this.#deps.token(a), '/authen/v1/user_info', readMs, { signal });
+    if (typeof open_id !== 'string' || !open_id) throw Error('飞书没有给出登录账号的 ID');
+    return open_id;
+  }
   // The messages of the chat that were sent in the second of the time at (ms). Replies inside a thread are not among them.
   async messagesAt(a: App, chatId: string, at: number, signal: AbortSignal): Promise<OfficialMessage[]> {
     const second = Math.floor(at / 1000);
@@ -63,10 +71,10 @@ export class OwnerMessages {
     return this.#pages(a, '/im/v1/messages', { ...query, page_size: pageSize }, signal);
   }
   // The people of a chat, with their open_id for the app.
-  async members(a: App, chatId: string, signal: AbortSignal): Promise<{ openId: string; name: string }[]> {
+  async members(a: App, chatId: string, signal: AbortSignal): Promise<Somebody[]> {
     const query = { member_id_type: 'open_id', page_size: 100 };
     const path = `/im/v1/chats/${encodeURIComponent(chatId)}/members`;
-    const members: { openId: string; name: string }[] = [];
+    const members: Somebody[] = [];
     for await (const m of this.#pages<{ member_id: string; name: string }>(a, path, query, signal))
       members.push({ openId: m.member_id, name: m.name });
     return members;
@@ -166,21 +174,36 @@ function redacted(words: string, a: App, token = a.appSecret): string {
 
 // The message that says text exactly as it is written, except that every @<name> of people mentions the person with that open_id. It is a
 // post, whose nodes are taken literally: in a message of the type text Feishu would read <at …>, **…** and [..](..) of the text as markup,
-// and mention people whom the draft does not.
-export function postOf(text: string, people: Record<string, string>): OutgoingMessage {
+// and mention people whom the draft does not. A reply also mentions the person answered, as Feishu's own client does: where the text has
+// their name after an @, else before the text, on a line of its own when the text starts with a list or a block of code.
+export function postOf(text: string, people: Record<string, string>, answered?: Somebody): OutgoingMessage {
+  const named = answered && !Object.hasOwn(people, answered.name) && standsAlone(answered.name).test(text);
+  const mentioned = named ? { ...people, [answered.name]: answered.openId } : people;
   // The longest name first, since one name can start with another.
-  const names = Object.keys(people)
+  const names = Object.keys(mentioned)
     .sort((a, b) => b.length - a.length)
-    .map((name) => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'));
-  const mentions = names.length ? new RegExp(`@(${names.join('|')})`) : undefined;
+    .map((name) => (standsAlone(name).test(text) ? escaped(name) + wordEnd : escaped(name)));
+  const mentions = names.length ? new RegExp(`@(${names.join('|')})`, 'u') : undefined;
   const nodesOf = (line: string) =>
     (mentions ? line.split(mentions) : [line]).flatMap((part, i) =>
-      i % 2 ? [{ tag: 'at', user_id: people[part] }] : literal(part),
+      i % 2 ? [{ tag: 'at', user_id: mentioned[part] }] : literal(part),
     );
   // A paragraph without nodes would not show, so an empty line holds a space.
-  const content = text.split(/\r\n|\r|\n/).map((line) => (line ? nodesOf(line) : [{ tag: 'text', text: ' ' }]));
+  const content: object[][] = text
+    .split(/\r\n|\r|\n/)
+    .map((line) => (line ? nodesOf(line) : [{ tag: 'text', text: ' ' }]));
+  if (answered && !named) {
+    const at = { tag: 'at', user_id: answered.openId };
+    if (/^\s*(?:[-*+]\s|\d{1,9}[.)]\s|```)/.test(text)) content.unshift([at]);
+    else content[0].unshift(at, { tag: 'text', text: ' ' });
+  }
   return { msg_type: 'post', content: { zh_cn: { content } } };
 }
+const escaped = (name: string) => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+// What cannot follow a name that ends there: @赵六六 does not name 赵六.
+const wordEnd = '(?![\\p{L}\\p{N}\\p{M}_])';
+// Finds name after an @, where neither goes on as another name nor belongs to an address.
+const standsAlone = (name: string) => new RegExp(`(?<![\\w@/\\\\?=&#\`])@${escaped(name)}${wordEnd}`, 'u');
 // The nodes of text that mentions nobody. Its links are nodes of their own, since a post does not make links of plain text.
 function literal(text: string): object[] {
   const nodes: object[] = [];

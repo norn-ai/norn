@@ -51,7 +51,9 @@ export type OwnerChannel = {
   // Reads message messageId, and chat chatId.
   message(params: Timed<{ messageId: string }>): Promise<OwnerMessage>;
   chat(params: Timed<{ chatId: string }>): Promise<OwnerChat>;
-  // Sends a reply that quotes message messageId in its chat, inside the thread of that message when thread is true.
+  // Sends a reply that quotes message messageId in its chat, inside the thread of that message when thread is true. In a group the channel
+  // mentions the sender of that message before the text, as Feishu's own client does, unless the text mentions them already or the message is
+  // the owner's: they would not be notified otherwise. Bridge does the same where it sends a reply without the channel.
   reply(
     params: Timed<{ messageId: string; clientId: string; text: string; mentions: Mention[]; thread?: boolean }>,
   ): Promise<Sent>;

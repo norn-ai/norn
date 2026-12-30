@@ -1,6 +1,6 @@
 import type { App } from '../feishu/contracts.ts';
 import type { Address, Body } from '../feishu/outbound-cards.ts';
-import type { OfficialMessage, OwnerMessages, Place } from '../feishu/owner-messages.ts';
+import type { OfficialMessage, OwnerMessages, Place, Somebody } from '../feishu/owner-messages.ts';
 import type { OwnerMessage } from '../capabilities/owner-channel.ts';
 import type { FoundBy, OfficialIds, Realm } from './official-ids.ts';
 
@@ -11,6 +11,13 @@ import type { FoundBy, OfficialIds, Realm } from './official-ids.ts';
 
 // The draft to find these for: the app whose login reads them, where it goes and what it says, and the message it quotes, if any.
 export type Wanted = { app: App; to: Address; body: Body; quoted?: OwnerMessage };
+
+// The sender of the message that a draft answers, if the reply has to mention them besides the people of the draft: in a group a reply
+// mentions whom it answers, or they would not be notified (see reply in machines/owner-channel.ts).
+export function senderToMention({ to, body, quoted }: Omit<Wanted, 'app'>): OwnerMessage['sender'] | undefined {
+  if (!quoted || !to.replyTo || to.chatType === 'p2p') return undefined;
+  return body.mentions.some(({ id }) => id === quoted.sender.id) ? undefined : quoted.sender;
+}
 
 export class OfficialLookup {
   readonly #ids: OfficialIds;
@@ -34,20 +41,30 @@ export class OfficialLookup {
   #chat(app: App, to: Address) {
     return to.openChatId || this.#known(app, 'chat', to.chatId);
   }
+  // The quoted message of a draft into a thread, when it is known and so is its sender, if they are to be mentioned. Then nothing has to be
+  // looked for in the thread.
+  #knownInThread(wanted: Wanted) {
+    const { app, to } = wanted;
+    const sender = senderToMention(wanted);
+    if (sender && !this.#known(app, 'user', sender.id)) return undefined;
+    return this.#known(app, 'message', to.replyTo!);
+  }
   // What is missing of what the channel has to tell for a draft, which can be said without asking Feishu.
-  missing({ app, to, quoted }: Wanted): string | undefined {
+  missing(wanted: Wanted): string | undefined {
+    const { app, to, quoted } = wanted;
     if (!this.#chat(app, to)) return '所有者通道没有给出这个聊天的官方 ID';
-    if (!to.replyTo || (to.thread && this.#known(app, 'message', to.replyTo))) return;
+    if (!to.replyTo) return;
     if (!quoted) return '没有被引用的消息的发送时间';
-    if (to.thread && !quoted.root) return '所有者通道没有给出话题的第一条消息';
+    if (to.thread && !quoted.root && !this.#knownInThread(wanted)) return '所有者通道没有给出话题的第一条消息';
   }
   // Where the draft goes. A draft for which something is missing is not asked for.
-  async place({ app, to, quoted }: Wanted, signal: AbortSignal): Promise<Place> {
+  async place(wanted: Wanted, signal: AbortSignal): Promise<Place> {
+    const { app, to, quoted } = wanted;
     const chatId = this.#chat(app, to)!;
     if (to.openChatId) this.#record(app, 'chat', to.chatId, chatId, 'channel');
     if (!to.replyTo) return { chatId };
     if (to.thread) {
-      const known = this.#known(app, 'message', to.replyTo);
+      const known = this.#knownInThread(wanted);
       return { chatId, replyTo: known ?? (await this.#inThread(app, chatId, quoted!, signal)), thread: true };
     }
     const message = await this.#inChat(app, chatId, quoted!, '被引用的消息', signal);
@@ -84,6 +101,18 @@ export class OfficialLookup {
     this.#record(app, 'message', quoted.messageId, message_id, 'time');
     if (sender?.id && sender.id_type === 'open_id' && sender.sender_type === 'user')
       this.#record(app, 'user', quoted.sender.id, sender.id, 'sender');
+  }
+  // The person whom the draft answers and has to mention besides (see senderToMention), once place found the message. The owner who is logged
+  // in is not mentioned in a reply to their own message.
+  async answered(wanted: Wanted, signal: AbortSignal): Promise<Somebody | undefined> {
+    const { app } = wanted;
+    const sender = senderToMention(wanted);
+    if (!sender) return undefined;
+    const openId = this.#known(app, 'user', sender.id);
+    if (!openId) throw Error('飞书官方接口没有给出被引用消息的发送人（可能是机器人），不能 @ 对方');
+    // Only an owner of the app can be logged in to it.
+    if (app.allowedUsers.includes(openId) && openId === (await this.#messages.account(app, signal))) return undefined;
+    return { name: sender.name, openId };
   }
   // The open_id of each person whom the draft mentions, by the name in its text. Who is not known yet is looked for by that name among the
   // members of the chat, for this draft only.

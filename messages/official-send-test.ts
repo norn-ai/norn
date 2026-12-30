@@ -29,19 +29,21 @@ import type { Receipt } from '../feishu/outbound-cards.ts';
 import type { Topic } from '../topics/contracts.ts';
 
 const machine = { id: 'owner', name: 'machine-b', enabled: true };
+const me: Person = { name: '所有者', id: 'owner' };
+const zhao: Person = { name: '赵六', id: 'zhao' };
+const sun: Person = { name: '孙七', id: 'sun' };
 const apps: App[] = ['a', 'b'].map((id) => ({
   id,
   name: '机器人 ' + id.toUpperCase(),
   appId: 'cli_' + id,
   appSecret: 'private-secret-' + id,
   domain: 'feishu',
-  allowedUsers: ['ou_owner_' + id],
+  // 赵六 is another owner of the app than the one who is logged in.
+  allowedUsers: [me, zhao].map((person) => FakeMessageApi.openId({ id }, person)),
   enabled: true,
   verifiedAt: 1,
 }));
 const [appA, appB] = apps;
-const zhao: Person = { name: '赵六', id: 'zhao' };
-const sun: Person = { name: '孙七', id: 'sun' };
 const chat: OwnerChat = { chatId: 'chat-1', chatName: '示例小组', chatType: 'group', openChatId: 'oc_1' };
 const files = [
   { kind: 'image', name: '截图.png', data: Buffer.from('89504e470d0a1a0a0102', 'hex').toString('base64') },
@@ -303,7 +305,7 @@ test('a reply quotes the message that both sides sent at the same millisecond, a
   await f.attach('m1');
   const id = await f.draft('reply', { messageId: 'm1', attachments: files });
   assert.equal(await f.send(id), undefined);
-  assert.deepEqual(f.feishu.contents(), ['正文', 'image_key', 'file_key']);
+  assert.deepEqual(f.feishu.contents(), ['<ou_a_zhao> 正文', 'image_key', 'file_key']);
   assert.deepEqual(
     f.feishu.seen.map((x) => [x.replyTo, x.inThread]),
     Array(3).fill(['om_m1', undefined]),
@@ -321,6 +323,7 @@ test('a reply to a message inside a thread goes into the thread, which is found 
     f.feishu.seen.map((x) => [x.replyTo, x.inThread]),
     Array(3).fill(['om_m1', true]),
   );
+  assert.deepEqual(f.feishu.contents(), ['<ou_a_zhao> 正文', 'image_key', 'file_key']);
   nothingBy(f, 'channel');
 });
 test('only the people whom the draft mentions are mentioned; everything else that looks like markup stays text', async (t) => {
@@ -346,6 +349,79 @@ test('a topic group answers inside the topic either way, so a reply to its first
   await f.attach('m1');
   assert.equal(await f.send(await f.draft('reply', { messageId: 'm1' })), undefined);
   assert.equal(f.feishu.seen[0].replyTo, 'om_m1');
+  assert.deepEqual(f.feishu.contents(), ['<ou_a_zhao> 正文']);
+});
+
+// ---- whom a reply notifies, which is the same as through the owner channel
+
+type Reply = {
+  text?: string;
+  mentions?: object[];
+  from?: Person;
+  message?: Partial<OwnerMessage>;
+  // What people read.
+  says: string;
+};
+const fromSun = { from: sun, message: { sender: { id: 'u-sun', name: '孙七' } } };
+const replies: Record<string, Reply> = {
+  'the sender of the message is mentioned first': { says: '<ou_a_zhao> 正文' },
+  'a sender who is no owner of the app is mentioned too': { ...fromSun, says: '<ou_a_sun> 正文' },
+  'whom the draft mentions is not mentioned twice': {
+    text: '请 @赵六 看',
+    mentions: [{ id: 'u-zhao', name: '赵六' }],
+    says: '请 <ou_a_zhao> 看',
+  },
+  'the name of the sender after an @ in the text mentions them there': {
+    text: '收到，@赵六 请看',
+    says: '收到，<ou_a_zhao> 请看',
+  },
+  'a longer name that starts with that of the sender is somebody else': {
+    text: '@赵六六 请看',
+    says: '<ou_a_zhao> @赵六六 请看',
+  },
+  'a longer name that starts with that of somebody mentioned is somebody else too': {
+    text: '@赵六 和 @赵六六 请看',
+    mentions: [{ id: 'u-zhao', name: '赵六' }],
+    says: '<ou_a_zhao> 和 @赵六六 请看',
+  },
+  'the mention does not break a list': { text: '1. 甲\n2. 乙', says: '<ou_a_zhao>\n1. 甲\n2. 乙' },
+  'the owner is not mentioned in a reply to a message of their own': {
+    from: me,
+    message: { sender: { id: 'u-me', name: '所有者' } },
+    says: '正文',
+  },
+  'nobody is mentioned in a direct chat': { message: { chatType: 'p2p', chatName: '赵六' }, says: '正文' },
+};
+for (const [name, { text = '正文', mentions = [], from, message, says }] of Object.entries(replies))
+  test(`a reply through Feishu: ${name}, and the cards show the text as the agent wrote it`, async (t) => {
+    const f = fixture(t);
+    f.message('m1', message, { from });
+    await f.attach('m1');
+    const id = await f.draft('reply', { messageId: 'm1', text, mentions });
+    const shown = JSON.stringify(text).slice(1, -1);
+    assert.ok(f.card().includes(`"${shown}"`));
+    assert.equal(await f.send(id), undefined);
+    assert.deepEqual(f.feishu.contents(), [says]);
+    assert.ok(f.card().includes(`"${shown}"`));
+    nothingBy(f, 'channel');
+  });
+test('a second reply in a thread mentions the sender without looking for the message again', async (t) => {
+  const f = fixture(t);
+  await inThread(f);
+  await f.send(await f.draft('reply', { messageId: 'm1' }));
+  const steps = f.feishu.steps.length;
+  assert.equal(await f.send(await f.draft('reply', { messageId: 'm1', text: '补充' })), undefined);
+  assert.equal(f.feishu.contents().at(-1), '<ou_a_zhao> 补充');
+  assert.ok(!f.feishu.steps.slice(steps).some((step) => step.startsWith('list')));
+});
+
+test('a message in a thread that is known without its sender is looked for again, to mention them', async (t) => {
+  const f = fixture(t);
+  await inThread(f);
+  // Bridge stopped after it had recorded the message, and before its sender.
+  f.running.ids.record({ app: 'cli_a', channel: 'fake-chat', kind: 'message' }, 'm1', 'om_m1', 'time');
+  assert.equal(await f.send(await f.draft('reply', { messageId: 'm1' })), undefined);
+  assert.deepEqual(f.feishu.contents(), ['<ou_a_zhao> 正文']);
 });
 
 // ---- what cannot be matched is not guessed
@@ -382,6 +458,16 @@ const unmatched: Record<string, Case> = {
       const at = f.now() - 60000;
       f.channel.messages.m1 = { ...chat, messageId: 'm1', sender: { id: 'u', name: '赵六' }, at, text: '原消息' };
       f.feishu.put('oc_1', { id: 'om_m1', at, deleted: true });
+      await f.attach('m1');
+    },
+  },
+  'the message is one of a bot, whom the channel would mention': {
+    reason: /没有给出被引用消息的发送人/,
+    op: 'reply',
+    given: async (f) => {
+      const at = f.now() - 60000;
+      f.channel.messages.m1 = { ...chat, messageId: 'm1', sender: { id: 'u-bot', name: '小助手' }, at, text: '原消息' };
+      f.feishu.put('oc_1', { id: 'om_m1', at });
       await f.attach('m1');
     },
   },
@@ -563,7 +649,7 @@ test('wherever a send is cut, sending again sends only the rest and by the same 
   const { steps } = whole.f.feishu;
   assert.deepEqual(
     new Set(steps),
-    new Set(['renew', 'list chat', 'list thread', 'members', 'upload image', 'upload file', 'send']),
+    new Set(['renew', 'list chat', 'list thread', 'members', 'me', 'upload image', 'upload file', 'send']),
   );
   assert.equal(steps.indexOf('send'), steps.length - 3, 'everything is found and uploaded before the first message');
   const faults: Fault[] = ['lost', 'unanswered', 'stuck', 'stuckAfter', { status: 500, body: { code: 1, msg: 'x' } }];
@@ -588,7 +674,7 @@ test('wherever a send is cut, sending again sends only the rest and by the same 
         if (byChannel) {
           assert.deepEqual(f.channel.seen, [agentPrefix + '@孙七 请看', '截图.png', '季度报告.pdf']);
           nothingBy(f, 'official');
-        } else assert.deepEqual(f.feishu.contents(), ['<ou_a_sun> 请看', 'image_key', 'file_key']);
+        } else assert.deepEqual(f.feishu.contents(), ['<ou_a_zhao> <ou_a_sun> 请看', 'image_key', 'file_key']);
       });
 });
 test('a stop between any two writes of what went out sends nothing twice', async (t) => {
@@ -618,7 +704,11 @@ test('a stop between any two writes of what went out sends nothing twice', async
     await g.f.restart();
     if (g.f.deliveryOf(g.id).state !== 'delivered')
       assert.equal(await g.f.send(g.id), undefined, `after write ${stop}`);
-    assert.deepEqual(g.f.feishu.contents(), ['<ou_a_sun> 请看', 'image_key', 'file_key'], `after write ${stop}`);
+    assert.deepEqual(
+      g.f.feishu.contents(),
+      ['<ou_a_zhao> <ou_a_sun> 请看', 'image_key', 'file_key'],
+      `after write ${stop}`,
+    );
     nothingBy(g.f, 'channel');
   }
   assert.equal(f.outbox.progress(key).route, undefined, 'the record goes once the draft went out');
@@ -863,7 +953,7 @@ test('the sender of a message that an app sent is no person to mention', async (
   f.channel.messages.m1 = { ...chat, messageId: 'm1', sender: { id: 'u-bot', name: '小助手' }, at, text: '原消息' };
   f.feishu.put('oc_1', { id: 'om_m1', at });
   await f.attach('m1');
-  assert.equal(await f.send(await f.draft('reply', { messageId: 'm1' })), undefined);
+  await f.send(await f.draft('reply', { messageId: 'm1' }));
   assert.equal(f.running.ids.of({ app: 'cli_a', channel: 'fake-chat', kind: 'user' }, 'u-bot'), undefined);
 });
 test('what was found once is never changed, and belongs to one app and one channel', () => {
@@ -882,7 +972,7 @@ test('what was found once is never changed, and belongs to one app and one chann
 test('no credential reaches the log, a card, the agent, a machine or any record but that of the login', async (t) => {
   const secret = /private-(access|refresh|secret)|u-7f1bcd/;
   const leak = 'refused {request} and private-secret-a, not u-7f1bcd13fc57d46bac21793a18e560cafe';
-  for (const step of ['list chat', 'members', 'upload image', 'upload file', 'send', 'renew'])
+  for (const step of ['list chat', 'members', 'me', 'upload image', 'upload file', 'send', 'renew'])
     for (const status of [400, 500]) {
       const { f, id } = await everything(t);
       f.feishu.fault = (name) => (name === step ? { status, body: { code: 99, msg: leak, error: leak } } : undefined);

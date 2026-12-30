@@ -4,7 +4,7 @@ import type { App, OwnerLogin } from '../feishu/contracts.ts';
 import type { Address, Attachment, Body } from '../feishu/outbound-cards.ts';
 import type { OwnerMessages } from '../feishu/owner-messages.ts';
 import type { OwnerMessage } from '../capabilities/owner-channel.ts';
-import type { OfficialLookup } from './official-lookup.ts';
+import { senderToMention, type OfficialLookup } from './official-lookup.ts';
 import type { Outbox, Route } from './outbox.ts';
 import { explained, label } from './send-words.ts';
 
@@ -49,8 +49,11 @@ export class Routes {
     if (!login.valid) return login.reason;
     const { text, mentions } = draft.body;
     // The people are not known yet, but every open_id is as long as this one.
-    const people = Object.fromEntries(mentions.map((m) => [m.name, 'ou_' + '0'.repeat(32)]));
-    if (!fits(postOf(text, people).content)) return '正文太长，官方接口的一条消息放不下';
+    const openId = 'ou_' + '0'.repeat(32);
+    const people = Object.fromEntries(mentions.map((m) => [m.name, openId]));
+    const sender = senderToMention(draft);
+    if (!fits(postOf(text, people, sender && { name: sender.name, openId }).content))
+      return '正文太长，官方接口的一条消息放不下';
     return this.#deps.lookup.missing(draft);
   }
   // The way that draft takes. Nothing of it goes out here. Never rejects: what fails is the reason to go through the channel.
@@ -67,9 +70,10 @@ export class Routes {
       const wanted = { ...draft, app };
       const place = await lookup.place(wanted, signal);
       const people = await lookup.people(wanted, place.chatId, signal);
+      const answered = await lookup.answered(wanted, signal);
       const keys: Record<string, string> = {};
       for (const a of draft.body.attachments ?? []) keys[a.id] = await this.#upload(app, a);
-      return { ...expected, app: app.id, owner, place, people, keys };
+      return { ...expected, app: app.id, owner, place, people, ...(answered && { answered }), keys };
     } catch (e) {
       return { by: 'channel', reason: explained(e?.message) || '未知错误' };
     }
