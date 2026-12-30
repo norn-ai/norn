@@ -2034,7 +2034,7 @@ test('the agent is told how each decided draft ended, but not about its own with
   ]);
   assert.ok(f.held.every((h) => /^draft-[a-z]+:.+/.test(h.key)));
 });
-test('a failed send is told to the agent with its reason, and a draft of a topic whose agent is gone is not', async (t) => {
+test('a failed send is told to the agent with its reason', async (t) => {
   const f = fixture({ judge: true });
   t.after(f.close);
   const d = await draftOfSend(f);
@@ -2046,11 +2046,6 @@ test('a failed send is told to the agent with its reason, and a draft of a topic
   await f.flush();
   assert.equal(f.held.length, 1);
   assert.equal(f.held[0].text, '[Bridge] 你起草发到「产品讨论」的消息：发送失败：boom，等所有者处理');
-  f.topic.state = 'closed';
-  f.respond(() => sent);
-  f.messages.click(app, click(d, 'send', undefined, 'om_dm_1'));
-  await f.flush();
-  assert.equal(f.held.length, 1);
 });
 
 // ---- the history of drafts

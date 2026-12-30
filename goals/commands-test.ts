@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   askFixture,
+  bash,
+  coded,
   residentOpener,
   scheduleFixture,
   daily,
@@ -15,23 +17,32 @@ import {
 import { beginPrompted } from '../topics/api-topics.ts';
 import { GoalStore } from './store.ts';
 import { AgentGoals } from './agent-goals.ts';
+import { waitingNote } from './waiting-note.ts';
 
 const spec = { name: '检查', goal: '交付检查表' };
 async function setup(t: test.TestContext, kind?: 'claude' | 'codex' | 'agy') {
   const f = await askFixture(kind);
   t.after(() => f.close());
   const store = new GoalStore(':memory:');
-  const agentGoals = new AgentGoals(store, {
-    topics: f.topics,
-    asks: f.asks,
-    views: topicViewsOf(f),
-    runs: { inDirectChat: () => false },
-  });
-  f.api.tasks.deps.hooks = agentGoals;
-  const commands = commandsOf(f, [agentGoals]);
+  const build = () => {
+    const agentGoals = new AgentGoals(store, {
+      topics: f.topics,
+      asks: f.asks,
+      views: topicViewsOf(f),
+      runs: { inDirectChat: () => false },
+    });
+    f.api.tasks.deps.hooks = agentGoals;
+    return { agentGoals, commands: commandsOf(f, [agentGoals]) };
+  };
+  let built = build();
   const run = async (op: string, body: object = {}, agent = 'a1') =>
-    (await commands.run(f.m, 'goals', op, { agent, ...body })) as any;
-  return { f, store, run, agentGoals };
+    (await built.commands.run(f.m, 'goals', op, { agent, ...body })) as any;
+  // The control plane stops and starts again, and the commands of the agents reach what runs now.
+  const restart = async () => {
+    await f.restartAsks();
+    built = build();
+  };
+  return { f, store, run, agentGoals: built.agentGoals, restart };
 }
 test('topic scope rejects other goals without an existence oracle, requires a local ID only for ambiguous changes', async (t) => {
   const { f, run, store } = await setup(t);
@@ -95,6 +106,196 @@ test('member turn can record work and finish agent items, but cannot end or answ
   await run('done', { todo: x.id, answer: '继续' });
   await run('end', { outcome: 'achieved', reason: '完成' });
   assert.equal(store.read(id).state, 'done');
+});
+
+test("a turn that merges the owner's message, which brings the todos, with a member's lets the agent complete no todo of the owner; the next turn of the owner does", async (t) => {
+  const { f, run, store } = await setup(t);
+  f.store.data.bindings.find((b) => b.id === f.t.bindingId)!.access = 'replies';
+  f.deps.turnNote = (topicId, said) => waitingNote(store, topicId, said);
+  const id = (await run('new', spec)).goals[0].id;
+  await run('todo', { who: 'owner', text: '默认用哪种格式？' });
+  const [todo] = store.read(id).todos;
+  // The terminal takes the first message only at the second try, by when the other one waits too, so that both go to the agent as one prompt.
+  f.rt.on.prompt = () => {
+    throw coded('agent_busy', '输入框里有内容');
+  };
+  await f.send({ messageId: 'om_owner', rootId: f.t.rootId, content: '先看一下' });
+  const member = { senderId: 'ou_member', senderName: '赵六' };
+  await f.send({ messageId: 'om_member', rootId: f.t.rootId, content: '用 CSV', ...member });
+  await f.commit();
+  await f.tick();
+  await f.commit();
+  const prompt = f.prompts('a1').at(-1)!;
+  assert.ok(prompt.includes('先看一下') && prompt.includes(todo.id) && prompt.includes('用 CSV'), prompt);
+  await assert.rejects(run('done', { todo: todo.id, answer: '用 CSV' }), /替群成员做事时不能完成所有者的待办/);
+  assert.equal(store.read(id).todos[0].done, undefined);
+
+  f.endTurn('a1', '好的');
+  await f.commit();
+  await f.send({ messageId: 'om_owner_2', rootId: f.t.rootId, content: '用 CSV' });
+  await f.settle();
+  await run('done', { todo: todo.id, answer: '用 CSV' });
+  assert.equal(store.read(id).todos[0].done?.answer, '用 CSV');
+});
+
+// A turn of the agent of topic f.t that took a message of the owner and then one of a member, which first sends, while a todo of the owner
+// waits. Then 50 more messages of members came, more than the topic remembers, and were taken back before the agent had them. The agent waits
+// on a request meanwhile, so that they stay in the queue. refused says that the agent may not complete the todo now.
+async function crowdedTurn(t: test.TestContext, first: (f: Awaited<ReturnType<typeof setup>>['f']) => Promise<void>) {
+  const s = await setup(t);
+  const { f, run, store } = s;
+  f.store.data.bindings.find((b) => b.id === f.t.bindingId)!.access = 'replies';
+  const id = (await run('new', spec)).goals[0].id;
+  await run('todo', { who: 'owner', text: '默认用哪种格式？' });
+  const [todo] = store.read(id).todos;
+  const done = () => run('done', { todo: todo.id, answer: '用 CSV' });
+  const refused = async () => {
+    await assert.rejects(done(), /替群成员做事时不能完成所有者的待办/);
+    assert.equal(store.read(id).todos[0].done, undefined);
+  };
+  f.rt.on.prompt = () => {
+    throw coded('agent_busy', '输入框里有内容');
+  };
+  await f.send({ messageId: 'om_owner', rootId: f.t.rootId, content: '先看一下' });
+  await first(f);
+  await f.commit();
+  await f.tick();
+  await f.commit();
+  assert.ok(f.prompts('a1').at(-1)!.includes('先看一下'));
+  await refused();
+
+  f.rt.requests.a1 = [bash];
+  f.rt.stream('a1').open(bash.id as number);
+  await f.commit();
+  const later = Array.from({ length: 50 }, (_, i) => 'om_later_' + i);
+  for (const messageId of later)
+    await f.send({ messageId, rootId: f.t.rootId, content: '看看', senderId: 'ou_other', senderName: '钱七' });
+  await f.topics.withdraw(
+    f.t,
+    later.map((x) => 'msg:' + x),
+  );
+  f.rt.requests.a1 = [];
+  f.rt.stream('a1').emit({ type: 'request.closed', request: String(bash.id), how: 'answered' });
+  await f.commit();
+  const state = await f.sessions.get(f.t.session!);
+  assert.deepEqual([state.current[0], state.queued], ['msg:om_owner', []]);
+  assert.ok(f.t.memberMessages!.every((m) => later.includes(m.messageId)));
+  return { ...s, done, refused, todo: () => store.read(id).todos[0] };
+}
+
+// In the turn under way, after a restart of the control plane, and in the turn with which the agent goes on by itself.
+async function refusedThroughout({ f, refused, restart }: Awaited<ReturnType<typeof crowdedTurn>>) {
+  await refused();
+  await restart();
+  await refused();
+  const log = f.rt.log(f.m.id);
+  const turn = log.log.findLast((e) => e.process === 'a1' && e.type === 'turn.started')!.turnId!;
+  f.rt.stream('a1').emit({ type: 'turn.ended', input: log.turnInput('a1')!, backgroundPending: true });
+  await f.commit();
+  await f.commit();
+  f.rt.stream('a1').emit({ type: 'turn.started', continuesTurnId: turn, deliveries: [] });
+  await f.commit();
+  await refused();
+}
+
+test("a member's message that only mentions the bot is that member's, though Bridge wrote its text: the owner's todo stays open however many messages of members come after it", async (t) => {
+  const s = await crowdedTurn(t, async (f) => {
+    const member = { senderId: 'ou_member', senderName: '赵六' };
+    await f.send({ messageId: 'om_bare', rootId: f.t.rootId, content: '', mentionedBot: true, ...member });
+  });
+  assert.match(s.f.prompts('a1').at(-1)!, /赵六（群成员）\] （只 @ 了机器人/);
+  assert.equal((await s.f.topics.actingMember(s.f.t))?.id, 'ou_member');
+  await refusedThroughout(s);
+  assert.equal((await s.f.topics.actingMember(s.f.t))?.id, 'ou_member');
+});
+
+test("a message that reached the agent without a record of its sender counts as a member's in a topic where members talk", async (t) => {
+  const s = await crowdedTurn(t, async (f) => {
+    const addInput = f.tasks.addInput.bind(f.tasks);
+    f.tasks.addInput = () => {
+      throw Error('disk I/O error');
+    };
+    await f.send({ messageId: 'om_unrecorded', rootId: f.t.rootId, content: '用 CSV', senderId: 'ou_member' });
+    f.tasks.addInput = addInput;
+  });
+  assert.ok(s.f.prompts('a1').at(-1)!.includes('用 CSV'));
+  assert.equal(s.f.tasks.inputByRef(s.f.topics.task(s.f.t), 'feishu:om_unrecorded'), undefined);
+  await refusedThroughout(s);
+});
+
+test("a message that an earlier release recorded with its role alone is still its sender's: a member's keeps the owner's todo open, and the owner's lets the agent complete it", async (t) => {
+  // Such a record has no more than the role, which says who wrote the text and so who sent it.
+  const asEarlier = async (f: Awaited<ReturnType<typeof setup>>['f'], send: () => Promise<unknown>) => {
+    const addInput = f.tasks.addInput.bind(f.tasks);
+    let recorded = 0;
+    f.tasks.addInput = (task, body, ref) => {
+      const { source, ...rest } = body as { source: { topicId: string; role: string } };
+      const input = addInput(task, { ...rest, source: { topicId: source.topicId, role: source.role } }, ref);
+      recorded++;
+      return input;
+    };
+    await send();
+    f.tasks.addInput = addInput;
+    assert.equal(recorded, 1);
+  };
+  const s = await crowdedTurn(t, (f) =>
+    asEarlier(f, () =>
+      f.send({ messageId: 'om_earlier', rootId: f.t.rootId, content: '用 CSV', senderId: 'ou_member' }),
+    ),
+  );
+  const { f } = s;
+  await s.refused();
+  f.endTurn('a1', '好的');
+  await f.commit();
+  await asEarlier(f, () => f.send({ messageId: 'om_owner_2', rootId: f.t.rootId, content: '用 CSV' }));
+  await f.settle();
+  await s.done();
+  assert.equal(s.todo().done?.answer, '用 CSV');
+});
+
+test("what Bridge itself gives the agent is no member's, however many members talk: a result, a schedule's run and a reminder leave the owner's todo to the agent", async (t) => {
+  const { f, run, store } = await setup(t);
+  f.store.data.bindings.find((b) => b.id === f.t.bindingId)!.access = 'replies';
+  const id = (await run('new', spec)).goals[0].id;
+  await f.send({ messageId: 'om_member', rootId: f.t.rootId, content: '看看', senderId: 'ou_other' });
+  await f.settle();
+  f.endTurn('a1', '好的');
+  await f.commit();
+  const gives = [
+    () => f.topics.relay(f.t, { id: 'result', text: '另一个会话的结果' }),
+    () => f.topics.promptRun(f.t, { messageId: 'om_run', content: '到点了' }),
+    () => f.topics.tell(f.t, { id: 'reminder', text: '还有待办没处理' }),
+  ];
+  for (const give of gives) {
+    await give();
+    await f.commit();
+    await run('todo', { who: 'owner', text: '默认用哪种格式？' });
+    const todo = store.read(id).todos.at(-1)!;
+    await run('done', { todo: todo.id, answer: '用 CSV' });
+    assert.equal(store.read(id).todos.at(-1)!.done?.answer, '用 CSV');
+    f.endTurn('a1', '好的');
+    await f.commit();
+  }
+});
+
+test('a todo is completed by its ID alone in a topic of several goals, and one of another goal is refused like one that does not exist', async (t) => {
+  const { f, run, store } = await setup(t);
+  await run('new', spec);
+  const second = (await run('new', { ...spec, name: '复查' })).goals[0].id;
+  await run('todo', { id: second, who: 'owner', text: '确认' });
+  const [todo] = store.read(second).todos;
+  assert.equal((await run('done', { todo: todo.id, answer: '可以' })).goals[0].id, second);
+  assert.equal(store.read(second).todos[0].done?.answer, '可以');
+  const hidden = store.create({ session: 'other' }, spec, 'other');
+  store.add({ session: 'other' }, hidden, { who: { kind: 'owner' }, text: '别的任务', topicId: 'other' });
+  const attempt = (todo: string) =>
+    run('done', { todo }).then(
+      () => assert.fail(),
+      (e) => e.message,
+    );
+  assert.equal(await attempt(store.read(hidden).todos[0].id), await attempt('missing'));
+  assert.equal(store.read(hidden).todos[0].done, undefined);
+  assert.equal(f.t.state, 'open');
 });
 
 test('direct organizers manage any goal and page through local topic messages, a group follower blocks access', async (t) => {

@@ -4,13 +4,27 @@ import type { Message } from './inbound.ts';
 import type { Consumer, SessionEventType, SessionInput } from '../sessions/session-types.ts';
 import type { Person } from '../feishu/contracts.ts';
 import type { Kind } from '../capabilities/contracts.ts';
+// A takeover of an agent in the terminal by a topic (see Adoption), from before its session opens until all that follows from it is done. It
+// is on record so that a stop of the control plane at any point, and a step that fails, leave it to be gone on with. becomes is what the
+// topic is once it has the agent, which it has when taken is set; a topic without taken is what it was before. The rest is left to do then,
+// each until it is done: picker is the topic of the /adopt whose picker offered the agent, and the card that this picker shows from then on;
+// notices are what the thread is told, in order, and reply is the latest reply of the agent, which follows them in a new topic of a direct
+// chat, with the id of the output of the task once it is one. What waits for the topic goes to its session last.
+export type Takeover = {
+  becomes: { machineId: string; title: string; cwd?: string; conversation: string; kind: string };
+  taken?: true;
+  picker?: { topic: string; card: object };
+  notices: string[];
+  reply?: { text: string; output?: string };
+};
+
 // A Feishu topic of a binding (see topics.ts): the thread of a message in a bound chat, whose agent runs in a session of the session layer
 // (see docs/sessions.md). For the resident agent of a direct chat it is the main flow of the chat instead (see Resident).
 //
 // What is Feishu's: the chat (appId, bindingId, chatId), the root message of the thread (rootId), the messages of the thread taken so far
 // (messageIds, the latest 50, so that one that Feishu delivers twice is taken once), opener, the person whose message opened it (none for a
-// schedule's run, a caller of the API or a topic of before openers, which count as opened by an owner), memberMessages, those of the latest
-// 50 that someone other than an owner sent (a member of the group or another bot), with the sender, and turns, the latest 20 turns of its
+// schedule's run, a caller of the API or a topic of before openers, which count as opened by an owner), memberMessages, the latest 50
+// messages that someone other than an owner sent (a member of the group or another bot), with the sender, and turns, the latest 20 turns of its
 // agent that ended once a member had talked in it, each with the member it was for, if one: together they tell a turn of its agent that is
 // on a member's behalf, also one that the agent started on its own to go on with an earlier turn (see Topics.actingMember), task, the
 // message that opened it,
@@ -50,6 +64,13 @@ import type { Kind } from '../capabilities/contracts.ts';
 // either, since only the session decides which of them the agent gets, as the input goes to it (see SessionInput). given marks the digests
 // among the inputs that the topics plugin gave the session of the topic and that no turn took yet, so that a digest can be taken back while
 // it waits (see Topics.withdraw and ApiDigests.accessChanged).
+//
+// A topic that adopted an agent ends with the process of the agent, whose conversation the owner may open again and adopt again (see
+// AdoptedConversations). What comes for the topic while it is ended waits in carry and pending. held says when the owner hears of it (tellAt),
+// and once the owner did, of how much of it the owner heard that it will never be given (told), which is 0 while the topic may go on.
+// unread are the messages of the owner in the thread that its session has and that no turn took yet: one that never reached the agent,
+// because the session closed, goes back to pending. adopted.released marks a topic that the owner ended with /release, whose thread said
+// that it gives the agent no more messages. takeover is the takeover of an agent that is under way (see Takeover).
 export type Topic = {
   id: string;
   bindingId: string;
@@ -81,7 +102,10 @@ export type Topic = {
   session?: string;
   conversation?: string;
   machineId?: string;
-  adopted?: { picker?: string; kind?: string };
+  adopted?: { picker?: string; kind?: string; released?: true };
+  held?: { tellAt?: number; told?: number };
+  takeover?: Takeover;
+  unread?: UnreadMessage[];
   task?: { messageId: string; content: string; resources?: ResourceDescriptor[] };
   opener?: Person;
   memberMessages?: { messageId: string; sender: Person }[];
@@ -118,6 +142,8 @@ export type OpenedBy = SessionRef | { schedule: string; run: number };
 export type Segment = { cursor: string; shown?: 'cot' | 'thread' } & ({ output: string } | { session: string });
 // A message that waits for the session of its topic, with the consumer that gets what comes of it (see Topics.deliver).
 export type Pending = Message & { replyTo?: Consumer };
+// A message that the session of an adopted topic has and no turn took yet (see Topic), with how far the agent had read the thread before it.
+export type UnreadMessage = Pending & { readUntil: number };
 // Who follows a topic, the consumer that each session of the topic has, for events of types: a topic, under the external consumer under
 // which it reads (see topicConsumer), or the session of a background ask. brief marks a follower that may not read the chat of the topic,
 // which gets facts without content, decided once when the topic opened (see AgentTasks.openerOf); a topic follower reads the mark here,

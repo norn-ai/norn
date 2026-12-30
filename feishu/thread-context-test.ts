@@ -139,7 +139,7 @@ test('a reply under another person’s post that only mentions the bot opens a t
     assert.deepEqual([t.title, t.task!.content], ['登录页白屏了', bareMentionText]);
     assert.deepEqual(
       taskView(f).inputs.map((i) => i.body),
-      [{ source: { topicId: f.store.data.topics[0].id, role: 'bridge' }, text: bareMentionText }],
+      [{ source: { topicId: f.store.data.topics[0].id, role: 'bridge', sentBy: 'owner' }, text: bareMentionText }],
     );
   } finally {
     f.close();

@@ -18,6 +18,8 @@ export type TopicFields = Pick<
 export type Message = Pick<NormalizedMessage, 'messageId' | 'content'> & {
   resources?: ResourceDescriptor[];
   sender?: Person;
+  // Who wrote content, when that is not the person who sent the message: a message that only mentions the bot has a sender, and its content is
+  // the stand-in of Bridge.
   source?: 'agent' | 'bridge' | 'schedule';
   context?: string;
   // The message that context already holds, which the context of the thread leaves out.
@@ -50,7 +52,9 @@ export type Inbound = Message &
   >;
 
 // A topic's opener identifies whose work it is, never who wrote an individual input.
-// Keep provenance with the input, beyond the topic's short history of message IDs.
+// Keep provenance with the input, beyond the topic's short history of message IDs: role is who wrote its text, and sentBy is which person
+// sent it, if a person did. The two differ for a message that only mentions the bot, whose text Bridge wrote: what is said in it is not a
+// statement of its sender, and the turn that takes it is for its sender all the same.
 type InputRole = 'owner' | 'member' | 'agent' | 'bridge' | 'schedule';
 function roleOf(msg: Message): InputRole | undefined {
   if (msg.source) return msg.source;
@@ -61,10 +65,13 @@ function roleOf(msg: Message): InputRole | undefined {
 export function recordedInput(topicId: string, msg: Message) {
   const prefix = msg.context ? msg.context + '\n\n' : '';
   const role = roleOf(msg);
+  const { sender } = msg;
   const source = {
     topicId,
     role,
-    ...((role === 'owner' || role === 'member') && msg.sender?.name && { senderName: msg.sender.name }),
+    ...(sender && { sentBy: sender.owner ? 'owner' : 'member' }),
+    ...(sender?.name && { senderName: sender.name }),
+    ...(sender && !sender.owner && { senderId: sender.id, ...(sender.bot && { senderIsBot: true }) }),
     ...(prefix && { contextLength: prefix.length }),
   };
   return { text: prefix + msg.content, ...(role && { source }), ...(msg.resources && { resources: msg.resources }) };
@@ -85,5 +92,25 @@ export function readInput(body: unknown) {
   if (role === 'agent') senderName = 'Agent';
   if (role === 'bridge') senderName = 'Bridge';
   if (role === 'schedule') senderName = '自动化任务';
-  return { role, topicId, text, senderName };
+  const sentBy = sentByOf(source);
+  return { role, sentBy, topicId, text, senderName, sender: sentBy === 'member' ? memberOf(source) : undefined };
+}
+
+// Which person sent a recorded input, by its source; none for what no person sent. Those that earlier releases recorded only have the role,
+// which names the sender of a message that a person wrote.
+function sentByOf({ role, sentBy }: Record<string, unknown>): 'owner' | 'member' | undefined {
+  const people = ['owner', 'member'] as const;
+  if (oneOf(people, sentBy)) return sentBy;
+  return oneOf(people, role) ? role : undefined;
+}
+
+// The member who sent a recorded input, by its source. Those that earlier releases recorded name no id.
+function memberOf(source: Record<string, unknown>): Person | undefined {
+  if (typeof source.senderId !== 'string') return undefined;
+  return {
+    id: source.senderId,
+    ...(typeof source.senderName === 'string' && { name: source.senderName }),
+    owner: false,
+    ...(source.senderIsBot === true && { bot: true as const }),
+  };
 }

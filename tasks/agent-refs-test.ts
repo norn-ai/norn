@@ -13,6 +13,7 @@ import {
   webapp,
   withProjects,
 } from '../testing/fixtures.ts';
+import { readoptFixture } from '../testing/readopt.ts';
 import { AgentRefs } from './agent-refs.ts';
 import type { DepsOf } from '../testing/fixtures.ts';
 import type { RefAnswer, RefMatch, RefsAnswer, UnrefAnswer } from './agent-refs.ts';
@@ -731,4 +732,22 @@ test('a topic that can take no input, as one whose root message was withdrawn, h
   } finally {
     f.close();
   }
+});
+
+test('the links of an adopted topic whose agent quit bring no events until its conversation is adopted again, and then reach the agent as before', async (t) => {
+  const f = await readoptFixture(t);
+  const refs = refsOf(f);
+  f.start('w2:p1');
+  await f.adopt('私聊', 'w2:p1');
+  await refs.attach('w2:p1', { url: mr, label: '登录修复 MR' });
+  const [match] = refs.holdersOf([mr]);
+  await f.quit('w2:p1');
+  assert.deepEqual(refs.holdersOf([mr]), []);
+  f.start('w2:p7');
+  await f.adopt('私聊', 'w2:p7');
+  assert.deepEqual(refs.holdersOf([mr]), [match]);
+  assert.deepEqual((await refs.listed('w2:p7')).refs, [{ url: mr, label: '登录修复 MR', at: now }]);
+  await refs.deliver(match.holder, urlsOf(match), { id: 'event-1', text: '[Bridge] 外部事件：流水线失败' });
+  await f.settle();
+  assert.deepEqual(f.prompts('w2:p7'), ['[Bridge] 外部事件：流水线失败']);
 });

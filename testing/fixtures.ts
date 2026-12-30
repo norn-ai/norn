@@ -405,6 +405,8 @@ type ThreadFake = {
   calls: unknown[][];
   // The reads of one message for a title, as [app id, message id].
   titleReads: unknown[][];
+  // The ids of the messages that were withdrawn: Feishu has them no more, and refuses a reply under them.
+  withdrawn: string[];
   fail?: Error;
 };
 // The operations of a client that the fixture fakes (see operations in machines/operations.ts).
@@ -456,7 +458,15 @@ export function topicFixture({
     naming: { prompt: string }[] = [],
     imageReads: [string, string][] = [],
     uploads: Buffer[] = [],
-    thread: ThreadFake = { messages: [], chat: [], chainCalls: [], members: [], calls: [], titleReads: [] };
+    thread: ThreadFake = {
+      messages: [],
+      chat: [],
+      chainCalls: [],
+      members: [],
+      calls: [],
+      titleReads: [],
+      withdrawn: [],
+    };
   const fake: Fake = {
     fail: {},
     model: (prompt) => (prompt.includes('PROJECT=') ? 'PROJECT=NONE\n' : '') + 'BRANCH=feat/add-login\n',
@@ -479,6 +489,7 @@ export function topicFixture({
   const b = first.data.bindings[0];
   let sent = 0,
     cots = 0;
+  const sentByUuid = new Map<string, string>();
   const reach = (m: Machine) => {
     const { down } = rt.hosts[m.id] ?? rt;
     if (down) throw down instanceof Error ? down : Error(down);
@@ -615,14 +626,18 @@ export function topicFixture({
         truncated: wanted.length > limit,
       };
     },
-    // The message of the thread or the chat of the test with that id, as Platforms.message reads it.
+    // The message of the thread or the chat of the test with that id, as Platforms.message reads it. One that the test says nothing of has
+    // no text, and only one that was withdrawn is gone.
     message: async (a, messageId) => {
       thread.titleReads.push([a.id, messageId]);
       await null;
       if (thread.fail) throw thread.fail;
-      return [...thread.messages, ...thread.chat].find((x) => x.messageId === messageId);
+      if (thread.withdrawn.includes(messageId)) return undefined;
+      const known = [...thread.messages, ...thread.chat].find((x) => x.messageId === messageId);
+      return known ?? threadMessage(messageId, 0, 'user', '');
     },
     members: async () => thread.members,
+    topicLink: async (t) => 'https://topics.example/' + t.rootId,
     askModel: async (prompt) => {
       naming.push({ prompt });
       await null;
@@ -630,17 +645,28 @@ export function topicFixture({
       if (r instanceof Error) throw r;
       return r;
     },
-    reply: async (a, chatId, rootId, content) => {
+    // Messages that carry one uuid are one message, as Feishu has it.
+    reply: async (a, chatId, rootId, content, { uuid } = {}) => {
+      if (thread.withdrawn.includes(rootId))
+        throw Object.assign(Error('飞书接口错误 230011：The message was withdrawn.'), { code: 230011 });
+      const before = uuid && sentByUuid.get(uuid);
+      if (before) return before;
       replies.push([a.id, chatId, rootId, content as { card: Card }]);
-      return 'om_bot_' + ++sent;
+      const id = 'om_bot_' + ++sent;
+      if (uuid) sentByUuid.set(uuid, id);
+      return id;
     },
     quote: async (a, chatId, messageId, content) => {
       quotes.push([a.id, chatId, messageId, content as { card: Card }]);
       return 'om_bot_' + ++sent;
     },
-    send: async (a, chatId, content) => {
+    send: async (a, chatId, content, { uuid } = {}) => {
+      const before = uuid && sentByUuid.get(uuid);
+      if (before) return before;
       posted.push([a.id, chatId, content as { card: Card }]);
-      return 'om_bot_' + ++sent;
+      const id = 'om_bot_' + ++sent;
+      if (uuid) sentByUuid.set(uuid, id);
+      return id;
     },
     react: async (a, messageId, emojiType) => {
       reacted.push([a.id, messageId, emojiType]);
@@ -1889,12 +1915,13 @@ export async function askFixture(kind?: 'claude' | 'codex' | 'agy') {
     posted.push([a.id, chatId, (content as { card: object }).card]);
     return 'om_root_' + posted.length;
   };
-  // The agent tasks read the latest asks, which a restart of them builds again.
-  const api = agentTasksOf(withAsks, send, {
-    get asks() {
-      return asks;
-    },
-  });
+  const buildApi = () =>
+    agentTasksOf(withAsks, send, {
+      get asks() {
+        return asks;
+      },
+    });
+  const api = buildApi();
   const settle = async () => {
     await f.topics.settled();
     await asks.settled();
@@ -1930,6 +1957,8 @@ export async function askFixture(kind?: 'claude' | 'codex' | 'agy') {
       await restart(between);
       asks = buildAsks();
       asks.start();
+      // The commands of the agents reach the topics and the asks that run now.
+      Object.assign(api, buildApi());
       await settle();
     },
     later(ms: number) {

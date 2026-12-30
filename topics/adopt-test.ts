@@ -98,7 +98,8 @@ async function holdAs(f: Awaited<ReturnType<typeof adoptFixture>>, topicId: stri
   });
   return session;
 }
-// Releases the topic whose thread starts at root and adopts the same agent again in a new topic, whose picker is the next message of the bot.
+// Releases the topic whose thread starts at root, whose root message is then withdrawn, so that the same agent is adopted again in a new
+// topic, whose picker is the next message of the bot.
 async function readopt(
   f: Awaited<ReturnType<typeof adoptFixture>>,
   root: string,
@@ -106,6 +107,7 @@ async function readopt(
   choice: object = claudeChoice,
 ) {
   await f.send({ messageId: 'om_rel_' + newRoot, rootId: root, content: '/release' });
+  f.thread.withdrawn.push(root);
   return adoptTopic(f, newRoot, choice);
 }
 test('an agent is named by its first label, the most specific name that people gave where it runs, else its reference; agents that would share a name are told apart by their references', () => {
@@ -270,8 +272,8 @@ test('a picker that Feishu refuses is logged and its topic closed', async () => 
     f.close();
   }
 });
-test('submitting an agent claims it, links the topic to its machine and reference under its name, posts the intro with its full latest reply and marks the picker adopted', async () => {
-  const f = await adopting();
+test('submitting an agent in a direct chat claims it, links the topic to its machine and reference under its name, posts the intro with its full latest reply and marks the picker adopted', async () => {
+  const f = await adopting({ chatType: 'p2p' });
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
     f.rt.calls.length = 0;
@@ -339,7 +341,7 @@ test('submitting an agent claims it, links the topic to its machine and referenc
   }
 });
 test('the images of an adopted agent, which writes them relative to its directory, are read there, in its latest reply as it is adopted and in those that follow', async (t) => {
-  const f = await adopting();
+  const f = await adopting({ chatType: 'p2p' });
   t.after(f.close);
   f.fake.images['/home/someone/code/webapp/.cache/run/combined.png'] = Buffer.from('png bytes');
   f.rt.replies['w2:p1'] = [{ seq: 2, text: '结果：\n![合图](.cache/run/combined.png)' }];
@@ -460,7 +462,7 @@ test('an agent that is offered and one without a session id that share a name ar
   }
 });
 test('a selection of an agent that turns out to have reported no session id takes nothing over, and the card says why and what to do; the topic still takes another choice', async () => {
-  const f = await adopting();
+  const f = await adopting({ chatType: 'p2p' });
   try {
     await f.send({ messageId: 'om_cmd', content: '/adopt' });
     const t = f.topic('om_cmd')!;
@@ -1258,8 +1260,8 @@ test("an adopted topic prompts the owner's text as it is, also with attachments,
     f.close();
   }
 });
-test("adopting an agent session that an earlier topic adopted continues that topic's task if it is open: the new topic holds the same task; its replies and the notices of the task go to the new thread", async () => {
-  const f = await adopting();
+test("an agent session that cannot go on in its earlier topic, whose root message was withdrawn, continues that topic's task in a new one if it is open: the new topic holds the same task; its replies and the notices of the task go to the new thread", async () => {
+  const f = await adopting({ chatType: 'p2p' });
   try {
     const one = await adoptTopic(f, 'om_cmd', claudeChoice),
       task = f.store.links.idFor(one!.id)!;
@@ -1286,7 +1288,7 @@ test("adopting an agent session that an earlier topic adopted continues that top
   }
 });
 test('an agent session whose earlier task has ended, that no earlier topic adopted, or that is another one gets a task of its own', async () => {
-  const f = await adopting();
+  const f = await adopting({ chatType: 'p2p' });
   try {
     const one = await adoptTopic(f, 'om_cmd', claudeChoice);
     f.tasks.end(f.store.links.idFor(one!.id)!, 'achieved', '好了');
@@ -1320,7 +1322,7 @@ test('the picker accepts a title countdown on the same instance', async () => {
 });
 
 test('the picker keeps the preview reference on title and reply changes and publishes intervening replies in order', async (t) => {
-  const f = await adopting();
+  const f = await adopting({ chatType: 'p2p' });
   t.after(() => f.close());
   const list = f.rt.processes;
   let changed = false;
@@ -1356,7 +1358,7 @@ test('the picker keeps the preview reference on title and reply changes and publ
   );
 });
 test('an incomplete takeover tells the topic before streaming replies', async (t) => {
-  const f = await adopting();
+  const f = await adopting({ chatType: 'p2p' });
   t.after(() => f.close());
   const r = f.rt.of('m'),
     attach = r.attach.bind(r);
@@ -1366,7 +1368,7 @@ test('an incomplete takeover tells the topic before streaming replies', async (t
 });
 
 test('preview read failure warns exactly once even if takeover itself succeeds', async (t) => {
-  const f = await adopting();
+  const f = await adopting({ chatType: 'p2p' });
   t.after(() => f.close());
   let reads = 0;
   f.rt.on.replies = () => {

@@ -18,7 +18,11 @@ export type SessionId = string;
 // reads in place of text when it may (see readsFull of Sessions), for an input that holds what not every agent may read, or pass on, such as
 // what an event from outside says; text must then be fit for any agent. The session layer asks that as the input goes to the agent, so that
 // a right that changes while the input waits counts as it stands then, and the input has one id whichever of the two the agent gets.
-export type SessionInput = Input & { full?: string };
+//
+// note is what the agent reads behind the text, whichever of the two it gets, and what nobody said: the input event does not have it, nor does
+// a conversation that is read back from the machine (see withNote). It stays with the input until the agent has it, so that a delivery that
+// is tried again says the same.
+export type SessionInput = Input & { full?: string; note?: string };
 export type { AgentRef, AgentRequest, Answer, Cursor, Input, StartSpec };
 
 // Replaced together on a restart. An omitted setting clears the one from the previous start.

@@ -819,11 +819,10 @@ export class Messages {
   // Tells the agent of topic t how draft d ended, with the judgment on: an input of its session under draft-<name>:<delivery id> (see
   // outcomeOf), of which a session takes one, which the agent gets at once, without a word in the thread: that Bridge told the agent tells
   // the owner nothing to do, and what the agent replies to it shows there (see Topics.tell). The resident gets it whether its session is
-  // open or not (see ResidentSessions.tell). A topic without an open session has nobody to tell, and is not started again for it. Never
-  // rejects.
+  // open or not (see ResidentSessions.tell). Which other topics get it is theirs to say (see Topics.tellDraft). Never rejects.
   async tell(topicId: string, d: Delivery, how: DraftOutcome) {
     const t = this.store.routes().find((x) => x.id === topicId);
-    if (!t || !this.deps.judge || (!t.resident && t.state !== 'open')) return;
+    if (!t || !this.deps.judge) return;
     const to = (d.target as { to: Address }).to;
     const { name, said } = this.outcomeOf(d, how);
     const ended = how === 'failed' ? `${clip(said, 400)}，等所有者处理` : said;

@@ -282,6 +282,21 @@ export class GoalStore {
     };
   }
 
+  // The open todos of the owner that were asked in topic topicId, the earliest first, in the open goals that the topic belongs to: those
+  // that its agent can complete with norn goal done.
+  waitingOnOwner(topicId: string) {
+    return this.ids(topicId)
+      .filter((id) => this.#db.prepare('select state from goals where id=?').get(id)?.state === 'open')
+      .flatMap((id) => this.#todos(id))
+      .filter((todo) => !todo.done && todo.who.kind === 'owner' && todo.topicId === topicId)
+      .sort((a, b) => a.askedAt - b.askedAt);
+  }
+  // The goal that holds todo item, or nothing when there is none.
+  goalOfTodo(item: string) {
+    const row = this.#db.prepare('select goalId from goal_todos where id=?').get(item);
+    return row && String(row.goalId);
+  }
+
   create(actor: Actor, fields: Fields, topicId?: string) {
     return this.#write(actor, (w) => {
       const key = JSON.stringify(['new', topicId, fields.name, fields.goal]);

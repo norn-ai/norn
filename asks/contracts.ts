@@ -10,7 +10,8 @@ import type { Consumer, SessionReport } from '../sessions/session-types.ts';
 // machineId and branch are what routing decided, cwd the directory of its workspace once it is prepared. askers names who gets the outcomes
 // of each input, by the id of the input, for as long as the ask is open; unanswered lists the inputs whose turn has not ended yet. kind, machineId and conversation are kept for its transcript once the session is gone, and report, the latest report of
 // its session, for the console. releasing: its workspace waits to be released, once routing named it. lastInputAt is when it last got
-// something to do. delegation marks an ask that norn task delegate made (see Delegation).
+// something to do. delegation marks an ask that norn task delegate made (see Delegation). forOwners is what came of the ask for an asker or a
+// delegator that takes nothing any more, until an owner heard it in person (see Asks.tellOwners).
 export type Ask = {
   id: string;
   title: string;
@@ -36,6 +37,7 @@ export type Ask = {
   lastInputAt: number;
   closedAt?: number;
   delegation?: Delegation;
+  forOwners?: { id: string; text: string }[];
 };
 // What an ask that norn task delegate made keeps besides an ask (see Asks.delegate). Its inputs name no consumer and its delegator does not
 // follow its session, so that nothing that its agent replies goes back by itself; its agent reports with norn task end instead. delegator is

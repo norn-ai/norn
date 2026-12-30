@@ -32,7 +32,7 @@ test('norn task chats lists the bound chats with their kind and whether they are
     f.close();
   }
 });
-test('norn task bind posts the root through the bot, turns on remote answers and links a ready topic to the pane like an adoption from a card, marked adopted with the agent kind and session and without a picker, with the intro and the latest reply in its thread', async () => {
+test('norn task bind posts the root through the bot, turns on remote answers and links a ready topic to the pane like an adoption from a card, marked adopted with the agent kind and session and without a picker, with the intro in its thread', async () => {
   const f = await selfBindFixture();
   try {
     f.replies.length = 0;
@@ -46,7 +46,7 @@ test('norn task bind posts the root through the bot, turns on remote answers and
     // The first session of a topic carries the topic's id.
     assert.equal(session, id);
     assert.deepEqual(answer, { topicId: id, chat: '个人助手', title: '整理周报', rootMessageId: 'om_root_1' });
-    assert.equal(f.tasks.get(f.store.links.idFor(t.id)!).goal, '整理周报');
+    assert.equal(f.tasks.get(f.topics.task(t)).goal, '整理周报');
     assert.deepEqual(messageIds, ['om_root_1']);
     assert.deepEqual(rest, {
       bindingId: 'b',
@@ -67,10 +67,7 @@ test('norn task bind posts the root through the bot, turns on remote answers and
     assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, true);
     assert.deepEqual(
       f.replies.map((r) => [r[2], JSON.stringify(r[3]).includes('已接管 machine-b 上的 Claude · 示例重构')]),
-      [
-        ['om_root_1', true],
-        ['om_root_1', false],
-      ],
+      [['om_root_1', true]],
     );
     // The pane is held now: norn task and norn message find the topic by it, and /release ends it like any adopted topic.
     assert.equal(f.topics.topicOf(identify(f.sessions, f.m, { process: 'w2:p1' }))?.id, id);
@@ -82,13 +79,21 @@ test('norn task bind posts the root through the bot, turns on remote answers and
     f.close();
   }
 });
-test("norn task bind in the owner's direct chat posts there, and a message in the thread of the root reaches the pane", async () => {
+test("norn task bind in the owner's direct chat posts there, with the intro and the latest reply in the thread of the root, and a message in that thread reaches the pane", async () => {
   const f = await selfBindFixture();
   try {
+    f.replies.length = 0;
     await f.bind({ chat: '私聊', title: '回复同事' });
     assert.deepEqual(
       f.posted.map((p) => [p[0], p[1], readScheduleCard(p[2])]),
       [['a', 'oc_dm', boundRoot('回复同事')]],
+    );
+    assert.deepEqual(
+      f.replies.map((r) => [r[2], ['已接管 machine-b 上的', '改好了'].map((x) => JSON.stringify(r[3]).includes(x))]),
+      [
+        ['om_root_1', [true, false]],
+        ['om_root_1', [false, true]],
+      ],
     );
     f.rt.calls.length = 0;
     await f.topics.handle(
@@ -270,7 +275,7 @@ test('a bind whose agent turns out to have reported no session id only as it is 
       delete f.rt.agents.find((a) => a.ref === 'w2:p1')!.session;
       return run(params);
     };
-    assert.equal((await refusedBind(f, f.bind({}))).refusal, sessionMissing);
+    assert.equal((await refusedBind(f, f.bind({ chat: '私聊' }))).refusal, sessionMissing);
     assert.equal(f.topic('om_root_1')!.state, 'closed');
     assert.equal(f.rt.agents.find((a) => a.ref === 'w2:p1')!.claimed, false);
   } finally {
@@ -295,23 +300,25 @@ test('a bind whose agent has records that the machine cannot read is refused wit
   }
 });
 
-test("norn task bind in a pane whose agent session an earlier topic adopted continues that topic's task if it is open, and gives a task of its own when it ended or the session is another one", async () => {
+test("norn task bind in a pane whose agent session cannot go on in its earlier topic, whose root message was withdrawn, continues that topic's task if it is open, and gives a task of its own when it ended or the session is another one", async () => {
   const f = await selfBindFixture();
   try {
     const one = await f.adopt('om_cmd', claudeChoice),
-      task = f.store.links.idFor(one!.id)!;
+      task = f.topics.task(one!);
     await f.send({ messageId: 'om_rel', rootId: 'om_cmd', content: '/release' });
+    f.thread.withdrawn.push('om_cmd');
     await f.bind({});
     const two = f.topic('om_root_1')!;
     assert.deepEqual([two.state, f.store.links.idFor(two.id)], ['open', task]);
     f.tasks.end(task, 'achieved', '好了');
     await f.send({ messageId: 'om_rel2', rootId: 'om_root_1', content: '/release' });
+    f.thread.withdrawn.push('om_root_1');
     await f.bind({ title: '再来一次' });
     const three = f.topic('om_root_2')!;
-    assert.notEqual(f.store.links.idFor(three.id), task);
-    assert.equal(f.tasks.get(f.store.links.idFor(three.id)!).state, 'open');
+    assert.notEqual(f.topics.task(three), task);
+    assert.equal(f.tasks.get(f.topics.task(three)).state, 'open');
     await f.bind({ agent: 'w2:p2', title: 'Codex 的事' });
-    assert.notEqual(f.store.links.idFor(f.topic('om_root_3')!.id), task);
+    assert.notEqual(f.topics.task(f.topic('om_root_3')!), task);
     assert.deepEqual(f.topic('om_root_3')!.adopted, { kind: 'codex' });
   } finally {
     f.close();
