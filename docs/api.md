@@ -516,7 +516,7 @@ type Place = {
 
 | POST 路径 | 请求体 | 行为 |
 | --- | --- | --- |
-| `/api/goals/todos/done` | `{goalId, todoId, answer?, expect?}` | 完成一条待办，保留第一次回答。需要发消息时，调用方先以所有者身份发到原话题，成功后再标记。发送后带上原问题和提问话题，见下文。带 `pendingId` 的改用 `/api/pending/decide`。 |
+| `/api/goals/todos/done` | `{goalId, todoId, answer?, expect?}` | 完成一条待办，保留第一次回答。需要发消息时，调用方先以所有者身份发到原话题，成功后再标记。发送后带上原问题和提问话题，见下文。带 `pendingId` 的改用 `/api/pending/decide`，发送草稿时带上 `/api/pending` 里同一条的 `version`。 |
 | `/api/goals/state` | `{goalId, state}` | 设为 `done` 或 `dropped`，用 `open` 撤销。 |
 | `/api/goals/move` | `{goalId, topicId, into}` | 从原任务移走话题，`into` 为目标任务 ID 或 `null`（仅移走），返回原任务。只有所有者可以加回。通过 `move` 或 `save` 放回原任务时，如果期间没有指定其他负责会话、任务没有结束过，原负责关系一起恢复。 |
 | `/api/goals/merge` | `{goalId, into}` | 合入 `into` 指定的任务，返回目标任务。 |
@@ -571,7 +571,7 @@ type Place = {
 
 | `kind` | 是什么 | 其他字段 |
 | --- | --- | --- |
-| `draft` | 等所有者确认的草稿，见 [消息](messages.md) 的「待确认卡片」 | `to: {chatId, name, direct}`（`chatId` 是所有者通道的聊天 ID）、`text`、`prefix?`（发出时加在正文前面的字，例如「【Agent 消息】」，不在 `text` 里；预计经飞书官方接口发出的草稿没有）、`replyTo?: {sender, text, at}`（`at` 是原消息的时间，毫秒）、`thread?`（`true` 表示发在飞书话题里）、`attachments: {kind, name, size}[]`、`docAccess?`（`view` 或 `edit`：发出后给这个聊天开放正文里的文档的什么权限）、`notes?: string[]`（发出时的样子里正文看不出来的事，一项一句，和卡片上的一样，照原样显示：以哪个账号发送、飞书会标明由哪个应用发送，为什么走所有者通道，回复会自动 @ 谁）、`judgment?`（助手的判断，和卡片上的那一行一样）、`failure?`（上次发送没有成功时的说明，一句完整的话，和卡片上的一样，照原样显示，前面不要再加「发送失败」）、`editable`（正文已经发出、只差附件时是 false） |
+| `draft` | 等所有者确认的草稿，见 [消息](messages.md) 的「待确认卡片」 | `version`（这一版草稿的标识，发送时原样带回来，见下面）、`to: {chatId, name, direct}`（`chatId` 是所有者通道的聊天 ID）、`text`、`prefix?`（发出时加在正文前面的字，例如「【Agent 消息】」，不在 `text` 里；预计经飞书官方接口发出的草稿没有）、`replyTo?: {sender, text, at}`（`at` 是原消息的时间，毫秒）、`thread?`（`true` 表示发在飞书话题里）、`attachments: {kind, name, size}[]`、`docAccess?`（`view` 或 `edit`：发出后给这个聊天开放正文里的文档的什么权限）、`notes?: string[]`（发出时的样子里正文看不出来的事，一项一句，和卡片上的一样，照原样显示：以哪个账号发送、飞书会标明由哪个应用发送，为什么走所有者通道，回复会自动 @ 谁）、`judgment?`（助手的判断，和卡片上的那一行一样）、`failure?`（上次发送没有成功时的说明，一句完整的话，和卡片上的一样，照原样显示，前面不要再加「发送失败」）、`editable`（正文已经发出、只差附件时是 false） |
 | `permission` | Agent 的权限请求，见 [话题](topics.md) 的「审批与提问」 | `toolName`、`description?`、`preview`、`decisions`（可以选的操作：`allow`、`allow_always`、`deny`）、`notice?`（有一次回答没有结果、不能确定 Agent 有没有收到时写明这一点，和飞书卡片上的那一行是同一句） |
 | `question` | Agent 的提问 | `description?`、`questions: {question, header?, options: {label, description?}[], multiple}[]`、`notice?`（同上） |
 | `proposal` | 等所有者确认的定时任务，见 [自动化任务](automation.md) 的「确认卡片」 | `change`（`add` 或 `update`）、`current?: {id, name, schedule, cooldown?, task}`（修改时，修改前的样子，`id` 是 ID 的前 8 位）、`name`、`schedule`（时间的文字描述）、`mode`（怎么运行，例如「独立运行」）、`cooldown?`（收到外部事件时触发的任务的冷却时间）、`notes`（卡片上的灰色说明，一行一项：时区和 cron、每次运行在哪里、结果发到哪里等）、`next`（接下来几次运行，毫秒；不按时间触发的是空的）、`task`、`expiresAt` |
@@ -585,23 +585,25 @@ type Place = {
 
 ### `POST /api/pending/decide`
 
-请求体是 `{id, action, text?, answers?}`：
+请求体是 `{id, action, text?, version?, answers?}`：
 
 | `kind` | `action` |
 | --- | --- |
-| `draft` | `send` 发送，带 `text` 时先把正文改成它；`drop` 不发 |
+| `draft` | `send` 发送，带 `text` 时先把正文改成它，`version` 是网页上显示的那份草稿的；`drop` 不发 |
 | `permission` | `decisions` 里的一个 |
 | `question` | `answer`，带 `answers: {<问题文字>: [<选项或填写的文字>]}`。每个问题都要回答；不是多选的只能有一个。 |
 | `proposal` | `confirm` 或 `cancel` |
 
 处理有结果以后才回答：发送草稿等到消息发出去或者发送失败，回答请求等到 Agent 的运行时收下。草稿带附件时要等附件逐个上传，每个最多 2 分钟，调用方的超时要留够。改正文时去掉新正文里已经没有的 @，和卡片上的「修改」一样。
 
+发送草稿时要带上列表里同一条的 `version`，所有者改了正文也一样。草稿的内容、去处、发送方式、账号或者已经发出的部分和网页上显示的不同时不发，回答 409 和「内容或发送方式已经变了，请看最新的卡片」；网页重新读列表、让所有者看过现在的样子再发。不带 `version` 时，只有没有改过、也没有「可能已经发出」的草稿能发，其他的同样得到 409。
+
 | 状态 | 回答 | 什么时候 |
 | --- | --- | --- |
 | 200 | `{ok: true}` | 已经生效。 |
 | 400 | `{error}` | 内容不合格：`id` 不是列表里的格式，这件事没有这个操作，正文是空的、长得确认卡片放不下（和起草时同一个检查）或者改过而原来的正文已经发出、不能再改，有问题没有回答。什么都没有改变。 |
 | 401 | `{error}` | 没有访问密钥。 |
-| 409 | `{error}` | 已经处理过或者正在处理、已过期、话题已经结束，或者 Agent 不再等待。 |
+| 409 | `{error}` | 已经处理过或者正在处理、已过期、话题已经结束，或者 Agent 不再等待；要发送的草稿和网页上显示的不是同一版（`version` 对不上）。 |
 | 502 | `{error}` | 处理没有成功，或者不知道有没有成功：消息没有发出，机器与 Bridge 断开连接或者没有及时响应，定时任务没有生效。 |
 
 `error` 是给所有者看的中文。得到 502 以后：

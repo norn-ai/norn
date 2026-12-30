@@ -26,9 +26,10 @@ import { upstreamBlock } from './upstream.ts';
 // (see allowCaller).
 
 // What waits on the owner, as the module that keeps its record finds it, at topic topic, with since when it waits:
-// - a draft that its agent wrote to go out in the owner's name and that waits for the owner to send it: the id of its delivery, and what its
-//   card tells (see draftCard in feishu/outbound-cards.ts): whom it goes to (the chat, by its id in the owner channel, and its name, or that
-//   of the other person of a direct chat), its text, what goes out in front of it (prefix), the message that it answers, if it answers one,
+// - a draft that its agent wrote to go out in the owner's name and that waits for the owner to send it: the id of its delivery, the version
+//   that the page gives back when the owner sends it (see versionOf in messages/messages.ts), and what its card tells (see draftCard in
+//   feishu/outbound-cards.ts): whom it goes to (the chat, by its id in the owner channel, and its name, or that of the other person of a
+//   direct chat), its text, what goes out in front of it (prefix), the message that it answers, if it answers one,
 //   and whether it goes into a thread, its attachments, the role on its docs that the chat gets, the notes on how it goes out and whom it
 //   mentions besides (see draftNotes there), the line on what the judge made of it, and why its last send failed when it did; and whether its
 //   text can still change. since is when the agent drafted it;
@@ -42,6 +43,7 @@ export type DraftWait = {
   kind: 'draft';
   topic: Pick<Topic, 'id' | 'bindingId' | 'title'>;
   draftId: string;
+  version: string;
   to: { chatId: string; name: string; direct: boolean };
   text: string;
   prefix?: string;
@@ -92,7 +94,10 @@ export type OwnerOn = OpenTopic | UnansweredAsk;
 //   terminal can answer (see answerable);
 // - a proposal with the short id of the schedule that it changes, when it changes one, and the beginning of its task.
 type Told =
-  | (Omit<DraftWait, 'to' | 'replyTo' | 'attachments' | 'editable'> & { to: string; direct: boolean })
+  | (Omit<DraftWait, 'version' | 'to' | 'replyTo' | 'notes' | 'attachments' | 'editable'> & {
+      to: string;
+      direct: boolean;
+    })
   | { kind: 'request'; topic: Topic | Ask; request: string; waitsOn?: string; onWeb?: true }
   | BlockedWait
   | (Pick<ProposalWait, 'kind' | 'topic' | 'name' | 'schedule' | 'task' | 'since' | 'expiresAt'> & { change?: string });

@@ -21,6 +21,7 @@ export type ButtonValue = {
   proposal?: string;
   draft?: 'send' | 'edit' | 'drop' | 'cancel' | 'correct';
   deliveryId?: string;
+  version?: string;
 };
 // A click on a card of Bridge from someone on the app's allowlist (see Platforms.cardAction): the message of the card, who clicked, the
 // value of the button or dropdown, which Feishu returns as Bridge drew it, what its form held, and the option a dropdown chose.

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isRecord } from '../store/core.ts';
 import {
   agentPrefix,
@@ -129,6 +130,8 @@ const toast = (type: string, content: string) => ({ toast: { type, content } });
 const cardTooLong = '正文太长，确认卡片放不下，请缩短';
 // An id of the length of those that a card shows, for measuring one.
 const anyId = '0'.repeat(36);
+// How long the version of a draft is (see Messages.versionOf).
+const versionLength = 16;
 // Why the text of a draft cannot change when only its attachments are left to send.
 const textWentOut = '正文已经发出，不能再修改';
 // How a draft ended, or that its send did not succeed, as its agent is told (see Messages.tell).
@@ -370,6 +373,7 @@ export class Messages {
     const card = draftCard(probe, 'pending', {
       topic: title,
       render: this.renders + 1,
+      version: anyId.slice(0, versionLength),
       now,
       quoted,
       prefix: this.deps.prefix,
@@ -573,6 +577,39 @@ export class Messages {
       body = d.body as Body;
     return boundRoute(progress, body) ?? this.deps.routes.expected({ ...this.originOf(d.id), to, body });
   }
+  // The version of draft d as the owner sees it on its card or on the web page: all that decides what people get when it is sent now. That is
+  // what it says and carries, where it goes, by which way and as which account, what of it went out, and whether more may have. It is made
+  // of nothing that a restart changes, so a card stays good through one.
+  versionOf(d: Delivery): string {
+    const progress = this.progress(d);
+    const way = this.wayOf(d, progress);
+    const { to } = d.target as { to: Address };
+    const { text, mentions, attachments = [], docAccess } = d.body as Body;
+    const seen = [
+      [to.chatId, to.openChatId, to.replyTo, to.thread],
+      [text, this.prefixed(d, progress), mentions.map(({ id, name }) => [id, name])],
+      [attachments.map(({ id }) => id), docAccess],
+      way.by === 'official' ? [way.app, way.account.id] : [],
+      [Boolean(progress.text), Object.keys(progress.attachments), Boolean(unansweredSend(d, progress))],
+    ];
+    return createHash('sha256').update(JSON.stringify(seen)).digest('hex').slice(0, versionLength);
+  }
+  // Throws changed, and brings the card of draft d of topic t up to date, unless d is still what the owner saw as version when they decided to
+  // send it. It can have become something else since: they sent another text from elsewhere, a send ended without an answer, or another
+  // account logged in, and Feishu may not have taken the card that says so. What names no version was drawn by a release that did not know
+  // them, or comes from a page that does not send it: it is good for a draft that is as it was drafted and that surely did not go out. Such
+  // a card (onCard) shows the text as the channel sends it, so it does not send the draft by Feishu's own API either.
+  checkShown(t: TopicRoute, d: Delivery, version: unknown, { onCard = false } = {}): void {
+    if (version !== undefined) {
+      if (version === this.versionOf(d)) return;
+    } else {
+      const progress = this.progress(d);
+      const asDrafted = !this.edited(d) && !unansweredSend(d, progress);
+      if (asDrafted && !(onCard && this.wayOf(d, progress).by === 'official')) return;
+    }
+    void this.draw(t, d, 'pending');
+    throw refused('changed', '内容或发送方式已经变了，请看最新的卡片');
+  }
   // What the owner has to know of way, by which a draft goes out: a draft without a login takes the usual way, of which nothing is said.
   outlook(way: Expected): Outlook {
     if (way.by === 'official') return { sentBy: { app: way.appName, account: way.account.name } };
@@ -608,6 +645,7 @@ export class Messages {
         kind: 'draft',
         topic,
         draftId: d.id,
+        version: this.versionOf(d),
         to: { chatId: to.chatId, name: to.chatName, direct: to.chatType === 'p2p' },
         text,
         ...(this.prefixed(d, progress) && { prefix: agentPrefix }),
@@ -816,6 +854,7 @@ export class Messages {
     return draftCard(d, view, {
       topic: t.title,
       render: ++this.renders,
+      version: this.versionOf(d),
       now: this.deps.now(),
       quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
       prefix: this.prefixed(d, progress),
@@ -902,6 +941,13 @@ export class Messages {
       void this.draw(topic, d, 'pending');
       return toast('info', '已取消修改');
     }
+    if (v.draft === 'send') {
+      try {
+        this.checkShown(topic, d, v.version, { onCard: true });
+      } catch (e) {
+        return toast('error', brief(e));
+      }
+    }
     void this.applyClick(topic, d, v.draft === 'send', evt.action.formValue?.text);
     return toast('info', v.draft === 'send' ? '正在发送' : '已取消发送');
   }
@@ -919,11 +965,16 @@ export class Messages {
     }
   }
   // What the owner decided on the web page about the draft with delivery id (see ApiPending): send, with text when they changed it, or drop.
-  // Resolves once the draft went out or ended, which its card then shows. Rejects with invalid_request for what cannot be done or sent, with
-  // settled when the draft does not wait for the owner (see notWaiting), and with failed and the reason when the send failed: the draft
-  // then waits to be sent again.
-  async decide(id: string, { action, text }: WebDecision): Promise<void> {
+  // version is that of the draft as the page showed it. Resolves once the draft went out or ended, which its card then shows. Rejects with
+  // invalid_request for what cannot be done or sent, with changed when the draft is not what the page showed (see checkShown), with settled
+  // when the draft does not wait for the owner (see notWaiting), and with failed and the reason when the send failed: the draft then waits
+  // to be sent again.
+  async decide(id: string, { action, text, version }: WebDecision): Promise<void> {
     if (action !== 'send' && action !== 'drop') throw refused('invalid_request', '草稿只能发送或者取消发送');
+    if (action === 'send') {
+      const { topic, delivery } = this.waiting(id);
+      this.checkShown(topic, delivery, version);
+    }
     const d = await this.settle(id, action === 'send', text, webNote);
     if (d.state === 'failed') throw refused('failed', this.failureOf(d) ?? '');
   }
@@ -935,16 +986,22 @@ export class Messages {
     void this.draw(t, d, 'corrected');
     return toast('info', '已记下');
   }
+  // The draft with delivery id, which waits for the decision of an owner, and its topic; throws settled when there is none (see notWaiting).
+  waiting(id: string): { topic: TopicRoute; delivery: Delivery } {
+    const delivery = this.known(id) ? this.deps.tasks.delivery(id) : undefined;
+    const topic = delivery && this.topicOf(delivery.task, id);
+    if (!topic) throw refused('settled', '没有这条草稿');
+    const notWaiting = this.notWaiting(delivery);
+    if (notWaiting !== undefined) throw refused('settled', notWaiting);
+    return { topic, delivery };
+  }
   // Decides the draft with delivery id, for a click as for the web page: approve sends it, with text as its new text when given, and otherwise
   // it ends. The state of the draft is read here and moves on before anything is waited for, so of two decisions on it one takes effect,
   // and the other rejects with settled. A failed draft is put back to waiting first, since the decision is the approval. note goes into the
   // record of the decision. Resolves to the delivery as the decision left it: sent, failed or ended.
   async settle(id: string, approve: boolean, text: unknown, note?: string): Promise<Delivery> {
     const { tasks } = this.deps;
-    const d = this.known(id) ? tasks.delivery(id) : undefined;
-    if (!d || !this.topicOf(d.task, d.id)) throw refused('settled', '没有这条草稿');
-    const notWaiting = this.notWaiting(d);
-    if (notWaiting !== undefined) throw refused('settled', notWaiting);
+    const { delivery: d } = this.waiting(id);
     const body = approve && text !== undefined ? this.rewritten(d, text) : undefined;
     this.editing.delete(id);
     try {

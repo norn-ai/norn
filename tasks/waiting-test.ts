@@ -496,6 +496,7 @@ test('each group lists the newest first, what has no time before the rest, at mo
       kind: 'draft',
       topic: record('d' + i),
       draftId: 'draft-' + i,
+      version: 'v',
       to: { chatId: 'oc_w', name: '王五', direct: true },
       text: '第 ' + i + ' 条',
       attachments: [],

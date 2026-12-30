@@ -235,6 +235,7 @@ export function draftCard(
   {
     topic,
     render,
+    version,
     now,
     quoted,
     failure,
@@ -248,6 +249,7 @@ export function draftCard(
   }: {
     topic: string;
     render: number;
+    version?: string;
     now: number;
     quoted?: OwnerMessage;
     failure?: string;
@@ -279,7 +281,7 @@ export function draftCard(
   const channel = receipt?.notOfficial ? `没有走飞书官方接口：${receipt.notOfficial}` : notes.channel;
   const other = channel ? [grey(channel)] : [];
   const topicLine = grey(`话题：${topic}`);
-  const send: ButtonValue = { draft: 'send', deliveryId, render };
+  const send: ButtonValue = { draft: 'send', deliveryId, render, ...(version && { version }) };
   if (view === 'editing') {
     const form = submitForm(
       'draft',

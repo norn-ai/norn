@@ -72,10 +72,11 @@ type Deps = {
 };
 type Answer = { status: number; body: { ok: true } | { error: string } };
 
-// The statuses of the decisions that did not take effect, by the code of their error: what was sent is no decision on the item, or nothing is
-// left to decide. Every other failure is one of the work that the decision asked for, 502.
+// The statuses of the decisions that did not take effect, by the code of their error: what was sent is no decision on the item, the item is
+// not any more what the page showed, or nothing is left to decide. Every other failure is one of the work that the decision asked for, 502.
 const statuses: Record<string, number> = {
   invalid_request: 400,
+  changed: 409,
   settled: 409,
   request_answering: 409,
   request_not_found: 409,
@@ -130,9 +131,14 @@ export class ApiPending {
     }
   }
 
-  // POST /api/pending/decide {id, action, text?, answers?}: 200 once the decision took effect, for a draft once it went out.
-  async decide({ id, action, text, answers }: Record<string, unknown>): Promise<Answer> {
-    const decision = { action, ...(text !== undefined && { text }), ...(answers !== undefined && { answers }) };
+  // POST /api/pending/decide {id, action, text?, version?, answers?}: 200 once the decision took effect, for a draft once it went out.
+  async decide({ id, action, text, version, answers }: Record<string, unknown>): Promise<Answer> {
+    const decision = {
+      action,
+      ...(text !== undefined && { text }),
+      ...(version !== undefined && { version }),
+      ...(answers !== undefined && { answers }),
+    };
     const item = parsed(id);
     if (!item) return { status: 400, body: { error: 'ID 无效' } };
     try {

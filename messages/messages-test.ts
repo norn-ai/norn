@@ -328,6 +328,21 @@ function click(
 // The delivery d as the task core has it now.
 const current = (f: ReturnType<typeof fixture>, d: Delivery) =>
   f.tasks.get(f.store.links.idFor(f.topic.id)!).deliveries.find((x) => x.id === d.id)!;
+// The card of the draft d that waits for the owner: its 发送 button names the version of the draft that the card shows.
+const waitingCard = (
+  f: ReturnType<typeof fixture>,
+  d: Delivery,
+  state: 'pending' | 'editing',
+  options: Parameters<typeof draftCard>[2],
+) => draftCard(d, state, { ...options, version: f.messages.versionOf(d) });
+// The version of the draft d that its card and the web page show now.
+const versionNow = (f: ReturnType<typeof fixture>, d: Delivery) => f.messages.versionOf(current(f, d));
+// A click of 发送 on the card of the draft d as it is now, with text when the card shows the form.
+function clickSend(f: ReturnType<typeof fixture>, d: Delivery, text?: string): Click {
+  const evt = click(d, 'send', text);
+  evt.action.value = { ...(evt.action.value as object), version: versionNow(f, d) };
+  return evt;
+}
 const bodyOf = (d: Delivery) => d.body as Body;
 const lastLog = (f: ReturnType<typeof fixture>) => f.store.data.logs.at(-1)!;
 const toast = (content: string) => ({ toast: { type: 'info', content } });
@@ -475,7 +490,7 @@ test('send drafts for the chat the owner channel reports rather than the chat th
     f.tasks.get(f.store.links.idFor(f.topic.id)!).outputs.map((o) => [o.id, o.body]),
     [[d.output, { text: '正文', mentions: [] }]],
   );
-  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
+  assert.deepEqual(f.sends[0].card, waitingCard(f, d, 'pending', { topic: '话题', render: 1, now }));
   assert.equal(f.sends[0].chatId, 'ou_owner');
   assert.deepEqual(f.replies, []);
   assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_dm_1');
@@ -513,7 +528,7 @@ test('reply uses the chat of its input and quotes it, then sends through ownerRe
     sink: 'as-owner',
     to: { chatId: 'chat-1', chatName: '示例小组', chatType: 'group', replyTo: 'message-1' },
   });
-  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now, quoted: message }));
+  assert.deepEqual(f.sends[0].card, waitingCard(f, d, 'pending', { topic: '话题', render: 1, now, quoted: message }));
   assert.deepEqual(f.messages.click(app, click(d, 'send')), toast('正在发送'));
   await f.flush();
   assert.deepEqual(f.calls.at(-1), {
@@ -547,7 +562,7 @@ test('a reply to a message inside a thread goes into that thread, and its card s
     sink: 'as-owner',
     to: { chatId: 'chat-1', chatName: '示例小组', chatType: 'group', replyTo: 'message-1', thread: true },
   });
-  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now, quoted: threaded }));
+  assert.deepEqual(f.sends[0].card, waitingCard(f, d, 'pending', { topic: '话题', render: 1, now, quoted: threaded }));
   assert.match(JSON.stringify(f.sends[0].card), /，发在话题里/);
   f.messages.click(app, click(d, 'send'));
   await f.flush();
@@ -729,11 +744,11 @@ test('edit draws the form and cancel restores the pending card without changing 
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '原正文', mentions: [] });
   assert.deepEqual(f.messages.click(app, click(d, 'edit')), toast('请修改正文'));
   await f.flush();
-  assert.deepEqual(f.updates.at(-1)!.card, draftCard(d, 'editing', { topic: '话题', render: 2, now }));
+  assert.deepEqual(f.updates.at(-1)!.card, waitingCard(f, d, 'editing', { topic: '话题', render: 2, now }));
   assert.deepEqual(f.messages.click(app, click(d, 'cancel', '没有保存的正文')), toast('已取消修改'));
   await f.flush();
   assert.deepEqual(current(f, d), d);
-  assert.deepEqual(f.updates.at(-1)!.card, draftCard(d, 'pending', { topic: '话题', render: 3, now }));
+  assert.deepEqual(f.updates.at(-1)!.card, waitingCard(f, d, 'pending', { topic: '话题', render: 3, now }));
   assert.equal(
     f.calls.some((c) => c.method === 'ownerSend'),
     false,
@@ -792,10 +807,10 @@ test('send failures name their cause on a pending card, log an error, and a retr
       const failure = unsure ? `${noResult}：${reason}。${again}` : '发送失败：' + reason;
       assert.deepEqual(
         f.updates.at(-1)!.card,
-        draftCard(failed, 'pending', { topic: '话题', render: 2, now, failure }),
+        waitingCard(f, failed, 'pending', { topic: '话题', render: 2, now, failure }),
       );
       f.respond(() => sent);
-      assert.deepEqual(f.messages.click(app, click(d, 'send')), toast('正在发送'));
+      assert.deepEqual(f.messages.click(app, clickSend(f, d)), toast('正在发送'));
       await f.flush();
       const sends = f.calls.filter((c) => c.method === 'ownerSend');
       assert.equal(sends.length, 2);
@@ -822,7 +837,7 @@ test('a refused send keeps the full multiline explanation of the owner channel o
   await f.flush();
   assert.deepEqual(
     f.updates.at(-1)!.card,
-    draftCard(current(f, d), 'pending', { topic: '话题', render: 2, now, failure: '发送失败：' + reason }),
+    waitingCard(f, current(f, d), 'pending', { topic: '话题', render: 2, now, failure: '发送失败：' + reason }),
   );
 });
 test('a send click without an owner fails on the card and can be retried after configuration', async (t) => {
@@ -848,7 +863,7 @@ test('an edit form with whitespace-only text is refused on the card and sends no
   assert.equal(current(f, d).state, 'awaiting');
   assert.deepEqual(
     f.updates.at(-1)!.card,
-    draftCard(current(f, d), 'pending', { topic: '话题', render: 2, now, failure: '这次没有发送：正文不能为空' }),
+    waitingCard(f, current(f, d), 'pending', { topic: '话题', render: 2, now, failure: '这次没有发送：正文不能为空' }),
   );
   assert.equal(f.calls.filter((c) => c.method === 'ownerSend').length, 0);
 });
@@ -1070,7 +1085,7 @@ test('a draft keeps the bytes of its images and files in the outbox and only the
   assert.deepEqual(f.outbox.read(ids[1]), pdf);
   assert.equal(fs.statSync(f.outbox.dir).mode & 0o777, 0o700);
   for (const id of ids) assert.equal(fs.statSync(path.join(f.outbox.dir, id)).mode & 0o777, 0o600);
-  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
+  assert.deepEqual(f.sends[0].card, waitingCard(f, d, 'pending', { topic: '话题', render: 1, now }));
   assert.equal(
     f.calls.some((c) => c.method === 'ownerImage' || c.method === 'ownerFile'),
     false,
@@ -1252,7 +1267,7 @@ test('an attachment that fails fails the delivery with what already went out; �
   assert.equal(failed.state, 'failed');
   assert.deepEqual(
     f.updates.at(-1)!.card,
-    draftCard(failed, 'pending', { topic: '话题', render: 2, now, failure, editable: false }),
+    waitingCard(f, failed, 'pending', { topic: '话题', render: 2, now, failure, editable: false }),
   );
   const updates = f.updates.length;
   assert.deepEqual(f.messages.click(app, click(d, 'edit')), toast('正文已经发出，不能再修改'));
@@ -1261,7 +1276,7 @@ test('an attachment that fails fails the delivery with what already went out; �
   assert.deepEqual(f.kept(), [...ids, d.key + '.json'].sort());
   down = false;
   f.calls.length = 0;
-  f.messages.click(app, click(d, 'send'));
+  f.messages.click(app, clickSend(f, d));
   await f.flush();
   assert.deepEqual(
     f.calls.map((c) => c.method),
@@ -1472,7 +1487,7 @@ test('with exactly one direct chat binding for the app, the draft card goes to t
   assert.deepEqual(f.replies, []);
   assert.equal(f.sends.length, 1);
   assert.equal(f.sends[0].chatId, 'oc_dm');
-  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
+  assert.deepEqual(f.sends[0].card, waitingCard(f, d, 'pending', { topic: '话题', render: 1, now }));
   assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_dm_1');
   assert.deepEqual(f.store.messages.cards.ownerChat(f.topic.id), [d.id]);
 });
@@ -1486,7 +1501,7 @@ test('without a direct chat binding, the draft card goes to the owner of the app
     f.sends.map((x) => [x.app.id, x.chatId]),
     [[app.id, 'ou_owner']],
   );
-  assert.deepEqual(f.sends[0].card, draftCard(d, 'pending', { topic: '话题', render: 1, now }));
+  assert.deepEqual(f.sends[0].card, waitingCard(f, d, 'pending', { topic: '话题', render: 1, now }));
   assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_dm_1');
   assert.deepEqual(f.store.messages.cards.ownerChat(f.topic.id), [d.id]);
 });
@@ -2364,6 +2379,7 @@ test('a draft that waits for the owner is listed whole: where it goes, its text 
     kind: 'draft',
     topic: f.store.messages.routes()[0],
     draftId: d.id,
+    version: versionNow(f, d),
     to: { chatId: 'chat-1', name: '示例小组', direct: false },
     text,
     replyTo: { sender: '赵六', text: '原消息', at: message.at },
@@ -2384,7 +2400,9 @@ test('a draft that waits for the owner is listed whole: where it goes, its text 
   await assert.rejects(f.messages.decide(d.id, { action: 'send' }), { code: 'failed', message: failure });
   // What is left are the attachments, which mention nobody.
   const { notes: _, ...left } = whole;
-  assert.deepEqual((await f.messages.waitingDrafts()).items, [{ ...left, failure, editable: false }]);
+  assert.deepEqual((await f.messages.waitingDrafts()).items, [
+    { ...left, version: versionNow(f, d), failure, editable: false },
+  ]);
 });
 test('a draft is listed with the rest of what its card tells the owner, in the words of the card: that it goes into a thread, what every message starts with, the role on the docs, and what the judge made of it', async (t) => {
   const f = fixture({ judge: true, prefix: true });
@@ -2460,7 +2478,8 @@ const failureOf = async (f: ReturnType<typeof fixture>, d: Delivery) => {
 };
 // Sends d on the web page, which fails, and resolves to why, which its card, the list and the answer of the web page all say.
 const failSend = async (f: ReturnType<typeof fixture>, d: Delivery, text?: string) => {
-  const e = await f.messages.decide(d.id, { action: 'send', ...(text !== undefined && { text }) }).then(
+  const version = versionNow(f, d);
+  const e = await f.messages.decide(d.id, { action: 'send', version, ...(text !== undefined && { text }) }).then(
     () => assert.fail('the send went through'),
     (e: Error & { code: string }) => e,
   );
@@ -2575,7 +2594,7 @@ test('a send without a result is settled once the message goes out after all, an
   const refused = '图片 截图.png 没有发出去：所有者通道拒绝了这次发送：内容不合适';
   assert.equal(await failSend(f, d), `发送失败：正文已发出，${refused}`);
   answerSends(f);
-  await f.messages.decide(d.id, { action: 'send' });
+  await f.messages.decide(d.id, { action: 'send', version: versionNow(f, d) });
   assert.equal(current(f, d).state, 'delivered');
 });
 test('an attachment whose send the channel could not tell the end of is said with the reason that it gave, also after a restart', async (t) => {
@@ -2689,7 +2708,7 @@ test('a send that a stop of Bridge cut says that it may have gone out, wherever 
   // What the draft says after a stop while the owner channel works on method.
   const cutAt = async (d: Delivery, method: string) => {
     f.respond((called) => (called === method ? new Promise(() => {}) : sent));
-    void f.messages.decide(d.id, { action: 'send' });
+    void f.messages.decide(d.id, { action: 'send', version: versionNow(f, d) });
     await f.flush();
     await f.restart();
     assert.ok(linesOf(f.updates.at(-1)!.card).includes((await failureOf(f, d))!));
@@ -2758,7 +2777,7 @@ test('a text of the form that cannot go out does not hide on the card that an ea
   const d = await draftOfSend(f);
   answerSends(f, { ownerSend: noAnswer });
   const failure = await failSend(f, d);
-  f.messages.click(app, click(d, 'send', '  '));
+  f.messages.click(app, clickSend(f, d, '  '));
   await f.flush();
   const lines = linesOf(f.updates.at(-1)!.card);
   assert.ok(lines.includes(`${failure}\n这次没有发送：正文不能为空`));
@@ -2904,7 +2923,7 @@ test('a send on the web page that fails leaves the draft listed with the reason 
   );
   assert.deepEqual(
     f.updates.at(-1)!.card,
-    draftCard(current(f, d), 'pending', { topic: '话题', render: 2, now, failure }),
+    waitingCard(f, current(f, d), 'pending', { topic: '话题', render: 2, now, failure }),
   );
   f.respond(() => sent);
   await f.messages.decide(d.id, { action: 'send' });

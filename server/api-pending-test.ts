@@ -298,6 +298,7 @@ test('GET /api/pending lists everything that waits on the owner, the newest firs
     {
       ...inGroup,
       kind: 'draft',
+      version: (items.find((item) => item.kind === 'draft') as PendingItem & { kind: 'draft' }).version,
       to: { chatId: 'chat-2', name: '产品讨论', direct: false },
       text,
       attachments: [],
@@ -520,6 +521,28 @@ test('a change of a schedule is listed with what the schedule is before it', asy
       task: '总结上周的提交',
     },
   );
+});
+test('a draft is sent as the list showed it: with the version of an earlier state it is answered 409 and waits on, with the one of now it goes out', async (t) => {
+  const f = await pendingFixture();
+  t.after(f.close);
+  await f.draft('正文');
+  const before = (await f.only('draft')) as PendingItem & { kind: 'draft' };
+  f.fake.fail.ownerSend = Error('machine-b 的 Bridge 客户端不在线');
+  assert.equal((await f.decide(before.id, 'send', { version: before.version, text: '改过的正文' })).status, 502);
+  delete f.fake.fail.ownerSend;
+  assert.deepEqual(await f.decide(before.id, 'send', { version: before.version }), {
+    status: 409,
+    body: { error: '内容或发送方式已经变了，请看最新的卡片' },
+  });
+  assert.deepEqual(f.sent(), []);
+  const now = (await f.only('draft')) as typeof before;
+  assert.equal(now.text, '改过的正文');
+  assert.equal((await f.decide(before.id, 'send', { version: 7 })).status, 409);
+  assert.deepEqual(await f.decide(before.id, 'send', { version: now.version }), done);
+  assert.deepEqual(f.sent(), ['改过的正文']);
+  // Not sending it needs no version: nothing goes out.
+  await f.draft('另一条');
+  assert.deepEqual(await f.decide((await f.only('draft')).id, 'drop', { version: before.version }), done);
 });
 test('while a machine is disconnected everything is listed as before, and a decision that needs it is answered 502 with the name of the machine and leaves the item waiting', async (t) => {
   const f = await pendingFixture();

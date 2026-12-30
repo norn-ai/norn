@@ -27,6 +27,7 @@ import type { OwnerChat } from '../machines/contracts.ts';
 import type { OwnerMessage } from '../machines/owner-channel.ts';
 import type { MessageOps } from './messages.ts';
 import type { Receipt } from '../feishu/outbound-cards.ts';
+import type { ButtonValue } from '../feishu/request-cards.ts';
 import type { Topic } from '../topics/contracts.ts';
 
 const machine = { id: 'owner', name: 'machine-b', enabled: true };
@@ -219,6 +220,8 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
     return (await commands.run(machine, 'messages', op, request, { process: 'p' })) as MessageOps[K]['answer'];
   };
   const deliveryOf = (id: string) => running.tasks.delivery(id)!;
+  const versionOf = async (id: string) =>
+    (await running.messages.waitingDrafts()).items.find((x) => x.draftId === id)?.version;
   return {
     dir,
     store,
@@ -261,19 +264,32 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
       await flush();
       return id;
     },
-    // The owner clicks 发送; resolves to why the draft did not go out, or nothing when it did.
+    // The owner sends what the web page shows of the draft now; resolves to why it did not go out, or nothing when it did.
     async send(id: string, text?: string): Promise<string | undefined> {
-      const error = await running.messages.decide(id, { action: 'send', ...(text !== undefined && { text }) }).then(
-        () => undefined,
-        (e: Error) => e.message,
-      );
+      const version = await versionOf(id);
+      const error = await running.messages
+        .decide(id, { action: 'send', version, ...(text !== undefined && { text }) })
+        .then(
+          () => undefined,
+          (e: Error) => e.message,
+        );
       await flush();
       return error;
     },
     // The same, while something never answers.
     async sendStuck(id: string, text?: string) {
-      running.messages.decide(id, { action: 'send', text }).catch(() => {});
+      running.messages.decide(id, { action: 'send', text, version: await versionOf(id) }).catch(() => {});
       await flush();
+    },
+    // The owner clicks 发送 on card, with text in its form; resolves to what Feishu says to them at once.
+    async clickSend(card: object, text?: string, value = sendButton(card)): Promise<string> {
+      const answer = running.messages.click(appA, {
+        messageId: 'om_dm_1',
+        operator: { openId: appA.allowedUsers[0] },
+        action: { value, ...(text !== undefined && { formValue: { text } }) },
+      });
+      await flush();
+      return (answer as { toast: { content: string } }).toast.content;
     },
     receipt: (id: string) => {
       assert.equal(deliveryOf(id).state, 'delivered');
@@ -285,6 +301,15 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
   };
 }
 type Fixture = ReturnType<typeof fixture>;
+// What the button 发送 of a card carries.
+function sendButton(card: unknown): ButtonValue | undefined {
+  if (typeof card !== 'object' || card === null) return undefined;
+  if ((card as ButtonValue).draft === 'send') return card as ButtonValue;
+  for (const part of Object.values(card)) {
+    const found = sendButton(part);
+    if (found) return found;
+  }
+}
 // The message m1 in a thread whose root the channel names, as both sides have them.
 async function inThread(f: Fixture, a = appA) {
   const root = { messageId: 'root-1', at: f.now() - 3600000 };
@@ -916,6 +941,164 @@ test('without a login nothing is asked of Feishu and nothing is said about it', 
     f.channel.asked.map((x) => x.method),
     ['ownerMessage', 'ownerReply', 'ownerImage', 'ownerFile'],
   );
+});
+
+// ---- what goes out is what the owner saw
+
+const outdated = '内容或发送方式已经变了，请看最新的卡片';
+const newest = (f: Fixture) => f.cards.at(-1)!;
+type Change = {
+  logins?: Options['logins'];
+  request?: object;
+  given: (f: Fixture, id: string) => unknown;
+  goes: string[];
+};
+const other = { ...login(appA), openId: appA.allowedUsers[1] };
+const lost: Fault = 'lost';
+// What changed after a card, or the list of the web page, showed the draft 正文, and what goes out once the owner saw the new state.
+const changes: Record<string, Change> = {
+  'the owner changed the text, which was refused': {
+    given: async (f, id) => {
+      f.feishu.fault = (step) => (step === 'send' ? { status: 400, body: { code: 230020, msg: 'no' } } : undefined);
+      await f.send(id, '改过的');
+    },
+    goes: [agentPrefix + '改过的'],
+  },
+  'the text may have gone out': {
+    given: async (f, id) => {
+      f.feishu.fault = (step) => (step === 'send' ? lost : undefined);
+      await f.send(id);
+    },
+    goes: ['正文'],
+  },
+  'the text went out, and its attachments did not': {
+    request: { attachments: files },
+    given: async (f, id) => {
+      let sends = 0;
+      f.feishu.fault = (step) => (step === 'send' && ++sends === 2 ? { status: 400, body: { code: 1 } } : undefined);
+      await f.send(id);
+    },
+    goes: ['正文', 'image_key', 'file_key'],
+  },
+  'Feishu refused it, so that it goes through the channel': {
+    given: async (f, id) => {
+      f.feishu.fault = (step) => (step === 'send' ? { status: 400, body: { code: 230020, msg: 'no' } } : undefined);
+      await f.send(id);
+    },
+    goes: [agentPrefix + '正文'],
+  },
+  'another account of the same name logged in': { given: (f) => f.running.changeLogins([other]), goes: ['正文'] },
+  'the login is gone': { given: (f) => f.running.changeLogins([]), goes: [agentPrefix + '正文'] },
+  'the login does not work any more': {
+    given: (f) => f.running.changeLogins([login(appA, { invalid: true })]),
+    goes: [agentPrefix + '正文'],
+  },
+  'somebody logged in': {
+    logins: [],
+    given: (f) => f.running.changeLogins([login(appA)]),
+    goes: ['正文'],
+  },
+  'the owner changed the text, which the channel refused': {
+    logins: [],
+    given: async (f, id) => {
+      f.channel.fails = coded('channel_refused', 'no');
+      await f.send(id, '改过的');
+    },
+    goes: [agentPrefix + '改过的'],
+  },
+  'the text may have gone out through the channel': {
+    logins: [],
+    given: async (f, id) => {
+      f.channel.fails = coded('channel_unreachable', '');
+      await f.send(id);
+    },
+    goes: [agentPrefix + '正文'],
+  },
+};
+for (const [name, { logins, request = {}, given, goes }] of Object.entries(changes))
+  for (const where of ['card', 'web page', 'form'])
+    test(`${name}: what the ${where} showed before does not send it, and what it shows then does`, async (t) => {
+      const f = fixture(t, { logins });
+      const id = await f.draft('send', request);
+      const { version } = (await f.running.messages.waitingDrafts()).items[0];
+      const old = newest(f);
+      await given(f, id);
+      f.feishu.fault = () => undefined;
+      f.channel.fails = undefined;
+      // The update of the card did not get through, and the owner comes back to it after the hour for which Feishu knows a uuid.
+      f.advance(2 * 3600000);
+      const [drawn, seen] = [f.cards.length, f.feishu.seen.length + f.channel.seen.length];
+      if (where === 'web page')
+        await assert.rejects(f.running.messages.decide(id, { action: 'send', version }), {
+          code: 'changed',
+          message: outdated,
+        });
+      else assert.equal(await f.clickSend(old, where === 'form' ? '填在旧表单里的' : undefined), outdated);
+      await f.flush();
+      assert.equal(f.feishu.seen.length + f.channel.seen.length, seen);
+      assert.ok(f.cards.length > drawn, 'the card is brought up to date');
+      if (where === 'web page') assert.equal(await f.send(id), undefined);
+      else assert.equal(await f.clickSend(newest(f)), '正在发送');
+      assert.equal(f.deliveryOf(id).state, 'delivered');
+      assert.deepEqual([...f.feishu.contents(), ...f.channel.seen].slice(-goes.length), goes);
+    });
+test('a card stays good while nothing changes, whatever Bridge draws again and through a restart, and its form sends what the owner writes', async (t) => {
+  for (const logins of [undefined, []]) {
+    const f = fixture(t, { logins });
+    const first = await f.draft('send', {});
+    const firstCard = newest(f);
+    const second = await f.draft('send', { text: '另一条' });
+    const secondCard = newest(f);
+    await f.restart();
+    // The same account renewed its login meanwhile.
+    if (!logins) f.running.changeLogins([login(appA, { expired: true })]);
+    assert.equal(await f.clickSend(firstCard), '正在发送');
+    f.running.messages.click(appA, {
+      messageId: 'om_dm_2',
+      operator: { openId: appA.allowedUsers[0] },
+      action: { value: { ...sendButton(secondCard)!, draft: 'edit' } },
+    });
+    await f.flush();
+    assert.equal(await f.clickSend(newest(f), '改过的'), '正在发送');
+    assert.deepEqual(
+      [first, second].map((id) => f.deliveryOf(id).state),
+      ['delivered', 'delivered'],
+    );
+    assert.deepEqual(
+      logins ? f.channel.seen : f.feishu.contents(),
+      logins ? [agentPrefix + '正文', agentPrefix + '改过的'] : ['正文', '改过的'],
+    );
+  }
+});
+test('a card of a version before this one sends a draft that is as it was drafted, by the way that such a card knows', async (t) => {
+  // Such a card says nothing of a version, and always shows the way through the channel.
+  const old = (id: string): ButtonValue => ({ draft: 'send', deliveryId: id, render: 1 });
+  const f = fixture(t, { logins: [] });
+  const id = await f.draft('send', {});
+  assert.equal(await f.clickSend({}, undefined, old(id)), '正在发送');
+  assert.deepEqual(f.channel.seen, [agentPrefix + '正文']);
+
+  const cases: Record<string, (g: Fixture, id: string) => unknown> = {
+    'a text that may have gone out': async (g, id) => {
+      g.channel.fails = coded('channel_unreachable', '');
+      await g.send(id);
+    },
+    'a text that the owner changed': async (g, id) => {
+      g.channel.fails = coded('client_offline', '');
+      await g.send(id, '改过的');
+    },
+    'a draft that goes out by Feishu now': (g) => g.running.changeLogins([login(appA)]),
+  };
+  for (const [name, given] of Object.entries(cases)) {
+    const g = fixture(t, { logins: [] });
+    const id = await g.draft('send', {});
+    await given(g, id);
+    g.channel.fails = undefined;
+    assert.equal(await g.clickSend({}, undefined, old(id)), outdated, name);
+    assert.deepEqual([g.channel.seen, g.feishu.seen], [[], []], name);
+    assert.equal(await g.clickSend(newest(g)), '正在发送', name);
+    assert.equal(g.deliveryOf(id).state, 'delivered');
+  }
 });
 
 // ---- never twice, never by two ways
