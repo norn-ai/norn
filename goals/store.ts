@@ -1,6 +1,7 @@
 import { WakeRecords, type Activity, type AcceptedAt } from './wakes.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { openDatabase } from '../store/sqlite.ts';
+import { retryOwner } from '../topics/owner-turn.ts';
 import { isRecord, oneOf, uuid } from '../store/core.ts';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -13,7 +14,6 @@ export type Todo = NewTodo & {
   pendingId?: string;
   done?: { at: number; answer?: string };
 };
-export const retryOwner = '所有者的消息还没确认归入本轮，请稍后再试。';
 type TodoAccess = { member: boolean; pendingOwner?: boolean };
 export class TodoChanged extends Error {}
 export type SavedTodo = NewTodo & { id?: string; askedAt?: number };

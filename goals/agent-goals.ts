@@ -4,8 +4,9 @@ import type { Schedules } from '../schedules/schedules.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
+import { ownerTurn, retryOwner, type Missing } from '../topics/owner-turn.ts';
 import { privateOutput } from '../tasks/upstream.ts';
-import { retryOwner, type Goal, type GoalStore } from './store.ts';
+import type { Goal, GoalStore } from './store.ts';
 import { answerOf, goalOf, idOf, labelOf, line, linkOf, nameOf, todoOf } from './values.ts';
 
 type Deps = {
@@ -72,6 +73,12 @@ export type Result =
       nextOffset?: number;
     };
 const restricted = ['list', 'topics', 'join', 'leave', 'merge', 'rename'];
+// Why an agent may not make its topic lead a goal, or stop leading it (see ownerTurn).
+const leadRefusals: Record<Missing, string> = {
+  place: '请在所有者单聊的话题中指定或取消负责会话，回复还会转给群里的话题也不能指定',
+  pending: retryOwner,
+  owner: '请等所有者亲自在这个话题里提出要求，混有群成员消息或没有所有者消息时不能指定或取消负责会话',
+};
 function integer(v: unknown, max = Number.MAX_SAFE_INTEGER) {
   if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0 || v > max) throw Error('时间或分页参数无效');
   return v;
@@ -112,6 +119,10 @@ export class AgentGoals {
   }
 
   async #access(caller: CallerOf<'session'>, op: Operation): Promise<Access> {
+    if (op === 'lead' || op === 'unlead') {
+      const turn = await ownerTurn(this.#deps, caller);
+      if ('missing' in turn) throw Error(leadRefusals[turn.missing]);
+    }
     const topic = this.#origin(caller);
     const { topics } = this.#deps;
     const sender = topic && (await topics.turnSender(topic));
@@ -119,13 +130,6 @@ export class AgentGoals {
     const privateOutput = topic ? this.#privateOutput(topic) : this.#deps.runs.inDirectChat(caller);
     // Background sessions share their originating topic, but cannot organize other goals.
     const organize = privateOutput && !member && (!topic || Boolean(this.#deps.topics.topicOf(caller)));
-    if (op === 'lead' || op === 'unlead') {
-      if (!topic || !topics.topicOf(caller) || !privateOutput)
-        throw Error('请在所有者单聊的话题中指定或取消负责会话，回复还会转给群里的话题也不能指定');
-      if (sender === 'pending') throw Error(retryOwner);
-      if (sender !== 'owner')
-        throw Error('请等所有者亲自在这个话题里提出要求，混有群成员消息或没有所有者消息时不能指定或取消负责会话');
-    }
     if (!organize && (!topic || restricted.includes(op)))
       throw Error('只有所有者单聊里的话题、常驻 Agent 和该单聊的自动化任务运行能整理任务');
     return {
