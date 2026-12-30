@@ -1069,6 +1069,24 @@ test('an answer of Feishu that does not tell whether the message went out leaves
     assert.match((await f.send(id))!, unsure);
   }
 });
+test('an answer that says yes without naming the message leaves it open, and nothing goes out after it', async (t) => {
+  for (const data of [{}, { message_id: '' }, { message_id: 7 }, undefined]) {
+    const f = fixture(t);
+    const id = await f.draft('send', { attachments: files });
+    f.feishu.fault = (step) => (step === 'send' ? { status: 200, body: { code: 0, data } } : undefined);
+    const until = /\d+月\d+日 \d\d:\d\d 前原样重发不会重复/.exec((await f.send(id))!);
+    assert.ok(until);
+    assert.equal(f.feishu.steps.filter((step) => step === 'send').length, 1);
+    f.advance(600000);
+    await f.restart();
+    assert.ok((await f.send(id))!.includes(until[0]));
+    // The same message, which Feishu sends once.
+    f.feishu.fault = () => undefined;
+    assert.equal(await f.send(id), undefined);
+    assert.deepEqual(f.feishu.contents(), ['正文', 'image_key', 'file_key']);
+    nothingBy(f, 'channel');
+  }
+});
 test('a text that the owner changes is another message, whose way is chosen anew', async (t) => {
   const f = fixture(t);
   const id = await f.draft('send', {});

@@ -121,7 +121,9 @@ export class OwnerMessages {
           query: { receive_id_type: 'chat_id' },
           body: { ...body, receive_id: place.chatId },
         }));
-    return { messageId: String(data.message_id ?? ''), at: Number(data.create_time) || Date.now() };
+    // Feishu names every message that it sent, so without a name nobody can tell what became of this one.
+    if (!isId(data.message_id, 'om')) throw new Unanswered('飞书没有给出消息的 ID');
+    return { messageId: data.message_id, at: Number(data.create_time) || Date.now() };
   }
   // The items of every page of a list. It rejects when it cannot read them all: what is missing could be a second match, or the only one.
   async *#pages(a: App, path: string, query: Record<string, string | number>, signal: AbortSignal) {
