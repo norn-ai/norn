@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Sent } from '../capabilities/owner-channel.ts';
+import type { Body } from '../feishu/outbound-cards.ts';
 import type { Place } from '../feishu/owner-messages.ts';
 // The images and files of drafts that go out as the owner (see Messages), kept in a directory of the control plane's state from the moment
 // the agent drafts them until the draft is sent or not sent, when they are removed. The agent's machine reads them when the draft is made,
@@ -12,9 +13,9 @@ import type { Place } from '../feishu/owner-messages.ts';
 
 // What of the send under one delivery key already went out: the text, once sent, and whether it went out behind the agent prefix, and the message id of each image or file by its id
 // (null for a file whose message the owner channel did not name); and unanswered, the message that may have gone out besides. route is the
-// way that the draft goes out, which is recorded before anything of it does and stays the same however often it is sent again; choosing
-// while it is being chosen, when surely nothing went out. The ids of the messages are those of the way that they went out. A record without
-// a route is from a version that knew only the owner channel.
+// way that the draft goes out, which is recorded before anything of it does (see boundRoute for how long it holds); choosing while it is
+// being chosen, when surely nothing went out. The ids of the messages are those of the way that they went out. A record without a route is
+// from a version that knew only the owner channel.
 export type Progress = {
   route?: Route | 'choosing';
   text?: Sent;
@@ -37,6 +38,15 @@ export type Route =
       people: Record<string, string>;
       keys: Record<string, string>;
     };
+// The way that a draft goes on when it is sent again, by the progress of its send; nothing when the way is to be chosen. Once something went
+// out by Feishu's API, or may have, the rest and every repetition go the same way: the other way knows nothing of what went out, and would
+// send it again. Until then a login that ended must not hold the draft up. The owner channel stays the way in any case.
+export function boundRoute({ route, text, unanswered }: Progress, { unansweredBefore }: Body): Route | undefined {
+  // Begun by a version that knew only the owner channel.
+  if (!route && (text || unanswered)) return { by: 'channel' };
+  if (!route || route === 'choosing') return undefined;
+  return route.by === 'channel' || text || unanswered || unansweredBefore ? route : undefined;
+}
 // The message id (the delivery key for the text, else the id of the attachment) that was asked to be sent without an answer:
 // it may have gone out. reason is why none came, and is missing when a stop of Bridge cut the send. later is why a later try to send it did
 // not go out, which says nothing about this one. at is when it was first asked for, for a way that sends one message for an id only for

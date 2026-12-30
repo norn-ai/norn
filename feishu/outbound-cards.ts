@@ -237,7 +237,8 @@ export function draftCard(
     (quoted ? `，引用 ${quoted.sender.name} ${wallTime(quoted.at, now)} 的消息` : '') +
     (to.thread ? '，发在话题里' : '');
   const reason = receipt ? receipt.notOfficial : notOfficial;
-  const other = reason ? [grey('没有走飞书官方接口：' + reason)] : [];
+  const channelInstead = view === 'pending' ? '再次发送走所有者通道' : '没有走飞书官方接口';
+  const other = reason ? [grey(`${channelInstead}：${reason}`)] : [];
   const topicLine = grey(`话题：${topic}`);
   const send: ButtonValue = { draft: 'send', deliveryId, render };
   if (view === 'editing') {

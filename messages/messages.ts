@@ -29,7 +29,7 @@ import type { OwnerMessage } from '../capabilities/owner-channel.ts';
 import { brief, failure, imageType, noChannel } from './channel-way.ts';
 import type { Expected, Origin, Routes } from './routes.ts';
 import { attachmentsOut, endedUnsent, failedSend, nextMessage, notOut, unansweredSend } from './send-words.ts';
-import type { Outbox, Progress } from './outbox.ts';
+import { boundRoute, type Outbox, type Progress } from './outbox.ts';
 import { cutShort, unsettled } from '../tasks/task-core.ts';
 import { refused } from '../tasks/decisions.ts';
 import type { Tasks } from '../tasks/task-core.ts';
@@ -555,13 +555,11 @@ export class Messages {
       quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
     };
   }
-  // The way of draft d: the one that it began, else the one that it will probably take.
-  wayOf(d: Delivery, { route, text, unanswered }: Progress): Expected {
-    if (route && route !== 'choosing') return route;
-    // Begun by a version that knew only the owner channel.
-    if (text || unanswered) return { by: 'channel' };
-    const { to } = d.target as { to: Address };
-    return this.deps.routes.expected({ ...this.originOf(d.id), to, body: d.body as Body });
+  // The way of draft d: the one that it goes on, else the one that it will probably take.
+  wayOf(d: Delivery, progress: Progress): Expected {
+    const { to } = d.target as { to: Address },
+      body = d.body as Body;
+    return boundRoute(progress, body) ?? this.deps.routes.expected({ ...this.originOf(d.id), to, body });
   }
   // Whether the text of draft d goes out behind the agent prefix, with progress for what of its send went out: a text that went out keeps the
   // prefix that it went out with, whatever the switch says now.

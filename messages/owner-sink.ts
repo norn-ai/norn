@@ -4,7 +4,7 @@ import type { Sink } from '../tasks/task-types.ts';
 import { channelWay, type ChannelDeps } from './channel-way.ts';
 import { officialWay, type OfficialDeps } from './official-way.ts';
 import { nextMessage, notBegun, notOut } from './send-words.ts';
-import type { Outbox, Progress, Route } from './outbox.ts';
+import { boundRoute, type Outbox, type Progress, type Route } from './outbox.ts';
 import type { Origin, Routes } from './routes.ts';
 
 // The sink of the task core that sends what an agent drafted as the owner (see Messages). A draft is a text and the images and files that
@@ -46,10 +46,10 @@ type Deps = {
 };
 
 export function ownerSink({ outbox, prefix, routes, originOf, now, channel, official }: Deps): Sink {
-  // The way of a draft is chosen the first time that it is sent. What a version without ways began goes on through the channel.
+  // The way of a draft, which is chosen before anything of it goes out.
   const routeOf = async (progress: Progress, { key, to, body }: Outgoing, delivery: string): Promise<Route> => {
-    if (progress.route && progress.route !== 'choosing') return progress.route;
-    if (progress.text || progress.unanswered) return (progress.route = { by: 'channel' });
+    const bound = boundRoute(progress, body);
+    if (bound) return (progress.route = bound);
     // From here to the first request a stop of Bridge leaves a record that says that nothing went out.
     progress.route = 'choosing';
     outbox.record(key, progress);
@@ -61,7 +61,7 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
   return {
     async send(to, body, key, delivery) {
       const outgoing = { key, to: to as Address, body: body as Body };
-      const { attachments = [], docAccess } = outgoing.body;
+      const { attachments = [], docAccess, unansweredBefore } = outgoing.body;
       const progress = outbox.progress(key);
       const route = await routeOf(progress, outgoing, delivery);
       const way =
@@ -95,6 +95,9 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
           if (way.unsure(e)) progress.unanswered = { ...asked, reason };
           else if (earlier) progress.unanswered = { ...earlier, later: reason };
           else delete progress.unanswered;
+          // Feishu would refuse the same message again, so while surely nothing went out, the owner can send it through the channel.
+          if (route.by === 'official' && !progress.text && !progress.unanswered && !unansweredBefore)
+            progress.route = { by: 'channel', reason: '上一次发送被拒绝，' + reason };
           outbox.record(key, progress);
           throw Error(what + reason);
         }

@@ -654,6 +654,64 @@ test('a draft stays on the way that it began, whatever changes before it is sent
   assert.deepEqual(g.channel.seen, [agentPrefix + '正文']);
   nothingBy(g, 'official');
 });
+test('when Feishu refuses the first message, the next send goes through the channel, and the cards say so before and after', async (t) => {
+  const f = fixture(t);
+  const id = await f.draft('send', { attachments: files });
+  f.feishu.fault = (step) =>
+    step === 'send' ? { status: 400, body: { code: 230027, msg: 'no permission' } } : undefined;
+  assert.match((await f.send(id))!, /^发送失败：飞书接口错误 230027：no permission$/);
+  assert.match(f.card(), /再次发送走所有者通道：上一次发送被拒绝，飞书接口错误 230027：no permission/);
+  assert.match(f.card(), /【Agent 消息】正文/);
+  assert.equal((await f.running.messages.waitingDrafts()).items[0].prefix, agentPrefix);
+  await f.restart();
+  assert.equal(await f.send(id), undefined);
+  assert.deepEqual(f.channel.seen, [agentPrefix + '正文', '截图.png', '季度报告.pdf']);
+  nothingBy(f, 'official');
+  assert.equal(f.receipt(id).notOfficial, '上一次发送被拒绝，飞书接口错误 230027：no permission');
+  assert.match(f.card(), /没有走飞书官方接口：上一次发送被拒绝/);
+});
+test('while nothing of a draft was asked of Feishu, the way is chosen again', async (t) => {
+  const f = fixture(t);
+  const id = await f.draft('send', {});
+  // Bridge stops right after it chose Feishu, and the login is gone when it is back.
+  const write = f.outbox.record.bind(f.outbox);
+  let stopped = false;
+  f.outbox.record = (key, progress) => {
+    if (stopped) return;
+    write(key, progress);
+    if (typeof progress.route === 'object') {
+      stopped = true;
+      f.feishu.fault = () => 'stuck';
+    }
+  };
+  await f.sendStuck(id);
+  f.outbox.record = write;
+  f.saveLogins([]);
+  await f.restart();
+  assert.match(await f.failure(id), /^发送失败：/);
+  assert.equal(await f.send(id), undefined);
+  assert.deepEqual(f.channel.seen, [agentPrefix + '正文']);
+  nothingBy(f, 'official');
+  assert.equal(f.receipt(id).notOfficial, undefined);
+});
+test('a refusal does not move a draft to the channel when a text of it may have gone out before', async (t) => {
+  const f = fixture(t);
+  const id = await f.draft('send', {});
+  f.feishu.fault = (step) => (step === 'send' ? 'unanswered' : undefined);
+  await f.send(id);
+  f.feishu.fault = (step) => (step === 'send' ? { status: 400, body: { code: 230020, msg: 'rate' } } : undefined);
+  assert.match((await f.send(id))!, /可能已经发出；这次没有发出去：.*230020/);
+  assert.match((await f.send(id, '改过的'))!, /可能已经发出；这次没有发出去：.*230020/);
+  f.saveLogins([]);
+  await f.restart();
+  assert.match((await f.send(id))!, /可能已经发出；这次没有发出去：.*请先授权登录/);
+  f.saveLogins([login(appA)]);
+  await f.restart();
+  f.feishu.fault = () => undefined;
+  assert.equal(await f.send(id), undefined);
+  assert.deepEqual(f.feishu.contents(), ['正文', '改过的']);
+  nothingBy(f, 'channel');
+});
 test('the rest of a draft does not go out as another account than its text', async (t) => {
   const f = fixture(t);
   const id = await f.draft('send', { attachments: files });
@@ -720,11 +778,11 @@ test('a text that the owner changes is another message, whose way is chosen anew
   const id = await f.draft('send', {});
   f.feishu.fault = () => ({ status: 400, body: { code: 230028, msg: 'refused' } });
   assert.match((await f.send(id))!, /^发送失败：.*230028/);
-  f.saveLogins([]);
-  await f.restart();
+  f.feishu.fault = () => undefined;
   assert.equal(await f.send(id, '改过的'), undefined);
-  assert.deepEqual(f.channel.seen, [agentPrefix + '改过的']);
+  assert.deepEqual(f.feishu.contents(), ['改过的']);
   assert.equal(f.receipt(id).notOfficial, undefined);
+  nothingBy(f, 'channel');
 });
 
 test('a changed text that Bridge stopped before it was sent says so, and that the text before may have gone out', async (t) => {
