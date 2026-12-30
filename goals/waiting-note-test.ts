@@ -182,6 +182,18 @@ test('an answer sent from the page does not bring the todo that it answers, whic
   assert.equal(got()[1], '要不要表头？\n要');
 });
 
+test('an answer that quotes what several todos begin with leaves none of them out, and one that quotes a single todo leaves out that one', async (t) => {
+  const { ask, say, got, endTurn } = await setup(t);
+  const first = ask('请确认。A 要上线吗？');
+  const second = ask('请确认。B 要上线吗？');
+  const other = ask('要不要表头？');
+  await say('> 请确认。\nA 可以上线');
+  for (const id of [first, second, other]) assert.ok(got()[0].includes(id));
+  await endTurn();
+  await say('> 要不要表头？\n要');
+  assert.ok(got()[1].includes(first) && got()[1].includes(second) && !got()[1].includes(other));
+});
+
 test('a command for the agent goes alone, and a goal store that cannot be read costs only the note', async (t) => {
   const { f, ask, say, got, endTurn } = await setup(t);
   ask('默认用哪种格式？');
