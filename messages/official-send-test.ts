@@ -20,6 +20,7 @@ import {
   login,
   me,
   nothingBy,
+  someBot,
   sun,
   unsure,
   zhao,
@@ -106,6 +107,43 @@ test('a topic group answers inside the topic either way, so a reply to its first
   assert.equal(await f.send(await f.draft('reply', { messageId: 'm1' })), undefined);
   assert.equal(f.feishu.seen[0].replyTo, 'om_m1');
   assert.deepEqual(f.feishu.contents(), ['<ou_a_zhao> 正文']);
+});
+
+test('a reply to a message of a bot goes through Feishu at the first click, without mentioning the bot, and its card says so before', async (t) => {
+  for (const thread of [false, true]) {
+    const f = fixture(t);
+    if (thread) await inThread(f, { sender: someBot });
+    else {
+      f.message('m1', { sender: someBot });
+      await f.attach('m1');
+    }
+    const mentions = [{ id: 'u-sun', name: '孙七' }];
+    // The name of the bot in the text is no mention either, which the draft does not ask for.
+    const id = await f.draft('reply', { messageId: 'm1', text: '@小助手 说的对，@孙七 看', mentions });
+    const [{ notes }] = (await f.running.messages.waitingDrafts()).items;
+    assert.equal(notes!.at(-1), '会 @ 孙七');
+    assert.match(f.card(), /引用 小助手 [^，]*的消息，会 @ 孙七/);
+    assert.equal(await f.send(id), undefined);
+    nothingBy(f, 'channel');
+    assert.deepEqual(f.feishu.contents(), ['@小助手 说的对，<ou_a_sun> 看']);
+    assert.deepEqual([f.feishu.seen[0].replyTo, f.feishu.seen[0].inThread], ['om_m1', thread || undefined]);
+    assert.deepEqual(f.receipt(id).official!.mentioned, ['孙七']);
+    // A text that the owner wrote themselves is read the same.
+    const changed = await f.draft('reply', { messageId: 'm1' });
+    assert.equal(await f.send(changed, '@小助手 改过的'), undefined);
+    assert.deepEqual(f.feishu.contents().at(-1), '@小助手 改过的');
+  }
+});
+test('the owner channel mentions the bot that a reply answers, as it always did, and the card says so', async (t) => {
+  for (const logins of [[], [login(appA, { invalid: true })]]) {
+    const f = fixture(t, { logins });
+    f.message('m1', { sender: someBot });
+    await f.attach('m1');
+    const id = await f.draft('reply', { messageId: 'm1' });
+    assert.equal((await f.running.messages.waitingDrafts()).items[0].notes!.at(-1), '回复会 @ 小助手');
+    assert.equal(await f.send(id), undefined);
+    assert.match(f.card(), /回复 @ 了 小助手/);
+  }
 });
 
 // What stands in the way of Feishu is on the card before the first send when it is known by then. What only shows as the owner sends the draft
@@ -327,6 +365,14 @@ const unmatched: Record<string, Case> = {
       const at = f.now() - 60000;
       f.channel.messages.m1 = { ...chat, messageId: 'm1', sender: { id: 'u-bot', name: '小助手' }, at, text: '原消息' };
       f.feishu.put('oc_1', { id: 'om_m1', at });
+      await f.attach('m1');
+    },
+  },
+  'the channel says that a bot sent the message, and Feishu names a person': {
+    reason: /飞书说是某个人发的/,
+    op: 'reply',
+    given: async (f) => {
+      f.message('m1', { sender: someBot }, { from: zhao });
       await f.attach('m1');
     },
   },

@@ -289,7 +289,7 @@ export function fixture(
       const at = more.at ?? clock - 60000;
       const message = { ...chat, messageId, sender: { id: 'u-zhao', name: '赵六' }, text: '原消息', ...more, at };
       channel.messages[messageId] = message;
-      const { from = zhao, thread } = official;
+      const { from = message.sender.bot ? undefined : zhao, thread } = official;
       feishu.put(message.inThread ? thread! : 'oc_1', { id: 'om_' + messageId, at, from, thread });
       return message;
     },
@@ -336,12 +336,14 @@ export function buttonOf(card: unknown, draft: 'send' | 'edit'): ButtonValue | u
     if (found) return found;
   }
 }
-// The message m1 in a thread whose root the channel names, as both sides have them.
-export async function inThread(f: Fixture, a = appA) {
+// The message m1, with more of it, in a thread whose root the channel names, as both sides have them.
+export async function inThread(f: Fixture, more: Partial<OwnerMessage> = {}) {
   const root = { messageId: 'root-1', at: f.now() - 3600000 };
   f.feishu.put('oc_1', { id: 'om_root-1', at: root.at, from: sun, thread: 'omt_1' });
-  f.message('m1', { inThread: true, root }, { thread: 'omt_1' });
-  await f.attach('m1', a);
+  f.message('m1', { inThread: true, root, ...more }, { thread: 'omt_1' });
+  await f.attach('m1');
 }
+// The sender of a message that the bot of an app sent, which Feishu lists without a person.
+export const someBot = { id: 'u-bot', name: '小助手', bot: true };
 export const nothingBy = (f: Fixture, way: 'channel' | 'official') =>
   assert.deepEqual(way === 'channel' ? f.channel.seen : f.feishu.seen, []);

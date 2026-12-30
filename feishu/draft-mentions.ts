@@ -1,4 +1,4 @@
-import { senderToMention } from './outbound-cards.ts';
+import { personToMention } from './outbound-cards.ts';
 import type { Address, Body } from './outbound-cards.ts';
 import type { Mention, OwnerMessage } from '../capabilities/owner-channel.ts';
 
@@ -27,7 +27,7 @@ const matchesAt = (pattern: RegExp, text: string, at: number) => {
 // outbound-cards.ts).
 const address = /\b(?:[a-z][a-z\d+.-]{0,20}:\/\/|www\.)[^\s<>"（）「」【】，。；！？、]+/gi;
 
-// The places in text that mention one of people, or answered, the person whom a reply mentions besides (see senderToMention in
+// The places in text that mention one of people, or answered, the person whom a reply mentions besides (see personToMention in
 // outbound-cards.ts). One name can start with another, so the longest one that is there decides: where it goes on, somebody else is named,
 // whom the draft does not know. Where the name is that of two people nobody can tell who is meant, and the place mentions none of them.
 export function mentionsIn(text: string, people: Mention[], answered?: Mention): MentionPlace[] {
@@ -61,7 +61,7 @@ export function unclearMention(draft: { to: Address; body: Body; quoted?: OwnerM
   const { text, mentions } = draft.body;
   const sender = draft.quoted?.sender;
   const everybody = [...mentions, ...(sender?.name ? [sender] : [])];
-  const places = mentionsIn(text, mentions, senderToMention(draft));
+  const places = mentionsIn(text, mentions, personToMention(draft));
   for (const { id, name } of mentions) {
     const alias = everybody.find((p) => p.id === id && p.name !== name);
     if (alias) return `要 @ 的人里，${name} 和 ${alias.name} 的 ID 相同，一个人只能有一个名字`;

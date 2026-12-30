@@ -10,7 +10,7 @@ import {
   oversized,
   reasonLimit,
   channelOf,
-  senderToMention,
+  personToMention,
 } from '../feishu/outbound-cards.ts';
 import { mentionsIn } from '../feishu/draft-mentions.ts';
 import { latestForTask } from '../topics/task-routing.ts';
@@ -610,10 +610,10 @@ export class Messages {
       body = d.body as Body;
     return boundRoute(progress, body) ?? this.deps.routes.expected({ ...this.originOf(d.id), to, body });
   }
-  // The person whom draft d mentions besides those of its text, when it answers a message (see senderToMention).
+  // The person whom draft d mentions by Feishu's own API besides those of its text, when it answers a message (see personToMention).
   answeredBy(d: Delivery): OwnerMessage['sender'] | undefined {
     const { to } = d.target as { to: Address };
-    return senderToMention({ to, body: d.body as Body, quoted: this.quoted(d.task, to) });
+    return personToMention({ to, body: d.body as Body, quoted: this.quoted(d.task, to) });
   }
   // How draft d goes out, as far as it is not in its text: by Feishu's own API these are the app, the account and everybody whom it mentions.
   // The owner channel is always the owner's own, and reads the text itself.

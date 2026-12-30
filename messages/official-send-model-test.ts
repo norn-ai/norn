@@ -16,6 +16,7 @@ import {
   inThread,
   login,
   me,
+  someBot,
   sun,
   zhao,
   type ChannelFault,
@@ -34,7 +35,14 @@ const people = [me, wang, zhao, sun];
 // ---- the drafts and what can happen to them
 
 const texts = ['@孙七 请看', '改过的正文', '@孙七请看一下', '@赵六 @孙七 再看一下'];
-type Drafted = { op: 'send' | 'reply'; thread?: true; mentions: { id: string; name: string }[]; files: number };
+type Drafted = {
+  op: 'send' | 'reply';
+  thread?: true;
+  // Whether the message that it answers is one of a bot instead of 赵六.
+  toBot?: true;
+  mentions: { id: string; name: string }[];
+  files: number;
+};
 const mentionSun = { id: 'u-sun', name: '孙七' };
 const drafts: Drafted[] = [
   { op: 'send', mentions: [mentionSun], files: 2 },
@@ -42,6 +50,7 @@ const drafts: Drafted[] = [
   { op: 'reply', thread: true, mentions: [mentionSun], files: 0 },
   // The id is that of 赵六.
   { op: 'send', mentions: [{ id: 'u-zhao', name: '孙七' }], files: 0 },
+  { op: 'reply', thread: true, toBot: true, mentions: [mentionSun], files: 0 },
 ];
 const logins = {
   me: login(appA),
@@ -188,14 +197,14 @@ function cardSurface(card: object): Surface | undefined {
     ? (input.default_value as string)
     : texts.find((x) => lines.includes((prefixed ? agentPrefix : '') + x));
   assert.ok(text !== undefined, 'the card shows the text');
-  const answers = lines.some((line) => line.includes('，引用 赵六 '));
+  const answers = lines.some((line) => /，引用 (赵六|小助手) /.test(line));
   return { kind: input ? 'form' : 'card', text, answers, prefixed, ...said(lines), send, edit: button('edit') };
 }
 type Item = Awaited<ReturnType<Fixture['running']['messages']['waitingDrafts']>>['items'][number];
 const pageSurface = ({ text, replyTo, prefix, notes = [], failure = '', version }: Item): Surface => ({
   kind: 'page',
   text,
-  answers: replyTo?.sender === '赵六',
+  answers: replyTo !== undefined,
   prefixed: prefix !== undefined,
   ...said([...notes, failure]),
   version,
@@ -246,15 +255,16 @@ function received(f: Fixture, from: { official: number; channel: number }): Rece
   });
   const channel = f.channel.received.slice(from.channel).map(({ method, params }): Received => {
     const replyTo = params.messageId ?? params.replyTo;
+    const sender = f.channel.messages[replyTo]?.sender;
     const inThread = params.thread || params.threadRoot;
     return {
       way: 'channel',
       what: params.text === undefined ? 'attachment' : 'text',
       content: params.text ?? params.name,
       mentioned: (params.mentions ?? []).map((m: { name: string }) => m.name),
-      ...(replyTo &&
+      ...(sender &&
         params.text !== undefined &&
-        !params.mentions?.some((m: { id: string }) => m.id === 'u-zhao') && { answered: zhao.name }),
+        !params.mentions?.some((m: { id: string }) => m.id === sender.id) && { answered: sender.name }),
       place: replyTo ? `om_${replyTo}${inThread ? ' in its thread' : ''}` : 'oc_1',
     };
   });
@@ -285,7 +295,7 @@ async function run({ draft: which, first, ops }: Sequence): Promise<void> {
 
 async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promise<void> {
   const drafted = drafts[which];
-  if (drafted.thread) await inThread(f);
+  if (drafted.thread) await inThread(f, drafted.toBot && { sender: someBot });
   else if (drafted.op === 'reply') {
     f.message('m1');
     await f.attach('m1');
@@ -422,11 +432,17 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     }
     return { surface, text: text ?? surface.text };
   };
+  // The account that can send now, if one can.
+  const working = () => (loggedIn === 'invalid' ? undefined : logins[loggedIn]?.name);
+  // The owner sends what surface shows, and nothing fails.
   const sendAlone = async (surface: Surface) => {
     const before = count();
+    const isCurrent = (await look())!.version === (surface.version ?? surface.send!.version);
     const cause = send(surface);
     await f.flush();
     check(before, f.now(), [cause]);
+    if (isCurrent && surface.way === 'official' && surface.account === working() && (await look()))
+      violated('it says that it goes out by Feishu, and does not', { surface });
   };
   // Whether a send is under way that never ends.
   let hanging = false;
@@ -485,14 +501,13 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
   }
   // Nothing fails any more: whatever happened, the owner can send the draft, or end it when its account is not logged in.
   let page = await look();
-  const working = loggedIn === 'invalid' ? undefined : logins[loggedIn]?.name;
   for (let tries = 0; page && tries < 3; tries++) {
     const newest = tries % 2 ? page : cards.at(-1)!;
     await sendAlone(newest.kind === 'form' ? page : newest);
     page = await look();
   }
   if (page) {
-    if (page.way === 'channel' || page.account === working) violated('it cannot be sent any more', { page });
+    if (page.way === 'channel' || page.account === working()) violated('it cannot be sent any more', { page });
     await f.running.messages.decide(id, { action: 'drop' });
     await f.flush();
     if (await look()) violated('it cannot be ended', { page });

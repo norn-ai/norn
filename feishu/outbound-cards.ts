@@ -71,8 +71,13 @@ export function senderToMention({
   if (!quoted?.sender.name || quoted.own || !to.replyTo || to.chatType === 'p2p') return undefined;
   return body.mentions.some(({ id }) => id === quoted.sender.id) ? undefined : quoted.sender;
 }
+// The same for a draft that goes out by Feishu's own API, which gives no id by which the bot of an app can be mentioned.
+export function personToMention(draft: Parameters<typeof senderToMention>[0]): OwnerMessage['sender'] | undefined {
+  const sender = senderToMention(draft);
+  return sender?.bot ? undefined : sender;
+}
 // The names of everybody whom a text mentions that goes out by Feishu's own API: answered, the sender whom a reply mentions besides (see
-// senderToMention), and the people of the draft.
+// personToMention), and the people of the draft.
 export const mentionedNames = (answered: { name: string } | undefined, people: { name: string }[]) => [
   ...new Set([...(answered ? [answered] : []), ...people].map(({ name }) => name)),
 ];
@@ -224,8 +229,9 @@ export function draftNotes(
 ): { official?: string; channel?: string; mention?: string } {
   const { to } = d.target as { to: Address };
   const body = d.body as Body;
-  const sender = senderToMention({ to, body, quoted });
-  const names = sentBy ? mentionedNames(sender, body.mentions) : mentionedNames(sender, []);
+  const names = sentBy
+    ? mentionedNames(personToMention({ to, body, quoted }), body.mentions)
+    : mentionedNames(senderToMention({ to, body, quoted }), []);
   return {
     ...(sentBy && { official: asAccount(sentBy) }),
     ...(notOfficial && { channel: `${d.error === null ? '' : '再次'}发送走所有者通道：${notOfficial}` }),

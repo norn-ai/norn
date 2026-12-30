@@ -1,5 +1,5 @@
 import type { App } from '../feishu/contracts.ts';
-import { channelOf, senderToMention } from '../feishu/outbound-cards.ts';
+import { channelOf, personToMention } from '../feishu/outbound-cards.ts';
 import type { Address, Body } from '../feishu/outbound-cards.ts';
 import { isId } from '../feishu/owner-messages.ts';
 import type { OfficialMessage, OwnerMessages, Place, Somebody } from '../feishu/owner-messages.ts';
@@ -16,7 +16,7 @@ const noSender = '飞书官方接口没有给出被引用消息的发送人（�
 
 // The draft to find these for: the app whose login reads them, where it goes and what it says, and the message it quotes, if any.
 export type Wanted = { app: App; to: Address; body: Body; quoted?: OwnerMessage };
-// Where it goes, the people whom its text mentions, and the person whom it answers and mentions besides (see senderToMention).
+// Where it goes, the people whom its text mentions, and the person whom it answers and mentions besides (see personToMention).
 export type Targets = { place: Place; people: Somebody[]; answered?: Somebody };
 
 // What Feishu and the channel say, now or before, cannot all be true, and nothing tells what of it is wrong.
@@ -49,7 +49,7 @@ export class OfficialLookup {
   // The quoted message of a draft into a thread, when it is known and so is its sender, if they are to be mentioned. Then nothing has to be
   // looked for in the thread.
   #knownInThread(wanted: Wanted) {
-    const sender = senderToMention(wanted);
+    const sender = personToMention(wanted);
     if (sender && !this.#known(wanted, 'user', sender.id)) return undefined;
     return this.#known(wanted, 'message', wanted.to.replyTo!);
   }
@@ -76,7 +76,7 @@ export class OfficialLookup {
     const replyTo = to.replyTo && (await this.#quotedMessage(wanted, account, signal));
     const people = await this.#people(wanted, chatId, signal);
     const place = { chatId, ...(replyTo && { replyTo }), ...(to.thread && { thread: true as const }) };
-    const sender = senderToMention(wanted);
+    const sender = personToMention(wanted);
     if (!sender) return { place, people };
     const openId = this.#known(wanted, 'user', sender.id);
     if (!openId) throw Error(noSender);
@@ -105,6 +105,7 @@ export class OfficialLookup {
       if (senderId) found.push({ kind: 'user', id, name, official: senderId, foundBy: 'sender' });
       // Whom Feishu knows as a person it names, so a message that does not name the known person who sent this one may be another.
       else if (this.#known(wanted, 'user', sender.id)) throw new Contradiction(noSender);
+      if (senderId && sender.bot) throw new Contradiction('所有者通道说被引用的消息是机器人发的，飞书说是某个人发的');
       checkOwner(quoted, senderId, account);
       if (!this.#ids.record(this.#source(wanted), found))
         throw new Contradiction('被引用的消息或者它的发送人的官方 ID 和以前查到的不一致');

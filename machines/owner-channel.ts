@@ -28,13 +28,14 @@ export type Read<P> = Timed<P> & { officialIds?: true };
 
 // A message as the channel reads it: its chat, its id, the sender, when it was sent (ms) and what it says as text, where what is not text
 // is written as [图片] or [文件] <file name>. link opens it in the chat application, when the channel can give one. inThread is true for a
-// reply inside a thread (in a topic group, inside a topic); the root of a thread is not inside it. own is whether the owner sent it, when the
-// channel tells: Bridge shows the owner whom a reply will mention (see reply below). For such a reply root is the message that
-// the thread hangs under, with its id and when it was sent (ms), when the channel can tell it. Bridge finds a message on the open platform by
-// the time at which it was sent, so at and root.at are exact to the millisecond.
+// reply inside a thread (in a topic group, inside a topic); the root of a thread is not inside it. own is whether the owner sent it, and bot of
+// the sender whether the bot of an app did, when the channel tells: Bridge shows the owner whom a reply will mention (see reply below), and
+// a bot can only be mentioned through the channel. For such a reply root is the message that the thread hangs under, with its id and when it
+// was sent (ms), when the channel can tell it. Bridge finds a message on the open platform by the time at which it was sent, so at and root.at
+// are exact to the millisecond.
 export type OwnerMessage = OwnerChat & {
   messageId: string;
-  sender: { id: string; name: string };
+  sender: { id: string; name: string; bot?: boolean };
   at: number;
   text: string;
   link?: string;
@@ -59,7 +60,7 @@ export type OwnerChannel = {
   chat(params: Read<{ chatId: string }>): Promise<OwnerChat>;
   // Sends a reply that quotes message messageId in its chat, inside the thread of that message when thread is true. In a group the channel
   // mentions the sender of that message before the text, as Feishu's own client does, unless the text mentions them already or the message is
-  // the owner's: they would not be notified otherwise. Bridge does the same where it sends a reply without the channel.
+  // the owner's: they would not be notified otherwise. Bridge does the same where it sends a reply without the channel, except for a bot.
   reply(
     params: Timed<{ messageId: string; clientId: string; text: string; mentions: Mention[]; thread?: boolean }>,
   ): Promise<Sent>;

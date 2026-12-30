@@ -5,7 +5,7 @@ import type { Address, Attachment, Body } from '../feishu/outbound-cards.ts';
 import type { Account, OwnerMessages, Somebody } from '../feishu/owner-messages.ts';
 import type { OwnerMessage } from '../capabilities/owner-channel.ts';
 import { unclearMention } from '../feishu/draft-mentions.ts';
-import { senderToMention } from '../feishu/outbound-cards.ts';
+import { personToMention } from '../feishu/outbound-cards.ts';
 import type { OfficialLookup } from './official-lookup.ts';
 import type { Outbox, Route } from './outbox.ts';
 import { explained, label } from './send-words.ts';
@@ -75,7 +75,7 @@ export class Routes {
     const { text, mentions } = draft.body;
     // The people are not known yet, but every open_id is as long as this one.
     const known = ({ name }: { name: string }) => ({ id: 'ou_' + '0'.repeat(32), name });
-    const sender = senderToMention(draft);
+    const sender = personToMention(draft);
     if (!fits(postOf(text, mentions.map(known), sender && known(sender)).content))
       return '正文太长，官方接口的一条消息放不下';
     return this.#deps.lookup.missing(draft);
