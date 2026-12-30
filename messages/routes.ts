@@ -78,13 +78,10 @@ export class Routes {
       // A login that cannot be renewed any more only shows now.
       await messages.token(app);
       const signal = AbortSignal.timeout(lookupMs);
-      const wanted = { ...draft, app };
-      const place = await lookup.place(wanted, signal);
-      const people = await lookup.people(wanted, place.chatId, signal);
-      const answered = lookup.answered(wanted, expected.account.id);
+      const targets = await lookup.find({ ...draft, app }, expected.account.id, signal);
       const keys: Record<string, string> = {};
       for (const a of draft.body.attachments ?? []) keys[a.id] = await this.#upload(app, a);
-      return { ...expected, place, people, ...(answered && { answered }), keys };
+      return { ...expected, ...targets, keys };
     } catch (e) {
       throw Error(explained(e?.message) || '未知错误');
     }

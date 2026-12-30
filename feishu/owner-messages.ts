@@ -131,11 +131,13 @@ export class OwnerMessages {
     for (let pages = 0; pages < mostPages; pages++) {
       const token = await this.#deps.token(a);
       const page = await this.#call(a, token, path, readMs, { query: { ...query, page_token: next }, signal });
-      if (!Array.isArray(page.items) || typeof page.has_more !== 'boolean') throw Error(incomplete);
-      yield* page.items as unknown[];
-      if (!page.has_more) return;
-      if (typeof page.page_token !== 'string' || !page.page_token) throw Error(incomplete);
-      next = page.page_token;
+      const { items, has_more: more, page_token: following } = page;
+      // This comes before the items: whoever reads them can have enough of them, and never ask for the rest.
+      const complete = more === false || (more === true && typeof following === 'string' && following !== '');
+      if (!Array.isArray(items) || !complete) throw Error(incomplete);
+      yield* items as unknown[];
+      if (!more) return;
+      next = following as string;
     }
     throw Error(incomplete);
   }
@@ -178,7 +180,7 @@ export class OwnerMessages {
 const incomplete = '飞书给出的列表不完整';
 // Whether value is an id of Feishu's open platform with the prefix kind. Another kind of id of the same thing has another prefix.
 export const isId = (value: unknown, kind: 'oc' | 'om' | 'omt' | 'ou'): value is string =>
-  typeof value === 'string' && value.startsWith(kind + '_');
+  typeof value === 'string' && new RegExp(`^${kind}_\\S+$`).test(value);
 
 // An item of a list of messages. It throws for one of which something is missing: it could be the message that is looked for.
 function messageOf(item: unknown): OfficialMessage {

@@ -53,9 +53,10 @@ export class FakeMessageApi {
   constructor(now: () => number) {
     this.now = now;
   }
-  // Puts a message into chat, or into the thread that is named instead of a chat.
+  // Puts a message into chat, or into the thread that is named instead of a chat, whose messages all name it.
   put(where: string, message: { at: number; id: string; from?: Person; thread?: string; deleted?: true }) {
-    this.lists.set(where, [...(this.lists.get(where) ?? []), message]);
+    const thread = where.startsWith('omt_') ? where : message.thread;
+    this.lists.set(where, [...(this.lists.get(where) ?? []), { ...message, ...(thread && { thread }) }]);
   }
   // What people read of what was sent: the text of a post, or the key of an image or a file.
   contents() {

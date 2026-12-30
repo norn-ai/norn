@@ -12,7 +12,10 @@ import type { DatabaseSync } from 'node:sqlite';
 // every chat that it reads, so that one is not kept either.
 export type FoundBy = 'time' | 'sender';
 // Whose ids they are: a person has another open_id in every app, by which app is its App ID (cli_…).
-export type Realm = { app: string; channel: string; kind: 'message' | 'user' };
+export type Source = { app: string; channel: string };
+export type Realm = Source & { kind: 'message' | 'user' };
+// What the channel calls id, and Feishu official.
+export type Found = { kind: Realm['kind']; id: string; official: string; foundBy: FoundBy };
 
 const schema = `
 create table if not exists official_ids(
@@ -46,20 +49,52 @@ export class OfficialIds {
       .get(app, channel, kind, official);
     return row?.id as string | undefined;
   }
-  // Adds what was found, and returns whether it agrees with what was known. When either id is known to belong to another, one of the two is
-  // wrong and nothing tells which, so what was known of both goes, and nothing is added.
-  record({ app, channel, kind }: Realm, id: string, official: string, foundBy: FoundBy): boolean {
-    const either = 'app=? and channel=? and kind=? and (id=? or official=?)';
-    const known = this.#db
-      .prepare(`select id, official from official_ids where ${either}`)
-      .all(app, channel, kind, id, official);
-    if (known.some((row) => row.id !== id || row.official !== official)) {
-      this.#db.prepare(`delete from official_ids where ${either}`).run(app, channel, kind, id, official);
+  // Adds what was found together, and returns whether it agrees with itself and with what was known. When either id of a thing belongs to another
+  // one of the two is wrong, and nothing tells which, or what else was found by it: then all that was known of any of these goes, and nothing
+  // is added.
+  record(source: Source, found: Found[]): boolean {
+    const known = found.flatMap((x) => this.#rows(source, x));
+    const agrees = found.every((x) =>
+      [...known, ...found].every((y) => x.kind !== y.kind || (x.id === y.id) === (x.official === y.official)),
+    );
+    if (!agrees) {
+      this.forget(source, found);
       return false;
     }
-    this.#db
-      .prepare('insert or ignore into official_ids(app,channel,kind,id,official,found_by) values(?,?,?,?,?,?)')
-      .run(app, channel, kind, id, official, foundBy);
+    const add = this.#db.prepare(
+      'insert or ignore into official_ids(app,channel,kind,id,official,found_by) values(?,?,?,?,?,?)',
+    );
+    this.#together(() => {
+      for (const { kind, id, official, foundBy } of found)
+        add.run(source.app, source.channel, kind, id, official, foundBy);
+    });
     return true;
+  }
+  // Removes what is known of things by either of their ids.
+  forget({ app, channel }: Source, things: { kind: Realm['kind']; id: string; official?: string }[]): void {
+    const remove = this.#db.prepare(
+      'delete from official_ids where app=? and channel=? and kind=? and (id=? or official=?)',
+    );
+    this.#together(() => {
+      for (const { kind, id, official } of things) remove.run(app, channel, kind, id, official ?? null);
+    });
+  }
+  #rows({ app, channel }: Source, { kind, id, official }: Found) {
+    return this.#db
+      .prepare(
+        'select kind, id, official from official_ids where app=? and channel=? and kind=? and (id=? or official=?)',
+      )
+      .all(app, channel, kind, id, official) as Pick<Found, 'kind' | 'id' | 'official'>[];
+  }
+  // Does work whole or, when Bridge stops or work fails, not at all.
+  #together(work: () => void) {
+    this.#db.exec('begin immediate');
+    try {
+      work();
+      this.#db.exec('commit');
+    } catch (e) {
+      this.#db.exec('rollback');
+      throw e;
+    }
   }
 }
