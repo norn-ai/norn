@@ -7,7 +7,8 @@ import type { TopicViews } from '../topics/topic-views.ts';
 import { ownerTurn, retryOwner, type Missing } from '../topics/owner-turn.ts';
 import { privateOutput } from '../tasks/upstream.ts';
 import type { Goal, GoalStore } from './store.ts';
-import { answerOf, goalOf, idOf, labelOf, line, linkOf, nameOf, todoOf } from './values.ts';
+import { line } from '../store/core.ts';
+import { answerOf, goalOf, idOf, labelOf, linkOf, nameOf, todoOf } from './values.ts';
 
 type Deps = {
   topics: Pick<

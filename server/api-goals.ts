@@ -1,6 +1,6 @@
-import { isRecord, oneOf } from '../store/core.ts';
+import { isRecord, line, oneOf } from '../store/core.ts';
 import type { GoalStore, Todo, Who, SavedTodo } from '../goals/store.ts';
-import { answerOf, goalOf, idOf, line, linkOf, nameOf, todoOf } from '../goals/values.ts';
+import { answerOf, goalOf, idOf, linkOf, nameOf, todoOf } from '../goals/values.ts';
 import type { Asks } from '../asks/asks.ts';
 import type { TopicViews } from '../topics/topic-views.ts';
 import type { FeishuLinks } from '../topics/feishu-links.ts';

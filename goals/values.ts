@@ -1,11 +1,6 @@
-import { isRecord } from '../store/core.ts';
+import { isRecord, line } from '../store/core.ts';
 import type { Who, NewTodo, Link } from './store.ts';
 
-export function line(value: unknown, label: string, max = 200) {
-  if (typeof value !== 'string' || !value.trim() || /[\r\n]/.test(value.trim()) || [...value.trim()].length > max)
-    throw Error(label + '要写成一行，1 到 ' + max + ' 个字');
-  return value.trim();
-}
 export const nameOf = (v: unknown) => line(v, '任务名称', 16);
 export const labelOf = (v: unknown) => line(v, '会话名称', 16);
 export const goalOf = (v: unknown) => line(v, '目标', 500);

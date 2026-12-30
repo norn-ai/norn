@@ -5,6 +5,12 @@ export function text(v: unknown, max = 200) {
   if (typeof v !== 'string' || !v.trim() || v.length > max) throw Error('字段为空或过长');
   return v.trim();
 }
+// Value as one line of at most max characters, without the space around it; label names it in the refusal.
+export function line(value: unknown, label: string, max = 200) {
+  if (typeof value !== 'string' || !value.trim() || /[\r\n]/.test(value.trim()) || [...value.trim()].length > max)
+    throw Error(label + '要写成一行，1 到 ' + max + ' 个字');
+  return value.trim();
+}
 export const uuid = () => crypto.randomUUID();
 // Whether v is one of list, for a value that came from outside.
 export const oneOf = <const T>(list: readonly T[], v: unknown): v is T => list.includes(v);
