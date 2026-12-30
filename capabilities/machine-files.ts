@@ -57,13 +57,17 @@ export class MachineFiles {
   }
 
   // The latest entries of the conversation that params names, read from its transcript file on machine m (see machines/transcript.ts). The
-  // file holds what was typed, with the notes that norn put behind some inputs, which nobody said (see withNote).
+  // file holds what was typed, with the notes that norn put behind some inputs, which nobody said (see withNote). What the agent says stays
+  // as it is, also when it repeats such a note.
   async readTranscript(
     m: Machine,
     params: TranscriptParams,
     options?: { timeoutMs?: number },
   ): Promise<TranscriptResult> {
     const read = await this.#ops.readTranscript(m, params, options);
-    return { ...read, entries: read.entries.map((entry) => ({ ...entry, text: withoutNotes(entry.text) })) };
+    return {
+      ...read,
+      entries: read.entries.map((x) => (x.from === 'agent' ? x : { ...x, text: withoutNotes(x.text) })),
+    };
   }
 }

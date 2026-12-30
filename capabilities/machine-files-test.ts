@@ -20,7 +20,7 @@ test('an image that a reply names is read on its machine as its bytes', async ()
   }
 });
 
-test('the transcript of a conversation holds what was said, without the notes that norn put behind it', async () => {
+test('the transcript of a conversation holds what was said, without the notes that norn put behind what the agent was told, and what the agent says of such a note stays', async () => {
   const noted = withNote('用 CSV', '还有一条待办\n- 1 要不要压缩？');
   const said = (text: string, from: 'owner' | 'agent' = 'owner') => ({ from, text, truncated: false as const });
   const files = new MachineFiles({
@@ -34,6 +34,7 @@ test('the transcript of a conversation holds what was said, without the notes th
         // Two inputs that went to the agent together, and one that the machine cut within its note.
         said(noted + '\n\n再加一列'),
         { ...said(noted.slice(0, -12)), truncated: 'end' as const },
+        said(noted + '\n\n这是我收到的附注', 'agent'),
       ],
     }),
   } as unknown as ConstructorParameters<typeof MachineFiles>[0]);
@@ -46,6 +47,6 @@ test('the transcript of a conversation holds what was said, without the notes th
   );
   assert.deepEqual(
     entries.map((e) => e.text),
-    ['先看一下', '用 CSV', '好的', '用 CSV\n\n再加一列', '用 CSV'],
+    ['先看一下', '用 CSV', '好的', '用 CSV\n\n再加一列', '用 CSV', noted + '\n\n这是我收到的附注'],
   );
 });
