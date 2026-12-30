@@ -15,6 +15,33 @@ const words = (cards: (Card | object)[]) => JSON.stringify(cards);
 // The text of a notice.
 const textOf = (card: object) =>
   (card as { body: { elements: { text: { content: string } }[] } }).body.elements[0].text.content;
+// The owner opens the conversation again in a terminal, as agent ref: the terminal shows latest as the last reply. One more, 终端里说的, comes
+// between the picker of an /adopt and the choice, which is what this returns, and the machine cannot say whether more is missing. An attach
+// publishes what came after the reference that it is given, which the picker named before that reply and the list names after it.
+function replyAfterPicker(f: Fixture, ref: string, latest: string) {
+  f.rt.replies[ref] = [{ seq: 1, text: latest }];
+  f.start(ref, { replySeq: 1 });
+  const runtime = f.rt.of('m');
+  const { processes } = f.rt;
+  const attach = runtime.attach.bind(runtime);
+  let listed = 0;
+  f.rt.processes = async (m) => {
+    const result = await processes(m);
+    listed++;
+    for (const a of result.agents) {
+      if (a.attached || a.ref !== ref) continue;
+      a.instance = 'stable';
+      if (listed > 1) a.ref = ref + ' after the choice';
+    }
+    return result;
+  };
+  runtime.attach = async (attached, id) => {
+    const taken = await attach(attached.split(' ')[0], id);
+    if (attached === ref) f.rt.log('m').emit(taken.process, { type: 'reply', text: '终端里说的' });
+    return { ...taken, repliesIncomplete: true };
+  };
+  return { instance: 'stable' };
+}
 // The requests that show how a turn goes under the message that it answers.
 const cotRequests = (f: Fixture) => f.feishu().filter((sent) => 'url' in sent);
 
@@ -72,31 +99,9 @@ test('a topic that goes on hears only that its agent was taken over: nothing tha
   await f.quit('w2:p7');
   assert.ok(words(f.inThread(direct.rootId)).includes('只给所有者的回复'));
 
-  // The terminal shows the last reply, and one more comes between the picker and the choice: an attach publishes what came after the
-  // reference that it is given.
-  f.rt.replies['w2:p8'] = [{ seq: 1, text: '只给所有者的回复' }];
-  f.start('w2:p8', { replySeq: 1 });
-  const runtime = f.rt.of('m');
-  const { processes } = f.rt;
-  const attach = runtime.attach.bind(runtime);
-  let listed = 0;
-  f.rt.processes = async (m) => {
-    const result = await processes(m);
-    listed++;
-    for (const a of result.agents) {
-      if (a.attached || a.ref !== 'w2:p8') continue;
-      a.instance = 'stable';
-      if (listed > 1) a.ref = 'w2:p8 after the choice';
-    }
-    return result;
-  };
-  runtime.attach = async (ref, id) => {
-    const taken = await attach(ref.split(' ')[0], id);
-    if (ref === 'w2:p8') f.rt.log('m').emit(taken.process, { type: 'reply', text: '终端里说的' });
-    return { ...taken, repliesIncomplete: true };
-  };
+  const choice = replyAfterPicker(f, 'w2:p8', '只给所有者的回复');
   f.replies.length = 0;
-  await f.adopt('评审群', 'w2:p8', 'm', { instance: 'stable' });
+  await f.adopt('评审群', 'w2:p8', 'm', choice);
   assert.equal(f.holding('w2:p8').id, inGroup.id);
   assert.equal(f.inThread(inGroup.rootId).length, 1);
   const said = words(f.inThread(inGroup.rootId));
@@ -104,6 +109,52 @@ test('a topic that goes on hears only that its agent was taken over: nothing tha
   assert.ok(
     !JSON.stringify(f.replies).includes('只给所有者的回复') && !JSON.stringify(f.replies).includes('终端里说的'),
   );
+});
+
+test('a new topic in a group hears only that its agent was taken over, by /adopt and by norn task bind alike: what the agent said before may have been said in the direct chat', async (t) => {
+  for (const way of ['/adopt', 'norn task bind']) {
+    const f = await readoptFixture(t);
+    const inGroup = await f.ended('评审群');
+    f.start('w2:p7');
+    await f.adopt('私聊', 'w2:p7');
+    const direct = f.holding('w2:p7');
+    // As an earlier release left them: both topics hold one task, whose replies go to the later one.
+    f.store.links.link(direct.id, f.topics.task(inGroup));
+    await f.say('私聊', '只问你', { rootId: direct.rootId });
+    f.endTurn('w2:p7', 'PRIVATE');
+    await f.quit('w2:p7');
+    assert.ok(words(f.inThread(direct.rootId)).includes('PRIVATE'), way);
+
+    f.replies.length = 0;
+    if (way === '/adopt') await f.adopt('评审群', 'w2:p8', 'm', replyAfterPicker(f, 'w2:p8', 'PRIVATE'));
+    else {
+      f.rt.replies['w2:p8'] = [{ seq: 1, text: 'PRIVATE' }];
+      f.start('w2:p8', { replySeq: 1 });
+      await f.api.run(f.m, 'bind', { agent: 'w2:p8', chat: '评审群', title: '继续重构' });
+      await f.settle();
+    }
+    const now = f.holding('w2:p8');
+    assert.ok(now.bindingId === inGroup.bindingId && now.id !== inGroup.id, way);
+    const said = words(f.inThread(now.rootId));
+    assert.ok(said.includes('已接管 machine-b 上的') && !said.includes('最近一条回复'), said);
+    for (const text of ['PRIVATE', '终端里说的', '可能没有补上'])
+      assert.ok(!JSON.stringify(f.replies).includes(text), `${way}: ${text}`);
+
+    // From now on the thread gets what the agent says.
+    f.replies.length = 0;
+    await f.say('评审群', '继续', { rootId: now.rootId, mentionedBot: true });
+    f.endTurn('w2:p8', '好的');
+    await f.commit();
+    assert.deepEqual(f.inThread(now.rootId), [replyOf('好的').card], way);
+  }
+});
+
+test('a new topic in the direct chat still gets what the agent said last, and what came between the picker and the choice', async (t) => {
+  const f = await readoptFixture(t);
+  const root = await f.adopt('私聊', 'w2:p8', 'm', replyAfterPicker(f, 'w2:p8', '之前的回复'));
+  await f.commit();
+  const said = words(f.inThread(root));
+  for (const text of ['最近一条回复', '之前的回复', '终端里说的', '可能没有补上']) assert.ok(said.includes(text), text);
 });
 
 test('norn task bind of a conversation whose topic in that chat ended goes on in it: it answers with that topic and posts no root', async (t) => {

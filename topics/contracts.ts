@@ -8,8 +8,8 @@ import type { Kind } from '../capabilities/contracts.ts';
 // is on record so that a stop of the control plane at any point, and a step that fails, leave it to be gone on with. becomes is what the
 // topic is once it has the agent, which it has when taken is set; a topic without taken is what it was before. The rest is left to do then,
 // each until it is done: picker is the topic of the /adopt whose picker offered the agent, and the card that this picker shows from then on;
-// notices are what the thread is told, in order, and reply is the latest reply of the agent, which follows them, with the id of the output
-// of the task once it is one. What waits for the topic goes to its session last.
+// notices are what the thread is told, in order, and reply is the latest reply of the agent, which follows them in a new topic of a direct
+// chat, with the id of the output of the task once it is one. What waits for the topic goes to its session last.
 export type Takeover = {
   becomes: { machineId: string; title: string; cwd?: string; conversation: string; kind: string };
   taken?: true;

@@ -192,24 +192,36 @@ export class Adoption {
     };
   }
 
+  // Whether the thread of topic t, which is about to take over an agent, gets what the agent said before: only a new topic in a direct chat
+  // does. Nothing tells in which chat a reply was said, and one of the direct chat of the owner must not reach the people of a group. The
+  // thread of a topic that goes on with its conversation has the replies that belong there.
+  #catchesUp(t: Topic) {
+    const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
+    return b?.chatType === 'p2p' && !this.#topics.conversations.waits(t);
+  }
+
   // In the queue of topic t: takes over agent x of machine m in an adopted session of the topic, named name, under title. The thread hears
-  // where the agent works. The thread of a new topic gets the latest reply of the agent as well. One that goes on with its conversation does
-  // not: the agent may have said it in another chat, whose people are not those of this one. The session opens as a start of the topic opens
-  // one (see Lifecycle.openSession), with the topic as a consumer from its first event, so that the topic reads its close also when the agent
-  // goes right after it was taken over. Rejects when the topic does not have the agent (see take).
+  // where the agent works, and one that catches up (see catchesUp) gets the latest reply of the agent as well. A takeover from a picker
+  // names in shown the reference of the agent that the picker showed, which tells how far the owner has seen its replies (see attach in
+  // machines/agent-runtime.ts): a thread that catches up gets those that came since, and any other only what the agent says from now on. The
+  // session opens as a start of the topic opens one (see Lifecycle.openSession), with the topic as a consumer from its first event, so that
+  // the topic reads its close also when the agent goes right after it was taken over. Rejects when the topic does not have the agent (see
+  // take).
   async #link(
     a: App,
     t: Topic,
     m: Machine,
     x: Offered,
-    { name, title, asked }: { name: string; title: string; asked?: Asked },
+    { name, title, asked, shown }: { name: string; title: string; asked?: Asked; shown?: string },
   ) {
     const goesOn = this.#topics.conversations.waits(t);
+    const catchesUp = this.#catchesUp(t);
+    const ref = catchesUp && shown ? shown : x.ref;
     const notices: string[] = [];
     let lastReply: AgentReply | null = null;
-    if (!goesOn) {
+    if (catchesUp) {
       try {
-        lastReply = await this.#deps.agents.latestReply(m, x);
+        lastReply = await this.#deps.agents.latestReply(m, { ref });
       } catch (e) {
         notices.push(repliesMissing);
         this.#store.log('话题接管', `${a.name}：未能读取最近一条回复，${brief(e)}`, 'error');
@@ -229,7 +241,7 @@ export class Adoption {
       session = await this.#topics.lifecycle.openSession(t, {
         title,
         labels: topicLabels(t.id),
-        agent: { machine: m.id, adopt: x.ref },
+        agent: { machine: m.id, adopt: ref },
       });
     } catch (e) {
       this.#drop(t);
@@ -258,7 +270,7 @@ export class Adoption {
     const takeover = t.takeover!;
     const { kind, ...becomes } = takeover.becomes;
     const notices = [...takeover.notices];
-    if (!goesOn && repliesIncomplete && !notices.includes(repliesMissing)) notices.push(repliesMissing);
+    if (this.#catchesUp(t) && repliesIncomplete && !notices.includes(repliesMissing)) notices.push(repliesMissing);
     const earlier = goesOn ? undefined : this.#continued(t, takeover.becomes);
     if (earlier) this.#store.links.link(t.id, earlier);
     const { released: _, ...adopted } = t.adopted!;
@@ -550,10 +562,7 @@ export class Adoption {
       this.#claims.add(hold);
       try {
         const restored = b && (await this.#restored(a, b, m, x, { name: called, asked }));
-        // The reference that the picker showed names how far the owner has seen the replies of the agent (see attach in
-        // machines/agent-runtime.ts): a new topic gets those that came since. The one that goes on gets only what the agent says from now on.
-        if (!restored)
-          await this.#link(a, t, m, { ...x, ref: v.agent }, { name: called, title: '接管 · ' + called, asked });
+        if (!restored) await this.#link(a, t, m, x, { name: called, title: '接管 · ' + called, asked, shown: v.agent });
       } finally {
         // Before the picker is drawn again, so that an agent that could not be taken over is on it.
         this.#claims.delete(hold);
