@@ -62,6 +62,7 @@ import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { ApiDrafts } from '../messages/api-drafts.ts';
 import { Outbox } from '../messages/outbox.ts';
 import { Settings } from '../settings/settings.ts';
+import { ownSettings } from '../settings/own-settings.ts';
 import { AgentSettings } from '../settings/agent-settings.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
@@ -214,7 +215,7 @@ async function refresh(m: Machine, again = false) {
 }
 // The settings that the owner changes while the control plane runs, of norn and of the programs that work with it (see docs/setup.md).
 const settings = new Settings(path.join(dir, 'tasks.db'), {
-  own: [],
+  own: ownSettings,
   log: (message) => store.log('设置', message),
 });
 const owner = () => clients.owner(),
@@ -234,6 +235,7 @@ const ownerMessages = new OwnerMessages({
   request: (...args) => platforms.request(...args),
 });
 const routes = new Routes({
+  officialSend: () => settings.isOn('official-send'),
   account: ownerAccount,
   lookup: new OfficialLookup({
     ids: new OfficialIds(path.join(dir, 'tasks.db')),

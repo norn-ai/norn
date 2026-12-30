@@ -115,6 +115,14 @@ npm start
 - **不认识的值**：存着的值对应的设置不存在，或者设置不再允许这个值时，它不起作用，按默认值算，控制面照常启动。
 - **日志**：每次改动写一条日志（类别「设置」），写明哪一项、从什么改成什么、谁改的。
 
+norn 自己的设置：
+
+| 键 | 名称 | 取值 | 默认 | 作用 |
+| --- | --- | --- | --- | --- |
+| `official-send` | 经飞书官方接口发送 | `on`、`off` | `on` | 打开时，所有者确认过的草稿在话题所在的应用有所有者登录时经飞书官方接口发送，飞书会标明由哪个应用发送。关闭后所有草稿都经所有者通道发送，和没有登录时一样。登录本身保留，重新打开后照常使用。见 [以所有者身份发消息](messages.md) 的「走哪条路」 |
+
+改动只影响还没有开始发送的草稿。等所有者确认的卡片上写的发送方式因此变了时，点「发送」不会按新的方式直接发出，而是先换成新卡片，由所有者看过再点一次；已经发出一部分、或者可能已经发出的草稿按原来的方式发完。
+
 ### 在哪里改
 
 所有者在和机器人的单聊里对 Agent 说要打开或关掉什么，Agent 用 `norn setting list` 找到对应的那一项，用 `norn setting set <键> <取值>` 改，再告诉所有者原来的值和现在的值。这和让一个话题负责任务（`norn goal lead`）是同一条规则（`topics/owner-turn.ts`）：只有所有者单聊里的话题、在所有者亲自提出要求的那一轮才能改，话题的回复也不能还转给群里的话题。群里的话题、有群成员参与的一轮、后台会话和自动化任务的运行都不能改，命令会说缺什么。`norn setting list` 会列出这个部署用了哪些功能，所以只能在回复不会到群里的会话里用：单聊里的话题、它的后台会话，和挂在这个单聊上的自动化任务。
@@ -268,7 +276,7 @@ zsh 读 `~/.zshenv` 和 `~/.zprofile`，bash 读 `~/.bash_profile` 或 `~/.profi
 
 ## 所有者通道
 
-Bridge 以所有者身份读飞书消息和聊天，都经一个「所有者通道」接口完成。以所有者身份发消息也经它，除非话题所在的应用有所有者登录、可以用飞书的官方接口（见 [以所有者身份发消息](messages.md)的「走哪条路」）。Bridge 本身不含任何具体实现。接口的定义在 `machines/owner-channel.ts`，通道有一个名字（`name`），以及这些方法：
+Bridge 以所有者身份读飞书消息和聊天，都经一个「所有者通道」接口完成。以所有者身份发消息也经它，除非话题所在的应用有所有者登录、设置 `official-send` 打开、可以用飞书的官方接口（见 [以所有者身份发消息](messages.md)的「走哪条路」）。Bridge 本身不含任何具体实现。接口的定义在 `machines/owner-channel.ts`，通道有一个名字（`name`），以及这些方法：
 
 - 读一条消息（`message`）、读一个聊天（`chat`）；
 - 带 @ 的文字消息在幂等键（`clientId`）下发送或引用回复（`send`、`reply`，回复可以发进话题）；
@@ -299,7 +307,7 @@ Bridge 以所有者身份读飞书消息和聊天，都经一个「所有者通�
 
 `at` 和 `root.at` 要精确到毫秒：两边的消息靠发送时间对上。
 
-`message` 和 `chat` 的参数带 `officialIds: true` 时，才要为 `openChatId` 和 `root` 另发请求去查。Bridge 只在话题所在的应用有有效的所有者登录时带上它；不带时，通道只做读取本身要做的请求，手上已经有的可以照样给出。以前的通道模块不认识这个参数，照旧回答。
+`message` 和 `chat` 的参数带 `officialIds: true` 时，才要为 `openChatId` 和 `root` 另发请求去查。Bridge 只在话题所在的应用有有效的所有者登录、设置 `official-send` 又打开时带上它；不带时，通道只做读取本身要做的请求，手上已经有的可以照样给出。以前的通道模块不认识这个参数，照旧回答。
 
 通道是一个模块文件，由所在机器的客户端按自己的配置加载。模块的默认导出是一个函数，参数是配置里的 `settings`，返回（或异步返回）一个实现了上述接口的对象；模块只引用 `machines/owner-channel.ts` 的类型，运行时不依赖 Bridge 的任何文件，可以放在 Bridge 仓库之外。在那台机器的 `~/.config/herdr-bridge/client.json` 里加一项：
 
@@ -429,7 +437,7 @@ Bridge 在飞书里发的消息都是卡片：
 
 状态文件各集合的结构由负责写入的模块定义，管理台也从这些模块的 `contracts.ts` 读取类型。机器与待送达的通知归 `machines/`，项目、Agent 配置和默认配置归 `capabilities/`，应用和绑定归 `feishu/`，话题、定时任务、后台会话和 skill 索引分别归 `topics/`、`schedules/`、`asks/` 和 `skill-platform/`。日志由 `store/core.ts` 脱敏并保留最近 200 条。
 
-设置的实现：`settings/definitions.ts` 定义一项设置是什么，并检查外部程序交来的登记；`settings/settings.ts` 的 `Settings` 存取值，每次读都查一次 `tasks.db`，不留缓存。值按来源和键存，所以外部程序的值不会用在同名的 norn 设置上。`settings/agent-settings.ts` 的 `AgentSettings` 登记 `norn setting` 的两个操作并检查谁能用，命令行在 `settings/command.ts`。
+设置的实现：`settings/definitions.ts` 定义一项设置是什么，并检查外部程序交来的登记；norn 自己的设置在 `settings/own-settings.ts` 里声明；`settings/settings.ts` 的 `Settings` 存取值，每次读都查一次 `tasks.db`，不留缓存。值按来源和键存，所以外部程序的值不会用在同名的 norn 设置上。`settings/agent-settings.ts` 的 `AgentSettings` 登记 `norn setting` 的两个操作并检查谁能用，命令行在 `settings/command.ts`。
 
 `server/storage.ts` 将各模块的初始集合和可选的默认配置 ID 组成一份快照。各模块只写自己的集合，其他模块通过只读视图查询。替换数组后，各视图都能读到新数组。跨模块的检查和写入由入口用同步回调协调，保存时用临时文件替换整个 `state.json`。迁移后的文件不能直接交给旧版本，回滚须恢复完整备份，见 [发布版](releases.md)。
 

@@ -17,6 +17,8 @@ import { ownerChannel } from '../capabilities/owner-channel.ts';
 import { linksIn } from '../feishu/outbound-cards.ts';
 import { Commands } from '../capabilities/commands.ts';
 import { Store } from '../server/storage.ts';
+import { Settings } from '../settings/settings.ts';
+import { ownSettings, type OwnKey } from '../settings/own-settings.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { FakeMessageApi, type Person } from './fake-message-api.ts';
 import { coded } from './fixtures.ts';
@@ -202,7 +204,9 @@ export function fixture(
       request: async () => ({ file_key: await feishu.upload('file') }),
     });
     const ids = new OfficialIds(file);
+    const settings = new Settings(file, { own: ownSettings, now: () => clock, log: () => {} });
     const routes = new Routes({
+      officialSend: () => settings.isOn('official-send'),
       account: (a) => ownerLogins.account(a),
       lookup: new OfficialLookup({
         ids,
@@ -259,7 +263,7 @@ export function fixture(
       routes,
       now: () => clock,
     });
-    return { tasks, judgments, messages, ids, changeLogins };
+    return { tasks, judgments, messages, ids, settings, changeLogins };
   };
   let running = open();
   // A database that stays open keeps its file, also once that is deleted.
@@ -267,6 +271,7 @@ export function fixture(
     await running.tasks.close();
     running.judgments.close();
     running.ids.close();
+    running.settings.close();
   };
   t.after(async () => {
     await flush();
@@ -312,6 +317,8 @@ export function fixture(
       return running;
     },
     deliveryOf,
+    // The owner turns a setting on or off.
+    switch: (key: OwnKey, value: 'on' | 'off') => void running.settings.set(key, value, '管理台'),
     now: () => clock,
     advance: (ms: number) => void (clock += ms),
     // Bridge stops wherever it is, and starts again on the same state.

@@ -122,7 +122,7 @@ type Deps = {
   updateCard: Platforms['updateCard'];
   outbox: Outbox;
   prefix: boolean;
-  routes: Pick<Routes, 'open' | 'expected' | 'unclear'>;
+  routes: Pick<Routes, 'open' | 'expected' | 'unclear' | 'login'>;
   now?: () => number;
 };
 // An error with a code, which the route of the judgment answers with.
@@ -423,10 +423,10 @@ export class Messages {
   // has to: on it the owner sees what goes out and decides. app is that of the topic.
   cardFits(address: Address, body: Body, { title, app }: { title: string; app?: App }, quoted?: OwnerMessage): boolean {
     const now = this.deps.now();
-    // With a login the card says how the draft goes out, and a reason can come up at any time until it did; measure both.
-    const way = this.deps.routes.expected({ app, confirmed: true, quoted, to: address, body });
-    const saysHow = way.by === 'official' || way.reason !== undefined;
-    const sentBy = { app: app?.name ?? '', account: way.by === 'official' ? way.account.name : '' };
+    // With a login the card can say as whom the draft goes out by Feishu's own API, or why it does not. Which of them it says can change at any
+    // time until the draft went out, also since the owner switches that way on; measure both.
+    const login = this.deps.routes.login(app);
+    const saysHow = app && login && { sentBy: { app: app.name, account: login.name }, notOfficial: longestReason };
     // The ids that the card shows are UUIDs, so a probe with one of that length measures the real card.
     const probe: Delivery = {
       id: anyId,
@@ -447,7 +447,7 @@ export class Messages {
       now,
       quoted,
       prefix: this.deps.prefix,
-      ...(saysHow && { sentBy, notOfficial: longestReason }),
+      ...saysHow,
       // The card that a judgment to ask or a dry run gives has one more line; measure the longest.
       ...(this.deps.judge && { judgment: { send: false, reason: '字'.repeat(reasonLimit), dryRun: true, at: now } }),
     });
@@ -692,9 +692,9 @@ export class Messages {
   }
   // Throws changed, and brings the card of draft d of topic t up to date, unless d is still what the owner saw as version when they decided to
   // send it, or to change its text when sending is false. It can have become something else since: they sent another text from elsewhere, a
-  // send ended without an answer, or another account logged in, and Feishu may not have taken the card that says so. What names no version was
-  // drawn by a release that did not know them, or is a page that does not send it. The owner then saw the draft as it was drafted, on its way
-  // through the channel, and can send no other; the form that changes the text shows the way again.
+  // send ended without an answer, another account logged in, or a setting changed, and there may be no card yet that says so. What names no
+  // version was drawn by a release that did not know them, or is a page that does not send it. The owner then saw the draft as it was drafted,
+  // on its way through the channel, and can send no other; the form that changes the text shows the way again.
   checkShown(t: TopicRoute, d: Delivery, version: unknown, { sending = true } = {}): void {
     if (version === undefined) {
       const progress = this.progress(d);

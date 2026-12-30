@@ -26,6 +26,7 @@ import {
 import { FakeMessageApi, type Fault, type Person } from '../testing/fake-message-api.ts';
 import type { ButtonValue } from '../feishu/request-cards.ts';
 import type { Receipt } from '../feishu/outbound-cards.ts';
+import { ownSettings, type OwnKey } from '../settings/own-settings.ts';
 
 // Every sequence has a state directory of its own, less than a megabyte that goes with it. Its files are synced many times, which takes most
 // of the time on a disk.
@@ -91,13 +92,15 @@ const early: Early[] = [
 // A click of 发送: pick counts back from the newest of all that was ever shown, or from the oldest when it is negative, and text is what the
 // owner writes into a form or on the page.
 type Click = { on: 'card' | 'page'; pick: number; text?: number; unversioned?: true };
-// also is another click in the same moment, login a login that changes at that request to Feishu during the send, and hangs says that a request
-// without an end is still under way as the next thing happens; without it Bridge restarts then.
+// also is another click in the same moment, login a login that changes at that request to Feishu during the send, switched a setting that does,
+// and hangs says that a request without an end is still under way as the next thing happens; without it Bridge restarts then.
+type Switched = { key: OwnKey; to: 'on' | 'off' };
 type Send = Click & {
   do: 'send';
   outcome: Outcome;
   also?: Click;
   login?: { at: number; as: LoginName };
+  switched?: { at: number } & Switched;
   cardsFail?: true;
   hangs?: true;
 };
@@ -106,12 +109,14 @@ type Op =
   | { do: 'edit'; pick: number; unversioned?: true }
   | { do: 'drop' }
   | { do: 'login'; as: LoginName }
+  | ({ do: 'switch' } & Switched)
   // away says that the client of the machine with the channel is not back when Bridge is.
   | { do: 'restart'; away?: true }
   // A client comes with that channel. closed says that it only opens the docs of the messages that it sent itself.
   | { do: 'channel'; as: (typeof channels)[number]; closed?: true }
   | { do: 'wait'; minutes: number };
-type Sequence = { draft: number; first: LoginName; ops: Op[] };
+// off are the settings that are off when the draft is made.
+type Sequence = { draft: number; first: LoginName; off?: OwnKey[]; ops: Op[] };
 
 // A random number from 0 up to 1 that a seed repeats (mulberry32).
 function randomFrom(seed: number) {
@@ -143,6 +148,7 @@ function sequenceOf(seed: number): Sequence {
     ...(chance(0.1) && { unversioned: true }),
   });
   const someLogin = () => one(Object.keys(logins) as LoginName[]);
+  const switched = (): Switched => ({ key: one(ownSettings).key, to: one(['on', 'off'] as const) });
   // A quarter of the sequences never has a login.
   const never = chance(0.25);
   const op = (): Op => {
@@ -154,12 +160,14 @@ function sequenceOf(seed: number): Sequence {
         outcome: outcome(),
         ...(chance(0.15) && { also: click() }),
         ...(chance(0.1) && !never && { login: { at: below(8), as: someLogin() } }),
+        ...(chance(0.05) && { switched: { at: below(8), ...switched() } }),
         ...(chance(0.15) && { cardsFail: true }),
         ...(chance(0.3) && { hangs: true }),
       };
     if (n < 0.77) return { do: 'edit', pick: pick(), ...(chance(0.15) && { unversioned: true }) };
     if (n < 0.78) return { do: 'drop' };
-    if (n < 0.88) return { do: 'login', as: someLogin() };
+    if (n < 0.83) return { do: 'login', as: someLogin() };
+    if (n < 0.88) return { do: 'switch', ...switched() };
     if (n < 0.92) return { do: 'restart', ...(chance(0.4) && { away: true }) };
     if (n < 0.95) return { do: 'channel', as: one(channels), ...(chance(0.3) && { closed: true }) };
     return { do: 'wait', minutes: one([10, 50, 61]) };
@@ -168,6 +176,7 @@ function sequenceOf(seed: number): Sequence {
   return {
     draft,
     first: never ? 'none' : one(['me', 'me', 'me', 'wang', 'renewed', 'none']),
+    off: ownSettings.map(({ key }) => key).filter(() => chance(0.2)),
     ops,
   };
 }
@@ -302,20 +311,22 @@ const violated = (rule: string, detail: object): never => {
   throw new Violation(`${rule}: ${JSON.stringify(detail)}`);
 };
 
-async function run({ draft: which, first, ops }: Sequence): Promise<void> {
+async function run(sequence: Sequence): Promise<void> {
+  const { first, off = [] } = sequence;
   const after: (() => unknown)[] = [];
   const f = fixture(
     { after: (work: any) => void after.push(work) },
     { logins: logins[first] ? [logins[first]] : [], owners: [me, wang] },
   );
   try {
-    await runOn(f, { draft: which, first, ops });
+    for (const key of off) f.switch(key, 'off');
+    await runOn(f, sequence);
   } finally {
     for (const work of after) await work();
   }
 }
 
-async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promise<void> {
+async function runOn(f: Fixture, { draft: which, first, off = [], ops }: Sequence): Promise<void> {
   const drafted = drafts[which];
   const written = drafted.docs ? docTexts : plainTexts;
   const attach = drafted.old ? attachBeforeLogin(f) : f.attach;
@@ -357,12 +368,14 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     const page = item && pageSurface(item);
     if (page?.risk && !mayBeOut)
       violated('it says that something may have gone out, and nothing was asked for', { page });
+    if (page?.way === 'official' && !mayBeOut && !sent.length && !f.running.settings.isOn('official-send'))
+      violated('it says that it goes out by Feishu, which is switched off', { page });
     if (page && JSON.stringify(page) !== JSON.stringify(pages.at(-1))) pages.push(page);
     return page;
   };
+  const sent: Received[] = [];
   await look();
 
-  const sent: Received[] = [];
   let loggedIn = first;
   // Whether nothing keeps the channel from opening docs.
   let docsSurelyOpen = true;
@@ -436,7 +449,7 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     const now = logins[as];
     f.running.changeLogins(now ? [now] : []);
   };
-  const faultOf = (outcome: Outcome, login?: Send['login']) => {
+  const faultOf = (outcome: Outcome, { login, switched }: Pick<Send, 'login' | 'switched'> = {}) => {
     docsSurelyOpen = outcome === 'well' || outcome.at !== 'docs';
     f.channel.docsFault = docsSurelyOpen
       ? undefined
@@ -447,10 +460,13 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     let sends = 0;
     let steps = 0;
     f.feishu.fault = (step): Fault | undefined => {
-      if (login && steps++ === login.at) changeLogin(login.as);
+      const at = steps++;
+      if (at === login?.at) changeLogin(login.as);
+      if (at === switched?.at) f.switch(switched.key, switched.to);
       if (outcome === 'well') return undefined;
-      const { at, end } = outcome;
-      if (typeof at === 'number' ? step !== 'send' || sends++ !== at : !step.startsWith(at)) return undefined;
+      const { at: failing, end } = outcome;
+      const fails = typeof failing === 'number' ? step === 'send' && sends++ === failing : step.startsWith(failing);
+      if (!fails) return undefined;
       if (end === 'refused') return { status: 400, body: { code: 230020, msg: 'no' } };
       if (step === 'send') mayBeOut = true;
       return end;
@@ -522,7 +538,7 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     const pickFrom = (list: Surface[], pick: number) =>
       list.at(pick < 0 ? (-1 - pick) % list.length : -1 - (pick % list.length))!;
     if (op.do === 'send') {
-      faultOf(op.outcome, op.login);
+      faultOf(op.outcome, op);
       f.updates.fail = Boolean(op.cardsFail);
       const before = count();
       const causes = [op, ...(op.also ? [op.also] : [])].map(({ on, pick, text, unversioned }) => {
@@ -550,6 +566,8 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
       await f.flush();
     } else if (op.do === 'login') {
       changeLogin(op.as);
+    } else if (op.do === 'switch') {
+      f.switch(op.key, op.to);
     } else if (op.do === 'restart') {
       if (op.away) Object.assign(f.channel, { name: null, offline: true, opensDocsAt: true });
       await restart();
@@ -585,10 +603,15 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     await f.flush();
     if (await look()) violated('it cannot be ended', { page });
   }
-  if (first === 'none' && !ops.some((op) => op.do === 'login' || (op.do === 'send' && op.login))) {
-    if (f.feishu.steps.length) violated('Feishu was asked without a login', { steps: f.feishu.steps });
+  const neverLoggedIn = first === 'none' && !ops.some((op) => op.do === 'login' || (op.do === 'send' && op.login));
+  const switchedOn = (x?: Switched) => x?.key === 'official-send' && x.to === 'on';
+  const neverOn =
+    off.includes('official-send') &&
+    !ops.some((op) => (op.do === 'switch' && switchedOn(op)) || (op.do === 'send' && switchedOn(op.switched)));
+  if (neverLoggedIn || neverOn) {
+    if (f.feishu.steps.length) violated('Feishu was asked without a login or while off', { steps: f.feishu.steps });
     const asked = f.channel.asked.filter((x) => 'officialIds' in x.params);
-    if (asked.length) violated('the channel was asked for more without a login', { asked });
+    if (asked.length) violated('the channel was asked for more without a login or while off', { asked });
   }
 }
 
@@ -604,7 +627,7 @@ const failureOf = (sequence: Sequence) =>
 function* shorterThan({ ops, ...rest }: Sequence): Generator<Sequence> {
   for (const [i, op] of ops.entries()) {
     yield { ...rest, ops: ops.toSpliced(i, 1) };
-    for (const beside of ['also', 'login', 'cardsFail', 'hangs', 'unversioned', 'text', 'away', 'closed'])
+    for (const beside of ['also', 'login', 'switched', 'cardsFail', 'hangs', 'unversioned', 'text', 'away', 'closed'])
       if (beside in op) yield { ...rest, ops: ops.with(i, { ...op, [beside]: undefined }) };
   }
 }
@@ -728,6 +751,24 @@ const once: Record<string, Sequence> = {
     ops: [
       { ...card, outcome: { at: 'docs', end: 'stuck' } },
       { do: 'login', as: 'none' },
+      { ...card, outcome: well },
+    ],
+  },
+  'sending by Feishu is switched off between the card and the click': {
+    draft: 0,
+    first: 'me',
+    ops: [
+      { do: 'switch', key: 'official-send', to: 'off' },
+      { ...card, outcome: well },
+    ],
+  },
+  'sending by Feishu is switched off after a text without an answer': {
+    draft: 0,
+    first: 'me',
+    ops: [
+      { ...page, outcome: unanswered },
+      { do: 'switch', key: 'official-send', to: 'off' },
+      { do: 'restart' },
       { ...card, outcome: well },
     ],
   },

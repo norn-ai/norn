@@ -16,6 +16,11 @@ import { explained, label } from './send-words.ts';
 // other. When that fails nothing goes out: the owner confirmed another message than the channel would send (see ownerSink). The owner reads why a
 // draft goes through the channel when it would have gone by the official way otherwise; an app without a login, a draft that the judgment sent
 // and one that opens docs are the usual cases, and not worth a word.
+//
+// The owner can switch the official way off (the setting official-send). Then every app is as one without a login, and nothing but this module
+// knows of the setting. It is read anew each time that a way is found, so for a draft that waits a switch is what a login that ends or appears
+// is: the version of the draft changes, and its card has to be seen again (see Messages.checkShown). A draft that is under way keeps its way
+// (see boundRoute), and so does one that prepare works on.
 
 // Where a draft comes from: the app of its topic, if it is still there, whether the owner confirmed the draft rather than the judgment
 // sending it, and the message that it quotes.
@@ -30,6 +35,8 @@ type ByOfficial<W> = Extract<W, { by: 'official' }>;
 const lookupMs = 60000;
 
 type Deps = {
+  // Whether the owner has the official way switched on now.
+  officialSend: () => boolean;
   account: (a: App) => Account | undefined;
   lookup: OfficialLookup;
   messages: OwnerMessages;
@@ -43,9 +50,18 @@ export class Routes {
   constructor(deps: Deps) {
     this.#deps = deps;
   }
+  // The login of the owner to app, whether or not the official way is on: the card of a draft has to have room for what it says of it once the
+  // way is switched on (see Messages.cardFits).
+  login(app: App | undefined): Account | undefined {
+    return app && this.#deps.account(app);
+  }
+  // The account that can send for app by the official way as it is switched now.
+  #account(app: App | undefined): Account | undefined {
+    return this.#deps.officialSend() ? this.login(app) : undefined;
+  }
   // Whether a draft from a topic of app can go out by Feishu's own API at all: the owner is logged in to app, and that login works.
   open(app: App | undefined): boolean {
-    return Boolean(app && this.#deps.account(app)?.valid);
+    return Boolean(this.#account(app)?.valid);
   }
   // The way that draft takes when the owner sends it now, unless what the official way needs cannot be had (see prepare).
   expected(draft: Draft): Expected {
@@ -60,9 +76,9 @@ export class Routes {
   // The way of draft, provided that it is clear whom its text mentions.
   #asMentioned(draft: Draft): Expected {
     const { app } = draft;
-    const account = app && this.#deps.account(app);
+    const account = this.#account(app);
     // Each message that an app sends as the owner has to be confirmed by them.
-    if (!account || !draft.confirmed) return { by: 'channel' };
+    if (!app || !account || !draft.confirmed) return { by: 'channel' };
     const reason = this.#obstacle({ ...draft, app }, account);
     if (reason) return { by: 'channel', reason: explained(reason) };
     return {

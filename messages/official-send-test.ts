@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { OfficialIds, type Found } from './official-ids.ts';
 import { draftsOf } from './context.ts';
 import { coded } from '../testing/fixtures.ts';
+import { ownSettings } from '../settings/own-settings.ts';
 import {
   agentPrefix,
   appA,
@@ -1126,23 +1127,46 @@ test('a reason to go through the channel that is known beforehand is on the card
     assert.doesNotMatch(f.card(), /所有者通道|官方接口/);
   }
 });
-test('a text that is taken fits on its card with the longest reason to go through the channel', async (t) => {
-  const missing = Array.from({ length: 40 }, (_, i) => `im:message.some_permission_with_a_long_name_${i}`);
-  const f = fixture(t, { logins: [{ ...login(appA), missing: missing as never[] }] });
+// A login that cannot send, for the longest reason that a card says.
+const longReason = {
+  ...login(appA),
+  missing: Array.from({ length: 40 }, (_, i) => `im:message.some_permission_with_a_long_name_${i}`) as never[],
+};
+// Drafts replies as long as they are taken, and resolves to the longest one.
+async function longestReply(f: Fixture): Promise<string> {
   f.message('m1');
   await f.attach('m1');
   let [taken, refused] = [1, 30000];
+  let longest = '';
   while (refused - taken > 1) {
     const length = Math.floor((taken + refused) / 2);
-    const isTaken = await f.draft('reply', { messageId: 'm1', text: '长'.repeat(length) }).then(
-      () => true,
-      () => false,
-    );
-    if (isTaken) taken = length;
-    else refused = length;
+    const id = await f.draft('reply', { messageId: 'm1', text: '长'.repeat(length) }).catch(() => undefined);
+    if (id === undefined) refused = length;
+    else [taken, longest] = [length, id];
   }
-  assert.ok(taken > 1 && f.cards.every(fits));
+  assert.ok(longest);
+  return longest;
+}
+test('a text that is taken fits on its card with the longest reason to go through the channel', async (t) => {
+  const f = fixture(t, { logins: [longReason] });
+  await longestReply(f);
+  assert.ok(f.cards.every(fits));
   assert.ok(f.cards.every((card) => /发送走所有者通道：缺少权限/.test(JSON.stringify(card))));
+});
+test('a text that is taken fits on its card whatever is switched afterwards', async (t) => {
+  for (const key of ownSettings.map((x) => x.key))
+    for (const before of ['on', 'off'] as const) {
+      const f = fixture(t, { logins: [longReason] });
+      f.switch(key, before);
+      const id = await longestReply(f);
+      const topic = { ...f.store.data.topics[0], resident: false };
+      for (const official of ['on', 'off'] as const) {
+        f.switch('official-send', official);
+        await f.running.messages.draw(topic, f.deliveryOf(id), 'pending');
+        assert.equal(/缺少权限/.test(f.card()), official === 'on');
+        assert.ok(fits(newest(f)), `${key} was ${before}, official-send is ${official}`);
+      }
+    }
 });
 test('what the owner did not confirm goes through the channel, and nothing is said about it', async (t) => {
   const f = fixture(t, { judge: true });
@@ -1173,37 +1197,45 @@ test('a login that does not work any more sends through the channel and says so'
   await sendThroughChannel(g, late, /飞书登录已失效/);
   for (const x of [f, g]) assert.deepEqual([x.feishu.seen.length, x.channel.seen], [0, [agentPrefix + '正文']]);
 });
-test('without a login nothing is asked of Feishu and nothing is said about it', async (t) => {
-  const f = fixture(t, { logins: [] });
-  await inThread(f);
-  const id = await f.draft('reply', { messageId: 'm1', ...mention, attachments: files });
-  assert.doesNotMatch(f.card(), /官方|标明/);
-  assert.equal(await f.send(id), undefined);
-  assert.deepEqual(f.feishu.steps, []);
-  assert.doesNotMatch(f.card(), /官方|标明/);
-  assert.deepEqual(f.receipt(id), {
-    messageId: 'sent-1',
-    at: f.now(),
-    owner: '所有者',
-    threadRoot: 'root-1',
-    prefixed: true,
-    attachments: ['sent-2', 'sent-3'],
+for (const [name, logins] of [
+  ['without a login', []],
+  ['with official sending off', [login(appA)]],
+  ['with official sending off and a login that does not work any more', [login(appA, { invalid: true })]],
+] as const)
+  test(`${name} nothing is asked of Feishu and nothing is said about it`, async (t) => {
+    const f = fixture(t, { logins: [...logins] });
+    if (logins.length) f.switch('official-send', 'off');
+    await inThread(f);
+    const id = await f.draft('reply', { messageId: 'm1', ...mention, attachments: files });
+    assert.doesNotMatch(f.card(), /官方|标明/);
+    assert.equal(await f.send(id), undefined);
+    assert.deepEqual(f.feishu.steps, []);
+    assert.doesNotMatch(f.card(), /官方|标明/);
+    assert.deepEqual(f.receipt(id), {
+      messageId: 'sent-1',
+      at: f.now(),
+      owner: '所有者',
+      threadRoot: 'root-1',
+      prefixed: true,
+      attachments: ['sent-2', 'sent-3'],
+    });
+    assert.deepEqual(
+      f.channel.asked.map((x) => x.method),
+      ['ownerMessage', 'ownerReply', 'ownerImage', 'ownerFile'],
+    );
   });
-  assert.deepEqual(
-    f.channel.asked.map((x) => x.method),
-    ['ownerMessage', 'ownerReply', 'ownerImage', 'ownerFile'],
-  );
-});
 
 test('the channel is asked for the ids of the open platform only when the app of the topic has a login that works', async (t) => {
-  const cases: [string, Options['logins'], object][] = [
+  const cases: [string, Options['logins'], object, 'off'?][] = [
+    ['a login that works, with official sending off', [login(appA)], {}, 'off'],
     ['no login', [], {}],
     ['only another app has one', [login(appB)], {}],
     ['a login that does not work any more', [login(appA, { invalid: true })], {}],
     ['a login that works', [login(appA)], { officialIds: true }],
   ];
-  for (const [name, logins, more] of cases) {
+  for (const [name, logins, more, off] of cases) {
     const f = fixture(t, { logins });
+    if (off) f.switch('official-send', off);
     f.message('m1');
     await f.attach('m1');
     await f.draft('send', {});
@@ -1224,6 +1256,8 @@ const outdated = '内容或发送方式已经变了，请看最新的卡片';
 const newest = (f: Fixture) => f.cards.at(-1)!;
 type Change = {
   logins?: Options['logins'];
+  // What is so before the draft is made.
+  first?: (f: Fixture) => void;
   request?: object;
   given: (f: Fixture, id: string) => unknown;
   goes: string[];
@@ -1273,6 +1307,15 @@ const changes: Record<string, Change> = {
     given: (f) => f.running.changeLogins([login(appA)]),
     goes: ['正文'],
   },
+  'official sending was switched off': {
+    given: (f) => f.switch('official-send', 'off'),
+    goes: [agentPrefix + '正文'],
+  },
+  'official sending was switched on': {
+    first: (f) => f.switch('official-send', 'off'),
+    given: (f) => f.switch('official-send', 'on'),
+    goes: ['正文'],
+  },
   'the owner changed the text, which the channel refused': {
     logins: [],
     given: async (f, id) => {
@@ -1290,10 +1333,11 @@ const changes: Record<string, Change> = {
     goes: [agentPrefix + '正文'],
   },
 };
-for (const [name, { logins, request = {}, given, goes }] of Object.entries(changes))
+for (const [name, { logins, first, request = {}, given, goes }] of Object.entries(changes))
   for (const where of ['card', 'web page', 'form', 'button to edit'])
     test(`${name}: what the ${where} showed before does not send it, and what it shows then does`, async (t) => {
       const f = fixture(t, { logins });
+      first?.(f);
       const id = await f.draft('send', request);
       const { version } = (await f.running.messages.waitingDrafts()).items[0];
       const old = newest(f);
@@ -1319,6 +1363,56 @@ for (const [name, { logins, request = {}, given, goes }] of Object.entries(chang
       assert.equal(f.deliveryOf(id).state, 'delivered');
       assert.deepEqual([...f.feishu.contents(), ...f.channel.seen].slice(-goes.length), goes);
     });
+test('a draft of which something went out goes on by the same way whatever is switched, also after a restart', async (t) => {
+  const refusal = { status: 400, body: { code: 1 } };
+  // Feishu refuses the first attachment once, and everything goes by Feishu.
+  const f = fixture(t);
+  const official = await f.draft('send', { attachments: files });
+  f.feishu.fault = (step) => (step === 'send' && f.feishu.seen.length === 1 ? refusal : undefined);
+  await f.send(official);
+  f.feishu.fault = () => undefined;
+  f.switch('official-send', 'off');
+  await f.restart();
+  assert.match((await f.running.messages.waitingDrafts()).items[0].notes![0], /飞书会标明由 机器人 A 发送/);
+  assert.equal(await f.send(official), undefined);
+  assert.deepEqual(f.feishu.contents(), ['正文', 'image_key', 'file_key']);
+  nothingBy(f, 'channel');
+  // The channel refuses it once, and everything goes through the channel.
+  const g = fixture(t);
+  g.switch('official-send', 'off');
+  const byChannel = await g.draft('send', { attachments: files });
+  g.channel.fault = (index) => (index === 1 ? { error: coded('channel_refused', 'no'), received: false } : undefined);
+  await g.send(byChannel);
+  g.switch('official-send', 'on');
+  await g.restart();
+  assert.equal(await g.send(byChannel), undefined);
+  assert.deepEqual(g.channel.seen, [agentPrefix + '正文', '截图.png', '季度报告.pdf']);
+  nothingBy(g, 'official');
+});
+test('a text that Feishu may have sent is sent again by Feishu under the same id after official sending was switched off', async (t) => {
+  const f = fixture(t);
+  const id = await f.draft('send', {});
+  f.feishu.fault = (step) => (step === 'send' ? 'unanswered' : undefined);
+  assert.match((await f.send(id))!, unsure);
+  f.feishu.fault = () => undefined;
+  f.switch('official-send', 'off');
+  await f.restart();
+  assert.equal(await f.send(id), undefined);
+  // Feishu takes both for one message.
+  assert.deepEqual(f.feishu.contents(), ['正文']);
+  nothingBy(f, 'channel');
+});
+test('a draft that is under way as official sending is switched off goes out as its card said', async (t) => {
+  const f = fixture(t);
+  const id = await f.draft('send', { attachments: files });
+  f.feishu.fault = (step) => {
+    if (step.startsWith('upload')) f.switch('official-send', 'off');
+    return undefined;
+  };
+  assert.equal(await f.send(id), undefined);
+  assert.deepEqual(f.feishu.contents(), ['正文', 'image_key', 'file_key']);
+  nothingBy(f, 'channel');
+});
 test('a text that is changed and changed back is not what a card showed before, which may have gone out once', async (t) => {
   const f = fixture(t, { logins: [] });
   const id = await f.draft('send', { text: '甲' });

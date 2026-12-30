@@ -2097,6 +2097,7 @@ const unaskedMessages = new OwnerMessages({
 });
 export const noLogins = {
   routes: new Routes({
+    officialSend: () => true,
     account: () => undefined,
     lookup: new OfficialLookup({
       ids: new OfficialIds(':memory:'),
