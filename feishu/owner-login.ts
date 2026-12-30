@@ -193,6 +193,12 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     const login = this.logins.get(a.id);
     if (login && matches(login, a)) return summary(login);
   }
+  // The login of a with the open_id of its account, for control-plane senders, which have to go on as the same account (see official-way.ts).
+  // accessToken gives the token of the account that this gives at the same moment, or rejects when another one logged in meanwhile.
+  account(a: App) {
+    const login = this.logins.get(a.id);
+    if (login && matches(login, a)) return { ...summary(login), openId: login.openId };
+  }
   private forgetFlow(id: string) {
     if (this.current?.view.appId !== id) return;
     this.cancel(this.current.view.id);

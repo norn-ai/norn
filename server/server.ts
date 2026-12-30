@@ -218,7 +218,7 @@ const prefix = agentPrefixFrom(process.env);
 // Whether drafts wait for a judge's judgment before they go to the owner, and how long (see judgeFrom); a bad value stops Bridge from starting.
 const judge = judgeFrom(process.env);
 // Sending as the owner by Feishu's own API, with the login of the owner to the app of a topic (see routes.ts).
-const ownerLogin = (a: App) => platforms.ownerLogins.summary(a);
+const ownerAccount = (a: App) => platforms.ownerLogins.account(a);
 const ownerMessages = new OwnerMessages({
   fetch: (...args) => platforms.fetch(...args),
   token: (a) => platforms.ownerLogins.accessToken(a.id),
@@ -226,7 +226,7 @@ const ownerMessages = new OwnerMessages({
   request: (...args) => platforms.request(...args),
 });
 const routes = new Routes({
-  login: ownerLogin,
+  account: ownerAccount,
   lookup: new OfficialLookup({ ids: new OfficialIds(path.join(dir, 'tasks.db')), channel, messages: ownerMessages }),
   messages: ownerMessages,
   outbox,
@@ -246,7 +246,7 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
       originOf: (id) => messages.originOf(id),
       now: Date.now,
       channel: { owner, channelOps: ownerChannel(call) },
-      official: { app: (id) => platforms.app(id), login: ownerLogin, messages: ownerMessages },
+      official: { app: (id) => platforms.app(id), account: ownerAccount, messages: ownerMessages },
     }),
     [threadSinkName]: threadSink({
       store: store.topics,

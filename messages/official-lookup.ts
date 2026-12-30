@@ -96,17 +96,14 @@ export class OfficialLookup {
     if (sender?.id && sender.id_type === 'open_id' && sender.sender_type === 'user')
       this.#record(app, 'user', quoted.sender.id, sender.id, 'sender');
   }
-  // The person whom the draft answers and has to mention besides (see senderToMention), once place found the message. The owner who is logged
-  // in is not mentioned in a reply to their own message.
-  async answered(wanted: Wanted, signal: AbortSignal): Promise<Somebody | undefined> {
-    const { app } = wanted;
+  // The person whom the draft answers and has to mention besides (see senderToMention), once place found the message. The account that sends
+  // the reply is not mentioned in one to its own message.
+  answered(wanted: Wanted, account: string): Somebody | undefined {
     const sender = senderToMention(wanted);
     if (!sender) return undefined;
-    const openId = this.#known(app, 'user', sender.id);
+    const openId = this.#known(wanted.app, 'user', sender.id);
     if (!openId) throw Error('飞书官方接口没有给出被引用消息的发送人（可能是机器人），不能 @ 对方');
-    // Only an owner of the app can be logged in to it.
-    if (app.allowedUsers.includes(openId) && openId === (await this.#messages.account(app, signal))) return undefined;
-    return { id: openId, name: sender.name };
+    return openId === account ? undefined : { id: openId, name: sender.name };
   }
   // The people whom the draft mentions, with their open_id. Who is not known yet is looked for by the name in the text among the members of
   // the chat, for this draft only.

@@ -117,10 +117,6 @@ export class FakeMessageApi {
       new Headers(init.headers).get('authorization') ?? '',
     )?.[1];
     if (!app) return Promise.resolve({ status: 400, body: { code: 99991668, msg: 'Invalid access token' } });
-    if (pathname === '/open-apis/authen/v1/user_info')
-      return this.step('me', () =>
-        ok({ open_id: FakeMessageApi.openId({ id: app }, { name: '所有者', id: 'owner' }) }),
-      );
     const members = /^\/open-apis\/im\/v1\/chats\/([^/]+)\/members$/.exec(pathname);
     if (members)
       return this.step('members', () => {

@@ -3,7 +3,7 @@ import { openPlatformUrl } from './auth-http.ts';
 import { mentionsIn } from './draft-mentions.ts';
 import { linksIn } from './outbound-cards.ts';
 import { clip } from './request-cards.ts';
-import type { App } from './contracts.ts';
+import type { App, OwnerLogin } from './contracts.ts';
 import type { Platforms } from './platform.ts';
 
 // Feishu's message API as the owner of an app uses it with their login (see OwnerLogins): reading the messages and the members of a chat, to
@@ -22,6 +22,8 @@ export type OfficialMessage = {
 export type Place = { chatId: string; replyTo?: string; thread?: true };
 // A person: their open_id for the app, and their name.
 export type Somebody = { id: string; name: string };
+// The account that is logged in to an app, by its open_id there, and whether its login works.
+export type Account = OwnerLogin & { openId: string };
 export type OutgoingMessage = { msg_type: 'post' | 'image' | 'file'; content: object };
 
 // A call that ended without telling whether Feishu carried it out. Every other failure says that it did not.
@@ -50,12 +52,6 @@ export class OwnerMessages {
   }
   token(a: App): Promise<string> {
     return this.#deps.token(a);
-  }
-  // The open_id of the account that is logged in.
-  async account(a: App, signal: AbortSignal): Promise<string> {
-    const { open_id } = await this.#call(a, await this.#deps.token(a), '/authen/v1/user_info', readMs, { signal });
-    if (typeof open_id !== 'string' || !open_id) throw Error('飞书没有给出登录账号的 ID');
-    return open_id;
   }
   // The messages of the chat that were sent in the second of the time at (ms). Replies inside a thread are not among them.
   async messagesAt(a: App, chatId: string, at: number, signal: AbortSignal): Promise<OfficialMessage[]> {

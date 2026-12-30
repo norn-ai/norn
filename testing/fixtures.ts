@@ -2053,10 +2053,10 @@ const unaskedMessages = new OwnerMessages({
 });
 export const noLogins = {
   routes: new Routes({
-    login: () => undefined,
+    account: () => undefined,
     lookup: new OfficialLookup({ ids: new OfficialIds(':memory:'), channel: unasked, messages: unaskedMessages }),
     messages: unaskedMessages,
     outbox: { read: unasked },
   }),
-  official: { app: unasked, login: () => undefined, messages: unaskedMessages },
+  official: { app: unasked, account: () => undefined, messages: unaskedMessages },
 };

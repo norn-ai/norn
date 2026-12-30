@@ -1,8 +1,8 @@
 import { fits } from '../feishu/message-cards.ts';
 import { postOf } from '../feishu/owner-messages.ts';
-import type { App, OwnerLogin } from '../feishu/contracts.ts';
+import type { App } from '../feishu/contracts.ts';
 import type { Address, Attachment, Body } from '../feishu/outbound-cards.ts';
-import type { OwnerMessages } from '../feishu/owner-messages.ts';
+import type { Account, OwnerMessages } from '../feishu/owner-messages.ts';
 import type { OwnerMessage } from '../capabilities/owner-channel.ts';
 import { senderToMention } from '../feishu/draft-mentions.ts';
 import type { OfficialLookup } from './official-lookup.ts';
@@ -26,7 +26,7 @@ export type Expected = { by: 'channel'; reason?: string } | { by: 'official'; ap
 const lookupMs = 60000;
 
 type Deps = {
-  login: (a: App) => OwnerLogin | undefined;
+  account: (a: App) => Account | undefined;
   lookup: OfficialLookup;
   messages: OwnerMessages;
   outbox: Pick<Outbox, 'read'>;
@@ -40,14 +40,14 @@ export class Routes {
   // The way that draft will probably take, as far as that shows without asking Feishu.
   expected(draft: Draft): Expected {
     const { app } = draft;
-    const login = app && this.#deps.login(app);
+    const account = app && this.#deps.account(app);
     // Each message that an app sends as the owner has to be confirmed by them, and only the channel opens docs, by its own ids.
-    if (!login || !draft.confirmed || draft.body.docAccess) return { by: 'channel' };
-    const reason = this.#obstacle({ ...draft, app }, login);
+    if (!account || !draft.confirmed || draft.body.docAccess) return { by: 'channel' };
+    const reason = this.#obstacle({ ...draft, app }, account);
     return reason ? { by: 'channel', reason: explained(reason) } : { by: 'official', appName: app.name };
   }
-  #obstacle(draft: Draft & { app: App }, login: OwnerLogin): string | undefined {
-    if (!login.valid) return login.reason;
+  #obstacle(draft: Draft & { app: App }, account: Account): string | undefined {
+    if (!account.valid) return account.reason;
     const { text, mentions } = draft.body;
     // The people are not known yet, but every open_id is as long as this one.
     const known = ({ name }: { name: string }) => ({ id: 'ou_' + '0'.repeat(32), name });
@@ -61,19 +61,21 @@ export class Routes {
     const expected = this.expected(draft);
     if (expected.by === 'channel') return expected;
     const app = draft.app!;
-    const { lookup, messages, login } = this.#deps;
+    const { lookup, messages } = this.#deps;
+    // As whom the draft goes out is settled before anything is waited for: the owner confirmed it for the account of this moment.
+    const account = this.#deps.account(app)!;
     try {
       // A login that cannot be renewed any more only shows now.
       await messages.token(app);
-      const owner = login(app)!.name;
       const signal = AbortSignal.timeout(lookupMs);
       const wanted = { ...draft, app };
       const place = await lookup.place(wanted, signal);
       const people = await lookup.people(wanted, place.chatId, signal);
-      const answered = await lookup.answered(wanted, signal);
+      const answered = lookup.answered(wanted, account.openId);
       const keys: Record<string, string> = {};
       for (const a of draft.body.attachments ?? []) keys[a.id] = await this.#upload(app, a);
-      return { ...expected, app: app.id, owner, place, people, ...(answered && { answered }), keys };
+      const as = { id: account.openId, name: account.name };
+      return { ...expected, app: app.id, account: as, place, people, ...(answered && { answered }), keys };
     } catch (e) {
       return { by: 'channel', reason: explained(e?.message) || '未知错误' };
     }

@@ -127,7 +127,12 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
   const told: string[] = [];
   const outbox = new Outbox(path.join(dir, 'outbox'));
   const open = () => {
-    const ownerLogins = new OwnerLogins(store.feishu, feishu.fetch);
+    let ownerLogins = new OwnerLogins(store.feishu, feishu.fetch);
+    // Somebody logs in or out while Bridge runs.
+    const changeLogins = (list: object[]) => {
+      saveLogins(list);
+      ownerLogins = new OwnerLogins(store.feishu, feishu.fetch);
+    };
     const official = new OwnerMessages({
       fetch: feishu.fetch,
       token: (a) => ownerLogins.accessToken(a.id),
@@ -136,7 +141,7 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
     });
     const ids = new OfficialIds(file);
     const routes = new Routes({
-      login: (a) => ownerLogins.summary(a),
+      account: (a) => ownerLogins.account(a),
       lookup: new OfficialLookup({ ids, channel: () => 'fake-chat', messages: official }),
       messages: official,
       outbox,
@@ -151,7 +156,7 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
           originOf: (id) => messages.originOf(id),
           now: () => clock,
           channel: { owner: () => machine, channelOps: ownerChannel(call) },
-          official: { app, login: (a) => ownerLogins.summary(a), messages: official },
+          official: { app, account: (a) => ownerLogins.account(a), messages: official },
         }),
       },
       policy: { deliver: () => 'approve', end: () => 'allow' },
@@ -183,7 +188,7 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
       routes,
       now: () => clock,
     });
-    return { tasks, judgments, messages, ids, ownerLogins };
+    return { tasks, judgments, messages, ids, changeLogins };
   };
   let running = open();
   t.after(async () => {
@@ -701,7 +706,7 @@ test('wherever a send is cut, sending again sends only the rest and by the same 
   const { steps } = whole.f.feishu;
   assert.deepEqual(
     new Set(steps),
-    new Set(['renew', 'list chat', 'list thread', 'members', 'me', 'upload image', 'upload file', 'send']),
+    new Set(['renew', 'list chat', 'list thread', 'members', 'upload image', 'upload file', 'send']),
   );
   assert.equal(steps.indexOf('send'), steps.length - 3, 'everything is found and uploaded before the first message');
   const faults: Fault[] = ['lost', 'unanswered', 'stuck', 'stuckAfter', { status: 500, body: { code: 1, msg: 'x' } }];
@@ -854,17 +859,43 @@ test('a refusal does not move a draft to the channel when a text of it may have 
   assert.deepEqual(f.feishu.contents(), ['正文', '改过的']);
   nothingBy(f, 'channel');
 });
-test('the rest of a draft does not go out as another account than its text', async (t) => {
+test('the rest of a draft goes out as the account that sent its text, whatever the accounts are called', async (t) => {
+  for (const cut of ['refused', 'unanswered']) {
+    const f = fixture(t);
+    const id = await f.draft('send', { attachments: files });
+    let sends = 0;
+    f.feishu.fault = (step) =>
+      step !== 'send' || ++sends !== (cut === 'refused' ? 2 : 1)
+        ? undefined
+        : cut === 'refused'
+          ? { status: 400, body: { code: 1, msg: 'x' } }
+          : 'unanswered';
+    await f.send(id);
+    for (const name of ['另一位所有者', '所有者']) {
+      f.saveLogins([{ ...login(appA), name, openId: appA.allowedUsers[1] }]);
+      await f.restart();
+      const failure = await f.send(id);
+      assert.ok(failure!.includes(`要以 所有者 的身份发送，现在登录的是另一个账号 ${name}`), failure);
+      assert.equal(f.feishu.seen.length, 1);
+    }
+    // The same account under another name, which logged in again and whose token has to be renewed.
+    f.saveLogins([{ ...login(appA, { expired: true }), name: '改过的名字', authorizedAt: Date.now() }]);
+    await f.restart();
+    assert.equal(await f.send(id), undefined);
+    assert.deepEqual(f.feishu.contents(), ['正文', 'image_key', 'file_key']);
+    nothingBy(f, 'channel');
+  }
+});
+test('a draft whose people were found for one account does not go out as another that logged in meanwhile', async (t) => {
   const f = fixture(t);
   const id = await f.draft('send', { attachments: files });
-  let sends = 0;
-  f.feishu.fault = (step) =>
-    step === 'send' && ++sends === 2 ? { status: 400, body: { code: 1, msg: 'x' } } : undefined;
-  await f.send(id);
-  f.saveLogins([{ ...login(appA), name: '另一位所有者' }]);
-  await f.restart();
-  assert.match((await f.send(id))!, /以 所有者 的身份.*另一位所有者/);
-  assert.equal(f.feishu.seen.length, 1);
+  f.feishu.fault = (step) => {
+    if (step === 'upload file') f.running.changeLogins([{ ...login(appA), openId: appA.allowedUsers[1] }]);
+    return undefined;
+  };
+  assert.match((await f.send(id))!, /另一个账号/);
+  nothingBy(f, 'official');
+  nothingBy(f, 'channel');
 });
 test('a send that Bridge began by the channel before it knew another way goes on by the channel', async (t) => {
   const f = fixture(t);
@@ -1024,7 +1055,7 @@ test('what was found once is never changed, and belongs to one app and one chann
 test('no credential reaches the log, a card, the agent, a machine or any record but that of the login', async (t) => {
   const secret = /private-(access|refresh|secret)|u-7f1bcd/;
   const leak = 'refused {request} and private-secret-a, not u-7f1bcd13fc57d46bac21793a18e560cafe';
-  for (const step of ['list chat', 'members', 'me', 'upload image', 'upload file', 'send', 'renew'])
+  for (const step of ['list chat', 'members', 'upload image', 'upload file', 'send', 'renew'])
     for (const status of [400, 500]) {
       const { f, id } = await everything(t);
       f.feishu.fault = (name) => (name === step ? { status, body: { code: 99, msg: leak, error: leak } } : undefined);
