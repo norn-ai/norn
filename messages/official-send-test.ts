@@ -488,19 +488,20 @@ for (const [name, { reason, op = 'send', request, given }] of Object.entries(unm
     assert.doesNotMatch(f.card(), /飞书会标明/);
   });
 
-test('what the owner did not confirm, and what needs the message id of the channel, goes through the channel with the reason', async (t) => {
+test('what the owner did not confirm, and what needs the message id of the channel, goes through the channel, and nothing is said about it', async (t) => {
   const f = fixture(t, { judge: true });
   const judged = await f.draft('send', {});
   await f.running.messages.judge(judged, { send: true, reason: '只是进度', dryRun: false });
   await f.flush();
-  assert.match(f.receipt(judged).notOfficial!, /助手判断后直接发出/);
-  assert.match(f.card(), /没有走飞书官方接口：助手判断后直接发出/);
+  assert.equal(f.receipt(judged).notOfficial, undefined);
+  assert.doesNotMatch(f.card(), /官方接口|标明/);
   const asked = await f.draft('send', { text: '见 https://example.com/doc', docAccess: 'view' });
   await f.running.messages.judge(asked, { send: false, reason: '要问', dryRun: false });
   assert.match(f.card(), /【Agent 消息】见/);
   assert.doesNotMatch(f.card(), /官方接口|标明/);
   await f.send(asked);
-  assert.match(f.receipt(asked).notOfficial!, /文档权限/);
+  assert.equal(f.receipt(asked).notOfficial, undefined);
+  assert.doesNotMatch(f.card(), /官方接口|标明/);
   assert.equal(f.channel.asked.at(-1)!.method, 'ownerDocAccess');
   nothingBy(f, 'official');
   assert.deepEqual(f.feishu.steps, []);

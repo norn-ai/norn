@@ -11,7 +11,8 @@ import { explained, label } from './send-words.ts';
 // Which way a draft goes out: by Feishu's own API with the owner's login to the app of the topic, or through the owner channel. It is chosen
 // once, before anything of the draft goes out, and everything that the official way needs is found and uploaded by then, so that a draft
 // never goes out half by one way and half by the other. Whatever stands in the way of the official one sends the whole draft through the
-// channel, with the reason for the owner; only an app without a login is not worth a word.
+// channel. The owner reads the reason when the draft would have gone by the official way otherwise; an app without a login, a draft that the
+// judgment sent and one that opens docs are the usual cases, and not worth a word.
 
 // Where a draft comes from: the app of its topic, if it is still there, whether the owner confirmed the draft rather than the judgment
 // sending it, and the message that it quotes.
@@ -39,13 +40,12 @@ export class Routes {
   expected(draft: Draft): Expected {
     const { app } = draft;
     const login = app && this.#deps.login(app);
-    if (!login) return { by: 'channel' };
+    // Each message that an app sends as the owner has to be confirmed by them, and only the channel opens docs, by its own ids.
+    if (!login || !draft.confirmed || draft.body.docAccess) return { by: 'channel' };
     const reason = this.#obstacle({ ...draft, app }, login);
     return reason ? { by: 'channel', reason: explained(reason) } : { by: 'official', appName: app.name };
   }
   #obstacle(draft: Draft & { app: App }, login: OwnerLogin): string | undefined {
-    if (!draft.confirmed) return '助手判断后直接发出的消息走所有者通道';
-    if (draft.body.docAccess) return '要开放文档权限的消息走所有者通道';
     if (!login.valid) return login.reason;
     const { text, mentions } = draft.body;
     // The people are not known yet, but every open_id is as long as this one.
