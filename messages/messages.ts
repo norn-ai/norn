@@ -482,7 +482,7 @@ export class Messages {
         // Once the owner decided on the web page meanwhile, the draft stands as they decided, and its agent has nothing to draft again.
         if (this.recorded(r)?.state !== 'awaiting') return;
         this.refused.set(d.id, brief(e));
-        await this.deps.tasks.decide(d.id, false, undefined, cardRefusedNote);
+        await this.deps.tasks.decide(d.id, false, cardRefusedNote);
       }
     } else if (r.type === 'delivery.delivered') {
       this.store.log('消息', `以 ${(d.receipt as Receipt).owner} 的身份发到 ${to.chatName}：${clip(text, 40)}`);
@@ -1014,15 +1014,16 @@ export class Messages {
   async settle(id: string, approve: boolean, text: unknown, note?: string): Promise<Delivery> {
     const { tasks } = this.deps;
     const { delivery: d } = this.waiting(id);
-    const body = approve && text !== undefined ? this.rewritten(d, text) : undefined;
+    const body = approve && text !== undefined ? this.rewritten(d, text) : d.body;
     this.editing.delete(id);
     try {
       if (d.state === 'failed') await tasks.retry(id);
-      const { key } = d;
-      const decided = tasks.decide(id, approve, body, note);
-      // A changed text goes out under a key of its own.
-      if (tasks.delivery(id)!.key !== key) this.deps.outbox.remove([], [key]);
-      return await decided;
+      if (body !== d.body) {
+        tasks.revise(id, body);
+        // The new text goes out under a key of its own.
+        this.deps.outbox.remove([], [d.key]);
+      }
+      return await tasks.decide(id, approve, note);
     } catch (e) {
       // Another decision came first while the failed draft was put back.
       if (e.code === 'bad_state' || e.code === 'ended') throw refused('settled', '这条草稿已经处理过');

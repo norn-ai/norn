@@ -25,8 +25,6 @@ export type Options = { sinks: Record<string, Sink>; policy: Policy; now: () => 
 const fail = (code: string, message: string) => Object.assign(Error(message), { code });
 // The message of anything thrown, for a delivery's error.
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
-// Whether two contents are equal as JSON.
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 // A registered observer: its handler and whether a drain of the journal is running for it.
 type Observer = { name: string; handler: Handler; running: Promise<void> | null };
 
@@ -210,25 +208,36 @@ export class Tasks {
     };
     return this.#route(d, task, output);
   }
-  // Settle a delivery that awaits approval. A body that differs from the current one replaces it under a new key.
-  async decide(deliveryId: string, approve: boolean, body?: unknown, note?: string): Promise<Delivery> {
+  // A delivery of an open task that awaits approval.
+  #awaiting(deliveryId: string): Delivery {
     const d = this.#delivery(deliveryId);
     this.#open(d.task);
     if (d.state !== 'awaiting') throw fail('bad_state', '这个交付不在等待批准：' + d.state);
-    const data = { decision: approve ? 'approved' : 'rejected', ...(note !== undefined && { note }) };
-    if (!approve) return this.#enter(d, 'rejected', data);
-    if (body !== undefined && !same(body, d.body)) {
+    return d;
+  }
+  // Change what a delivery that awaits approval hands over. It gets a new key with the new body, since a sink takes the same key for the same
+  // thing.
+  revise(deliveryId: string, body: unknown): Delivery {
+    return this.#tx(() => {
+      const d = this.#awaiting(deliveryId);
       d.body = body;
       d.key = randomUUID();
-    }
+      this.#store.saveDelivery(d);
+      this.#log(d.task, 'delivery.revised', { delivery: d.id, output: d.output, target: d.target });
+      return d;
+    });
+  }
+  // Settle a delivery that awaits approval.
+  async decide(deliveryId: string, approve: boolean, note?: string): Promise<Delivery> {
+    const d = this.#awaiting(deliveryId);
+    const data = { decision: approve ? 'approved' : 'rejected', ...(note !== undefined && { note }) };
+    if (!approve) return this.#enter(d, 'rejected', data);
     return this.#transmit(this.#enter(d, 'sending', data));
   }
   // Take back a delivery that awaits approval, for the task that made it: it ends rejected, as a rejecting decision leaves it, so that there
   // is one state of an output that was not handed over, and the journal records the decision as withdrawn.
   withdraw(deliveryId: string, note?: string): Delivery {
-    const d = this.#delivery(deliveryId);
-    this.#open(d.task);
-    if (d.state !== 'awaiting') throw fail('bad_state', '这个交付不在等待批准：' + d.state);
+    const d = this.#awaiting(deliveryId);
     return this.#enter(d, 'rejected', { decision: 'withdrawn', ...(note !== undefined && { note }) });
   }
   // Try a failed delivery again with its key, through the policy.

@@ -143,7 +143,7 @@ test('approve waits for decide; approving sends, rejecting records the decision 
   const d = await tasks.deliver(o.id, { sink: 's1', to: 'r' });
   assert.equal(d.state, 'awaiting');
   assert.equal(s1.calls.length, 0);
-  const ok = await tasks.decide(d.id, true, undefined, 'fine');
+  const ok = await tasks.decide(d.id, true, 'fine');
   assert.equal(ok.state, 'delivered');
   assert.equal(s1.calls[0]!.key, d.key);
   assert.equal(s1.calls[0]!.body, 'x');
@@ -154,7 +154,7 @@ test('approve waits for decide; approving sends, rejecting records the decision 
   await assert.rejects(tasks.decide(d.id, true), code('bad_state'));
   const o2 = tasks.addOutput(t.id, 'y'),
     d2 = await tasks.deliver(o2.id, { sink: 's1', to: 'r' });
-  const no = await tasks.decide(d2.id, false, undefined, 'not this');
+  const no = await tasks.decide(d2.id, false, 'not this');
   assert.equal(no.state, 'rejected');
   assert.equal(s1.calls.length, 1);
   assert.deepEqual(tasks.journal(t.id).at(-1)!.data.note, 'not this');
@@ -194,20 +194,21 @@ test('withdraw takes back an awaiting delivery as rejected, journals it as withd
   assert.throws(() => tasks.withdraw(late.id), code('ended'));
 });
 
-test('approving with a changed body replaces the body and the key; the same body keeps the key', async () => {
+test('a revised delivery goes out with the new body under a new key, once it is approved', async () => {
   const { tasks, s1, policy } = fixture();
   policy.deliveries.s1 = 'approve';
   const t = tasks.create('g'),
     o = tasks.addOutput(t.id, { text: 'draft' });
   const d = await tasks.deliver(o.id, { sink: 's1', to: 'r' });
-  const e = await tasks.decide(d.id, true, { text: 'edited' });
-  assert.deepEqual(e.body, { text: 'edited' });
-  assert.notEqual(e.key, d.key);
-  assert.deepEqual(s1.calls[0], { to: 'r', body: { text: 'edited' }, key: e.key });
-  const o2 = tasks.addOutput(t.id, { text: 'same' }),
-    d2 = await tasks.deliver(o2.id, { sink: 's1', to: 'r' });
-  const e2 = await tasks.decide(d2.id, true, { text: 'same' });
-  assert.equal(e2.key, d2.key);
+  const revised = tasks.revise(d.id, { text: 'edited' });
+  assert.deepEqual([revised.state, revised.body], ['awaiting', { text: 'edited' }]);
+  assert.notEqual(revised.key, d.key);
+  assert.deepEqual(tasks.delivery(d.id), revised);
+  assert.deepEqual(s1.calls, []);
+  assert.equal(tasks.journal(t.id).at(-1)!.type, 'delivery.revised');
+  await tasks.decide(d.id, true);
+  assert.deepEqual(s1.calls, [{ to: 'r', body: { text: 'edited' }, key: revised.key }]);
+  assert.throws(() => tasks.revise(d.id, { text: 'late' }), code('bad_state'));
 });
 
 test('retry reuses the key, goes through the policy again and only applies to failed deliveries', async () => {
@@ -313,7 +314,8 @@ test('a task-to-task delivery that needs approval waits, then delivers on approv
   const d = await tasks.deliver(o.id, { task: a.id });
   assert.equal(d.state, 'awaiting');
   assert.equal(tasks.get(a.id).inputs.length, 0);
-  assert.equal((await tasks.decide(d.id, true, 'edited')).state, 'delivered');
+  tasks.revise(d.id, 'edited');
+  assert.equal((await tasks.decide(d.id, true)).state, 'delivered');
   assert.deepEqual(
     tasks.get(a.id).inputs.map((i) => i.body),
     ['edited'],
@@ -521,7 +523,8 @@ test('scenario: a request is answered through a sink that needs approval, then c
   const o = tasks.addOutput(t.id, 'x is 1');
   const d = await tasks.deliver(o.id, { sink: 's1', to: { room: 'r1' } });
   assert.equal(d.state, 'awaiting');
-  await tasks.decide(d.id, true, 'x is one');
+  tasks.revise(d.id, 'x is one');
+  await tasks.decide(d.id, true);
   assert.equal(s1.calls[0]!.body, 'x is one');
   tasks.addInput(t.id, 'thanks', 'src:2');
   tasks.end(t.id, 'achieved', 'p1 acknowledged');
