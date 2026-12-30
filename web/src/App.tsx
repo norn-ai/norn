@@ -25,6 +25,7 @@ import { PlatformsPage } from './pages/PlatformsPage.tsx';
 import { ProjectsPage } from './pages/ProjectsPage.tsx';
 import { SchedulesPage } from './pages/SchedulesPage.tsx';
 import { SessionsPage } from './pages/SessionsPage.tsx';
+import { SettingsPage } from './pages/SettingsPage.tsx';
 import { SkillsPage } from './pages/SkillsPage.tsx';
 import { useBridge } from './useBridge.ts';
 
@@ -287,7 +288,7 @@ export function App() {
   if (!authed) return <LoginPage onLogin={refresh} />;
 
   const info = pageInfo[page];
-  const isSplit = page !== 'logs';
+  const isSplit = page !== 'logs' && page !== 'settings';
   const pageProps: PageProps = {
     state,
     refresh,
@@ -341,6 +342,7 @@ export function App() {
               <div className="content">
                 <PageHeading info={info} />
                 {page === 'logs' && <LogsPage state={state} />}
+                {page === 'settings' && <SettingsPage toast={showToast} />}
               </div>
             </div>
           )}

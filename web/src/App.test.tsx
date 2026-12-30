@@ -169,7 +169,7 @@ test('the sidebar groups the pages into connections, work configuration and what
   ]);
   expect(groups).toEqual([
     ['连接管理', ['平台连接2', '机器连接5', '会话绑定1']],
-    ['工作配置', ['项目2', 'Agent 配置2', 'Skills2', '知识库']],
+    ['工作配置', ['项目2', 'Agent 配置2', 'Skills2', '知识库', '设置']],
     ['运行情况', ['会话2', '自动化任务0', '接口运行', '连接日志']],
   ]);
 });

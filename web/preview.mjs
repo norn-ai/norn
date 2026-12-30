@@ -1910,12 +1910,59 @@ function createPreviewGraph() {
 
   return { nodes, getRoots, getTree };
 }
+function createPreviewSettings(baseTime) {
+  return [
+    {
+      key: 'official-send',
+      name: '经飞书官方接口发送',
+      about:
+        '打开时，在卡片或网页上确认过的消息经飞书官方接口以本人身份发送，飞书会标明由哪个应用发送；应用没有登录时仍走所有者通道。关闭后，所有消息都走所有者通道，和没有登录时一样。',
+      values: [
+        { value: 'on', label: '打开' },
+        { value: 'off', label: '关闭' },
+      ],
+      default: 'on',
+      value: 'on',
+      source: 'norn',
+    },
+    {
+      key: 'agent-prefix',
+      name: '消息开头加【Agent 消息】',
+      about:
+        '打开时，经所有者通道发送的消息以「【Agent 消息】」开头，收到的人能看出是 Agent 起草的；关闭后只发正文。经飞书官方接口发送的消息两种情况都不加，因为飞书已经标明由哪个应用发送。',
+      values: [
+        { value: 'on', label: '打开' },
+        { value: 'off', label: '关闭' },
+      ],
+      default: 'on',
+      value: 'off',
+      source: 'norn',
+      changed: { at: baseTime - 7_200_000, by: '单聊' },
+    },
+    {
+      key: 'syncing',
+      name: '同步日历',
+      about: '打开时每小时同步一次；试运行时只写日志，不改日历；关闭后不同步。',
+      values: [
+        { value: 'on', label: '打开' },
+        { value: 'dry-run', label: '试运行' },
+        { value: 'off', label: '关闭' },
+      ],
+      default: 'off',
+      value: 'dry-run',
+      source: 'calendar',
+      changed: { at: baseTime - 1_800_000, by: '管理台' },
+    },
+  ];
+}
+
 export function previewApiPlugin() {
   let authed = true;
   let previewMode = { empty: false, offline: false, delayMs: 0 };
   const state = createPreviewState();
   const baseTime = Date.UTC(2026, 9, 12, 2, 15, 0);
   const kb = createPreviewKnowledge(baseTime);
+  const settings = createPreviewSettings(baseTime);
   const graphStore = createPreviewGraph();
   const sessionEventsById = createPreviewSessionEvents(baseTime);
   const topicSessions = {
@@ -2711,6 +2758,30 @@ export function previewApiPlugin() {
           kb.entries = kb.entries.filter((e) => e.id !== body.id);
           kb.revisions = kb.revisions.filter((r) => r.entryId !== body.id);
           return sendJson(res, { ok: true });
+        }
+
+        if (path === '/api/settings' && req.method === 'GET') {
+          if (previewMode.empty) return sendJson(res, { settings: [] });
+          return sendJson(res, { settings });
+        }
+
+        if (path === '/api/settings/set' && req.method === 'POST') {
+          const body = await readJson(req);
+          const item = settings.find((s) => s.key === body.key);
+          if (!item) {
+            const known = settings.map((s) => s.key).join('、');
+            return sendJson(res, { error: `没有「${body.key || ''}」这项设置，现有的设置：${known}` }, 400);
+          }
+          const choice = item.values.find((v) => v.value === body.value);
+          if (!choice) {
+            const choices = item.values.map((v) => `${v.value}（${v.label}）`).join('、');
+            return sendJson(res, { error: `「${item.name}」（${item.key}）的取值只能是 ${choices}` }, 400);
+          }
+          if (item.value !== choice.value) {
+            item.value = choice.value;
+            item.changed = { at: Date.now(), by: '管理台' };
+          }
+          return sendJson(res, { setting: item });
         }
 
         if (path === '/api/bindings/save' && req.method === 'POST') {
