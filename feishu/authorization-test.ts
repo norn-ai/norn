@@ -6,6 +6,7 @@ import { setImmediate } from 'node:timers/promises';
 import type { RegisterAppOptions, RegisterAppResult } from '@larksuite/channel';
 import { fakeChannel, platformFixture, registered } from '../testing/fixtures.ts';
 import { Store } from '../server/storage.ts';
+import { isRecord } from '../store/core.ts';
 import { OwnerLogins } from './owner-login.ts';
 import { botScopes } from './permissions.ts';
 import { normalizeApp } from './platform.ts';
@@ -50,14 +51,14 @@ function fixture(t: TestContext) {
     options: undefined as RegisterAppOptions | undefined,
     connections: [] as string[],
     refreshes: [] as string[],
+    used: new Set<string>(),
     codes: [] as string[],
     checks: [] as string[],
     connect: async () => {},
     disconnected: [] as string[],
     info: () => ({ code: 0, bot: { open_id: 'ou_bot' }, data: { items: registered } }),
   };
-  const fetch: typeof globalThis.fetch = async (url, init) => {
-    const r = new Request(url, init);
+  const answer = async (r: Request) => {
     fake.requests.push(r);
     const { pathname } = new URL(r.url);
     if (pathname.endsWith('/tenant_access_token/internal')) {
@@ -86,8 +87,13 @@ function fixture(t: TestContext) {
     if (pathname.endsWith('/authen/v2/oauth/token')) {
       const data = await r.formData();
       if (data.get('grant_type') === 'refresh_token') {
-        fake.refreshes.push(String(data.get('refresh_token')));
-        return Response.json(await fake.renew());
+        const token = String(data.get('refresh_token'));
+        fake.refreshes.push(token);
+        // Feishu exchanges a refresh token once.
+        if (fake.used.has(token)) return Response.json({ code: 20073, error: 'invalid_grant' }, { status: 400 });
+        const renewed = await fake.renew();
+        if (isRecord(renewed) && renewed.access_token) fake.used.add(token);
+        return Response.json(renewed);
       }
       assert.equal(data.get('device_code'), 'private-device');
       assert.equal(data.get('grant_type'), 'urn:ietf:params:oauth:grant-type:device_code');
@@ -97,6 +103,14 @@ function fixture(t: TestContext) {
     if (pathname.endsWith('/authen/v1/user_info'))
       return Response.json({ code: 0, data: { open_id: fake.openId, name: fake.name } });
     throw Error('unexpected request');
+  };
+  // Like the real fetch, it gives up as soon as its signal aborts.
+  const fetch: typeof globalThis.fetch = (url, init) => {
+    const r = new Request(url, init);
+    const aborted = new Promise<never>((_, reject) =>
+      init!.signal!.addEventListener('abort', () => reject(Error('aborted')), { once: true }),
+    );
+    return Promise.race([answer(r), aborted]);
   };
   const f = platformFixture({
     fetch,
@@ -148,12 +162,30 @@ function fixture(t: TestContext) {
     await logins.current!.done;
     assert.equal(logins.status()?.status, 'completed');
   };
-  const restart = () => {
-    logins.stop();
-    const store = new Store(f.dir);
-    const next = new OwnerLogins(store.feishu, fetch);
+  // The logins as a control plane finds them that starts after this one crashed.
+  const crash = () => {
+    const next = new OwnerLogins(new Store(f.dir).feishu, fetch);
     t.after(() => next.stop());
     return next;
+  };
+  const restart = async () => {
+    await logins.stop();
+    return crash();
+  };
+  // Every file of the state directory that holds a login.
+  const credentialFiles = () =>
+    fs
+      .readdirSync(f.dir)
+      .filter((name) => name.startsWith('owner-logins'))
+      .map((name) => path.join(f.dir, name));
+  // Makes replacing file fail until the returned function is called, as on a full or read-only disk.
+  const failReplacing = (file: string) => {
+    const { renameSync } = fs;
+    const mocked = t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (to === file) throw Error(leaked);
+      renameSync(from, to);
+    });
+    return () => mocked.mock.restore();
   };
   t.after(async () => {
     permissions.stop();
@@ -166,7 +198,22 @@ function fixture(t: TestContext) {
     assert.doesNotMatch(fs.readFileSync(f.store.file, 'utf8'), /private-(access|refresh|device|tenant)/);
     f.close();
   });
-  return { ...f, fake, sdk, a, permissions, logins, file, tick, begin, login, restart };
+  return {
+    ...f,
+    fake,
+    sdk,
+    a,
+    permissions,
+    logins,
+    file,
+    tick,
+    begin,
+    login,
+    crash,
+    restart,
+    credentialFiles,
+    failReplacing,
+  };
 }
 
 test('checks the identity, grant status and documented substitutes for each capability', async (t) => {
@@ -320,7 +367,7 @@ test('device login honors pending and slow_down, persists privately and survives
     valid: true,
     missing: [],
   });
-  assert.equal(await restart().accessToken(a.id), 'private-access-1');
+  assert.equal(await (await restart()).accessToken(a.id), 'private-access-1');
 });
 for (const [outcome, status] of Object.entries({
   access_denied: 'denied',
@@ -374,13 +421,13 @@ test('concurrent callers share rotation, keep the old credentials on no answer a
   fake.renew = async () => ({ code: 20073, error: 'invalid_grant', error_description: leaked });
   await assert.rejects(get(), /重新授权/);
   assert.equal(fake.refreshes.at(-1), 'private-refresh-2');
-  assert.equal(restart().summary(a)?.valid, false);
+  assert.equal((await restart()).summary(a)?.valid, false);
 });
 test('idle logins renew after downtime and periodically until stopped', async (t) => {
   const { a, fake, login, restart, tick } = fixture(t);
   await login();
   await tick(4 * day);
-  const next = restart();
+  const next = await restart();
   next.schedule();
   await setImmediate();
   assert.equal(await next.accessToken(a.id), 'private-access-2');
@@ -395,7 +442,7 @@ test('restart after refresh expiry asks for authorization without trying the exp
   const { a, login, restart, tick, fake } = fixture(t);
   await login();
   await tick(14 * day);
-  const next = restart();
+  const next = await restart();
   assert.equal(next.summary(a)?.valid, false);
   await assert.rejects(next.accessToken(a.id), /重新授权/);
   assert.deepEqual(fake.refreshes, []);
@@ -453,20 +500,164 @@ test('rotation keeps serving on the old channel until the replacement connects a
   assert.deepEqual(fake.disconnected, ['private-rotated', 'private-secret']);
 });
 
-test('a failed rename does not expose the new token or consume the same refresh token again', async (t) => {
-  const { login, logins, a, fake, tick, file } = fixture(t);
+test('a renewed login that could not be saved is not used until it is, and its refresh token is not exchanged twice', async (t) => {
+  const { login, logins, a, fake, tick, file, failReplacing } = fixture(t);
   await login();
   const saved = fs.readFileSync(file, 'utf8');
   await tick(7200000);
-  const rename = t.mock.method(fs, 'renameSync', () => {
-    throw Error(leaked);
-  });
-  await assert.rejects(logins.accessToken(a.id), (e) => !secrets.test(String(e)));
+  const repair = failReplacing(file);
+  await assert.rejects(logins.accessToken(a.id), (e) => /状态目录/.test(String(e)) && !secrets.test(String(e)));
   assert.equal(fs.readFileSync(file, 'utf8'), saved);
-  rename.mock.restore();
+  repair();
   assert.equal(await logins.accessToken(a.id), 'private-access-2');
   assert.deepEqual(fake.refreshes, ['private-refresh-1']);
   assert.match(fs.readFileSync(file, 'utf8'), /private-refresh-2/);
+});
+test('a renewed login that could not replace the credentials file survives a crash', async (t) => {
+  const { login, logins, a, fake, tick, file, crash, credentialFiles, failReplacing } = fixture(t);
+  await login();
+  await tick(7200000);
+  const repair = failReplacing(file);
+  await assert.rejects(logins.accessToken(a.id));
+  // The timer keeps trying. However often it fails, one file waits for the next start, and only its owner can read it.
+  logins.schedule();
+  await tick(60000);
+  await tick(60000);
+  assert.equal(credentialFiles().length, 2);
+  for (const name of credentialFiles()) assert.equal(fs.statSync(name).mode & 0o777, 0o600);
+  // The directory is still broken at the first start after the crash, which must not keep the control plane down.
+  await assert.rejects(crash().accessToken(a.id), /状态目录/);
+  repair();
+  const next = crash();
+  assert.equal(await next.accessToken(a.id), 'private-access-2');
+  assert.deepEqual(fake.refreshes, ['private-refresh-1']);
+  assert.deepEqual(credentialFiles(), [file]);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+});
+test('a renewed login waiting to be saved outlives the refresh token it replaced', async (t) => {
+  const { login, logins, a, fake, tick, file, crash, failReplacing } = fixture(t);
+  await login();
+  await tick(7 * day - 60000);
+  const repair = failReplacing(file);
+  await assert.rejects(logins.accessToken(a.id), /状态目录/);
+  // The old refresh token has expired by now, so only the login that waits is worth anything.
+  await tick(120000);
+  assert.equal(logins.summary(a)?.valid, true);
+  repair();
+  logins.schedule();
+  assert.equal(await crash().accessToken(a.id), 'private-access-2');
+  assert.equal(await logins.accessToken(a.id), 'private-access-2');
+  assert.deepEqual(fake.refreshes, ['private-refresh-1']);
+});
+test('saving the login of another app also saves one that waits', async (t) => {
+  const { login, logins, a, store, tick, file, crash, failReplacing } = fixture(t);
+  await login();
+  await tick(7200000);
+  const repair = failReplacing(file);
+  await assert.rejects(logins.accessToken(a.id));
+  repair();
+  const other = normalizeApp({ ...a, appId: 'cli_other' });
+  store.data.apps.push(other);
+  store.save();
+  logins.start(other);
+  await setImmediate();
+  await tick(5000);
+  await logins.current!.done;
+  assert.equal(logins.status()?.status, 'completed');
+  const next = crash();
+  assert.equal(await next.accessToken(a.id), 'private-access-2');
+  assert.equal(await next.accessToken(other.id), 'private-access-1');
+});
+test('a file whose write was cut short is ignored at the next start and deleted', async (t) => {
+  const { login, logins, a, tick, crash, file, credentialFiles } = fixture(t);
+  await login();
+  await tick(7200000);
+  // The process ends in the middle of the write, so nothing cleans up after it.
+  const { writeFileSync } = fs;
+  const write = t.mock.method(fs, 'writeFileSync', (name: string, text: string, options: fs.WriteFileOptions) => {
+    writeFileSync(name, text.slice(0, 20), options);
+    throw Error(leaked);
+  });
+  const remove = t.mock.method(fs, 'rmSync', () => {
+    throw Error(leaked);
+  });
+  await assert.rejects(logins.accessToken(a.id));
+  write.mock.restore();
+  remove.mock.restore();
+  assert.equal(credentialFiles().length, 2);
+  const next = crash();
+  assert.deepEqual(credentialFiles(), [file]);
+  assert.equal(next.summary(a)?.name, '示例用户');
+  // The answer never reached the disk, and Feishu does not take the old token again. Only a new login helps, and the owner is told so.
+  await assert.rejects(next.accessToken(a.id), /重新授权/);
+});
+test('logging out deletes a renewed login that could not be saved, and revokes it', async (t) => {
+  const { login, logins, a, fake, tick, file, crash, credentialFiles, failReplacing } = fixture(t);
+  await login();
+  await tick(7200000);
+  const repair = failReplacing(file);
+  await assert.rejects(logins.accessToken(a.id));
+  assert.equal(credentialFiles().length, 2);
+  repair();
+  assert.deepEqual(await logins.remove(a.id), { ok: true });
+  assert.deepEqual(fake.revoked, ['private-refresh-2']);
+  for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+  assert.equal(crash().summary(a), undefined);
+});
+test('a logout that cannot be saved leaves the login as it was, also after a crash', async (t) => {
+  const { login, logins, a, fake, file, crash, failReplacing } = fixture(t);
+  await login();
+  const repair = failReplacing(file);
+  await assert.rejects(logins.remove(a.id), (e) => /状态目录/.test(String(e)) && !secrets.test(String(e)));
+  assert.equal(await logins.accessToken(a.id), 'private-access-1');
+  assert.deepEqual(fake.revoked, []);
+  repair();
+  assert.equal(await crash().accessToken(a.id), 'private-access-1');
+  assert.deepEqual(await logins.remove(a.id), { ok: true });
+  assert.equal(logins.summary(a), undefined);
+});
+test('a new login that cannot be saved says why and keeps the login before it', async (t) => {
+  const { login, logins, a, fake, file, tick, begin, failReplacing } = fixture(t);
+  await login();
+  failReplacing(file);
+  fake.initial = tokens(3);
+  await begin();
+  await tick(5000);
+  await logins.current!.done;
+  assert.equal(logins.status()?.status, 'error');
+  assert.match(logins.status()!.message, /状态目录/);
+  assert.equal(await logins.accessToken(a.id), 'private-access-1');
+});
+test('stopping waits for a renewal that Feishu may already have carried out, and starts no other', async (t) => {
+  const { login, logins, a, fake, tick, crash } = fixture(t);
+  await login();
+  await tick(7200000);
+  const answer = Promise.withResolvers<unknown>();
+  fake.renew = () => answer.promise;
+  const waiting = assert.rejects(logins.accessToken(a.id));
+  await setImmediate();
+  const stopped = logins.stop();
+  answer.resolve(tokens(2));
+  await Promise.all([stopped, waiting]);
+  assert.equal(await crash().accessToken(a.id), 'private-access-2');
+  await tick(7200000);
+  await assert.rejects(logins.accessToken(a.id));
+  assert.deepEqual(fake.refreshes, ['private-refresh-1']);
+});
+test('stopping gives up on an answer that does not come before the launcher would kill the process', async (t) => {
+  const { login, logins, a, fake, tick, crash } = fixture(t);
+  await login();
+  await tick(7200000);
+  fake.renew = () => new Promise(() => {});
+  const waiting = assert.rejects(logins.accessToken(a.id));
+  await setImmediate();
+  const stopped = logins.stop();
+  // releases/launcher.mts kills after 5 seconds.
+  await tick(4500);
+  await Promise.all([stopped, waiting]);
+  // Feishu may not have taken the token, so the next start tries it again.
+  fake.renew = async () => tokens(2);
+  assert.equal(await crash().accessToken(a.id), 'private-access-2');
 });
 
 test('equivalent member permission is used for authorization and missing offline access requires new consent', async (t) => {

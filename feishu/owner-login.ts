@@ -19,9 +19,21 @@ type Login = {
   missing: string[];
   credentials?: { access: string; refresh?: string; refreshExpiresAt?: number };
 };
+// The content of the credentials file. Each write has a higher revision than the one before, which tells whether a file that a failed
+// write left behind is newer than the credentials file (see OwnerLogins.load).
+type Snapshot = { revision: number; logins: Login[] };
+function readSnapshot(file: string): Snapshot {
+  const snapshot = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!positive(snapshot?.revision) || !Array.isArray(snapshot.logins)) throw Error('unknown content');
+  return snapshot;
+}
 const renewAhead = 5 * 60000;
+// How long stop waits for exchanges that already went out. The launcher kills a control plane that has not exited 5 seconds after it was
+// told to stop (see releases/launcher.mts), and an answer normally comes within a second, so this leaves the last second for the write.
+const stopLimit = 4000;
 const invalid = '飞书登录已失效，请重新授权。';
 const retry = '暂时无法续期飞书登录，请稍后重试。';
+const notSaved = '无法保存飞书登录凭证，请检查状态目录。';
 const positive = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0;
 const nonempty = (s: unknown): s is string => typeof s === 'string' && !!s.trim();
 
@@ -61,10 +73,13 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
   private readonly file: string;
   private readonly fetch: typeof globalThis.fetch;
   private readonly logins = new Map<string, Login>();
-  // Once Feishu has answered, a disk failure must retry the write, never the single-use exchange.
-  private readonly unsaved = new Map<string, Login>();
-  private readonly renewing = new Map<string, { login: Login; done: Promise<Login | undefined> }>();
+  // The apps whose login changed since the last successful write. Feishu takes a refresh token once, so after an exchange whose result could
+  // not be saved only the write is repeated, and the new token is neither used nor exchanged before it succeeds.
+  private readonly unsaved = new Set<string>();
+  private readonly renewing = new Map<string, { login: Login; done: Promise<Login> }>();
   private readonly lifetime = new AbortController();
+  private revision = 0;
+  private stopping = false;
   private timer?: NodeJS.Timeout;
 
   constructor(store: Store, fetch: typeof globalThis.fetch) {
@@ -72,73 +87,128 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     this.store = store;
     this.fetch = fetch;
     this.file = path.join(store.dir, 'owner-logins.json');
-    if (!fs.existsSync(this.file)) return;
-    let saved: Login[];
-    try {
-      saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-    } catch {
-      // JSON syntax errors include fragments of the input, which may be credentials.
-      throw Error('无法读取飞书登录凭证文件。');
-    }
-    for (const login of saved) {
-      if (matches(login, this.app(login.id))) {
-        accountsHost(login.domain);
-        this.logins.set(login.id, login);
-      }
-    }
-    if (this.logins.size !== saved.length) this.save();
+    this.load();
   }
   private app(id: string) {
     return this.store.data.apps.find((a) => a.id === id);
   }
-  // Save the complete next snapshot before publishing the rotated token to any caller.
-  private save(next?: Login) {
-    const snapshot = new Map(this.logins);
-    if (next) snapshot.set(next.id, next);
-    const tmp = this.file + '.' + uuid();
+
+  // Reads the newest logins that a write finished, which are in a file beside the credentials file when the write could not replace it.
+  private load() {
+    let newest: Snapshot = { revision: 0, logins: [] };
+    let recovered = false;
     try {
-      fs.writeFileSync(tmp, JSON.stringify([...snapshot.values()]), { mode: 0o600, flag: 'wx' });
-      fs.renameSync(tmp, this.file);
+      if (fs.existsSync(this.file)) newest = readSnapshot(this.file);
     } catch {
-      fs.rmSync(tmp, { force: true });
-      throw Error('无法保存飞书登录凭证，请检查状态目录。');
+      // JSON syntax errors include fragments of the input, which may be credentials.
+      throw Error('无法读取飞书登录凭证文件。');
     }
-    if (next) {
-      this.logins.set(next.id, next);
-      this.unsaved.delete(next.id);
+    for (const file of this.recoverable()) {
+      try {
+        const snapshot = readSnapshot(file);
+        if (snapshot.revision <= newest.revision) continue;
+        newest = snapshot;
+        recovered = true;
+      } catch {
+        // The write was cut short, so the credentials file still has the newest logins that were saved.
+      }
+    }
+    this.revision = newest.revision;
+    for (const login of newest.logins) {
+      const valid = matches(login, this.app(login.id));
+      if (valid) {
+        accountsHost(login.domain);
+        this.logins.set(login.id, login);
+      }
+      if (recovered || !valid) this.unsaved.add(login.id);
+    }
+    if (this.unsaved.size) this.retrySave();
+    else this.clean();
+  }
+  private recoverable() {
+    const prefix = path.basename(this.file) + '.renewed-';
+    return fs
+      .readdirSync(this.store.dir)
+      .filter((name) => name.startsWith(prefix))
+      .map((name) => path.join(this.store.dir, name));
+  }
+  // Deletes the files that earlier writes left behind, except keep. They may hold credentials of a login that is gone, so what cannot be
+  // deleted now is tried again by the timer.
+  private clean(keep?: string) {
+    try {
+      for (const file of [this.temporary(), ...this.recoverable()]) if (file !== keep) fs.rmSync(file, { force: true });
+    } catch {}
+  }
+  private temporary() {
+    return this.file + '.tmp';
+  }
+
+  // Writes all logins to a new file and moves it over the credentials file. When only the move fails, the new file stays for the next start
+  // if it holds the result of an exchange, which cannot be had again. A change that the owner is told has failed must not take effect
+  // later, so its file is deleted.
+  private save(exchanged: boolean) {
+    const next = exchanged ? this.file + '.renewed-' + uuid() : this.temporary();
+    const snapshot: Snapshot = { revision: ++this.revision, logins: [...this.logins.values()] };
+    let written = false;
+    try {
+      fs.writeFileSync(next, JSON.stringify(snapshot), { mode: 0o600, flush: true });
+      written = true;
+      fs.renameSync(next, this.file);
+    } catch {
+      if (written && exchanged) {
+        // The new file also has the logins of the files that were left before it.
+        this.clean(next);
+      } else {
+        try {
+          fs.rmSync(next, { force: true });
+        } catch {}
+      }
+      throw Error(notSaved);
+    }
+    this.unsaved.clear();
+    this.clean();
+  }
+  private retrySave() {
+    try {
+      this.save(true);
+    } catch {
+      // The timer tries again, and the owner sees the reason when the login is needed (see accessToken).
     }
   }
+  // Puts next in place of the login of app id, or deletes the login without next. A change that cannot be saved is not made.
+  private replace(id: string, next?: Login) {
+    const login = this.logins.get(id);
+    if (next) this.logins.set(id, next);
+    else this.logins.delete(id);
+    try {
+      this.save(false);
+    } catch (e) {
+      if (login) this.logins.set(id, login);
+      else this.logins.delete(id);
+      throw e;
+    }
+  }
+
   summary(a: App) {
     const login = this.logins.get(a.id);
     if (login && matches(login, a)) return summary(login);
   }
-  private forget(id: string) {
-    if (this.current?.view.appId === id) {
-      this.cancel(this.current.view.id);
-      this.current = null;
-    }
-    const login = this.logins.get(id);
-    if (!login) return;
-    this.logins.delete(id);
-    try {
-      this.save();
-      this.unsaved.delete(id);
-    } catch (e) {
-      this.logins.set(id, login);
-      throw e;
-    }
+  private forgetFlow(id: string) {
+    if (this.current?.view.appId !== id) return;
+    this.cancel(this.current.view.id);
+    this.current = null;
   }
   async remove(id: string): Promise<OwnerLoginRemoval> {
     const a = this.app(id);
     const login = this.logins.get(id);
     const pending = this.renewing.get(id);
-    const latest = this.unsaved.get(id) ?? login;
-    this.forget(id);
+    if (login) this.replace(id);
+    this.forgetFlow(id);
     if (!a || !login || !matches(login, a)) return { ok: true };
     const { appId, appSecret, domain } = a;
     // A renewal that already left the control plane may consume the refresh token we just removed.
     const rotated = pending?.login === login ? await pending.done.catch(() => undefined) : undefined;
-    const credentials = (rotated ?? latest)?.credentials;
+    const credentials = (rotated ?? login).credentials;
     if (!credentials) return { ok: true };
     try {
       // The official Lark CLI uses the accounts host and prefers the refresh token (internal/auth/revoke.go).
@@ -166,8 +236,10 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
 
   changed(id: string) {
     const login = this.logins.get(id);
-    if (login && !matches(login, this.app(id))) this.forget(id);
-    else if (this.active()?.appId === id) this.cancel(this.current!.view.id);
+    if (login && !matches(login, this.app(id))) {
+      this.replace(id);
+      this.forgetFlow(id);
+    } else if (this.active()?.appId === id) this.cancel(this.current!.view.id);
   }
 
   private token(a: App, grant: Record<string, string>, signal: AbortSignal) {
@@ -244,7 +316,11 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
         authorizedAt: Date.now(),
         ...data,
       };
-      this.save(login);
+      try {
+        this.replace(a.id, login);
+      } catch {
+        return run.finish('error', notSaved);
+      }
       run.finish('completed', summary(login).reason ?? '已授权登录。');
     });
   }
@@ -272,20 +348,16 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
   // A timer and concurrent senders must share the same exchange. Logout, replacement and app edits
   // invalidate the record by identity, so a late answer cannot recreate an old login.
   private async renew(a: App, login: Login, refresh: string) {
-    const unsaved = this.unsaved.get(a.id);
-    if (unsaved) {
-      this.save(unsaved);
-      return unsaved;
-    }
     const result = await this.token(a, { grant_type: 'refresh_token', refresh_token: refresh }, this.lifetime.signal);
 
     // The refresh endpoint documents mismatch, invalid, expired, revoked and consumed respectively.
     // Network and server errors are inconclusive and must leave the original token on disk.
     const invalidGrant = result.error === 'invalid_grant' || [20024, 20026, 20037, 20064, 20073].includes(result.code);
     const next = invalidGrant ? { ...login, credentials: undefined } : { ...login, ...tokens(result) };
-    if (this.logins.get(a.id) === login && matches(login, this.app(a.id)) && !this.lifetime.signal.aborted) {
-      this.unsaved.set(a.id, next);
-      this.save(next);
+    if (this.logins.get(a.id) === login && matches(login, this.app(a.id))) {
+      this.logins.set(a.id, next);
+      this.unsaved.add(a.id);
+      this.save(true);
     }
     return next;
   }
@@ -308,28 +380,29 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
   // This method is for control-plane senders only. Errors can be shown directly to the owner.
   async accessToken(id: string): Promise<string> {
     const { a, login, refresh, refreshExpiresAt } = this.requireLogin(id);
-    if (login.expiresAt <= Date.now() + renewAhead || refreshExpiresAt <= Date.now() + renewAhead) {
+    if (this.unsaved.has(id)) this.save(true);
+    const due = Math.min(login.expiresAt, refreshExpiresAt) <= Date.now() + renewAhead;
+    if (due && !this.stopping) {
       let pending = this.renewing.get(id);
       if (!pending) {
         pending = { login, done: this.renew(a, login, refresh).finally(() => this.renewing.delete(id)) };
         this.renewing.set(id, pending);
       }
-      try {
-        await pending.done;
-      } catch {
-        if (this.unsaved.has(id)) throw Error('无法保存飞书登录凭证，请检查状态目录。');
-        // A failed early refresh does not make a still valid access token unusable.
-      }
+      // A failed early renewal does not make a still valid access token unusable. What it left is checked below.
+      await pending.done.catch(() => {});
     }
     const { login: current, access } = this.requireLogin(id);
     if (current.authorizedAt !== login.authorizedAt || current.openId !== login.openId)
       throw Error('授权账号已变化，请重试。');
-    if (current.expiresAt <= Date.now() || this.lifetime.signal.aborted) throw Error(retry);
+    if (this.unsaved.has(id)) throw Error(notSaved);
+    if (current.expiresAt <= Date.now() || this.stopping) throw Error(retry);
     return access;
   }
   schedule() {
-    if (this.timer || this.lifetime.signal.aborted) return;
+    if (this.timer || this.stopping) return;
     const tick = () => {
+      if (this.unsaved.size) this.retrySave();
+      else this.clean();
       for (const [id, login] of this.logins) {
         if (summary(login).valid) void this.accessToken(id).catch(() => {});
       }
@@ -338,9 +411,16 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     this.timer = setInterval(tick, 60000);
     this.timer.unref();
   }
-  override stop() {
+  // Starts no more renewals and waits for those that went out: Feishu may already have used up their tokens, and the successors are only in
+  // the answers.
+  override async stop() {
     super.stop();
     clearInterval(this.timer);
+    this.stopping = true;
+    const limit = setTimeout(() => this.lifetime.abort(), stopLimit);
+    await Promise.allSettled([...this.renewing.values()].map((r) => r.done));
+    clearTimeout(limit);
     this.lifetime.abort();
+    if (this.unsaved.size) this.retrySave();
   }
 }

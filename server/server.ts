@@ -1207,7 +1207,7 @@ function stop() {
   agentSchedules.stop();
   registrations.stop();
   platforms.permissions.stop();
-  platforms.ownerLogins.stop();
+  const loginsSaved = platforms.ownerLogins.stop();
   apiRuns.stop();
   asks.stop();
   topics.stop();
@@ -1215,7 +1215,9 @@ function stop() {
   void sessions.stop();
   for (const a of store.data.apps) platforms.stop(a.id);
   clients.close();
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 2000).unref();
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  // Requests that are still open do not hold the exit for long. A renewal of a login that is on its way does, within the limit of
+  // OwnerLogins.stop, because its answer cannot be had again.
+  void Promise.all([Promise.race([closed, delay(2000)]), loginsSaved]).then(() => process.exit(0));
 }
 process.on('SIGTERM', stop);

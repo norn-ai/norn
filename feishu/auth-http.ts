@@ -40,7 +40,7 @@ export async function request(
     const text = await res.text();
     const body: unknown = revoke && !text ? {} : JSON.parse(text);
     if (!isRecord(body)) throw Error();
-    signal.throwIfAborted();
+    // An answer that arrived is returned even when signal aborted since, because it may hold tokens that Feishu gives out once.
     return body;
   } catch {
     throw Error('飞书请求失败，请稍后重试');
