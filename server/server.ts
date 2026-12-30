@@ -3,6 +3,7 @@ import { LeadMonitor } from '../goals/monitor.ts';
 import { ApiGoals } from './api-goals.ts';
 import { GoalStore, TodoChanged } from '../goals/store.ts';
 import { AgentGoals } from '../goals/agent-goals.ts';
+import { waitingNote } from '../goals/waiting-note.ts';
 import { RuntimeUpdates } from '../releases/runtime-updates.ts';
 import { runtimeReleases } from '../runtimes/index.ts';
 import { skillFiles } from '../capabilities/machine-files.ts';
@@ -341,6 +342,7 @@ const topics = new Topics(store.topics, {
     waiting: () => waiting.view(),
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
     appOfSession: (session) => schedules.appOf(session.labels) ?? asks.appOf(session),
+    turnNote: (topicId, said) => waitingNote(goalStore, topicId, said),
   }),
   chatBindings = new ChatBindings(store.feishu, {
     reply: (...args) => platforms.reply(...args),

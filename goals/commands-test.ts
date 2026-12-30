@@ -97,6 +97,26 @@ test('member turn can record work and finish agent items, but cannot end or answ
   assert.equal(store.read(id).state, 'done');
 });
 
+test('a todo is completed by its ID alone in a topic of several goals, and one of another goal is refused like one that does not exist', async (t) => {
+  const { f, run, store } = await setup(t);
+  await run('new', spec);
+  const second = (await run('new', { ...spec, name: '复查' })).goals[0].id;
+  await run('todo', { id: second, who: 'owner', text: '确认' });
+  const [todo] = store.read(second).todos;
+  assert.equal((await run('done', { todo: todo.id, answer: '可以' })).goals[0].id, second);
+  assert.equal(store.read(second).todos[0].done?.answer, '可以');
+  const hidden = store.create({ session: 'other' }, spec, 'other');
+  store.add({ session: 'other' }, hidden, { who: { kind: 'owner' }, text: '别的任务', topicId: 'other' });
+  const attempt = (todo: string) =>
+    run('done', { todo }).then(
+      () => assert.fail(),
+      (e) => e.message,
+    );
+  assert.equal(await attempt(store.read(hidden).todos[0].id), await attempt('missing'));
+  assert.equal(store.read(hidden).todos[0].done, undefined);
+  assert.equal(f.t.state, 'open');
+});
+
 test('direct organizers manage any goal and page through local topic messages, a group follower blocks access', async (t) => {
   const { f, run, store, agentGoals } = await setup(t);
   const other = store.create({ session: 'other' }, spec, 'other');

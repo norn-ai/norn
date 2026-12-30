@@ -2,6 +2,7 @@ import { position } from '../machines/agent-runtime.ts';
 import { enqueue, uuid } from '../store/core.ts';
 import { SessionStore } from './session-store.ts';
 import { handoffInput, renewedText } from './handoff.ts';
+import { withNote } from './input-note.ts';
 import { sameRequest } from './requests.ts';
 import type { AgentRef, AgentRuntime, DeliverResult, RuntimeEvent } from '../machines/agent-runtime.ts';
 import type { InputRecord, InputState, SessionOutline, SessionRecord } from './session-store.ts';
@@ -202,8 +203,9 @@ const closedRequest = ({ id, openedAt }: RequestIdentity, how: 'answered' | 'wit
 // own, and only between turns (see AgentRuntime.deliver).
 const command = (input: InputRecord) => input.text?.startsWith('/') === true;
 
-// How long the text of input may be when it goes to the agent, whichever of its texts that is (see SessionInput).
-const lengthOf = (input: InputRecord) => Math.max(input.text?.length ?? 0, input.full?.length ?? 0);
+// How long input may be when it goes to the agent, whichever of its texts that is, with its note (see SessionInput).
+const lengthOf = (input: InputRecord) =>
+  Math.max(input.text?.length ?? 0, input.full?.length ?? 0) + (input.note?.length ?? 0);
 
 // The inputs that go together in the next turn: those of queued in order while their texts stay within maxTurnChars, and at least one.
 function nextTurn(queued: InputRecord[]) {
@@ -607,7 +609,9 @@ export class Sessions {
   // typed (see AgentRuntime.deliver), whose final reply its consumer gets. While the agent waits on a request or on its terminal, the input
   // waits. Which of the texts of an input with a full one the agent gets is decided as the input goes to it (see deliver).
   async send(id: SessionId, input: SessionInput, options: { replyTo?: Consumer } = {}) {
-    const isText = typeof input?.text === 'string' && ['string', 'undefined'].includes(typeof input.full);
+    const isText =
+      typeof input?.text === 'string' &&
+      [input.full, input.note].every((extra) => ['string', 'undefined'].includes(typeof extra));
     if (typeof input?.id !== 'string' || !input.id || !isText) throw coded('invalid_params', '输入要有 id 和 text');
     const replyTo = options.replyTo === undefined ? undefined : checkedConsumer(options.replyTo, id);
     const added = this.#change(() => {
@@ -620,6 +624,7 @@ export class Sessions {
         id: input.id,
         text: input.text,
         ...(input.full !== undefined && { full: input.full }),
+        ...(input.note !== undefined && { note: input.note }),
         state: 'queued',
         ...(replyTo && { replyTo }),
         at: now,
@@ -2021,6 +2026,7 @@ export class Sessions {
     for (const input of inputs) {
       delete input.text;
       delete input.full;
+      delete input.note;
       input.state = state;
       this.#store.saveInput(input);
     }
@@ -2187,7 +2193,9 @@ export class Sessions {
   async #deliver(s: SessionRecord, delivery: string, first = false): Promise<'on' | 'refused' | 'stop'> {
     const inputs = this.#delivering(s.id, delivery);
     if (inputs.length === 0) return 'on';
-    const text = this.#textsNow(s, inputs).join(inputSeparator);
+    const text = this.#textsNow(s, inputs)
+      .map((said, i) => withNote(said, inputs[i].note))
+      .join(inputSeparator);
     const target = s.process ?? s.exitedProcess;
     if (!target) throw Error('missing original delivery process');
     let result: DeliverResult;

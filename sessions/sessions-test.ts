@@ -4827,6 +4827,51 @@ test('an input with a full text gives the agent the one that the layer above all
   }
 });
 
+test('the note of an input goes to the agent behind its text, the same over a restart and at a delivery that is tried again, and neither the input event nor the record of a finished input holds it', async () => {
+  const f = sessionFixture();
+  try {
+    const session = await opened(f);
+    const typed = () => f.runtime.typed.map(([, input]) => input.text);
+    await f.sessions().send(session, { id: 'i1', text: '用 CSV', note: '还有一条待办' });
+    await f.settle();
+    const [first] = typed();
+    assert.ok(first.startsWith('用 CSV\n\n') && first.includes('还有一条待办'));
+
+    // The machine cannot be reached, and the control plane restarts before it tries the delivery again.
+    f.runtime.deliverAnswers.push(coded('runtime_unreachable', '运行时不可用'));
+    await f.sessions().send(session, { id: 'i2', text: '用 CSV', note: '还有一条待办' });
+    await f.settle();
+    assert.equal(typed().length, 1);
+    await f.restart();
+    assert.equal(await f.sessions().send(session, { id: 'i2', text: '用 CSV', note: '换了一条待办' }), false);
+    await f.sessions().tick();
+    await f.settle();
+    assert.deepEqual(typed(), [first, first]);
+
+    // A full text that the agent may read takes the note as well.
+    f.fullReaders.add(session);
+    await f.sessions().send(session, { id: 'i3', text: '有变化', full: '评审人说：改一下', note: '还有一条待办' });
+    await f.settle();
+    assert.equal(typed()[2], first.replace('用 CSV', '评审人说：改一下'));
+
+    const { events } = await f.sessions().events([session], { types: ['input'], limit: 10 });
+    assert.deepEqual(
+      takenIn(events).map(([, text]) => text),
+      ['用 CSV', '用 CSV', '评审人说：改一下'],
+    );
+    const db = new DatabaseSync(f.database);
+    const rows = db.prepare('select * from session_inputs').all();
+    db.close();
+    assert.equal(rows.length, 3);
+    assert.ok(!JSON.stringify(rows).includes('待办'));
+    await assert.rejects(f.sessions().send(session, { id: 'i4', text: '再看看', note: 1 as unknown as string }), {
+      code: 'invalid_params',
+    });
+  } finally {
+    f.close();
+  }
+});
+
 test('the session keeps the full text of an input only while the input waits, and its input event holds what the agent could read as the input came', async () => {
   const f = sessionFixture();
   try {

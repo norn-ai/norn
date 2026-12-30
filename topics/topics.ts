@@ -235,6 +235,10 @@ export type TopicsDeps = Pick<
   // The app whose owners hear of the work of a session that no topic holds, by its labels and id: a run of a schedule, or an ask (see
   // OutageNotices); none for one whose work is nobody's in Feishu.
   appOfSession?: (session: { session: string; labels: Record<string, string> }) => string | undefined;
+  // What the agent of a topic is told besides the input that starts a turn, such as the todos of the owner that the topic is asked about;
+  // nothing when there is nothing to tell. said is the message of the owner when the input is one. What it returns goes to the agent alone
+  // (see note of SessionInput), and never into a turn for a member of the group.
+  turnNote?: (topicId: string, said?: string) => string | undefined;
   now?: () => number;
   threadTimeoutMs?: number;
   // Waits ms milliseconds before a notice is tried again (see notify); tests end it at once.
@@ -651,8 +655,9 @@ export class Topics {
     this.record(t, msg);
     const { text, seenUntil } = await this.promptOf(a, b, t, msg);
     const id = messageInput(msg.messageId);
+    const note = await this.#noteFor(t, { id, text }, msg);
     try {
-      await this.deps.sessions.send(t.session!, { id, text }, replyTo && { replyTo });
+      await this.deps.sessions.send(t.session!, { id, text, ...(note && { note }) }, replyTo && { replyTo });
     } catch (e) {
       this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
       if (e.code === 'closed') {
@@ -675,6 +680,23 @@ export class Topics {
     // A message that joins the turn under way starts no turn of its own, so no start of a turn opens its COT.
     if (awaited) await this.openWaitingCot(t, { message: id });
     return true;
+  }
+
+  // What the agent of open topic t is told besides input (see turnNote of TopicsDeps), which is message msg when it came as one: nothing
+  // unless input starts a turn that is for the owner, and nothing beside a command, which the agent takes only on its own.
+  async #noteFor(t: Topic, input: SessionInput, msg?: Message) {
+    if (!this.deps.turnNote || input.text.startsWith('/')) return undefined;
+    if (!this.openedByOwner(t) || msg?.sender?.owner === false) return undefined;
+    const state = await this.sessionOf(t);
+    if (!state || state.turn || state.status === 'working' || state.current.length || state.queued.length)
+      return undefined;
+    try {
+      return this.deps.turnNote(t.id, msg?.content);
+    } catch (e) {
+      // The input matters more than what goes with it.
+      this.store.log('消息投递', `${agentNameOf(t)}：没有附上要告诉 Agent 的内容，${brief(e)}`, 'error');
+      return undefined;
+    }
   }
 
   // Opens a COT in topic t under a message of a person that waits for a reply, unless one is open: under the one with input message, or
@@ -880,9 +902,10 @@ export class Topics {
     const { id } = input;
     const had = Boolean(t.handed?.some((x) => x.id === id));
     if (!had) this.update(t, { handed: [...(t.handed ?? []), input] });
+    const note = await this.#noteFor(t, input);
     let added: boolean;
     try {
-      added = await this.deps.sessions.send(t.session!, input);
+      added = await this.deps.sessions.send(t.session!, { ...input, ...(note && { note }) });
     } catch (e) {
       if (!had) this.#unhand(t, [id]);
       if (e.code === 'closed') return false;

@@ -1,6 +1,7 @@
 import type { Operations } from '../machines/operations.ts';
 import type { ClientApi, TranscriptResult } from '../machines/link.ts';
 import type { Machine } from '../machines/contracts.ts';
+import { withoutNotes } from '../sessions/input-note.ts';
 
 import { attachmentFolder, skillMark } from '../machines/machine.ts';
 import type { Call } from '../machines/operations.ts';
@@ -55,8 +56,14 @@ export class MachineFiles {
     return this.#ops.removeDirectory(m, dir);
   }
 
-  // The latest entries of the conversation that params names, read from its transcript file on machine m (see machines/transcript.ts).
-  readTranscript(m: Machine, params: TranscriptParams, options?: { timeoutMs?: number }): Promise<TranscriptResult> {
-    return this.#ops.readTranscript(m, params, options);
+  // The latest entries of the conversation that params names, read from its transcript file on machine m (see machines/transcript.ts). The
+  // file holds what was typed, with the notes that norn put behind some inputs, which nobody said (see withNote).
+  async readTranscript(
+    m: Machine,
+    params: TranscriptParams,
+    options?: { timeoutMs?: number },
+  ): Promise<TranscriptResult> {
+    const read = await this.#ops.readTranscript(m, params, options);
+    return { ...read, entries: read.entries.map((entry) => ({ ...entry, text: withoutNotes(entry.text) })) };
   }
 }
