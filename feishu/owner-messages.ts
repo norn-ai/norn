@@ -1,6 +1,7 @@
 import { isRecord, publicText } from '../store/core.ts';
 import { openPlatformUrl } from './auth-http.ts';
-import { links } from './outbound-cards.ts';
+import { mentionsIn } from './draft-mentions.ts';
+import { linksIn } from './outbound-cards.ts';
 import { clip } from './request-cards.ts';
 import type { App } from './contracts.ts';
 import type { Platforms } from './platform.ts';
@@ -19,8 +20,8 @@ export type OfficialMessage = {
 };
 // Where a message goes: a chat, or as a reply to a message, inside its thread when thread is true.
 export type Place = { chatId: string; replyTo?: string; thread?: true };
-// A person and their open_id for the app.
-export type Somebody = { name: string; openId: string };
+// A person: their open_id for the app, and their name.
+export type Somebody = { id: string; name: string };
 export type OutgoingMessage = { msg_type: 'post' | 'image' | 'file'; content: object };
 
 // A call that ended without telling whether Feishu carried it out. Every other failure says that it did not.
@@ -70,13 +71,13 @@ export class OwnerMessages {
     const query = { container_id_type: 'thread', container_id: threadId, sort_type: 'ByCreateTimeDesc' };
     return this.#pages(a, '/im/v1/messages', { ...query, page_size: pageSize }, signal);
   }
-  // The people of a chat, with their open_id for the app.
+  // The people of a chat.
   async members(a: App, chatId: string, signal: AbortSignal): Promise<Somebody[]> {
     const query = { member_id_type: 'open_id', page_size: 100 };
     const path = `/im/v1/chats/${encodeURIComponent(chatId)}/members`;
     const members: Somebody[] = [];
     for await (const m of this.#pages<{ member_id: string; name: string }>(a, path, query, signal))
-      members.push({ openId: m.member_id, name: m.name });
+      members.push({ id: m.member_id, name: m.name });
     return members;
   }
   // Uploads an image or a file as the app, and resolves to its key, which a message names. It sends nothing.
@@ -172,49 +173,46 @@ function redacted(words: string, a: App, token = a.appSecret): string {
   return clip(publicText(known.replace(/[\w.-]{32,}/g, hidden)), 300);
 }
 
-// The message that says text exactly as it is written, except that every @<name> of people mentions the person with that open_id. It is a
-// post, whose nodes are taken literally: in a message of the type text Feishu would read <at …>, **…** and [..](..) of the text as markup,
-// and mention people whom the draft does not. A reply also mentions the person answered, as Feishu's own client does: where the text has
-// their name after an @, else before the text, on a line of its own when the text starts with a list or a block of code.
-export function postOf(text: string, people: Record<string, string>, answered?: Somebody): OutgoingMessage {
-  const named = answered && !Object.hasOwn(people, answered.name) && standsAlone(answered.name).test(text);
-  const mentioned = named ? { ...people, [answered.name]: answered.openId } : people;
-  // The longest name first, since one name can start with another.
-  const names = Object.keys(mentioned)
-    .sort((a, b) => b.length - a.length)
-    .map((name) => (standsAlone(name).test(text) ? escaped(name) + wordEnd : escaped(name)));
-  const mentions = names.length ? new RegExp(`@(${names.join('|')})`, 'u') : undefined;
-  const nodesOf = (line: string) =>
-    (mentions ? line.split(mentions) : [line]).flatMap((part, i) =>
-      i % 2 ? [{ tag: 'at', user_id: mentioned[part] }] : literal(part),
-    );
+// The message that says text exactly as it is written, except that each place that mentions one of people (see mentionsIn) becomes a mention
+// of the person with that open_id. It is a post, whose nodes are taken literally: in a message of the type text Feishu would read <at …>,
+// **…** and [..](..) of the text as markup, and mention people whom the draft does not. A reply also mentions the person answered, as
+// Feishu's own client does: where the text has their name after an @, else before the text, on a line of its own when the text starts with a
+// list or a block of code.
+export function postOf(text: string, people: Somebody[], answered?: Somebody): OutgoingMessage {
+  const content: object[][] = [[]];
+  const add = (part: string) => {
+    for (const [i, line] of part.split(/\r\n|\r|\n/).entries()) {
+      if (i) content.push([]);
+      content.at(-1)!.push(...literal(line));
+    }
+  };
+  const places = mentionsIn(text, people, answered);
+  let from = 0;
+  for (const { at, end, person } of places) {
+    add(text.slice(from, at));
+    content.at(-1)!.push({ tag: 'at', user_id: person.id });
+    from = end;
+  }
+  add(text.slice(from));
   // A paragraph without nodes would not show, so an empty line holds a space.
-  const content: object[][] = text
-    .split(/\r\n|\r|\n/)
-    .map((line) => (line ? nodesOf(line) : [{ tag: 'text', text: ' ' }]));
-  if (answered && !named) {
-    const at = { tag: 'at', user_id: answered.openId };
+  for (const line of content) if (!line.length) line.push({ tag: 'text', text: ' ' });
+  if (answered && !places.some(({ person }) => person.id === answered.id)) {
+    const at = { tag: 'at', user_id: answered.id };
     if (/^\s*(?:[-*+]\s|\d{1,9}[.)]\s|```)/.test(text)) content.unshift([at]);
     else content[0].unshift(at, { tag: 'text', text: ' ' });
   }
   return { msg_type: 'post', content: { zh_cn: { content } } };
 }
-const escaped = (name: string) => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-// What cannot follow a name that ends there: @赵六六 does not name 赵六.
-const wordEnd = '(?![\\p{L}\\p{N}\\p{M}_])';
-// Finds name after an @, where neither goes on as another name nor belongs to an address.
-const standsAlone = (name: string) => new RegExp(`(?<![\\w@/\\\\?=&#\`])@${escaped(name)}${wordEnd}`, 'u');
 // The nodes of text that mentions nobody. Its links are nodes of their own, since a post does not make links of plain text.
 function literal(text: string): object[] {
   const nodes: object[] = [];
   let from = 0;
-  for (const url of links(text)) {
+  for (const { at, end, url } of linksIn(text)) {
     // Feishu refuses a message with an address that is not valid.
     if (!URL.canParse(url)) continue;
-    const at = text.indexOf(url, from);
     if (at > from) nodes.push({ tag: 'text', text: text.slice(from, at) });
     nodes.push({ tag: 'a', text: url, href: url });
-    from = at + url.length;
+    from = end;
   }
   if (from < text.length) nodes.push({ tag: 'text', text: text.slice(from) });
   return nodes;

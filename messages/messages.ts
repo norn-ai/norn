@@ -4,10 +4,11 @@ import {
   sourceCard,
   draftCard,
   judgmentLine,
+  linksIn,
   oversized,
-  links,
   reasonLimit,
 } from '../feishu/outbound-cards.ts';
+import { mentionsIn, senderToMention } from '../feishu/draft-mentions.ts';
 import { latestForTask } from '../topics/task-routing.ts';
 import { fits, notice } from '../feishu/message-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
@@ -228,23 +229,17 @@ export class Messages {
       quoted = this.quoted(task, messageId);
     if (!quoted) throw Error('这条消息不在本话题的来源里，先用 attach 放进来');
     const { chatId, chatName, chatType, openChatId, inThread } = quoted;
-    const { files, ...body } = this.checked(request);
+    const address: Address = {
+      chatId,
+      chatName,
+      chatType,
+      ...(openChatId && { openChatId }),
+      replyTo: messageId,
+      ...(inThread && { thread: true }),
+    };
+    const { files, ...body } = this.checked(request, { to: address, quoted });
     const judging = await this.held(t);
-    const delivery = await this.draft(
-      task,
-      {
-        chatId,
-        chatName,
-        chatType,
-        ...(openChatId && { openChatId }),
-        replyTo: messageId,
-        ...(inThread && { thread: true }),
-      },
-      body,
-      { topic: t.title, judging },
-      files,
-      quoted,
-    );
+    const delivery = await this.draft(task, address, body, { topic: t.title, judging }, files, quoted);
     return { delivery, ...(judging && { judging }) };
   }
   // Drafts a message to chat chatId, which it reads through the owner's channel.
@@ -941,7 +936,7 @@ export class Messages {
       throw e;
     }
   }
-  // The body of draft d with text as its text, and without those mentions whose @name the new text no longer has. The text that d has is no
+  // The body of draft d with text as its text, and without those mentions that the new text does not name any more. The text that d has is no
   // change, whatever went out: a page may send back what it shows. The core gives a body that differs a new key, so the body itself keeps
   // that a send of the text before got no answer. Throws invalid_request for a text that cannot go out, for one whose card would not fit,
   // as when an agent drafts it (see draft), and once the text of d went out.
@@ -952,20 +947,24 @@ export class Messages {
     if (progress.text) throw refused('invalid_request', textWentOut);
     if (typeof text !== 'string' || !text.trim()) throw refused('invalid_request', '正文不能为空');
     const { to } = d.target as { to: Address };
+    const quoted = this.quoted(d.task, to.replyTo);
+    const places = mentionsIn(text, body.mentions, senderToMention({ to, body, quoted }));
     const changed: Body = {
       ...body,
       text,
-      mentions: body.mentions.filter((m) => text.includes('@' + m.name)),
+      mentions: body.mentions.filter(({ id }) => places.some(({ person }) => person.id === id)),
       ...(unansweredSend(d, progress) && { unansweredBefore: true }),
     };
-    if (!this.cardFits(to, changed, this.topicOf(d.task, d.id)?.title ?? '', this.quoted(d.task, to.replyTo)))
+    if (!this.cardFits(to, changed, this.topicOf(d.task, d.id)?.title ?? '', quoted))
       throw refused('invalid_request', cardTooLong);
     return changed;
   }
-  // The text and mentions of a new draft, its images and files with their bytes, and its doc access. Whitespace-only text is empty, every
-  // mention must be visible as @<name> in the text, every image must be one that Feishu shows as a picture, and a doc access needs a link.
-  checked(request: MessageRequest) {
-    if (typeof request.text !== 'string' || !request.text.trim()) throw Error('正文不能为空');
+  // The text and mentions of a new draft, its images and files with their bytes, and its doc access; reply has where a reply goes and what it
+  // quotes. Whitespace-only text is empty, the text must name everybody whom the draft mentions (see mentionsIn), every image must be one
+  // that Feishu shows as a picture, and a doc access needs a link.
+  checked(request: MessageRequest, reply?: { to: Address; quoted: OwnerMessage }) {
+    const { text } = request;
+    if (typeof text !== 'string' || !text.trim()) throw Error('正文不能为空');
     const given = request.mentions ?? [];
     if (
       !Array.isArray(given) ||
@@ -973,7 +972,16 @@ export class Messages {
     )
       throw Error('提及的人无效，每项都要是 {id,name}');
     const mentions = given.map((m) => ({ id: m.id, name: m.name }));
-    for (const m of mentions) if (!request.text!.includes('@' + m.name)) throw Error(`正文里没有 @${m.name}`);
+    const places = mentionsIn(text, mentions, reply && senderToMention({ ...reply, body: { text, mentions } }));
+    for (const { id, name } of mentions) {
+      if (!text.includes('@' + name)) throw Error(`正文里没有 @${name}`);
+      if (mentions.some((other) => other.name === name && other.id !== id))
+        throw Error(`要 @ 的人里不止一个人叫 ${name}，正文里的 @${name} 分不清是谁`);
+      if (!places.some(({ person }) => person.id === id && person.name === name))
+        throw Error(
+          `正文里的 @${name} 不会提醒对方：名字后面接着别的字，或者写在链接、邮箱、代码里；请单独写出 @${name}`,
+        );
+    }
     const uploads = request.attachments ?? [];
     if (!Array.isArray(uploads)) throw Error('附件无效');
     const files = uploads.map((u) => {
@@ -994,8 +1002,8 @@ export class Messages {
     const { docAccess } = request;
     if (docAccess !== undefined && docAccess !== 'view' && docAccess !== 'edit')
       throw Error('文档权限只能是 view（查看）或 edit（编辑）');
-    if (docAccess && !links(request.text).length) throw Error('正文里没有链接，没有可以开放权限的文档');
-    return { text: request.text, mentions, ...(docAccess && { docAccess }), files };
+    if (docAccess && !linksIn(text).length) throw Error('正文里没有链接，没有可以开放权限的文档');
+    return { text, mentions, ...(docAccess && { docAccess }), files };
   }
   // A nonempty external id, without the whitespace a shell argument can accidentally retain.
   id(value: unknown, label: string) {

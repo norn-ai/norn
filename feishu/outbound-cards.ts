@@ -85,9 +85,12 @@ export function oversized(list: { kind: string; name: string; size: number }[]):
   }
   if (list.reduce((n, a) => n + a.size, 0) > draftLimits.draft) return '附件加起来超过每份草稿 50 MB 的上限';
 }
-// The links in text, whose docs a doc access opens, without the punctuation that ends a sentence after them.
-export const links = (text: string) =>
-  [...text.matchAll(/https?:\/\/[^\s<>"'（）()「」【】，。；！？、]+/g)].map((m) => m[0].replace(/[.,;:!?]+$/, ''));
+// The links in text, whose docs a doc access opens, each from at to end, without the punctuation that ends a sentence after it.
+export const linksIn = (text: string) =>
+  [...text.matchAll(/https?:\/\/[^\s<>"'（）()「」【】，。；！？、]+/g)].map(({ index: at, 0: found }) => {
+    const url = found.replace(/[.,;:!?]+$/, '');
+    return { at, end: at + url.length, url };
+  });
 // A size in bytes as the owner reads it: 900 B, 120 KB, 3.2 MB.
 const bytes = (n: number) =>
   n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
@@ -95,7 +98,7 @@ const roleNames = { view: '查看', edit: '编辑' };
 const kindNames = { image: '图片', file: '文件' };
 // What a draft carries besides its text, as plain blocks: its attachments with their sizes, and the docs whose access opens once it is sent.
 function carried({ text, attachments = [], docAccess }: Body): object[] {
-  const found = links(text);
+  const found = linksIn(text).map(({ url }) => url);
   return [
     ...(attachments.length
       ? [

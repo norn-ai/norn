@@ -1,3 +1,4 @@
+import { mentionsIn, senderToMention } from '../feishu/draft-mentions.ts';
 import type { App } from '../feishu/contracts.ts';
 import type { Address, Body } from '../feishu/outbound-cards.ts';
 import type { OfficialMessage, OwnerMessages, Place, Somebody } from '../feishu/owner-messages.ts';
@@ -11,13 +12,6 @@ import type { FoundBy, OfficialIds, Realm } from './official-ids.ts';
 
 // The draft to find these for: the app whose login reads them, where it goes and what it says, and the message it quotes, if any.
 export type Wanted = { app: App; to: Address; body: Body; quoted?: OwnerMessage };
-
-// The sender of the message that a draft answers, if the reply has to mention them besides the people of the draft: in a group a reply
-// mentions whom it answers, or they would not be notified (see reply in machines/owner-channel.ts).
-export function senderToMention({ to, body, quoted }: Omit<Wanted, 'app'>): OwnerMessage['sender'] | undefined {
-  if (!quoted || !to.replyTo || to.chatType === 'p2p') return undefined;
-  return body.mentions.some(({ id }) => id === quoted.sender.id) ? undefined : quoted.sender;
-}
 
 export class OfficialLookup {
   readonly #ids: OfficialIds;
@@ -112,27 +106,30 @@ export class OfficialLookup {
     if (!openId) throw Error('飞书官方接口没有给出被引用消息的发送人（可能是机器人），不能 @ 对方');
     // Only an owner of the app can be logged in to it.
     if (app.allowedUsers.includes(openId) && openId === (await this.#messages.account(app, signal))) return undefined;
-    return { name: sender.name, openId };
+    return { id: openId, name: sender.name };
   }
-  // The open_id of each person whom the draft mentions, by the name in its text. Who is not known yet is looked for by that name among the
-  // members of the chat, for this draft only.
-  async people({ app, body: { mentions } }: Wanted, chatId: string, signal: AbortSignal) {
-    const people: Record<string, string> = {};
-    let members: { openId: string; name: string }[] | undefined;
-    for (const { id, name } of mentions) {
-      if (mentions.some((other) => other.name === name && other.id !== id)) throw Error(`@${name} 指的不止一个人`);
+  // The people whom the draft mentions, with their open_id. Who is not known yet is looked for by the name in the text among the members of
+  // the chat, for this draft only.
+  async people(wanted: Wanted, chatId: string, signal: AbortSignal): Promise<Somebody[]> {
+    const { app, body } = wanted;
+    const people: Somebody[] = [];
+    let members: Somebody[] | undefined;
+    const places = mentionsIn(body.text, body.mentions, senderToMention(wanted));
+    for (const { id, name } of body.mentions) {
+      // A new draft is refused for this (see Messages.checked), but one from before that check can still wait.
+      if (!places.some(({ person }) => person.id === id)) throw Error(`正文里的 @${name} 对不上唯一的人`);
       const known = this.#known(app, 'user', id);
       if (known) {
-        people[name] = known;
+        people.push({ id: known, name });
         continue;
       }
       members ??= await this.#messages.members(app, chatId, signal);
       const named = members.filter((m) => m.name === name);
       if (named.length > 1) throw Error(`群成员里有不止一位 ${name}`);
       // Somebody whom the channel is known to call otherwise only has the same name.
-      const other = named[0] && this.#ids.channelId(this.#realm(app, 'user'), named[0].openId);
+      const other = named[0] && this.#ids.channelId(this.#realm(app, 'user'), named[0].id);
       if (!named[0] || other) throw Error(`群成员里没有找到 ${name}`);
-      people[name] = named[0].openId;
+      people.push(named[0]);
     }
     return people;
   }

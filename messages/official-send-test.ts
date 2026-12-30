@@ -242,6 +242,14 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
     attach: (messageId: string, a = appA) => ask('attach', { messageId }, a),
     draft: async (op: 'reply' | 'send', request: object, a = appA) =>
       (await ask(op, { ...(op === 'send' && { chatId: 'chat-1' }), text: '正文', ...request }, a)).delivery.id,
+    // A draft to the chat as a version before this one took it, which may say what is refused by now.
+    async oldDraft(body: object, to: object = chat) {
+      const { tasks } = running;
+      const task = store.links.ensureFor('topic-a', '整理一下周报', tasks);
+      const { id } = await tasks.deliver(tasks.addOutput(task, body).id, { sink: 'as-owner', to });
+      await flush();
+      return id;
+    },
     // The owner clicks 发送; resolves to why the draft did not go out, or nothing when it did.
     async send(id: string, text?: string): Promise<string | undefined> {
       const error = await running.messages.decide(id, { action: 'send', ...(text !== undefined && { text }) }).then(
@@ -383,6 +391,10 @@ const replies: Record<string, Reply> = {
     text: '@赵六 和 @赵六六 请看',
     mentions: [{ id: 'u-zhao', name: '赵六' }],
     says: '<ou_a_zhao> 和 @赵六六 请看',
+  },
+  'only a place of its own mentions them, not a link or an address that has their name': {
+    text: '@赵六 看 https://example.org/@赵六，a@赵六.com',
+    says: '<ou_a_zhao> 看 https://example.org/@赵六，a@赵六.com',
   },
   'the mention does not break a list': { text: '1. 甲\n2. 乙', says: '<ou_a_zhao>\n1. 甲\n2. 乙' },
   'the owner is not mentioned in a reply to a message of their own': {
@@ -528,11 +540,6 @@ const unmatched: Record<string, Case> = {
       await f.attach('m1');
     },
   },
-  'two people of the draft have the same name': {
-    reason: /@赵六 指的不止一个人/,
-    request: { ...mention, mentions: [...mention.mentions, { id: 'u-2', name: '赵六' }] },
-    given: () => {},
-  },
   'the text does not fit into one message of Feishu': {
     reason: /正文太长/,
     request: { text: '短\n'.repeat(1500) },
@@ -573,6 +580,51 @@ for (const [name, { reason, op = 'send', request, given }] of Object.entries(unm
     assert.ok(f.card().includes(JSON.stringify(agentPrefix + text).slice(1, -1)));
     assert.doesNotMatch(f.card(), /飞书会标明/);
   });
+
+test('a draft names each person in a place of its own; one from before that does not is not guessed at', async (t) => {
+  const f = fixture(t);
+  const namesake = [...mention.mentions, { id: 'u-2', name: '赵六' }];
+  const refusals: [object, RegExp][] = [
+    [{ ...mention, text: '@赵六看一下' }, /正文里的 @赵六/],
+    [{ ...mention, text: '看 https://example.org/@赵六' }, /正文里的 @赵六/],
+    [{ ...mention, mentions: namesake }, /不止一个人叫 赵六/],
+  ];
+  for (const [request, reason] of refusals) await assert.rejects(f.draft('send', request), reason);
+  for (const body of [
+    { ...mention, text: '@赵六六 看一下' },
+    { ...mention, mentions: namesake },
+  ]) {
+    const id = await f.oldDraft(body);
+    assert.equal(await f.send(id), undefined);
+    assert.match(f.receipt(id).notOfficial!, /正文里的 @赵六 对不上唯一的人/);
+  }
+  nothingBy(f, 'official');
+});
+test('a text that the owner changed mentions only whom it still names in full', async (t) => {
+  const both = [
+    { id: 'u-zhao', name: '赵六' },
+    { id: 'u-other', name: '赵六六' },
+  ];
+  const edits = [
+    { from: '@赵六 请确认', mentions: [both[0]], to: '@赵六六 请确认', says: '@赵六六 请确认', left: [] },
+    {
+      from: '@赵六 @赵六六 请确认',
+      mentions: both,
+      to: '@赵六六 看一下，也请@赵六六确认',
+      says: '<ou_a_other> 看一下，也请@赵六六确认',
+      left: [both[1]],
+    },
+  ];
+  for (const { from, mentions, to, says, left } of edits)
+    for (const logins of [undefined, []]) {
+      const f = fixture(t, { logins });
+      f.feishu.members.oc_1 = [zhao, { name: '赵六六', id: 'other' }];
+      const id = await f.draft('send', { text: from, mentions });
+      assert.equal(await f.send(id, to), undefined);
+      if (logins) assert.deepEqual(f.channel.asked.at(-1)!.params.mentions, left);
+      else assert.deepEqual(f.feishu.contents(), [says]);
+    }
+});
 
 test('what the owner did not confirm, and what needs the message id of the channel, goes through the channel, and nothing is said about it', async (t) => {
   const f = fixture(t, { judge: true });
