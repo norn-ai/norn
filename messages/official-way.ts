@@ -1,5 +1,6 @@
 import type { App } from '../feishu/contracts.ts';
 import { mayBeSent, postOf, type Account, type OutgoingMessage, type OwnerMessages } from '../feishu/owner-messages.ts';
+import { mentionedNames } from '../feishu/outbound-cards.ts';
 import type { Route } from './outbox.ts';
 import type { Outgoing, Way } from './owner-sink.ts';
 import { explained } from './send-words.ts';
@@ -57,7 +58,7 @@ export function officialWay(
         app: route.appName,
         messageId,
         ...(attachments && { attachments }),
-        ...(route.answered && { mentioned: route.answered.name }),
+        mentioned: mentionedNames(route.answered, route.people),
       },
     }),
   };

@@ -651,7 +651,7 @@ export class Messages {
       const failure = this.failureOf(d);
       const editable = !progress.text;
       const notes = Object.values(
-        draftNotes(d, { ...this.outlook(this.wayOf(d, progress)), quoted, editable }),
+        draftNotes(d, { ...this.outlook(this.wayOf(d, progress)), quoted, textOut: !editable }),
       ) as string[];
       const draft: DraftWait = {
         kind: 'draft',
@@ -871,7 +871,7 @@ export class Messages {
       quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
       prefix: this.prefixed(d, progress),
       ...this.outlook(this.wayOf(d, progress)),
-      editable: !progress.text,
+      textOut: Boolean(progress.text),
       ...(failure && { failure }),
       ...(view === 'dropped' && { ended: endedUnsent(d, progress, { unsent, stoppedSending }) }),
       ...(judgment && { judgment }),

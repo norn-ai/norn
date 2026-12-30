@@ -1267,7 +1267,7 @@ test('an attachment that fails fails the delivery with what already went out; �
   assert.equal(failed.state, 'failed');
   assert.deepEqual(
     f.updates.at(-1)!.card,
-    waitingCard(f, failed, 'pending', { topic: '话题', render: 2, now, failure, editable: false }),
+    waitingCard(f, failed, 'pending', { topic: '话题', render: 2, now, failure, textOut: true }),
   );
   const updates = f.updates.length;
   assert.deepEqual(f.messages.click(app, click(d, 'edit')), toast('正文已经发出，不能再修改'));

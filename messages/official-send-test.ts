@@ -18,7 +18,6 @@ import {
   login,
   me,
   nothingBy,
-  sendButton,
   sun,
   unsure,
   zhao,
@@ -29,6 +28,7 @@ import { fits } from '../feishu/message-cards.ts';
 import type { Fault, Person } from '../testing/fake-message-api.ts';
 import type { OwnerMessage } from '../machines/owner-channel.ts';
 import type { ButtonValue } from '../feishu/request-cards.ts';
+
 // ---- the way out
 
 test('a draft that the owner confirms goes out through Feishu as written, without the agent prefix, and its cards say so', async (t) => {
@@ -49,7 +49,7 @@ test('a draft that the owner confirms goes out through Feishu as written, withou
   assert.deepEqual(f.receipt(id), {
     at: f.now(),
     owner: '所有者',
-    official: { app: '机器人 A', messageId: 'om_sent_1' },
+    official: { app: '机器人 A', messageId: 'om_sent_1', mentioned: [] },
   });
 });
 test('a reply quotes the message that both sides sent at the same millisecond, and its attachments go where the text went', async (t) => {
@@ -185,24 +185,44 @@ for (const [name, { text = '正文', mentions = [], from, message, says, tells }
     assert.ok(f.card().includes(`"${shown}"`));
     nothingBy(f, 'channel');
   });
-  test(`the cards tell whom a reply mentions, whichever way it goes: ${name}`, async (t) => {
-    for (const logins of [[login(appA)], []]) {
+  test(`the cards and the web page tell whom a reply mentions, whichever way it goes: ${name}`, async (t) => {
+    // People see in the text whom the channel mentions but for the sender. What Feishu mentions is told whole: it can read a text otherwise.
+    const names = [...says.matchAll(/<ou_a_(\w+)>/g)].map(([, id]) => [me, zhao, sun].find((p) => p.id === id)!.name);
+    const ways = [
+      {
+        logins: [login(appA)],
+        before: names.length ? `会 @ ${names.join('、')}` : '',
+        after: '@ 了 ' + names.join('、'),
+      },
+      { logins: [], before: tells ? `回复会 @ ${tells}` : '', after: `回复 @ 了 ${tells}` },
+    ];
+    for (const { logins, before, after } of ways) {
       const f = fixture(t, { logins });
       f.message('m1', message, { from });
       await f.attach('m1');
       const id = await f.draft('reply', { messageId: 'm1', text, mentions });
-      const before = tells ? [`回复会 @ ${tells}`] : [];
-      assert.deepEqual(f.card().match(/回复[^，"]*@[^，"]*/g) ?? [], before);
+      const told = () => /[^，"]*(?:会 @|@ 了) [^，"]*/.exec(f.card())?.[0] ?? '';
+      assert.equal(told(), before);
       const { notes = [] } = (await f.running.messages.waitingDrafts()).items[0];
-      assert.deepEqual(
-        notes.filter((x) => x.startsWith('回复')),
-        before,
-      );
-      await f.send(id);
-      assert.deepEqual(f.card().match(/回复[^，"]*@[^，"]*/g) ?? [], tells ? [`回复 @ 了 ${tells}`] : []);
+      assert.equal(notes.find((x) => x.includes('会 @')) ?? '', before);
+      await f.clickEdit(newest(f));
+      assert.equal(told(), before, 'also while the text is changed');
+      assert.equal(await f.send(id), undefined);
+      assert.equal(told(), before && after);
     }
   });
 }
+test('the cards tell of everybody whom Feishu will notify, also in a message that answers nobody', async (t) => {
+  const f = fixture(t);
+  const mentions = [
+    { id: 'u-zhao', name: '赵六' },
+    { id: 'u-sun', name: '孙七' },
+  ];
+  const id = await f.draft('send', { text: '@孙七 @赵六 @赵六 看', mentions });
+  assert.match(f.card(), /，会 @ 赵六、孙七"/);
+  await f.send(id);
+  assert.match(f.card(), /，@ 了 赵六、孙七"/);
+});
 test('a draft that the judgment sent says whom the reply mentioned', async (t) => {
   const f = fixture(t, { judge: true });
   f.message('m1');
@@ -220,9 +240,9 @@ test('once the text of a reply went out, what is left of it mentions nobody', as
   let sends = 0;
   f.feishu.fault = (step) => (step === 'send' && ++sends === 2 ? 'lost' : undefined);
   await f.send(id);
-  assert.doesNotMatch(f.card(), /回复会 @/);
+  assert.doesNotMatch(f.card(), /会 @/);
   assert.equal(await f.send(id), undefined);
-  assert.match(f.card(), /回复 @ 了 赵六/);
+  assert.match(f.card(), /，@ 了 赵六/);
 });
 test('the owner of the channel and the account of the login have to be one person, as far as a reply shows it', async (t) => {
   // The channel says whether the owner wrote the message, and Feishu who did.
@@ -716,12 +736,7 @@ test('a reason to go through the channel that is known beforehand is on the card
     assert.match(notes![0], reason);
     assert.equal(prefix, agentPrefix);
     assert.ok(f.card().includes(`"${notes![0]}"`));
-    f.running.messages.click(appA, {
-      messageId: 'om_dm_1',
-      operator: { openId: appA.allowedUsers[0] },
-      action: { value: { draft: 'edit', deliveryId: id } },
-    });
-    await f.flush();
+    await f.clickEdit(newest(f));
     assert.ok(f.card().includes(`"${notes![0]}"`), 'also while the text is changed');
     // Nobody sent it, so nothing is said of a way that it took.
     await f.running.messages.decide(id, { action: 'drop' });
@@ -927,8 +942,7 @@ test('a send of the web page that is refused as out of date also closes the form
   const f = fixture(t);
   const id = await f.draft('send', {});
   const { version } = (await f.running.messages.waitingDrafts()).items[0];
-  const value: ButtonValue = { ...sendButton(newest(f))!, draft: 'edit' };
-  await f.clickSend({}, undefined, value);
+  await f.clickEdit(newest(f));
   f.running.changeLogins([]);
   await assert.rejects(f.running.messages.decide(id, { action: 'send', version }), { code: 'changed' });
   await f.flush();
@@ -947,12 +961,7 @@ test('a card stays good while nothing changes, whatever Bridge draws again and t
     // The same account renewed its login meanwhile.
     if (!logins) f.running.changeLogins([login(appA, { expired: true })]);
     assert.equal(await f.clickSend(firstCard), '正在发送');
-    f.running.messages.click(appA, {
-      messageId: 'om_dm_2',
-      operator: { openId: appA.allowedUsers[0] },
-      action: { value: { ...sendButton(secondCard)!, draft: 'edit' } },
-    });
-    await f.flush();
+    await f.clickEdit(secondCard);
     assert.equal(await f.clickSend(newest(f), '改过的'), '正在发送');
     assert.deepEqual(
       [first, second].map((id) => f.deliveryOf(id).state),

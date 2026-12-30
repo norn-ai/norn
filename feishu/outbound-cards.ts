@@ -67,15 +67,19 @@ export function senderToMention({
   if (!quoted?.sender.name || quoted.own || !to.replyTo || to.chatType === 'p2p') return undefined;
   return body.mentions.some(({ id }) => id === quoted.sender.id) ? undefined : quoted.sender;
 }
+// The names of everybody whom a text mentions that goes out by Feishu's own API: answered, the sender whom a reply mentions besides (see
+// senderToMention), and the people of the draft.
+export const mentionedNames = (answered: { name: string } | undefined, people: { name: string }[]) => [
+  ...new Set([...(answered ? [answered] : []), ...people].map(({ name }) => name)),
+];
 // What went out for a body (the receipt of its delivery): the text, prefixed when it went out behind the agent prefix, the message id of each attachment in its order (null when
 // the owner channel did not name it), and for docAccess, what became of each doc, or docsError when they could not be opened at all.
 // messageId, threadRoot and attachments are ids of the owner channel. What went out by Feishu's own API has none of them: official has the
-// name of the app that sent it, the ids that Feishu gave, which the owner channel does not know, and mentioned, the name of whom a reply
-// mentions besides the people of the draft (see senderToMention). notOfficial is why a draft went through
-// the owner channel instead, when the owner has to know.
+// name of the app that sent it, the ids that Feishu gave, which the owner channel does not know, and mentioned, the names of everybody whom
+// the text mentions (see mentionedNames). notOfficial is why a draft went through the owner channel instead, when the owner has to know.
 export type Receipt = Omit<Sent, 'messageId'> & {
   messageId?: string;
-  official?: { app: string; messageId: string; attachments?: (string | null)[]; mentioned?: string };
+  official?: { app: string; messageId: string; attachments?: (string | null)[]; mentioned?: string[] };
   notOfficial?: string;
   attachments?: (string | null)[];
   docs?: DocGrant[];
@@ -206,27 +210,31 @@ export function judgmentLine(j?: Judgment) {
 export type Outlook = { sentBy?: { app: string; account: string }; notOfficial?: string };
 const asAccount = ({ app, account }: { app: string; account: string }) =>
   `以你的身份（${account}）发送，飞书会标明由 ${app} 发送`;
-// What the owner has to know of how draft d will go out and does not see in its text: the way, and whom a reply to quoted mentions besides,
-// as long as its text did not go out (editable). The confirm card says these among its other lines, and the web page gets them as they are.
+// What the owner has to know of how draft d will go out and does not see in its text: the way, and until its text went out (textOut) whom it
+// mentions. By Feishu's own API these are all who get a notice, since an @<name> of the text can be one or not; the owner channel, which reads
+// the text itself, only adds the sender of quoted in a reply. The confirm card says these among its other lines, and the web page gets them
+// as they are.
 export function draftNotes(
   d: Pick<Delivery, 'target' | 'body' | 'error'>,
-  { sentBy, notOfficial, quoted, editable }: Outlook & { quoted?: OwnerMessage; editable: boolean },
+  { sentBy, notOfficial, quoted, textOut }: Outlook & { quoted?: OwnerMessage; textOut: boolean },
 ): { official?: string; channel?: string; mention?: string } {
   const { to } = d.target as { to: Address };
-  const mentioned = editable ? senderToMention({ to, body: d.body as Body, quoted }) : undefined;
+  const body = d.body as Body;
+  const sender = senderToMention({ to, body, quoted });
+  const names = sentBy ? mentionedNames(sender, body.mentions) : mentionedNames(sender, []);
   return {
     ...(sentBy && { official: asAccount(sentBy) }),
     ...(notOfficial && { channel: `${d.error === null ? '' : '再次'}发送走所有者通道：${notOfficial}` }),
-    ...(mentioned && { mention: `回复会 @ ${mentioned.name}` }),
+    ...(names.length && !textOut && { mention: `${sentBy ? '' : '回复'}会 @ ${names.join('、')}` }),
   };
 }
 // The card of delivery d, a message for the owner's channel, as view, where quoted is the message that a reply quotes. pending: where it
 // goes and as whom (with 发在话题里 for a reply into a thread), the text, what it carries besides (see carried), 发送, 修改 and 不发, and failure
-// above the text, which says why the last attempt did not succeed. editable is off once the text went out, which has no 修改 any more. ended
+// above the text, which says why the last attempt did not succeed. textOut says that the text went out; it has no 修改 any more then. ended
 // is what the owner's decision not to send it left, which dropped says. Both failure and ended are complete lines (see send-words.ts).
 // editing: a form whose input, named text, holds the text, with 发送, which submits it, and 取消; it holds the body without the agent prefix,
 // which prefix shows on the other views while it is on. sentBy and notOfficial say how the draft goes out (see Outlook); the receipt says it
-// once it is sent. Both views also say whom a reply mentions besides its text, and so does what became of one that was sent. sent, dropped
+// once it is sent. Both views also say whom it mentions (see draftNotes), and so does what became of one that was sent. sent, dropped
 // and withdrawn keep the text but have no buttons; sent says what became of the doc access. Every button carries
 // {draft:<its action>,deliveryId:d.id,render}: every drawing of a card that can be clicked needs its own render number (see pending in
 // request-cards.ts). 发送 also carries version, by which Bridge sends only what this card shows (see versionOf in messages.ts). onWeb says
@@ -241,7 +249,7 @@ export function draftCard(
     now,
     quoted,
     failure,
-    editable = true,
+    textOut = false,
     ended,
     prefix = false,
     sentBy,
@@ -255,7 +263,7 @@ export function draftCard(
     now: number;
     quoted?: OwnerMessage;
     failure?: string;
-    editable?: boolean;
+    textOut?: boolean;
     ended?: string;
     prefix?: boolean;
     judgment?: Judgment;
@@ -269,10 +277,12 @@ export function draftCard(
   const title = to.chatType === 'p2p' ? `回复 ${to.chatName}` : `发到 ${to.chatName}`;
   const receipt = d.receipt as Receipt | null;
   const waits = view === 'pending' || view === 'editing';
-  const notes = waits ? draftNotes(d, { sentBy, notOfficial, quoted, editable }) : {};
+  const notes = waits ? draftNotes(d, { sentBy, notOfficial, quoted, textOut }) : {};
   const official = receipt?.official && { app: receipt.official.app, account: receipt.owner };
-  const mentioned = receipt?.official ? receipt.official.mentioned : senderToMention({ to, body, quoted })?.name;
-  const mention = receipt && mentioned ? `回复 @ 了 ${mentioned}` : notes.mention;
+  const went = receipt?.official
+    ? receipt.official.mentioned
+    : receipt && mentionedNames(senderToMention({ to, body, quoted }), []);
+  const mention = went?.length ? `${receipt?.official ? '' : '回复 '}@ 了 ${went.join('、')}` : notes.mention;
   const about = [
     ...(to.chatType === 'p2p' ? [`发到你和 ${to.chatName} 的私聊`] : []),
     notes.official ?? (official ? asAccount(official) : '以你的身份发送'),
@@ -339,7 +349,7 @@ export function draftCard(
       horizontal_spacing: '8px',
       columns: [
         column('发送', 'primary', send),
-        ...(editable ? [column('修改', 'default', { draft: 'edit', deliveryId, render })] : []),
+        ...(!textOut ? [column('修改', 'default', { draft: 'edit', deliveryId, render })] : []),
         column('不发', 'default', { draft: 'drop', deliveryId, render }),
       ],
     });

@@ -242,6 +242,16 @@ export function fixture(
     running.messages.register(commands);
     return (await commands.run(machine, 'messages', op, request, { process: 'p' })) as MessageOps[K]['answer'];
   };
+  // The owner clicks a button that carries value; resolves to what Feishu says to them at once.
+  const clicked = async (value: ButtonValue | undefined, text?: string): Promise<string> => {
+    const answer = running.messages.click(appA, {
+      messageId: 'om_dm_1',
+      operator: { openId: appA.allowedUsers[0] },
+      action: { value, ...(text !== undefined && { formValue: { text } }) },
+    });
+    await flush();
+    return (answer as { toast: { content: string } }).toast.content;
+  };
   const deliveryOf = (id: string) => running.tasks.delivery(id)!;
   const versionOf = async (id: string) =>
     (await running.messages.waitingDrafts()).items.find((x) => x.draftId === id)?.version;
@@ -299,15 +309,8 @@ export function fixture(
       await flush();
     },
     // The owner clicks 发送 on card, with text in its form; resolves to what Feishu says to them at once.
-    async clickSend(card: object, text?: string, value = sendButton(card)): Promise<string> {
-      const answer = running.messages.click(appA, {
-        messageId: 'om_dm_1',
-        operator: { openId: appA.allowedUsers[0] },
-        action: { value, ...(text !== undefined && { formValue: { text } }) },
-      });
-      await flush();
-      return (answer as { toast: { content: string } }).toast.content;
-    },
+    clickSend: (card: object, text?: string, value = buttonOf(card, 'send')) => clicked(value, text),
+    clickEdit: (card: object, value = buttonOf(card, 'edit')) => clicked(value),
     receipt: (id: string) => {
       assert.equal(deliveryOf(id).state, 'delivered');
       return deliveryOf(id).receipt as Receipt;
@@ -318,12 +321,12 @@ export function fixture(
   };
 }
 export type Fixture = ReturnType<typeof fixture>;
-// What the button 发送 of a card carries.
-export function sendButton(card: unknown): ButtonValue | undefined {
+// What a button of a card carries, by what it does.
+export function buttonOf(card: unknown, draft: 'send' | 'edit'): ButtonValue | undefined {
   if (typeof card !== 'object' || card === null) return undefined;
-  if ((card as ButtonValue).draft === 'send') return card as ButtonValue;
+  if ((card as ButtonValue).draft === draft) return card as ButtonValue;
   for (const part of Object.values(card)) {
-    const found = sendButton(part);
+    const found = buttonOf(part, draft);
     if (found) return found;
   }
 }
