@@ -21,6 +21,7 @@ import {
   refOf,
   residentFixture,
   residentSetting,
+  noLogins,
 } from '../testing/fixtures.ts';
 
 import type { Call } from '../machines/operations.ts';
@@ -317,6 +318,7 @@ function judgingMessages(f: Fixture) {
     updateCard: f.deps.updateCard,
     outbox: new Outbox(path.join(f.store.dir, 'outbox')),
     prefix: false,
+    routes: noLogins.routes,
   });
 }
 // A delivery of a draft to the group 产品讨论, as far as Messages.tell reads one.

@@ -1,3 +1,6 @@
+import { publicText } from '../store/core.ts';
+import { wallTime } from '../feishu/outbound-cards.ts';
+import { clip } from '../feishu/request-cards.ts';
 import { cutShort } from '../tasks/task-core.ts';
 import type { Attachment, Body } from '../feishu/outbound-cards.ts';
 import type { Delivery } from '../tasks/task-types.ts';
@@ -11,6 +14,12 @@ type Draft = Pick<Delivery, 'key' | 'body' | 'error'>;
 
 const noResult = '之前那次发送没有结果，可能已经发出';
 const stopped = '发送时 Bridge 重启了';
+// Why the last send ended, by the error of its delivery. A draft that is put back to waiting to be sent again has none when Bridge stops then.
+const causeOf = (error: string | null) => (error === null || error === cutShort ? stopped : error);
+
+// What another side says in an error, for the owner and the agent to read among other words: without credentials, of a length that leaves
+// room for these, and without the full stop at its end, since they go on after it.
+export const explained = (message: unknown) => clip(publicText(message), 500).replace(/[\s.。]+$/, '');
 
 // What a person calls attachment a: 图片 <name> or 文件 <name>.
 export const label = (a: Attachment) => `${a.kind === 'image' ? '图片' : '文件'} ${a.name}`;
@@ -33,7 +42,7 @@ export function unansweredSend(d: Draft, progress: Progress): Unanswered | undef
   if (!next) return undefined;
   if (progress.unanswered?.id === next.id) return progress.unanswered;
   // A text that the owner changed goes out as another message, which settles nothing about the one before.
-  if (!progress.text && (d.body as Body).unansweredBefore) return { id: next.id, later: d.error ?? stopped };
+  if (!progress.text && (d.body as Body).unansweredBefore) return { id: next.id, later: causeOf(d.error) };
 }
 
 export const attachmentsOut = (progress: Progress) => Object.keys(progress.attachments).length;
@@ -41,6 +50,9 @@ export const attachmentsOut = (progress: Progress) => Object.keys(progress.attac
 export const wentOutBefore = (n: number) => `正文${n ? `和前 ${n} 个附件` : ''}已发出`;
 // What goes before the reason in the error of a delivery whose attachment a did not go out, after the text and the first n attachments did.
 export const notOut = (n: number, a: Attachment) => `${wentOutBefore(n)}，${label(a)} 没有发出去：`;
+// The error of a delivery that could not go on for reason, by what of it went out before.
+export const notBegun = (progress: Progress, reason: string) =>
+  progress.text ? `${wentOutBefore(attachmentsOut(progress))}，其余没有发出去：${reason}` : reason;
 
 // Why the last send of draft d did not succeed, and what sending it again does (hint) when an earlier send may have gone out; nothing for a
 // draft that nobody sent yet.
@@ -54,19 +66,28 @@ export function failedSend(d: Draft, progress: Progress): { said: string; hint?:
     return { said: `正文${attachments.length ? '和附件' : ''}已发出，${how}` };
   }
   const unanswered = unansweredSend(d, progress);
-  if (!unanswered) return { said: `发送失败：${d.error}` };
+  // A stop of Bridge before the next message was asked for.
+  if (!unanswered) return { said: `发送失败：${d.error === cutShort ? notBegun(progress, stopped) : d.error}` };
   const { attachment } = next;
   const what = attachment ? `${wentOutBefore(attachmentsOut(progress))}，${label(attachment)} ${noResult}` : noResult;
-  const { later, reason = d.error === cutShort ? stopped : d.error } = unanswered;
+  const { later, reason = causeOf(d.error) } = unanswered;
   return {
     said: later === undefined ? `${what}：${reason}` : `${what}；这次没有发出去：${later}`,
-    hint: hintOf(d.body as Body, attachment),
+    hint: hintOf(d.body as Body, unanswered, attachment),
   };
 }
 
+// How long after the first request Feishu surely still sends one message for a uuid. It says an hour; the rest is for clocks that differ and
+// for the way of a click.
+const onceMs = 55 * 60000;
 // What sending again does after a send that may have gone out: the channel sends a text and an image once under their ids, and a file on
-// every request, and a changed text has another id.
-function hintOf({ unansweredBefore }: Body, attachment?: Attachment) {
+// every request, Feishu's API sends each once within a time (see at of Unanswered), and a changed text has another id.
+function hintOf({ unansweredBefore }: Body, { at }: Unanswered, attachment?: Attachment) {
+  // The words may be read on a later day, so the time always has its date.
+  const until = at !== undefined && wallTime(at + onceMs, 0);
+  if (until && attachment) return `${until} 前重发不会重复，之后再发可能会多发一个`;
+  if (until && !unansweredBefore)
+    return `${until} 前原样重发不会重复，之后再发可能会多发一条；改了正文再发，也可能会多发一条`;
   if (attachment) return attachment.kind === 'image' ? '重发不会重复' : '重发可能会多发一个';
   return unansweredBefore ? '再发可能会多发一条' : '原样重发不会重复；改了正文再发，可能会多发一条';
 }

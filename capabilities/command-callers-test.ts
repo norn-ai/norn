@@ -1,4 +1,4 @@
-import { fixtureCommands, feishuLinksOf } from '../testing/fixtures.ts';
+import { fixtureCommands, feishuLinksOf, noLogins } from '../testing/fixtures.ts';
 import { skillFiles } from './machine-files.ts';
 import { ownerChannel } from './owner-channel.ts';
 import test from 'node:test';
@@ -97,6 +97,7 @@ async function world() {
     updateCard: async () => {},
     outbox: new Outbox(path.join(f.dir, 'outbox')),
     prefix: false,
+    routes: noLogins.routes,
     judgments: new Judgments(':memory:'),
   });
   const agentHistory = new AgentHistory(f.store.tasks, {

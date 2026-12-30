@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Sent } from '../capabilities/owner-channel.ts';
+import type { Place } from '../feishu/owner-messages.ts';
 // The images and files of drafts that go out as the owner (see Messages), kept in a directory of the control plane's state from the moment
 // the agent drafts them until the draft is sent or not sent, when they are removed. The agent's machine reads them when the draft is made,
 // so that the card shows what really goes out; the client of the owner's machine gets them only when the owner clicks 发送. Next to them is
@@ -10,17 +11,37 @@ import type { Sent } from '../capabilities/owner-channel.ts';
 // Everything here is 0600 in a 0700 directory.
 
 // What of the send under one delivery key already went out: the text, once sent, and whether it went out behind the agent prefix, and the message id of each image or file by its id
-// (null for a file whose message the owner channel did not name); and unanswered, the message that may have gone out besides.
+// (null for a file whose message the owner channel did not name); and unanswered, the message that may have gone out besides. route is the
+// way that the draft goes out, which is recorded before anything of it does and stays the same however often it is sent again; choosing
+// while it is being chosen, when surely nothing went out. The ids of the messages are those of the way that they went out. A record without
+// a route is from a version that knew only the owner channel.
 export type Progress = {
+  route?: Route | 'choosing';
   text?: Sent;
   prefixed?: boolean;
   attachments: Record<string, string | null>;
   unanswered?: Unanswered;
 };
-// The message id (the delivery key for the text, else the id of the attachment) that the owner channel was asked to send without an answer:
+// The way of a draft. Through the owner channel, reason is why it was not by Feishu's own API, when the owner has to know. By Feishu's API,
+// it is all that sending the draft takes besides its text: the id of the app and its name, the name of the account that it is sent as, the
+// place, the open_id of each person mentioned by the name in the text, and the key of each uploaded attachment by its id. There is no
+// credential in it.
+export type Route =
+  | { by: 'channel'; reason?: string }
+  | {
+      by: 'official';
+      app: string;
+      appName: string;
+      owner: string;
+      place: Place;
+      people: Record<string, string>;
+      keys: Record<string, string>;
+    };
+// The message id (the delivery key for the text, else the id of the attachment) that was asked to be sent without an answer:
 // it may have gone out. reason is why none came, and is missing when a stop of Bridge cut the send. later is why a later try to send it did
-// not go out, which says nothing about this one.
-export type Unanswered = { id: string; reason?: string; later?: string };
+// not go out, which says nothing about this one. at is when it was first asked for, for a way that sends one message for an id only for
+// some time after that (see Way in owner-sink.ts).
+export type Unanswered = { id: string; reason?: string; later?: string; at?: number };
 // Ids are UUIDs that Bridge made, so no id can name a path outside the directory.
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const checked = (id: string) => {
@@ -58,10 +79,8 @@ export class Outbox {
       throw Error(`这条消息的发送记录读不出来（${key}.json），不能确定已经发出了哪些`, { cause: e });
     }
   }
-  // Records progress p of the send under key; the file is replaced in one rename, so a crash leaves the old record or the new one. There is
-  // none for a send of which nothing went out.
+  // Records progress p of the send under key; the file is replaced in one rename, so a crash leaves the old record or the new one.
   record(key: string, p: Progress) {
-    if (!p.text && !p.unanswered) return this.remove([], [key]);
     const file = path.join(this.dir, checked(key) + '.json'),
       temporary = file + '.' + randomUUID();
     fs.writeFileSync(temporary, JSON.stringify(p), { mode: 0o600 });

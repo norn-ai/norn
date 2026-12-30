@@ -40,8 +40,9 @@ export type Delivery = {
 export type TaskView = Task & { inputs: Input[]; outputs: Output[]; deliveries: Delivery[] };
 // One journal record; seq orders all records of all tasks.
 export type JournalRecord = { seq: number; task: string; at: number; type: string; data: Record<string, unknown> };
-// What a sink does: send a body to an address with an idempotency key; resolves to an opaque receipt or rejects.
-export type Sink = { send(to: unknown, body: unknown, key: string): Promise<unknown> };
+// What a sink does: send a body to an address with an idempotency key, for the delivery with id delivery; resolves to an opaque receipt or
+// rejects.
+export type Sink = { send(to: unknown, body: unknown, key: string, delivery: string): Promise<unknown> };
 // The policy's answer to a delivery or an end.
 export type Verdict = 'allow' | 'approve' | 'deny';
 // The injected, pure policy: whether a delivery or an end goes ahead, needs approval or is refused.

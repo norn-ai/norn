@@ -1,0 +1,84 @@
+import { fits } from '../feishu/message-cards.ts';
+import { postOf } from '../feishu/owner-messages.ts';
+import type { App, OwnerLogin } from '../feishu/contracts.ts';
+import type { Address, Attachment, Body } from '../feishu/outbound-cards.ts';
+import type { OwnerMessages } from '../feishu/owner-messages.ts';
+import type { OwnerMessage } from '../capabilities/owner-channel.ts';
+import type { OfficialLookup } from './official-lookup.ts';
+import type { Outbox, Route } from './outbox.ts';
+import { explained, label } from './send-words.ts';
+
+// Which way a draft goes out: by Feishu's own API with the owner's login to the app of the topic, or through the owner channel. It is chosen
+// once, before anything of the draft goes out, and everything that the official way needs is found and uploaded by then, so that a draft
+// never goes out half by one way and half by the other. Whatever stands in the way of the official one sends the whole draft through the
+// channel, with the reason for the owner; only an app without a login is not worth a word.
+
+// Where a draft comes from: the app of its topic, if it is still there, whether the owner confirmed the draft rather than the judgment
+// sending it, and the message that it quotes.
+export type Origin = { app?: App; confirmed: boolean; quoted?: OwnerMessage };
+export type Draft = Origin & { to: Address; body: Body };
+// A way as a card tells of it: appName is the app that Feishu names beside the message.
+export type Expected = { by: 'channel'; reason?: string } | { by: 'official'; appName: string };
+
+// How long finding the ids of a draft may take, in ms.
+const lookupMs = 60000;
+
+type Deps = {
+  login: (a: App) => OwnerLogin | undefined;
+  lookup: OfficialLookup;
+  messages: OwnerMessages;
+  outbox: Pick<Outbox, 'read'>;
+};
+
+export class Routes {
+  readonly #deps: Deps;
+  constructor(deps: Deps) {
+    this.#deps = deps;
+  }
+  // The way that draft will probably take, as far as that shows without asking Feishu.
+  expected(draft: Draft): Expected {
+    const { app } = draft;
+    const login = app && this.#deps.login(app);
+    if (!login) return { by: 'channel' };
+    const reason = this.#obstacle({ ...draft, app }, login);
+    return reason ? { by: 'channel', reason: explained(reason) } : { by: 'official', appName: app.name };
+  }
+  #obstacle(draft: Draft & { app: App }, login: OwnerLogin): string | undefined {
+    if (!draft.confirmed) return '助手判断后直接发出的消息走所有者通道';
+    if (draft.body.docAccess) return '要开放文档权限的消息走所有者通道';
+    if (!login.valid) return login.reason;
+    const { text, mentions } = draft.body;
+    // The people are not known yet, but every open_id is as long as this one.
+    const people = Object.fromEntries(mentions.map((m) => [m.name, 'ou_' + '0'.repeat(32)]));
+    if (!fits(postOf(text, people).content)) return '正文太长，官方接口的一条消息放不下';
+    return this.#deps.lookup.missing(draft);
+  }
+  // The way that draft takes. Nothing of it goes out here. Never rejects: what fails is the reason to go through the channel.
+  async choose(draft: Draft): Promise<Route> {
+    const expected = this.expected(draft);
+    if (expected.by === 'channel') return expected;
+    const app = draft.app!;
+    const { lookup, messages, login } = this.#deps;
+    try {
+      // A login that cannot be renewed any more only shows now.
+      await messages.token(app);
+      const owner = login(app)!.name;
+      const signal = AbortSignal.timeout(lookupMs);
+      const wanted = { ...draft, app };
+      const place = await lookup.place(wanted, signal);
+      const people = await lookup.people(wanted, place.chatId, signal);
+      const keys: Record<string, string> = {};
+      for (const a of draft.body.attachments ?? []) keys[a.id] = await this.#upload(app, a);
+      return { ...expected, app: app.id, owner, place, people, keys };
+    } catch (e) {
+      return { by: 'channel', reason: explained(e?.message) || '未知错误' };
+    }
+  }
+  async #upload(app: App, a: Attachment): Promise<string> {
+    try {
+      return await this.#deps.messages.upload(app, a.kind, a.name, this.#deps.outbox.read(a.id));
+    } catch (e) {
+      throw Error(`${label(a)} 没有上传成功：${explained(e?.message)}`);
+    }
+  }
+}

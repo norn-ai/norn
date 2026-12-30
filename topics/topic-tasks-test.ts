@@ -235,7 +235,7 @@ test('the thread sink rejects for a task that no topic has', async () => {
       members: async () => [],
       ...noImages,
     });
-    await assert.rejects(sink.send('missing', { text: 'x' }, 'k'), /没有这个任务的话题/);
+    await assert.rejects(sink.send('missing', { text: 'x' }, 'k', 'd'), /没有这个任务的话题/);
   } finally {
     f.close();
   }

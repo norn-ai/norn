@@ -21,6 +21,10 @@ import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { sinkName as ownerSinkName } from '../messages/messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
+import { OfficialIds } from '../messages/official-ids.ts';
+import { OfficialLookup } from '../messages/official-lookup.ts';
+import { Routes } from '../messages/routes.ts';
+import { OwnerMessages } from '../feishu/owner-messages.ts';
 import { AgentTasks } from '../tasks/agent-tasks.ts';
 import { AgentHistory } from '../tasks/agent-history.ts';
 import { OwnerWaits } from '../tasks/owner-waits.ts';
@@ -2037,3 +2041,22 @@ export function fixtureCommands(
   };
   return commands;
 }
+// How drafts go out while no app has a login of its owner: through the owner channel. Whatever would ask Feishu about it fails the test.
+const unasked = (): never => {
+  throw Error('Feishu was asked although no app has a login');
+};
+const unaskedMessages = new OwnerMessages({
+  fetch: unasked,
+  token: unasked,
+  uploadImage: unasked,
+  request: unasked,
+});
+export const noLogins = {
+  routes: new Routes({
+    login: () => undefined,
+    lookup: new OfficialLookup({ ids: new OfficialIds(':memory:'), channel: unasked, messages: unaskedMessages }),
+    messages: unaskedMessages,
+    outbox: { read: unasked },
+  }),
+  official: { app: unasked, login: () => undefined, messages: unaskedMessages },
+};

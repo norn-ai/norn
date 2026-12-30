@@ -26,6 +26,7 @@ export type Draft = {
   state: DeliveryState;
   at: number;
   text: string;
+  // The ids of the owner channel of what went out, which a draft that went out by Feishu's own API does not have.
   sent?: { messageId: string; threadRoot?: string; attachments?: string[] };
   sentBy?: 'judge' | 'owner';
 };
@@ -71,15 +72,17 @@ function draftOf(delivery: Delivery, limits: Limits, judgments: Pick<Judgments, 
     text: clip((delivery.body as Body).text ?? '', limits.touchedChars),
   };
   if (delivery.state === 'delivered') {
-    draft.sent = sentOf(delivery.receipt as Receipt);
+    const sent = sentOf(delivery.receipt as Receipt);
+    if (sent) draft.sent = sent;
     // A draft from before the judgment, and one that the owner confirmed, was sent by the owner.
     draft.sentBy = judgments.get(delivery.id)?.state === 'sent' ? 'judge' : 'owner';
   }
   return draft;
 }
 
-// The ids of what went out, in the owner channel,: the message, the root of its thread, and the messages of its images.
-function sentOf(receipt: Receipt): NonNullable<Draft['sent']> {
+// The ids of what went out, in the owner channel: the message, the root of its thread, and the messages of its images.
+function sentOf(receipt: Receipt): Draft['sent'] {
+  if (receipt.messageId === undefined) return undefined;
   const attachments = receipt.attachments?.filter((id): id is string => Boolean(id)) ?? [];
   return {
     messageId: receipt.messageId,

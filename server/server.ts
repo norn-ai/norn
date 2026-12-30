@@ -48,7 +48,12 @@ import { ApiDigests } from '../topics/api-digests.ts';
 import { ApiResident } from '../topics/api-resident.ts';
 import { TopicDetail } from '../topics/topic-detail.ts';
 import { FeishuLinks } from '../topics/feishu-links.ts';
-import { Messages, ownerSink, sinkName, agentPrefixFrom, judgeFrom } from '../messages/messages.ts';
+import { Messages, sinkName, agentPrefixFrom, judgeFrom } from '../messages/messages.ts';
+import { ownerSink } from '../messages/owner-sink.ts';
+import { Routes } from '../messages/routes.ts';
+import { OfficialIds } from '../messages/official-ids.ts';
+import { OfficialLookup } from '../messages/official-lookup.ts';
+import { OwnerMessages } from '../feishu/owner-messages.ts';
 import { Judgments } from '../messages/draft-judgments.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { ApiKnowledge, knowledgeImportLimit } from '../knowledge/api-knowledge.ts';
@@ -77,6 +82,7 @@ import { Updates, releasePath } from '../releases/updates.ts';
 import { findRelease, downloadTo, sourceFrom } from '../releases/github.ts';
 import type { Call } from '../machines/operations.ts';
 import type { Machine } from '../machines/contracts.ts';
+import type { App } from '../feishu/contracts.ts';
 import type { Policy } from '../tasks/task-types.ts';
 import type { RuntimeStatus, ConsoleState, ConsoleAskDetail } from './console-state.ts';
 import type { SessionEventType } from '../sessions/session-types.ts';
@@ -211,6 +217,20 @@ const outbox = new Outbox(path.join(dir, 'outbox'));
 const prefix = agentPrefixFrom(process.env);
 // Whether drafts wait for a judge's judgment before they go to the owner, and how long (see judgeFrom); a bad value stops Bridge from starting.
 const judge = judgeFrom(process.env);
+// Sending as the owner by Feishu's own API, with the login of the owner to the app of a topic (see routes.ts).
+const ownerLogin = (a: App) => platforms.ownerLogins.summary(a);
+const ownerMessages = new OwnerMessages({
+  fetch: (...args) => platforms.fetch(...args),
+  token: (a) => platforms.ownerLogins.accessToken(a.id),
+  uploadImage: (...args) => platforms.uploadImage(...args),
+  request: (...args) => platforms.request(...args),
+});
+const routes = new Routes({
+  login: ownerLogin,
+  lookup: new OfficialLookup({ ids: new OfficialIds(path.join(dir, 'tasks.db')), channel, messages: ownerMessages }),
+  messages: ownerMessages,
+  outbox,
+});
 // The task core, in tasks.db of the state directory. Its only sink sends as the owner, and what goes there needs the owner's approval; every
 // other delivery and every end goes ahead.
 const taskPolicy: Policy = {
@@ -219,7 +239,15 @@ const taskPolicy: Policy = {
 };
 const tasks = new Tasks(path.join(dir, 'tasks.db'), {
   sinks: {
-    [sinkName]: ownerSink({ owner, channelOps: ownerChannel(call), outbox, prefix }),
+    [sinkName]: ownerSink({
+      outbox,
+      prefix,
+      routes,
+      originOf: (id) => messages.originOf(id),
+      now: Date.now,
+      channel: { owner, channelOps: ownerChannel(call) },
+      official: { app: (id) => platforms.app(id), login: ownerLogin, messages: ownerMessages },
+    }),
     [threadSinkName]: threadSink({
       store: store.topics,
       app: (id) => platforms.app(id),
@@ -439,6 +467,7 @@ const messages = new Messages(store.messages, {
   updateCard: (...args) => platforms.updateCard(...args),
   outbox,
   prefix,
+  routes,
   judgments,
   ...(judge && { judge }),
 });

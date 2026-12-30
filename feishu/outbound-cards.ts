@@ -55,7 +55,13 @@ export type Body = {
 };
 // What went out for a body (the receipt of its delivery): the text, prefixed when it went out behind the agent prefix, the message id of each attachment in its order (null when
 // the owner channel did not name it), and for docAccess, what became of each doc, or docsError when they could not be opened at all.
-export type Receipt = Sent & {
+// messageId, threadRoot and attachments are ids of the owner channel. What went out by Feishu's own API has none of them: official has the
+// name of the app that sent it and the ids that Feishu gave, which the owner channel does not know. notOfficial is why a draft went through
+// the owner channel instead, when the owner has to know.
+export type Receipt = Omit<Sent, 'messageId'> & {
+  messageId?: string;
+  official?: { app: string; messageId: string; attachments?: (string | null)[] };
+  notOfficial?: string;
   attachments?: (string | null)[];
   docs?: DocGrant[];
   docsError?: string;
@@ -182,8 +188,9 @@ export function judgmentLine(j?: Judgment) {
 // above the text, which says why the last attempt did not succeed. editable is off once the text went out, which has no 修改 any more. ended
 // is what the owner's decision not to send it left, which dropped says. Both failure and ended are complete lines (see send-words.ts).
 // editing: a form whose input, named text, holds the text, with 发送, which submits it, and 取消; it holds the body without the agent prefix,
-// which prefix shows on the other views while it is on. sent, dropped and withdrawn keep the text but have no buttons; sent says what
-// became of the doc access. Every button carries {draft:<its action>,deliveryId:d.id,render}: every drawing of a card that can be clicked
+// which prefix shows on the other views while it is on. sentBy is the app that Feishu will name as the sender beside the owner, for a draft
+// that goes out by its own API, and notOfficial why one does not; the receipt has both once it is sent. sent, dropped and withdrawn keep
+// the text but have no buttons; sent says what became of the doc access. Every button carries {draft:<its action>,deliveryId:d.id,render}: every drawing of a card that can be clicked
 // needs its own render number (see pending in request-cards.ts). onWeb says that the owner sent it on the web page, which sent then tells.
 export function draftCard(
   d: Delivery,
@@ -197,6 +204,8 @@ export function draftCard(
     editable = true,
     ended,
     prefix = false,
+    sentBy,
+    notOfficial,
     judgment,
     onWeb = false,
   }: {
@@ -208,6 +217,8 @@ export function draftCard(
     editable?: boolean;
     ended?: string;
     prefix?: boolean;
+    sentBy?: string;
+    notOfficial?: string;
     judgment?: Judgment;
     onWeb?: boolean;
   },
@@ -217,11 +228,16 @@ export function draftCard(
     { text } = body,
     deliveryId = d.id;
   const title = to.chatType === 'p2p' ? `回复 ${to.chatName}` : `发到 ${to.chatName}`;
+  const receipt = d.receipt as Receipt | null;
+  const app = receipt ? receipt.official?.app : sentBy;
   const destination = to.chatType === 'p2p' ? `发到你和 ${to.chatName} 的私聊，以你的身份发送` : '以你的身份发送';
   const about =
     destination +
+    (app ? `，飞书会标明由 ${app} 发送` : '') +
     (quoted ? `，引用 ${quoted.sender.name} ${wallTime(quoted.at, now)} 的消息` : '') +
     (to.thread ? '，发在话题里' : '');
+  const reason = receipt ? receipt.notOfficial : notOfficial;
+  const other = reason ? [grey('没有走飞书官方接口：' + reason)] : [];
   const topicLine = grey(`话题：${topic}`);
   const send: ButtonValue = { draft: 'send', deliveryId, render };
   if (view === 'editing') {
@@ -239,6 +255,7 @@ export function draftCard(
     const record: object[] = [
       heading(title),
       topicLine,
+      ...other,
       quote(outgoingText(text, Boolean(receipt.prefixed))),
       ...carried(body),
       plain(`已直接发给 ${to.chatName} · ${wallTime(receipt.at, now)}`),
@@ -263,6 +280,7 @@ export function draftCard(
     heading(title),
     topicLine,
     grey(about),
+    ...other,
     ...(verdict ? [plain(verdict)] : []),
     ...(view === 'pending' && failure ? [plain(failure)] : []),
     quote(outgoingText(text, view === 'sent' ? Boolean((d.receipt as Receipt).prefixed) : prefix)),

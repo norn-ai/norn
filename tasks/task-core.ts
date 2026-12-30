@@ -169,7 +169,7 @@ export class Tasks {
       sink = this.#options.sinks[target.sink];
     try {
       if (!sink) throw fail('unknown_sink', '没有这个 sink：' + target.sink);
-      d.receipt = await sink.send(target.to, d.body, d.key);
+      d.receipt = await sink.send(target.to, d.body, d.key, d.id);
       d.error = null;
       return this.#enter(d, 'delivered');
     } catch (e) {

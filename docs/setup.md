@@ -92,7 +92,7 @@ npm start
 | `BIND` | `0.0.0.0` | 监听地址 |
 | `BRIDGE_HOSTS` | 空 | 允许访问的额外域名或 IP，逗号分隔，不含端口 |
 | `BRIDGE_STATE` | `state` | 状态目录 |
-| `BRIDGE_AGENT_MESSAGE_PREFIX` | `on` | 所有者确认的 Agent 草稿发出时，正文开头是否加「【Agent 消息】」：`on` 或 `off`，其他值 Bridge 不会启动 |
+| `BRIDGE_AGENT_MESSAGE_PREFIX` | `on` | Agent 起草的消息经所有者通道发出时，正文开头是否加「【Agent 消息】」（经飞书官方接口发出的从不加，见 [以所有者身份发消息](messages.md)的「发送时的前缀」）：`on` 或 `off`，其他值 Bridge 不会启动 |
 | `BRIDGE_DRAFT_JUDGE` | `off` | 以所有者名义起草的消息是否先交给助手判断（见 [以所有者身份发消息](messages.md)的「助手判断」）：`on` 或 `off`，其他值 Bridge 不会启动 |
 | `BRIDGE_DRAFT_JUDGE_TIMEOUT_S` | `300` | 判断没有到达时，草稿等多少秒后交给所有者确认；正整数，只在 `BRIDGE_DRAFT_JUDGE=on` 时看 |
 | `BRIDGE_URL` | 空 | 管理台对外地址，例如 `http://host:8080`，生成客户端配置时作为控制面地址，也是「收到外部事件时」触发的自动化任务的接收地址的开头（`<BRIDGE_URL>/hooks/<任务 ID>`）。只能是 http(s) 地址，不带路径、查询参数和 `#`，末尾的 `/` 会去掉；格式不对时 Bridge 不会启动 |
@@ -243,7 +243,7 @@ zsh 读 `~/.zshenv` 和 `~/.zprofile`，bash 读 `~/.bash_profile` 或 `~/.profi
 
 ## 所有者通道
 
-Bridge 以所有者身份读飞书消息和聊天、并在所有者确认后发消息，都经一个「所有者通道」接口完成，Bridge 本身不含任何具体实现。接口的定义在 `machines/owner-channel.ts`，通道有一个名字（`name`），以及这些方法：
+Bridge 以所有者身份读飞书消息和聊天，都经一个「所有者通道」接口完成。以所有者身份发消息也经它，除非话题所在的应用有所有者登录、可以用飞书的官方接口（见 [以所有者身份发消息](messages.md)的「走哪条路」）。Bridge 本身不含任何具体实现。接口的定义在 `machines/owner-channel.ts`，通道有一个名字（`name`），以及这些方法：
 
 - 读一条消息（`message`）、读一个聊天（`chat`）；
 - 带 @ 的文字消息在幂等键（`clientId`）下发送或引用回复（`send`、`reply`，回复可以发进话题）；
@@ -347,7 +347,7 @@ exec '<node>' '<安装目录>/current/bin/norn.ts' "$@"
 
 ### 所有者登录
 
-「以你的身份发送」需要单独申请下列用户身份权限（`user`）。登录不会改变消息的发送方式。
+「以你的身份发送」需要单独申请下列用户身份权限（`user`）。登录以后，这个应用的话题里由你确认的草稿改经飞书的官方接口发出，飞书会标明消息由这个应用发送（见 [以所有者身份发消息](messages.md)的「走哪条路」）。取消登录后恢复成都经所有者通道发出。
 
 - `im:message` 和 `im:message.send_as_user` 用于以你的身份发送和回复消息。
 - `im:message.group_msg:get_as_user` 和 `im:message.p2p_msg:get_as_user` 用于在群聊和单聊中定位消息。

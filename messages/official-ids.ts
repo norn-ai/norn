@@ -1,0 +1,55 @@
+import { openDatabase } from '../store/sqlite.ts';
+import type { DatabaseSync } from 'node:sqlite';
+
+// What the chats, messages and people of an owner channel are called on Feishu's open platform. The two give the same thing different ids,
+// and once the ids of a thing are known they never change, so a row is only ever added. The table can be lost: what it held is found again
+// (see OfficialLookup). It lives in the database of the task core, and only this class reads and writes it.
+//
+// Only what is certain belongs here, since a wrong row would stay wrong for good. The way in which a row was found is one of:
+//   channel  the channel named the official id of the chat
+//   time     the only message of the chat, or of the thread, that was sent at that millisecond
+//   sender   the sender of a message that was found by its time
+// A person found by the name in a list of members is not certain, and is never recorded.
+export type FoundBy = 'channel' | 'time' | 'sender';
+// Whose ids they are: a person has another open_id in every app, by which app is its App ID (cli_…).
+export type Realm = { app: string; channel: string; kind: 'chat' | 'message' | 'user' };
+
+const schema = `
+create table if not exists official_ids(
+  app text not null,
+  channel text not null,
+  kind text not null,
+  id text not null,
+  official text not null,
+  found_by text not null,
+  primary key(app, channel, kind, id)) without rowid;
+create index if not exists official_ids_official on official_ids(app, channel, kind, official);`;
+
+export class OfficialIds {
+  #db: DatabaseSync;
+  // Opens the database at path, the one of the task core.
+  constructor(path: string) {
+    this.#db = openDatabase(path);
+    this.#db.exec(schema);
+  }
+  // The official id of what the channel calls id, if it is known.
+  of({ app, channel, kind }: Realm, id: string): string | undefined {
+    const row = this.#db
+      .prepare('select official from official_ids where app=? and channel=? and kind=? and id=?')
+      .get(app, channel, kind, id);
+    return row?.official as string | undefined;
+  }
+  // What the channel calls the thing with an official id, if it is known.
+  channelId({ app, channel, kind }: Realm, official: string): string | undefined {
+    const row = this.#db
+      .prepare('select id from official_ids where app=? and channel=? and kind=? and official=?')
+      .get(app, channel, kind, official);
+    return row?.id as string | undefined;
+  }
+  // Adds what was found. A row that is there stays as it is.
+  record({ app, channel, kind }: Realm, id: string, official: string, foundBy: FoundBy) {
+    this.#db
+      .prepare('insert or ignore into official_ids(app,channel,kind,id,official,found_by) values(?,?,?,?,?,?)')
+      .run(app, channel, kind, id, official, foundBy);
+  }
+}

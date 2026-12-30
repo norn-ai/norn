@@ -19,6 +19,7 @@ import {
   route,
   ownerWaitsOf,
   wholeReads,
+  noLogins,
 } from '../testing/fixtures.ts';
 import type { Call } from '../machines/operations.ts';
 import type { Binding } from '../feishu/contracts.ts';
@@ -78,6 +79,7 @@ async function waitingFixture({ judge = false } = {}) {
     ...(judge && { judge: { timeoutMs: 10 * 60000 } }),
     outbox: new Outbox(path.join(f.dir, 'outbox')),
     prefix: true,
+    routes: noLogins.routes,
     now: () => f.clock.now,
   });
   const waiting = new Waiting({

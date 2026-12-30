@@ -1,4 +1,4 @@
-import { publicText, isRecord } from '../store/core.ts';
+import { isRecord } from '../store/core.ts';
 import {
   agentPrefix,
   sourceCard,
@@ -6,7 +6,6 @@ import {
   judgmentLine,
   oversized,
   links,
-  outgoingText,
   reasonLimit,
 } from '../feishu/outbound-cards.ts';
 import { latestForTask } from '../topics/task-routing.ts';
@@ -26,16 +25,10 @@ import type { Platforms } from '../feishu/platform.ts';
 import type { Click } from '../feishu/request-cards.ts';
 import type { Address, Attachment, Body, DraftView, DocRole, Receipt } from '../feishu/outbound-cards.ts';
 import { ownerRef } from '../capabilities/owner-channel.ts';
-import type { OwnerMessage, Sent } from '../capabilities/owner-channel.ts';
-import {
-  attachmentsOut,
-  endedUnsent,
-  failedSend,
-  nextMessage,
-  notOut,
-  unansweredSend,
-  wentOutBefore,
-} from './send-words.ts';
+import type { OwnerMessage } from '../capabilities/owner-channel.ts';
+import { brief, failure, imageType, noChannel } from './channel-way.ts';
+import type { Expected, Origin, Routes } from './routes.ts';
+import { attachmentsOut, endedUnsent, failedSend, nextMessage, notOut, unansweredSend } from './send-words.ts';
 import type { Outbox, Progress } from './outbox.ts';
 import { cutShort, unsettled } from '../tasks/task-core.ts';
 import { refused } from '../tasks/decisions.ts';
@@ -44,12 +37,12 @@ import { foundIn } from '../tasks/owner-waits.ts';
 import type { WebDecision } from '../tasks/decisions.ts';
 import type { Found } from '../tasks/owner-waits.ts';
 import type { DraftWait } from '../tasks/waiting.ts';
-import type { Delivery, Input, JournalRecord, Sink } from '../tasks/task-types.ts';
+import type { Delivery, Input, JournalRecord } from '../tasks/task-types.ts';
 import type { CardActionResponse } from '@larksuite/channel';
 // norn message on the control plane (see message-command.ts), built on the task core (see task-core.ts). The topic of the agent is a task (see Topics.task): a message that the agent brings in (attach) is an input of it, read by its id through the owner's
 // channel so that where it came from is what Feishu says, not what the agent tells; a message that it drafts to send as the owner, a reply that
 // quotes an input in its chat (reply) or a message to a chat (send), is an output delivered to the sink as-owner, whose policy asks for approval.
-// The sink sends through the owner channel, on the machine whose client loaded one (see owner-channel.ts), once someone on the app's allowlist clicks
+// The sink (see owner-sink.ts) sends by Feishu's own API or through the owner channel (see routes.ts), once someone on the app's allowlist clicks
 // send on the draft's card in their direct chat with the bot (see Messages.post), or the owner sends it on the web page (see Messages.decide): what
 // goes out in the owner's name is theirs to decide, and neither way goes through the agent. The thread shows all this as an observer of the task's
 // journal (thread-cards): the source cards and the draft cards are drawn from the records, and what was clicked or decided on the web page turns
@@ -94,13 +87,14 @@ export type Answers = {
   withdraw: { delivery: Delivery; judging?: undefined };
 };
 export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers[K] } };
-// tasks is the task core, whose only sink is that of ownerSink; topics are those of the bindings (see topics.ts); app(id) returns an app or
+// tasks is the task core, whose sink as-owner is that of ownerSink; topics are those of the bindings (see topics.ts); app(id) returns an app or
 // throws; owner() is the machine whose client has the owner channel, null when no machine offers one, and it throws when several do; channel() is
 // the channel's name as it was last announced, which stays while the machine is offline, or null when none ever was; channelOps reaches the client of a machine
 // (see Clients.call); topics.postFor(id,{card}) posts a card where a topic talks (its thread, or the main flow of the direct chat for the
 // resident agent) and resolves to its message id, send(app,chatId,{card}) posts one at the top level of a chat, and
 // updateCard(app,messageId,card) replaces it; outbox keeps the bytes of attachments and the progress of sends, shared with ownerSink; now()
-// is the clock; prefix says whether the text of a draft goes out behind the agent prefix (see agentPrefixFrom).
+// is the clock; prefix says whether the text of a draft goes out behind the agent prefix through the owner channel (see agentPrefixFrom); and
+// routes says which way a draft will go out.
 type Deps = {
   tasks: Tasks;
   topics: Pick<Topics, 'callerId' | 'withTask' | 'actingMember' | 'postFor' | 'tellDraft'>;
@@ -114,12 +108,9 @@ type Deps = {
   updateCard: Platforms['updateCard'];
   outbox: Outbox;
   prefix: boolean;
+  routes: Pick<Routes, 'expected'>;
   now?: () => number;
 };
-// What is wrong when no machine offers the owner channel.
-const noChannel = '没有在线的机器提供所有者通道';
-// A short, safe error explanation for an unexpected failure or a card-update log. A refusal of the owner channel keeps its full public explanation below.
-const brief = (e: Error | undefined) => publicText(e?.message).split('\n')[0].slice(0, 200);
 // An error with a code, which the route of the judgment answers with.
 const coded = (code: string, message: string) => Object.assign(Error(message), { code });
 const toast = (type: string, content: string) => ({ toast: { type, content } });
@@ -133,170 +124,11 @@ const textWentOut = '正文已经发出，不能再修改';
 type DraftOutcome = 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed';
 // What a drawing of the card of a draft shows besides the draft (see Messages.cardOf).
 type DrawOptions = { notBegun?: string; onWeb?: boolean };
-// What the owner channel says in its error e, for the owner and the agent to read among other words: without credentials, of a length that
-// leaves room for these, and without the full stop at its end, since they go on after it.
-const explained = (e: any) => clip(publicText(e?.message), 500).replace(/[\s.。]+$/, '');
-const noAnswer = '所有者通道没有响应';
-// An explanation that says only that the channel did not answer, with or without the name of the channel (see owner-channel.ts).
-const onlyNoAnswer = /^(所有者通道|[a-z][a-z0-9-]* ?)?没有响应$/;
-// The reason a send or a read failed, shared by owner-channel calls and the sink. Unknown errors retain only their short public explanation.
-function failure(owner: Machine | null, e: any) {
-  if (!owner) return noChannel;
-  if (e?.code === 'client_offline') return `${owner.name} 的 Bridge 客户端不在线`;
-  if (e?.code === 'disconnected') return `${owner.name} 的 Bridge 客户端在回答之前断开了`;
-  if (e?.code === 'channel_unconfigured') return `${owner.name} 的 Bridge 客户端没有配置所有者通道`;
-  if (e?.timedOut) return noAnswer;
-  if (e?.code === 'channel_unreachable') {
-    const why = explained(e);
-    return !why || onlyNoAnswer.test(why) ? noAnswer : `所有者通道出错：${why}`;
-  }
-  if (e?.code === 'channel_refused') return '所有者通道拒绝了这次发送：' + explained(e);
-  return brief(e) || '未知错误';
-}
-// Whether what an owner-channel call that failed with e was to send may have gone out all the same: the call went to the channel, and no
-// answer came back, or the channel could not tell.
-const mayHaveGoneOut = (e: any) =>
-  e?.timedOut === true || e?.code === 'channel_unreachable' || e?.code === 'disconnected';
 // The reasons with which the release before wrote down a send that got no answer as one that failed. They are what that release wrote, and
 // stay so whatever failure says now.
 const unansweredThen = ['所有者通道没有响应', '连接已断开'];
-// How long an image or a file may take to reach Feishu through the owner channel, in ms.
-const uploadMs = 120000;
-// The type of an image by its first bytes, for the kinds that Feishu shows as pictures; undefined for anything else.
-function imageType(b: Buffer) {
-  if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
-  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-  if (/^GIF8[79]a/.test(b.subarray(0, 6).toString('latin1'))) return 'image/gif';
-  if (b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP')
-    return 'image/webp';
-  if (b.subarray(0, 2).toString('latin1') === 'BM') return 'image/bmp';
-}
 // Draft d in a line of the log.
 const draftText = (d: Delivery) => `发到「${(d.target as { to: Address }).to.chatName}」的草稿（ID ${d.id}）`;
-// The sink as-owner of the task core: sends a body to an address as the owner through the owner channel, as a reply when the address has replyTo (inside
-// the thread of the message it replies to when the address has thread), else to its chat. Its attachments follow in their order, each where
-// the text went: to the chat, quoting the same message, or inside the same thread. Then the chat gets the role of docAccess on the docs that
-// the owner channel finds in the sent text; that this fails does not undo the send, and the receipt says so. The delivery's key is the channel's client
-// id of the text, which it sends at most once, and an attachment's id that of the attachment; the channel sends a file again on every request,
-// so what went out is recorded in the outbox after each step, and a retry sends only the rest. So is a message whose send got no answer
-// (see Unanswered), from before the call, so that a stop of Bridge leaves it recorded. It resolves to the receipt and rejects with the
-// explanation of failure, which names what already went out.
-export function ownerSink({
-  owner,
-  channelOps,
-  outbox,
-  prefix,
-}: Pick<Deps, 'owner' | 'channelOps' | 'outbox' | 'prefix'>): Sink {
-  return {
-    async send(to, body, key) {
-      const m = owner(),
-        { text, mentions, attachments = [], docAccess } = body as Body,
-        address = to as Address;
-      const progress = outbox.progress(key);
-      if (!m) {
-        if (progress.unanswered)
-          outbox.record(key, { ...progress, unanswered: { ...progress.unanswered, later: noChannel } });
-        const partly = progress.text && nextMessage({ key, body }, progress);
-        throw Error(partly ? `${wentOutBefore(attachmentsOut(progress))}，其余没有发出去：${noChannel}` : noChannel);
-      }
-      // Sends message id with ask, and rejects with what followed by why it did not go out. A try that failed says nothing about an earlier
-      // one without an answer: the channel refuses a message for much besides the message, such as a login that ran out.
-      const attempt = async <T>(id: string, what: string, ask: () => Promise<T>): Promise<T> => {
-        const earlier = progress.unanswered;
-        progress.unanswered = { id };
-        outbox.record(key, progress);
-        try {
-          const answer = await ask();
-          delete progress.unanswered;
-          return answer;
-        } catch (e) {
-          const reason = failure(m, e);
-          if (mayHaveGoneOut(e)) progress.unanswered = { id, reason };
-          else if (earlier?.id === id) progress.unanswered = { ...earlier, later: reason };
-          else delete progress.unanswered;
-          outbox.record(key, progress);
-          throw Error(what + reason);
-        }
-      };
-      // A text that already went out keeps the prefix it went out with, whatever the switch says now.
-      const prefixed = progress.text ? Boolean(progress.prefixed) : prefix;
-      if (!progress.text) {
-        const params = { clientId: key, text: outgoingText(text, prefixed), mentions };
-        progress.text = await attempt(
-          key,
-          '',
-          async () =>
-            (await (address.replyTo
-              ? channelOps.ownerReply(m, {
-                  messageId: address.replyTo,
-                  ...params,
-                  ...(address.thread && { thread: true }),
-                })
-              : channelOps.ownerSend(m, { chatId: address.chatId, ...params }))) as Sent,
-        );
-        if (prefixed) progress.prefixed = true;
-        outbox.record(key, progress);
-      }
-      const sent = progress.text;
-      for (const [i, a] of attachments.entries()) {
-        if (Object.hasOwn(progress.attachments, a.id)) continue;
-        const what = notOut(i, a);
-        const { messageId } = await attempt(a.id, what, async () => {
-          const bytes = outbox.read(a.id),
-            data = bytes.toString('base64'),
-            where = { chatId: address.chatId, ...(address.replyTo && { replyTo: address.replyTo }) };
-          if (address.thread && a.kind === 'file' && !sent.threadRoot)
-            throw Error('所有者通道没有说回复发进了哪个话题');
-          return a.kind === 'image'
-            ? channelOps.ownerImage(
-                m,
-                {
-                  ...where,
-                  clientId: a.id,
-                  name: a.name,
-                  mimeType: imageType(bytes) ?? '',
-                  data,
-                  ...(address.thread && { thread: true }),
-                },
-                { timeoutMs: uploadMs },
-              )
-            : channelOps.ownerFile(
-                m,
-                {
-                  ...where,
-                  clientId: a.id,
-                  name: a.name,
-                  data,
-                  ...(address.thread && { threadRoot: sent.threadRoot }),
-                },
-                { timeoutMs: uploadMs },
-              );
-        });
-        progress.attachments[a.id] = messageId;
-        outbox.record(key, progress);
-      }
-      let docs = {};
-      if (docAccess) {
-        try {
-          docs = await channelOps.ownerDocAccess(
-            m,
-            { messageId: sent.messageId, role: docAccess },
-            { timeoutMs: 60000 },
-          );
-        } catch (e) {
-          docs = { docs: [], docsError: failure(m, e) };
-        }
-      }
-      const receipt: Receipt = {
-        ...sent,
-        ...(prefixed && { prefixed }),
-        ...(attachments.length && { attachments: attachments.map((a) => progress.attachments[a.id] ?? null) }),
-        ...docs,
-      };
-      return receipt;
-    },
-  };
-}
 // The deps stay in deps: reply and call are also names of ops and of the method that dispatches them.
 // editing holds the deliveries whose card shows the form of 修改, which withdraw leaves alone. It is not saved: after a restart a withdraw can
 // replace an open form, whose submission then finds the draft not sent.
@@ -330,6 +162,8 @@ export class Messages {
       if (d.error === null) continue;
       try {
         const progress = this.progress(d);
+        // A record with a route says itself what may have gone out (see Progress).
+        if (progress.route) continue;
         const next = nextMessage(d, progress);
         if (!next || progress.unanswered?.id === next.id) continue;
         // The whole error has to be the one of that release: the explanation of a refusal may end in the same words.
@@ -393,12 +227,19 @@ export class Messages {
     const messageId = this.id(request.messageId, '消息'),
       quoted = this.quoted(task, messageId);
     if (!quoted) throw Error('这条消息不在本话题的来源里，先用 attach 放进来');
-    const { chatId, chatName, chatType, inThread } = quoted;
+    const { chatId, chatName, chatType, openChatId, inThread } = quoted;
     const { files, ...body } = this.checked(request);
     const judging = await this.held(t);
     const delivery = await this.draft(
       task,
-      { chatId, chatName, chatType, replyTo: messageId, ...(inThread && { thread: true }) },
+      {
+        chatId,
+        chatName,
+        chatType,
+        ...(openChatId && { openChatId }),
+        replyTo: messageId,
+        ...(inThread && { thread: true }),
+      },
       body,
       { topic: t.title, judging },
       files,
@@ -543,18 +384,18 @@ export class Messages {
     }
   }
   // Removes the bytes of a draft once it was sent or not sent, and those of the drafts that failed in a task that ended, whose retry the
-  // task core refuses from then on. The progress goes only once the draft was sent: otherwise it says what went out, for a card that is
-  // drawn later and for a task that is reopened.
+  // task core refuses from then on. The progress goes too once the draft was sent, or ended before anything went out: otherwise it says what
+  // went out, for a card that is drawn later and for a task that is reopened.
   clean(r: JournalRecord) {
     const one = r.type === 'delivery.delivered' || r.type === 'delivery.rejected';
     if (!one && r.type !== 'task.ended') return;
     const settled = one ? [this.recorded(r)] : this.deps.tasks.deliveries(r.task, ['failed']);
-    for (const d of settled)
-      if (d && 'sink' in d.target && d.target.sink === sinkName)
-        this.deps.outbox.remove(
-          ((d.body as Body).attachments ?? []).map((a) => a.id),
-          d.state === 'delivered' ? [d.key] : [],
-        );
+    for (const d of settled) {
+      if (!d || !('sink' in d.target) || d.target.sink !== sinkName) continue;
+      this.deps.outbox.remove(((d.body as Body).attachments ?? []).map((a) => a.id));
+      if (d.state === 'delivered' || (d.state === 'rejected' && this.surelyUnsent(d)))
+        this.deps.outbox.remove([], [d.key]);
+    }
   }
   // The delivery that journal record r is about, as it is now, if it is about one.
   recorded(r: JournalRecord): Delivery | undefined {
@@ -563,6 +404,11 @@ export class Messages {
   // What of the send of delivery d already went out, or may have.
   progress(d: Delivery): Progress {
     return this.deps.outbox.progress(d.key);
+  }
+  // Whether nothing of delivery d went out, nor may have.
+  surelyUnsent(d: Delivery): boolean {
+    const { text, unanswered } = this.progress(d);
+    return !text && !unanswered;
   }
   // What a record changes where the topic talks (see Topics.post): a task that ended or reopened gets a notice with the reason; an input that is a message gets its source card. The cards of
   // deliveries are for the owners alone (see post): an awaiting delivery gets its draft card, or a redrawn one when a retry made it await again;
@@ -617,7 +463,7 @@ export class Messages {
         await this.deps.tasks.decide(d.id, false, undefined, cardRefusedNote);
       }
     } else if (r.type === 'delivery.delivered') {
-      this.store.log('消息', `以 ${(d.receipt as Sent).owner} 的身份发到 ${to.chatName}：${clip(text, 40)}`);
+      this.store.log('消息', `以 ${(d.receipt as Receipt).owner} 的身份发到 ${to.chatName}：${clip(text, 40)}`);
       if (judged?.state === 'sent' && !this.store.cards.primary(t.id, d.id)) await this.postRecord(t, d);
       else await this.drawDecided(t, d);
       void this.tell(t.id, d, judged?.state === 'sent' ? 'judge' : this.edited(d) ? 'edited' : 'confirmed');
@@ -693,10 +539,35 @@ export class Messages {
     const failed = failedSend(d, this.progress(d));
     return failed?.hint ? `${failed.said}。${failed.hint}` : failed?.said;
   }
-  // Whether the text of a draft goes out behind the agent prefix, with progress for what of its send went out: a text that went out keeps the
+  // Where delivery id comes from, which decides the way it goes out (see Routes).
+  originOf(id: string): Origin {
+    const d = this.deps.tasks.delivery(id)!;
+    const topic = this.topicOf(d.task, id);
+    let app: App | undefined;
+    try {
+      app = topic && this.deps.app(topic.appId);
+    } catch {
+      // An app that was removed has no login, and the owner can still send what waits.
+    }
+    return {
+      app,
+      confirmed: this.deps.judgments.get(id)?.state !== 'sent',
+      quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
+    };
+  }
+  // The way of draft d: the one that it began, else the one that it will probably take.
+  wayOf(d: Delivery, { route, text, unanswered }: Progress): Expected {
+    if (route && route !== 'choosing') return route;
+    // Begun by a version that knew only the owner channel.
+    if (text || unanswered) return { by: 'channel' };
+    const { to } = d.target as { to: Address };
+    return this.deps.routes.expected({ ...this.originOf(d.id), to, body: d.body as Body });
+  }
+  // Whether the text of draft d goes out behind the agent prefix, with progress for what of its send went out: a text that went out keeps the
   // prefix that it went out with, whatever the switch says now.
-  prefixed(progress: Progress): boolean {
-    return progress.text ? Boolean(progress.prefixed) : this.deps.prefix;
+  prefixed(d: Delivery, progress: Progress): boolean {
+    if (progress.text) return Boolean(progress.prefixed);
+    return this.deps.prefix && this.wayOf(d, progress).by === 'channel';
   }
   // The drafts that wait for the decision of an owner (see notWaiting), whether or not their card reached Feishu, each with the topic that
   // shows it (see topicOf) and what the card tells: whom it goes to, all that it says and what it answers, what it carries, what the judge made
@@ -720,7 +591,7 @@ export class Messages {
         draftId: d.id,
         to: { chatId: to.chatId, name: to.chatName, direct: to.chatType === 'p2p' },
         text,
-        ...(this.prefixed(progress) && { prefix: agentPrefix }),
+        ...(this.prefixed(d, progress) && { prefix: agentPrefix }),
         ...(quoted && { replyTo: { sender: quoted.sender.name, text: quoted.text, at: quoted.at } }),
         ...(to.thread && { thread: true }),
         attachments: attachments.map(({ kind, name, size }) => ({ kind, name, size })),
@@ -922,12 +793,16 @@ export class Messages {
     const failure = [this.failureOf(d), notBegun && `这次没有发送：${notBegun}`].filter(Boolean).join('\n');
     const stoppedSending = onWeb ? '已在网页上取消发送' : '已取消发送';
     const unsent = onWeb ? stoppedSending : '未发送';
+    const way = this.wayOf(d, progress);
     return draftCard(d, view, {
       topic: t.title,
       render: ++this.renders,
       now: this.deps.now(),
       quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
-      prefix: this.prefixed(progress),
+      prefix: this.prefixed(d, progress),
+      ...(way.by === 'official' && { sentBy: way.appName }),
+      // Until the way is chosen, what stands in the way of the official one may still change.
+      ...(way.by === 'channel' && way === progress.route && { notOfficial: way.reason }),
       editable: !progress.text,
       ...(failure && { failure }),
       ...(view === 'dropped' && { ended: endedUnsent(d, progress, { unsent, stoppedSending }) }),
@@ -1131,7 +1006,7 @@ export class Messages {
   }
 }
 
-// Whether drafts go out behind the agent prefix, by BRIDGE_AGENT_MESSAGE_PREFIX of env: on, which is also the default, or off. Anything
+// Whether drafts go out behind the agent prefix through the owner channel, by BRIDGE_AGENT_MESSAGE_PREFIX of env: on, which is also the default, or off. Anything
 // else is refused, so that a typo does not silently send messages without the prefix.
 export function agentPrefixFrom(env: NodeJS.ProcessEnv): boolean {
   const value = env.BRIDGE_AGENT_MESSAGE_PREFIX?.trim() || 'on';

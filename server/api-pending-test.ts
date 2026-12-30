@@ -41,6 +41,7 @@ import {
   sessionGraphOf,
   until,
   waitingOf,
+  noLogins,
 } from '../testing/fixtures.ts';
 import type { GraphRoot } from '../tasks/graph-types.ts';
 import type { Call } from '../machines/operations.ts';
@@ -74,6 +75,7 @@ async function pendingFixture() {
     judgments: new Judgments(':memory:'),
     outbox: new Outbox(path.join(f.dir, 'outbox')),
     prefix: false,
+    routes: noLogins.routes,
     now,
   });
   const schedules = new Schedules(f.store.schedules, {

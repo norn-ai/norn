@@ -41,6 +41,7 @@ import {
   routeProject,
   scheduleLogs,
   type Thrown,
+  noLogins,
 } from '../testing/fixtures.ts';
 
 type Fixture = ReturnType<typeof residentFixture>;
@@ -663,6 +664,7 @@ test('what the resident brings in through norn message shows in the main flow of
       updateCard: f.deps.updateCard,
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
       prefix: false,
+      routes: noLogins.routes,
     });
     // What went out before is the reply to om_1, which quotes it.
     const before = f.quotes.length;

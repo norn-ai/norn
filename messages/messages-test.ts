@@ -5,14 +5,15 @@ import strictAssert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Messages, ownerSink, agentPrefixFrom, judgeFrom } from './messages.ts';
+import { Messages, agentPrefixFrom, judgeFrom } from './messages.ts';
+import { ownerSink } from './owner-sink.ts';
 import { Judgments } from './draft-judgments.ts';
 import { ApiDrafts } from './api-drafts.ts';
 import { Outbox } from './outbox.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { Store } from '../server/storage.ts';
 import { Tasks } from '../tasks/task-core.ts';
-import { coded, wholeReads } from '../testing/fixtures.ts';
+import { coded, noLogins, wholeReads } from '../testing/fixtures.ts';
 import { sourceCard, draftCard } from '../feishu/outbound-cards.ts';
 import { clip } from '../feishu/request-cards.ts';
 import type { Call } from '../machines/operations.ts';
@@ -172,14 +173,17 @@ function fixture(
   store.data.topics.push(topic);
   store.save();
   const outbox = new Outbox(path.join(dir, 'outbox'));
-  const openTasks = () =>
+  const openTasks = (): Tasks =>
     new Tasks(path.join(dir, 'tasks.db'), {
       sinks: {
         'as-owner': ownerSink({
-          owner: () => ownerOf(),
-          channelOps: ownerChannel(call),
           outbox,
           prefix: options.prefix ?? false,
+          routes: noLogins.routes,
+          originOf: (id) => f.messages.originOf(id),
+          now: () => clock,
+          channel: { owner: () => ownerOf(), channelOps: ownerChannel(call) },
+          official: noLogins.official,
         }),
       },
       policy,
@@ -219,6 +223,7 @@ function fixture(
     updateCard,
     outbox,
     prefix: options.prefix ?? false,
+    routes: noLogins.routes,
     now: () => clock,
   };
   const messages = new Messages(store.messages, deps);
@@ -1361,15 +1366,17 @@ test('the bytes of a draft go once it is not sent, withdrawn, its card is refuse
   f.messages.click(app, click(failing, 'send'));
   await f.flush();
   assert.equal(current(f, failing).state, 'failed');
-  assert.deepEqual(f.kept(), [...idsOf(waiting), ...idsOf(failing)].sort());
+  // What is left of the one that failed besides its bytes says which way it goes out when it is sent again.
+  const way = failing.key + '.json';
+  assert.deepEqual(f.kept(), [...idsOf(waiting), ...idsOf(failing), way].sort());
   f.tasks.end(f.store.links.idFor(f.topic.id)!, 'dropped', '不用了');
   await f.flush();
-  assert.deepEqual(f.kept(), []);
+  assert.deepEqual(f.kept(), [way]);
   await assert.rejects(
     invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [], attachments: files }),
     /这个任务已经结束/,
   );
-  assert.deepEqual(f.kept(), []);
+  assert.deepEqual(f.kept(), [way]);
 });
 test('an edited text keeps the attachments and the doc access of the draft', async (t) => {
   const f = fixture();
@@ -2342,9 +2349,9 @@ const listed = async (f: ReturnType<typeof fixture>) => {
 const settledCode = { code: 'settled' };
 // Holds the next send in the owner channel until the returned function lets it end.
 function holdSend(f: ReturnType<typeof fixture>) {
-  let end!: () => void;
-  f.respond((method) => (method === 'ownerSend' ? new Promise<Sent>((r) => (end = () => r(sent))) : chat));
-  return () => end();
+  const answer = Promise.withResolvers<Sent>();
+  f.respond((method) => (method === 'ownerSend' ? answer.promise : chat));
+  return () => answer.resolve(sent);
 }
 
 test('a draft that waits for the owner is listed whole: where it goes, its text uncut, the message it answers, its attachments, why it failed and whether its text can still change', async (t) => {
@@ -2715,6 +2722,10 @@ test('a send without a result of the release before, which wrote it down as one 
     const d = await withFiles(f);
     answerSends(f, { [method]: Error(reason) });
     await failSend(f, d);
+    // Nor did it know more than one way.
+    const { route, ...record } = f.outbox.progress(d.key);
+    if (record.text) f.outbox.record(d.key, record);
+    else f.outbox.remove([], [d.key]);
     await f.restart();
     const before = method === 'ownerImage' ? '正文已发出，图片 截图.png ' : '';
     const failure = `${before}${noResult}：${reason}。${before ? '重发不会重复' : again}`;

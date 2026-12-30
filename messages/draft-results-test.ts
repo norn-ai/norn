@@ -23,6 +23,7 @@ import {
   route,
   taskView,
   type TopicFixture,
+  noLogins,
 } from '../testing/fixtures.ts';
 test('what the agent attaches and drafts through norn message lands in the same task as the conversation', async () => {
   const f = await readyTopic();
@@ -54,6 +55,7 @@ test('what the agent attaches and drafts through norn message lands in the same 
       updateCard: f.deps.updateCard,
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
       prefix: false,
+      routes: noLogins.routes,
     });
     await commandsOf(f, [messages]).run(f.m, 'messages', 'attach', { agent: 'a1', messageId: 'om_x' });
     assert.equal(f.tasks.list().length, 1);
@@ -82,6 +84,7 @@ test('the record of a draft that the judgment sent from a group topic goes to th
       updateCard: f.deps.updateCard,
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
       prefix: false,
+      routes: noLogins.routes,
     });
     const commands = commandsOf(f, [messages]);
     // The agent of the topic drafts text, the judgment sends it, and the message id of the record card is returned.
@@ -151,6 +154,7 @@ function judgingMessages(f: TopicFixture) {
     updateCard: f.deps.updateCard,
     outbox: new Outbox(path.join(f.store.dir, 'outbox')),
     prefix: false,
+    routes: noLogins.routes,
   });
 }
 // A delivery of a draft to the group 产品讨论, as far as Messages.tell reads one.
