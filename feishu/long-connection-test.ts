@@ -1,11 +1,15 @@
 import fs from 'node:fs';
+import net from 'node:net';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { createLarkChannel } from '@larksuite/channel';
+import { WebSocket } from 'ws';
 import { Store } from '../server/storage.ts';
 import type { App, Binding } from './contracts.ts';
+import { LongConnectionAgent } from './long-connection.ts';
 import { Platforms } from './platform.ts';
 import { ReceivedMessages } from './received-messages.ts';
 import { assert, removeDir } from '../testing/fixtures.ts';
@@ -62,6 +66,7 @@ function bridge(feishu: FakeFeishu, dir: string) {
   return {
     platforms,
     store,
+    setEnabled: (enabled: boolean) => platforms.setEnabled(a, enabled),
     start: () => platforms.start(a),
     stop: () => platforms.stop(a.id),
     connection: () => platforms.status(a).connection,
@@ -216,3 +221,95 @@ test('a message that Bridge never received is taken when Feishu pushes it again 
     await s.close();
   }
 });
+
+test('the long connection to a wss address is encrypted, as that of Feishu is', async () => {
+  // Without a certificate the handshake cannot end, but the first record of TLS shows that it began (type 22, handshake).
+  const first = Promise.withResolvers<number>();
+  const server = net.createServer((socket) => {
+    socket.on('error', () => {});
+    socket.once('data', (data) => {
+      first.resolve(data[0]);
+      socket.destroy();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    const agent = new LongConnectionAgent(new AbortController().signal);
+    new WebSocket(`wss://127.0.0.1:${port}`, { agent }).on('error', () => {});
+    assert.equal(await first.promise, 22);
+  } finally {
+    server.close();
+  }
+});
+
+// The SDK goes on with what it began before its channel was closed. Each of these waits for an answer of Feishu while the app is disabled
+// and enabled again, and gets it after that.
+const endpoint = '/callback/ws/endpoint';
+for (const point of ['the first handshake', 'a reconnect', 'a check of the keepalive']) {
+  test(`an app that is disabled during ${point} and enabled again has one connection, whose messages are handled once`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+    const refused: string[] = [];
+    const calls: string[] = [];
+    // The call whose answer waits: nth counts the calls of the same kind, from 1.
+    let held: { call: string; nth: number } | undefined;
+    const answer = Promise.withResolvers<void>();
+    const s = await withFeishu({
+      refused,
+      hold: (method, url) => {
+        const call = method + ' ' + url;
+        calls.push(call);
+        if (held?.call === call && count(call) === held.nth) return answer.promise;
+      },
+    });
+    const count = (call: string) => calls.filter((c) => c === call).length;
+    // Lets everything that Feishu has answered take its course: each of these calls passes through the same event loop after it.
+    const settle = async () => {
+      for (let i = 0; i < 5; i++) await (await fetch(s.feishu.url + '/settle')).text();
+    };
+    const connect = 'POST ' + endpoint;
+    const probe = 'HEAD /';
+    try {
+      if (point === 'the first handshake') {
+        held = { call: connect, nth: 1 };
+        void s.start().catch(() => {});
+      } else {
+        await s.start();
+        const first = await s.feishu.connection(0);
+        await first.pinged();
+        if (point === 'a reconnect') held = { call: connect, nth: 2 };
+        else {
+          // The keepalive connects again itself when the client has not managed to at three checks in a row, 15 seconds apart.
+          held = { call: probe, nth: 3 };
+          refused.push(endpoint);
+        }
+        first.socket.close();
+        await until(() => s.connection() === 'reconnecting');
+        if (point === 'a reconnect') t.mock.timers.tick(30_000);
+        else
+          for (let i = 1; i <= 3; i++) {
+            t.mock.timers.tick(15_000);
+            await until(() => count(probe) === i);
+            await settle();
+          }
+      }
+      await until(() => count(held!.call) === held!.nth);
+
+      await s.setEnabled(false);
+      refused.length = 0;
+      await s.setEnabled(true);
+      const connects = count(connect);
+      answer.resolve();
+      if (point === 'a check of the keepalive') await until(() => count(connect) > connects);
+      await settle();
+
+      const open = s.feishu.connections.filter((c) => c.socket.readyState === c.socket.OPEN);
+      assert.equal(open.length, 1);
+      await open[0].push(ownerMessage('om_1'));
+      await pushThenBarrier(s, open[0], 'om_1', 'om_2');
+      assert.deepEqual(s.delivered(), ['om_1', 'om_2']);
+    } finally {
+      await s.close();
+    }
+  });
+}

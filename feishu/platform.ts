@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Permissions, type ReturnedSecret } from './permissions.ts';
 import { OwnerLogins } from './owner-login.ts';
 import { openPlatformUrl } from './auth-http.ts';
+import { LongConnectionAgent } from './long-connection.ts';
 import { createLarkChannel, type registerApp } from '@larksuite/channel';
 import type {
   LarkChannel,
@@ -480,13 +481,16 @@ function libraryText(args: unknown[]) {
 }
 // The logger of the Feishu libraries for the channel of app a. Their warnings and errors, such as a connection given up because a ping
 // went unanswered, a failed attempt to connect again or a call that Feishu refused, go to the log as errors of the connection, under the
-// name that the app has at the time; what they report otherwise is routine and dropped.
+// name that the app has at the time; what they report otherwise is routine and dropped, as is everything once the connection was stopped:
+// what they still try then has to fail (see LongConnectionAgent).
 function libraryLogger(
   store: Pick<Store, 'log'>,
   a: Pick<App, 'name' | 'appSecret'>,
+  stopped: AbortSignal,
 ): NonNullable<LarkChannelOptions['logger']> {
   const secret = a.appSecret;
   const log = (...args: unknown[]) => {
+    if (stopped.aborted) return;
     const text = libraryText(args).replaceAll(secret, '[已隐藏]').replaceAll(a.appSecret, '[已隐藏]');
     if (text) store.log('平台连接', `${a.name}：${text}`, 'error');
   };
@@ -623,6 +627,7 @@ export class Platforms {
   channel(a: App) {
     const existing = this.runtime.get(a.id);
     if (existing) return existing.channel;
+    const stopping = new AbortController();
     const channel = this.channelFactory({
       appId: a.appId,
       appSecret: a.appSecret,
@@ -657,9 +662,10 @@ export class Platforms {
       // that it takes for final.
       wsConfig: { pingTimeout: pongTimeoutSeconds },
       keepalive: { enabled: true },
-      logger: libraryLogger(this.store, a),
+      agent: new LongConnectionAgent(stopping.signal),
+      logger: libraryLogger(this.store, a, stopping.signal),
     });
-    const rt: Runtime = { state: 'idle', error: '', stopping: new AbortController(), channel, failures: 0 };
+    const rt: Runtime = { state: 'idle', error: '', stopping, channel, failures: 0 };
     this.runtime.set(a.id, rt);
     const current = () => this.current(a, rt);
     channel.on('message', (msg) => {
@@ -954,7 +960,7 @@ export class Platforms {
         this.store.save();
         this.store.log('平台连接', a.name + ' 已连接');
       } catch {
-        // Closing the channel does not end a handshake that is under way, so one that succeeds after all is closed then.
+        // The channel may get connected only after it is closed here, and then begins to check its connection, until it is closed again.
         connected.then(() => this.dispose(channel)).catch(() => {});
         await this.dispose(channel).catch(() => {});
         throw Error(this.current(a, rt) ? this.failed(a, rt) : stoppedError);
