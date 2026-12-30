@@ -55,8 +55,9 @@ function fixture(t: TestContext) {
     codes: [] as string[],
     checks: [] as string[],
     connect: async () => {},
-    disconnected: [] as string[],
-    info: () => ({ code: 0, bot: { open_id: 'ou_bot' }, data: { items: registered } }),
+    // The secrets of the connections that stand.
+    connected: [] as string[],
+    info: async () => ({ code: 0, bot: { open_id: 'ou_bot' }, data: { items: registered } }),
   };
   const answer = async (r: Request) => {
     fake.requests.push(r);
@@ -119,20 +120,26 @@ function fixture(t: TestContext) {
       o.onQRCodeReady({ url: fake.confirmUrl, expireIn: 3600 });
       return sdk.promise;
     },
-    channelFactory: (o) =>
-      fakeChannel({
+    channelFactory: (o) => {
+      const secret = o.appSecret!;
+      let connected = false;
+      return fakeChannel({
         on() {},
         onRawEvent() {},
         disconnect: async () => {
-          fake.disconnected.push(o.appSecret!);
+          connected = false;
+          fake.connected = fake.connected.filter((x) => x !== secret);
         },
         connect: async () => {
-          fake.connections.push(o.appSecret!);
+          fake.connections.push(secret);
           await fake.connect();
+          connected = true;
+          fake.connected.push(secret);
         },
-        getConnectionStatus: () => ({ state: 'connected' }),
+        getConnectionStatus: () => (connected ? { state: 'connected' } : undefined),
         rawClient: { request: async () => fake.info() },
-      }),
+      });
+    },
   });
   const a = normalizeApp({
     name: '测试',
@@ -478,10 +485,21 @@ for (const change of ['appId', 'allowlist', 'delete', 'logout']) {
   });
 }
 
-test('rotation keeps serving on the old channel until the replacement connects and hides SDK errors', async (t) => {
+test('the secret that an app already has does not touch its connection', async (t) => {
+  const { a, platforms, fake, sdk, permissions } = fixture(t);
+  await platforms.setEnabled(a, true);
+  const channel = platforms.connected(a);
+  permissions.start(a, 'bot');
+  await setImmediate();
+  sdk.resolve({ client_id: a.appId, client_secret: 'private-secret' });
+  await permissions.current!.done;
+  assert.equal(permissions.status()?.status, 'submitted');
+  assert.equal(platforms.connected(a), channel);
+  assert.deepEqual(fake.connections, ['private-secret']);
+});
+test('a new secret replaces the connection, and a failed attempt with it is retried without showing it', async (t) => {
   const { a, platforms, fake, sdk, permissions, tick } = fixture(t);
   await platforms.setEnabled(a, true);
-  const old = platforms.connected(a);
   fake.connect = async () => {
     throw Error('private-rotated');
   };
@@ -489,15 +507,90 @@ test('rotation keeps serving on the old channel until the replacement connects a
   await setImmediate();
   sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
   await permissions.current!.done;
-  assert.equal(platforms.connected(a), old);
-  assert.deepEqual(fake.disconnected, ['private-rotated']);
+  assert.equal(platforms.status(a).connection, 'error');
+  assert.deepEqual(fake.connected, []);
   fake.connect = async () => {};
-  fake.info = () => {
+  fake.info = async () => {
     throw Error('private-rotated');
   };
   await tick(5000);
-  assert.notEqual(platforms.connected(a), old);
-  assert.deepEqual(fake.disconnected, ['private-rotated', 'private-secret']);
+  assert.equal(platforms.status(a).connection, 'connected');
+  assert.deepEqual(fake.connected, ['private-rotated']);
+});
+test('a disabled app takes a new secret without connecting, and uses it once it is enabled', async (t) => {
+  const { a, platforms, fake, sdk, permissions } = fixture(t);
+  // Checking the credentials opens a channel with the old secret, which must not be used any more.
+  await platforms.verify(a);
+  permissions.start(a, 'bot');
+  await setImmediate();
+  sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
+  await permissions.current!.done;
+  assert.deepEqual(fake.connections, []);
+  await platforms.setEnabled(a, true);
+  assert.deepEqual(fake.connections, ['private-rotated']);
+});
+// Enabling an app first connects it and then reads its bot. Each test below asks for another change at one of these points.
+for (const point of ['connecting', 'reading the bot'] as const) {
+  const enabling = (f: ReturnType<typeof fixture>) => {
+    const held = Promise.withResolvers<void>();
+    const { info } = f.fake;
+    if (point === 'connecting') f.fake.connect = () => held.promise;
+    else
+      f.fake.info = async () => {
+        await held.promise;
+        return info();
+      };
+    return { enabled: f.platforms.setEnabled(f.a, true), release: held.resolve };
+  };
+  test('a new secret while an app is being enabled leaves it enabled and connected: ' + point, async (t) => {
+    const f = fixture(t);
+    const { a, platforms, fake, sdk, permissions, dir } = f;
+    const { enabled, release } = enabling(f);
+    permissions.start(a, 'bot');
+    await setImmediate();
+    sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
+    await setImmediate();
+    release();
+    await Promise.all([enabled, permissions.current!.done]);
+    assert.equal(platforms.status(a).connection, 'connected');
+    assert.deepEqual(fake.connected, ['private-rotated']);
+    const [saved] = new Store(dir).data.apps;
+    assert.deepEqual([saved.enabled, saved.appSecret], [true, 'private-rotated']);
+  });
+  test('disabling, editing and removing an app wait until it is enabled: ' + point, async (t) => {
+    const f = fixture(t);
+    const { a, platforms, fake, store } = f;
+    const { enabled, release } = enabling(f);
+    await setImmediate();
+    const edited = assert.rejects(platforms.saveApp({ ...a, appId: 'cli_changed' }), /先停用/);
+    await setImmediate();
+    release();
+    await Promise.all([enabled, edited]);
+    assert.equal(a.appId, 'cli_example');
+    assert.deepEqual(fake.connected, ['private-secret']);
+    await platforms.setEnabled(a, false);
+
+    for (const change of ['disable', 'remove']) {
+      const { enabled, release } = enabling(f);
+      await setImmediate();
+      const changed = change === 'disable' ? platforms.setEnabled(a, false) : platforms.remove(a.id);
+      await setImmediate();
+      release();
+      await Promise.all([enabled, changed]);
+      assert.deepEqual(fake.connected, []);
+      assert.deepEqual(
+        store.data.apps.map((x) => x.enabled),
+        change === 'disable' ? [false] : [],
+      );
+    }
+  });
+}
+test('an app that is being removed is not connected again by a change that was asked for later', async (t) => {
+  const { a, platforms, fake, store } = fixture(t);
+  await platforms.setEnabled(a, true);
+  await Promise.all([platforms.remove(a.id), assert.rejects(platforms.setEnabled(a, true), /应用不存在/)]);
+  assert.deepEqual(fake.connected, []);
+  assert.deepEqual(store.data.apps, []);
 });
 
 test('a renewed login that could not be saved is not used until it is, and its refresh token is not exchanged twice', async (t) => {

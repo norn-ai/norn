@@ -502,8 +502,6 @@ type Runtime = {
   connecting?: Promise<void> | null;
   failures: number;
   retry?: NodeJS.Timeout;
-  // Keep the old connection available until the new secret has established its own connection.
-  previous?: Runtime;
 };
 // What the console shows for a failed connect: of an enabled app, which tries again by itself, and of an app that the owner was enabling,
 // which stays disabled.
@@ -550,6 +548,8 @@ export class Platforms {
   // name from Feishu; see autoBind, which uses it through enqueue so that two @-mentions that arrive before the first is done share one
   // binding instead of making two.
   declare autoBinding: Map<string, Promise<unknown>>;
+  // The changes of each app that run or wait, by the id of the app (see inTurn).
+  private readonly changes = new Map<string, Promise<unknown>>();
   // onMessage(app,binding,msg) receives every allowed message of a bound chat, a person's or another bot's that @-mentions the bot;
   // onUnbound(app,msg) those of an owner in a chat without a binding, which ask for one unless they reply to a card of a topic (see
   // Topics.handleUnbound); onCardAction(app,evt) every card click of a person on the allowlist and returns the callback response;
@@ -591,8 +591,7 @@ export class Platforms {
     return a;
   }
   status(a: App) {
-    const runtime = this.runtime.get(a.id);
-    const r = runtime?.previous ?? runtime;
+    const r = this.runtime.get(a.id);
     const ownerLogin = this.ownerLogins.summary(a);
     return {
       ...a,
@@ -648,7 +647,7 @@ export class Platforms {
     });
     const rt: Runtime = { state: 'idle', error: '', stopped: false, channel, failures: 0 };
     this.runtime.set(a.id, rt);
-    const current = () => this.current(a, rt) || this.runtime.get(a.id)?.previous === rt;
+    const current = () => this.current(a, rt);
     channel.on('message', (msg) => {
       if (current()) this.receive(a, msg);
     });
@@ -678,11 +677,22 @@ export class Platforms {
     });
     return channel;
   }
-  async verify(a: App) {
-    await this.syncBot(a, this.channel(a));
-    a.verifiedAt = Date.now();
-    this.store.save();
-    return { verified: true, name: a.name };
+  // Runs change after the changes of app a that were asked for before it. Enabling, disabling, editing, removing, checking the credentials
+  // and connecting with a new secret each take several steps on the settings and the connection of the app, and one that ran between the
+  // steps of another could leave an app enabled without a connection. Rejects when the app was removed meanwhile.
+  private inTurn<T>(a: App, change: () => Promise<T>) {
+    return enqueue(this.changes, a.id, () => {
+      this.app(a.id);
+      return change();
+    });
+  }
+  verify(a: App) {
+    return this.inTurn(a, async () => {
+      await this.syncBot(a, this.channel(a));
+      a.verifiedAt = Date.now();
+      this.store.save();
+      return { verified: true, name: a.name };
+    });
   }
   // Feishu is the source of the app name and the bot's open_id. A failed avatar download is only logged and keeps the previous avatar.
   async syncBot(a: App, channel: LarkChannel) {
@@ -745,6 +755,9 @@ export class Platforms {
     this.ownerLogins.changed(id);
   }
 
+  // Takes the secret that Feishu returned for app a in place of the one it has. The secret is stored at once, since the old one may be void
+  // already, and an enabled app is then stopped and started again with it. That interrupts the app for a moment, which is acceptable because
+  // Feishu returns the same secret when it only adds permissions.
   private async rotateSecret(a: App, secret: string) {
     const saved = a.appSecret;
     a.appSecret = secret;
@@ -754,21 +767,18 @@ export class Platforms {
       a.appSecret = saved;
       throw e;
     }
-    const old = this.runtime.get(a.id);
-    if (!a.enabled) return this.stop(a.id);
-    const previous = old?.previous ?? (old?.state === 'connected' ? old : undefined);
-    if (old) {
-      clearTimeout(old.retry);
-      this.runtime.delete(a.id);
-      if (old !== previous) void this.dispose(old.channel).catch(() => {});
-    }
-    this.channel(a);
-    this.runtime.get(a.id)!.previous = previous;
-    // A failed handshake schedules the usual retries for enabled apps. The grant check is independent of it.
-    await this.start(a).catch(() => {});
+    await this.inTurn(a, async () => {
+      await this.stop(a.id);
+      // A failed attempt schedules the usual retries, and the check of the permissions does not need the connection.
+      if (a.enabled) await this.start(a).catch(() => {});
+    });
   }
+  // Adds an app, or changes the disabled app that b names with its id.
   async saveApp(b: Parameters<typeof normalizeApp>[0] & { id?: string }) {
     const old = b.id ? this.app(b.id) : undefined;
+    return old ? this.inTurn(old, () => this.writeApp(b, old)) : this.writeApp(b);
+  }
+  private async writeApp(b: Parameters<typeof normalizeApp>[0], old?: App) {
     if (old?.enabled) throw Error('请先停用应用再编辑');
     if (old && old.appId !== b.appId && this.store.data.bindings.some((x) => x.appId === old.id))
       throw Error('该应用下还有会话绑定，不能更换 App ID，请新建应用');
@@ -781,15 +791,17 @@ export class Platforms {
     this.store.save();
     return a;
   }
-  async setEnabled(a: App, enabled: boolean) {
-    if (enabled) {
-      await this.start(a);
-      a.enabled = true;
-    } else {
-      a.enabled = false;
-      await this.stop(a.id);
-    }
-    this.store.save();
+  setEnabled(a: App, enabled: boolean) {
+    return this.inTurn(a, async () => {
+      if (enabled) {
+        await this.start(a);
+        a.enabled = true;
+      } else {
+        a.enabled = false;
+        await this.stop(a.id);
+      }
+      this.store.save();
+    });
   }
   setUnboundGroups(id: string, groups: unknown) {
     const a = this.app(id);
@@ -808,14 +820,15 @@ export class Platforms {
     this.store.save();
   }
   async remove(id: string) {
-    if (this.store.data.bindings.some((x) => x.appId === id)) throw Error('请先移除该应用的会话绑定');
-
     const a = this.app(id);
-    this.store.data.apps = this.store.data.apps.filter((x) => x !== a);
-    this.changed(id);
-    await this.stop(a.id);
-    this.store.save();
-    fs.rmSync(this.avatarFile(a.id), { force: true });
+    return this.inTurn(a, async () => {
+      if (this.store.data.bindings.some((x) => x.appId === id)) throw Error('请先移除该应用的会话绑定');
+      this.store.data.apps = this.store.data.apps.filter((x) => x !== a);
+      this.changed(id);
+      await this.stop(id);
+      this.store.save();
+      fs.rmSync(this.avatarFile(id), { force: true });
+    });
   }
   async dispose(channel: LarkChannel) {
     // SDK 0.7.1 disconnect() returns early before the handshake; also close that pending socket.
@@ -828,7 +841,6 @@ export class Platforms {
     rt.stopped = true;
     clearTimeout(rt.retry);
     this.runtime.delete(id);
-    if (rt.previous) await this.dispose(rt.previous.channel).catch(() => {});
     try {
       await this.dispose(rt.channel);
     } catch {}
@@ -863,10 +875,6 @@ export class Platforms {
           throw Error('连接已停用');
         }
         a.verifiedAt = Date.now();
-        if (rt.previous) {
-          void this.dispose(rt.previous.channel).catch(() => {});
-          delete rt.previous;
-        }
         rt.state = 'connected';
         rt.error = '';
         rt.failures = 0;
@@ -1288,8 +1296,7 @@ export class Platforms {
     };
   }
   connected(a: App) {
-    const rt = this.runtime.get(a.id);
-    const channel = (rt?.previous ?? rt)?.channel;
+    const channel = this.runtime.get(a.id)?.channel;
     if (!channel || channel.getConnectionStatus()?.state !== 'connected') throw Error('飞书未连接');
     return channel;
   }
