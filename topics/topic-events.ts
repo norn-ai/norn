@@ -161,7 +161,6 @@ export class TopicEvents {
     if (event.type !== 'failed') return;
     this.#topics.inputsFailed(t, event.inputs, event.reason);
     await this.#topics.lifecycle.giveWaiting(t);
-    await this.#topics.conversations.passOn(t);
   }
 
   // The machine cannot read what the agent of topic t says any more. The thread of an adopted topic hears it, since the agent goes on in its
@@ -326,15 +325,15 @@ export class TopicEvents {
   // The session of topic t closed, other than by the topic itself: an adopted agent went, and the topic ends with its notice; any other
   // ends quietly, and the next message opens a new session on its conversation. What came for the agent as the session closed waits for the
   // next session, a message of the thread in pending (see Topics.sendMessage) and what was handed to the agent in carry (see Topics.relay
-  // and Topics.inputsFailed), and opens the topic again at once when Bridge can start it. In an adopted topic it waits for the conversation of
-  // the agent, or goes on to the topic that has it now (see AdoptedConversations); any other topic that cannot start again drops it. The
-  // resident goes on with a new session (see ResidentSessions).
+  // and Topics.inputsFailed), and opens the topic again at once when Bridge can start it. In an adopted topic it waits until the owner adopts
+  // the conversation of the agent again (see AdoptedConversations); any other topic that cannot start again drops it. The resident goes on
+  // with a new session (see ResidentSessions).
   async #closed(t: Topic) {
     if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.closed(t);
     const lifecycle = this.#topics.lifecycle;
     await lifecycle.end(t, t.adopted ? adoptedGone : undefined, 'Agent 会话已结束');
     if (t.state === 'starting') return;
-    if (this.#topics.conversations.waits(t)) return this.#topics.conversations.passOn(t);
+    if (this.#topics.conversations.waits(t)) return;
     if (!lifecycle.restarts(t)) return this.#topics.dropWaiting(t);
     if (t.carry?.length || t.pending?.length) lifecycle.reopen(t);
   }

@@ -48,8 +48,9 @@ export async function readoptFixture(t: test.TestContext) {
     const caller = f.sessions.caller(machine, ref);
     return topic(caller.labels!.topic);
   };
-  // /adopt in the chat named name, whose picker the owner submits with the agent ref chosen; resolves to the root message of the command.
-  const adopt = async (name: string, ref: string, machine = 'm') => {
+  // /adopt in the chat named name, whose picker the owner submits with the agent ref chosen, as the picker names it with choice besides;
+  // resolves to the root message of the command.
+  const adopt = async (name: string, ref: string, machine = 'm', choice: { instance?: string } = {}) => {
     const root = await say(name, '/adopt');
     const picking = f.store.data.topics.find((x) => x.rootId === root)!;
     const agent = (f.rt.hosts[machine] ?? f.rt).agents.find((a) => a.ref === ref)!;
@@ -61,7 +62,9 @@ export async function readoptFixture(t: test.TestContext) {
         tag: 'button',
         name: 'submit',
         value: { adopt: true, render: 1 },
-        formValue: { agent: JSON.stringify({ machine, agent: ref, kind: agent.kind, session: agent.session }) },
+        formValue: {
+          agent: JSON.stringify({ machine, agent: ref, kind: agent.kind, session: agent.session, ...choice }),
+        },
       },
     } as Click);
     await Promise.all(f.topics.adoption.answering.values());
@@ -96,6 +99,12 @@ export async function readoptFixture(t: test.TestContext) {
     times: (text: string) => promptsOf(f).filter((prompt) => prompt.includes(text)).length,
     // The cards that were posted in the thread of root since the last call that cleared f.replies.
     inThread: (root: string) => f.replies.filter((r) => r[2] === root).map((r) => r[3].card),
+    // The tick after more than the ten minutes for which what waits for a conversation waits before the owner hears of it.
+    async waitAndTick() {
+      await f.tick();
+      f.later(11 * 60000);
+      await f.tick();
+    },
     openTopics: () => f.store.data.topics.filter((x) => x.adopted && x.state === 'open').map((x) => x.id),
   });
 }

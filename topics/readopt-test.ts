@@ -5,13 +5,16 @@ import { allEventTypes, topicConsumer, topicLabels } from './topics.ts';
 import type { Topic } from './contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
 
-// The owner quits an agent that a topic adopted, opens the same conversation again in a terminal and adopts it again: the topic goes on, and
-// what came for it meanwhile reaches the agent once (see readoptFixture).
+// The owner quits an agent that a topic adopted, opens the same conversation again in a terminal and adopts it again in the same chat: the
+// topic goes on, and what came for it meanwhile reaches the agent once (see readoptFixture). Nothing of it goes to any other topic.
 
 const minutes = (n: number) => n * 60000;
 
 type Fixture = Awaited<ReturnType<typeof readoptFixture>>;
 const words = (cards: (Card | object)[]) => JSON.stringify(cards);
+// The text of a notice.
+const textOf = (card: object) =>
+  (card as { body: { elements: { text: { content: string } }[] } }).body.elements[0].text.content;
 // The requests that show how a turn goes under the message that it answers.
 const cotRequests = (f: Fixture) => f.feishu().filter((sent) => 'url' in sent);
 
@@ -58,22 +61,49 @@ test('the topic goes on also after /release, and what was written in its thread 
   assert.equal(f.times('接着做'), 1);
 });
 
-test('the latest reply of the agent is posted again only when the thread does not show it yet', async (t) => {
+test('a topic that goes on hears only that its agent was taken over: nothing that the agent said before, which may have been said in another chat', async (t) => {
   const f = await readoptFixture(t);
-  f.rt.replies['w2:p1'] = [{ seq: 1, text: '第一段' }];
-  const old = await f.ended('私聊', 'w2:p1', { replySeq: 1 });
-  assert.ok(words(f.inThread(old.rootId)).includes('第一段'));
-  f.rt.replies['w2:p7'] = [{ seq: 1, text: '第一段' }];
-  f.start('w2:p7', { replySeq: 1 });
-  f.replies.length = 0;
+  const inGroup = await f.ended('评审群');
+  f.start('w2:p7');
   await f.adopt('私聊', 'w2:p7');
-  assert.equal(words(f.inThread(old.rootId)).includes('第一段'), false);
+  const direct = f.holding('w2:p7');
+  await f.say('私聊', '只问你', { rootId: direct.rootId });
+  f.endTurn('w2:p7', '只给所有者的回复');
   await f.quit('w2:p7');
-  f.rt.replies['w2:p8'] = [{ seq: 2, text: '在终端里做完的' }];
-  f.start('w2:p8', { replySeq: 2 });
-  await f.adopt('私聊', 'w2:p8');
-  assert.equal(f.holding('w2:p8').id, old.id);
-  assert.ok(words(f.inThread(old.rootId)).includes('在终端里做完的'));
+  assert.ok(words(f.inThread(direct.rootId)).includes('只给所有者的回复'));
+
+  // The terminal shows the last reply, and one more comes between the picker and the choice: an attach publishes what came after the
+  // reference that it is given.
+  f.rt.replies['w2:p8'] = [{ seq: 1, text: '只给所有者的回复' }];
+  f.start('w2:p8', { replySeq: 1 });
+  const runtime = f.rt.of('m');
+  const { processes } = f.rt;
+  const attach = runtime.attach.bind(runtime);
+  let listed = 0;
+  f.rt.processes = async (m) => {
+    const result = await processes(m);
+    listed++;
+    for (const a of result.agents) {
+      if (a.attached || a.ref !== 'w2:p8') continue;
+      a.instance = 'stable';
+      if (listed > 1) a.ref = 'w2:p8 after the choice';
+    }
+    return result;
+  };
+  runtime.attach = async (ref, id) => {
+    const taken = await attach(ref.split(' ')[0], id);
+    if (ref === 'w2:p8') f.rt.log('m').emit(taken.process, { type: 'reply', text: '终端里说的' });
+    return { ...taken, repliesIncomplete: true };
+  };
+  f.replies.length = 0;
+  await f.adopt('评审群', 'w2:p8', 'm', { instance: 'stable' });
+  assert.equal(f.holding('w2:p8').id, inGroup.id);
+  assert.equal(f.inThread(inGroup.rootId).length, 1);
+  const said = words(f.inThread(inGroup.rootId));
+  assert.ok(said.includes('已接管 machine-b 上的') && !said.includes('最近一条回复'), said);
+  assert.ok(
+    !JSON.stringify(f.replies).includes('只给所有者的回复') && !JSON.stringify(f.replies).includes('终端里说的'),
+  );
 });
 
 test('norn task bind of a conversation whose topic in that chat ended goes on in it: it answers with that topic and posts no root', async (t) => {
@@ -120,16 +150,16 @@ test('while the first process of a conversation lives, a second one gets a topic
   assert.deepEqual([f.prompts('w2:p1'), f.prompts('w2:p7')], [['给第一份的结果'], []]);
 });
 
-test('a topic whose root message was withdrawn does not go on: the conversation gets a new topic, which gets what waited for the old one', async (t) => {
+test('a topic whose root message was withdrawn does not go on: the conversation gets a new topic with the same task, and what waited for the old one stays there', async (t) => {
   const f = await readoptFixture(t);
   const old = await f.ended('私聊');
+  const task = f.topics.task(old);
   await f.hand(old.id, 'r1', '等着的结果');
   f.thread.withdrawn.push(old.rootId);
   f.start('w2:p7');
   const root = await f.adopt('私聊', 'w2:p7');
   assert.equal(f.holding('w2:p7').rootId, root);
-  assert.equal(old.state, 'closed');
-  assert.deepEqual(f.prompts('w2:p7'), ['等着的结果']);
+  assert.deepEqual([old.state, f.topics.task(f.holding('w2:p7')), f.times('等着的结果')], ['closed', task, 0]);
 });
 
 test('a chat that was unbound and bound again has no topic to go on in', async (t) => {
@@ -217,7 +247,7 @@ test('what waited in the session as the agent quit, a message of the thread and 
   assert.ok(JSON.stringify(cotRequests(f).slice(shown)).includes(message));
 });
 
-test('several topics of a conversation that ended before this release, with a newer one open: what comes for any of them goes to the open one once, also over a restart', async (t) => {
+test('of several topics of a conversation that ended before this release the last one goes on, and what comes for an earlier one stays there, which the owner hears', async (t) => {
   const f = await readoptFixture(t);
   const newest = await f.ended('私聊');
   // Each adoption used to open a topic of its own, so the records hold several of one conversation.
@@ -237,33 +267,69 @@ test('several topics of a conversation that ended before this release, with a ne
   await f.hand('old-1', 'r1', '给最早的结果');
   await f.restartAsks();
   await f.hand('old-1', 'r1', '给最早的结果');
-  await f.hand('old-2', 'r2', '给第二个的结果');
   await f.hand(newest.id, 'r3', '给现在的结果');
-  assert.deepEqual(f.prompts('w2:p7'), ['给最早的结果', '给第二个的结果', '给现在的结果']);
+  assert.deepEqual(f.prompts('w2:p7'), ['给现在的结果']);
+
+  f.replies.length = 0;
+  await f.waitAndTick();
+  await f.waitAndTick();
+  assert.deepEqual(f.inThread('om_old-1').map(textOf), [
+    '有 1 条发给 Agent 的内容没有投递，以后也不会投递：这个话题不会再被接回。需要这些内容时，请在接管这段对话的话题里让 Agent 重新查看。',
+  ]);
+  // It will never be given, so the owner hears of what comes after that as well.
+  await f.hand('old-1', 'r4', '又一个结果');
+  await f.restartAsks();
+  await f.waitAndTick();
+  await f.waitAndTick();
+  assert.equal(f.inThread('om_old-1').length, 2);
+  assert.deepEqual([f.inThread('om_old-2').length, f.prompts('w2:p7').length], [0, 1]);
 });
 
-test('what an ended topic follows in another session reaches the open topic of its conversation: the outcome of what it asked, and the report of what it delegated', async (t) => {
+test('what an ended topic follows in another session waits for it, and is never given in the other chats where its conversation is open: the reply of what it asked, and the report of what it delegated', async (t) => {
   const f = await readoptFixture(t);
   f.start('w2:p1');
   await f.adopt('评审群', 'w2:p1');
   const old = f.holding('w2:p1');
-  await f.api.run(f.m, 'ask', { agent: 'w2:p1', title: '查日志', text: '看看昨晚的日志' });
+  const { topicId: asked } = await f.api.run(f.m, 'ask', {
+    agent: 'w2:p1',
+    chat: '个人助手',
+    title: '查日志',
+    text: '看看昨晚的日志',
+  });
   await f.settle();
   await f.api.run(f.m, 'delegate', { agent: 'w2:p1', title: '修登录', text: '把登录修好' });
   await f.settle();
   await f.quit('w2:p1');
-  // The owner goes on in the direct chat, whose topic may have what the group read.
+  // The conversation is open twice, in the direct chat, whose topic may read the group, and in a third chat.
   f.start('w2:p7');
   await f.adopt('私聊', 'w2:p7');
-  assert.notEqual(f.holding('w2:p7').id, old.id);
+  f.start('w2:p8');
+  await f.adopt('个人助手', 'w2:p8');
   f.endTurn('a2', '日志里没有报错');
   await f.commit();
   await f.api.run(f.m, 'end', { agent: 'a3', outcome: 'achieved', reason: '登录修好了' });
   f.endTurn('a3', '合并了');
   await f.commit();
   await f.restartAsks();
-  assert.deepEqual([f.times('日志里没有报错'), f.times('登录修好了')], [1, 1]);
-  assert.equal(f.prompts('w2:p7').length, promptsOf(f).filter((p) => /日志里没有报错|登录修好了/.test(p)).length);
+  assert.deepEqual([f.times('日志里没有报错'), f.times('登录修好了')], [0, 0]);
+  // What the agent in the direct chat asks the same topic is answered there, once, over a restart and after it was adopted again.
+  await f.api.run(f.m, 'continue', { agent: 'w2:p7', topic: asked, text: '再看今天的' });
+  await f.settle();
+  f.endTurn('a2', '今天的也没有报错');
+  await f.commit();
+  f.endTurn('w2:p7');
+  await f.quit('w2:p7');
+  await f.restartAsks();
+  f.start('w2:p9');
+  await f.adopt('私聊', 'w2:p9');
+  assert.deepEqual([f.times('今天的也没有报错'), f.prompts('w2:p9')], [1, []]);
+
+  f.start('w2:p6');
+  await f.adopt('评审群', 'w2:p6');
+  await f.restartAsks();
+  assert.equal(f.holding('w2:p6').id, old.id);
+  const got = f.prompts('w2:p6').join('\n');
+  for (const text of ['日志里没有报错', '登录修好了']) assert.deepEqual([f.times(text), got.includes(text)], [1, true]);
 });
 
 test('the report of work that went on in the background waits for an ended topic too', async (t) => {
@@ -312,31 +378,40 @@ test('nor does what came for a topic of one group go into another group', async 
   assert.equal(f.times('这个群里的结果'), 0);
 });
 
-test('a message of the owner in the thread of an ended topic reaches the agent once it is adopted again, or at once the topic that has the conversation now; one of a member waits for its own thread', async (t) => {
+test('a message of the owner in the thread of an ended topic reaches the agent once it is adopted again in that chat; one of a member of the group is dropped, as in any ended thread', async (t) => {
   const f = await readoptFixture(t);
   f.store.data.bindings.find((b) => b.name === '评审群')!.access = 'members';
-  const old = await f.ended('评审群');
-  const early = await f.say('评审群', '退出后写的', { rootId: old.rootId });
-  assert.equal(f.times('退出后写的'), 0);
-  f.start('w2:p7');
-  await f.adopt('评审群', 'w2:p7');
-  assert.equal(f.holding('w2:p7').id, old.id);
-  assert.equal(f.times('退出后写的'), 1);
-  assert.ok(JSON.stringify(cotRequests(f)).includes(early));
-  f.endTurn('w2:p7', '看到了');
+  const member = { senderId: 'ou_member', senderName: '赵六' };
+  f.start('w2:p1');
+  await f.adopt('评审群', 'w2:p1');
+  const old = f.holding('w2:p1');
+  // An agent that waits on a request takes nothing until it is answered.
+  f.rt.requests['w2:p1'] = [bash];
+  f.rt.stream('w2:p1').open(bash.id as number);
   await f.commit();
-  await f.quit('w2:p7');
+  await f.say('评审群', '所有者排着的', { rootId: old.rootId });
+  await f.say('评审群', '成员排着的', { rootId: old.rootId, ...member });
+  await f.quit('w2:p1');
+  const early = await f.say('评审群', '所有者退出后写的', { rootId: old.rootId });
+  await f.say('评审群', '成员退出后写的', { rootId: old.rootId, ...member });
+  assert.deepEqual(
+    old.reactions.map((r) => r.messageId),
+    [early],
+  );
 
-  f.start('w2:p8');
-  await f.adopt('私聊', 'w2:p8');
-  const direct = f.holding('w2:p8');
-  await f.say('评审群', '所有者在群里写的', { rootId: old.rootId });
-  await f.say('评审群', '成员在群里写的', { rootId: old.rootId, senderId: 'ou_member', senderName: '赵六' });
-  assert.deepEqual([f.times('所有者在群里写的'), f.times('成员在群里写的')], [1, 0]);
-  await f.release(direct, 'w2:p8', 'w2:p9');
-  await f.adopt('评审群', 'w2:p9');
-  assert.equal(f.holding('w2:p9').id, old.id);
-  assert.deepEqual([f.times('所有者在群里写的'), f.times('成员在群里写的')], [1, 1]);
+  // The conversation goes on in another chat meanwhile, which gets none of it.
+  f.start('w2:p7');
+  await f.adopt('私聊', 'w2:p7');
+  await f.say('评审群', '所有者后来写的', { rootId: old.rootId });
+  await f.restartAsks();
+  assert.deepEqual(f.prompts('w2:p7'), []);
+  await f.release(f.holding('w2:p7'), 'w2:p7', 'w2:p8');
+  await f.adopt('评审群', 'w2:p8');
+  assert.equal(f.holding('w2:p8').id, old.id);
+  const owners = ['所有者排着的', '所有者退出后写的', '所有者后来写的'];
+  assert.deepEqual(owners.map(f.times), [1, 1, 1]);
+  assert.deepEqual(['成员排着的', '成员退出后写的'].map(f.times), [0, 0]);
+  assert.ok(JSON.stringify(cotRequests(f)).includes(early));
 });
 
 test('a control plane that stops between taking the agent over and recording it goes on in the topic when it is back', async (t) => {
@@ -359,25 +434,35 @@ test('the owner hears once, in the thread, that something waits for a conversati
   const f = await readoptFixture(t);
   const old = await f.ended('私聊');
   const other = await f.ended('私聊', 'w2:p2', { session: 's-other' });
+  const elsewhere = await f.ended('评审群', 'w2:p3', { session: 's-elsewhere' });
   f.thread.withdrawn.push(other.rootId);
+  f.start('w2:p7', { session: 's-elsewhere' });
+  await f.adopt('私聊', 'w2:p7');
   await f.tick();
   await f.hand(old.id, 'r1', '等着的结果');
   await f.hand(other.id, 'r2', '另一个结果');
+  await f.hand(elsewhere.id, 'r3', '群里的结果');
+  await f.say('评审群', '群里写的', { rootId: elsewhere.rootId });
   const before = f.feishu().length;
   await f.tick();
   assert.equal(f.feishu().length, before);
-  f.later(minutes(11));
   f.replies.length = 0;
-  await f.tick();
-  await f.tick();
+  await f.waitAndTick();
+  await f.hand(old.id, 'r4', '后来的结果');
   await f.restartAsks();
-  await f.tick();
-  assert.equal(f.inThread(old.rootId).length, 1);
-  assert.ok(words(f.inThread(old.rootId)).includes('/adopt'));
+  await f.waitAndTick();
+  await f.waitAndTick();
+  assert.deepEqual(f.inThread(old.rootId).map(textOf), [
+    '有 1 条发给 Agent 的内容还没有投递：原来的对话现在没有话题接管。在终端里打开它，再在「私聊」里发送 /adopt 接管它，之后自动投递。',
+  ]);
+  assert.deepEqual(f.inThread(elsewhere.rootId).map(textOf), [
+    '有 2 条发给 Agent 的内容还没有投递：原来的对话现在由另一个聊天里的话题接管，这里的内容不会转到那里。先在那个话题里发送 /release，再在「评审群」里发送 /adopt 接管它，之后自动投递。',
+  ]);
   // A message in the main flow names a chat and a card, one in a thread its root besides.
   const inPerson = f.feishu().filter((sent) => Array.isArray(sent) && sent[1] === 'oc_dm' && sent.length === 3);
   assert.equal(inPerson.length, 1);
   assert.ok(JSON.stringify(inPerson).includes(other.title));
+  assert.equal(f.times('等着的结果') + f.times('群里的结果') + f.times('群里写的'), 0);
 });
 
 test('nothing is said of an ended topic that nothing waits for', async (t) => {
@@ -405,37 +490,66 @@ test('what became of a draft is told to the agent of an adopted topic that ended
   assert.equal(f.times('草稿已经发出'), 1);
 });
 
-test('the replies of the agent go to the thread in which its conversation goes on, never to the newer topic of another chat that shared its task', async (t) => {
+test('a conversation that is adopted in another chat gets a task of its own, and in each chat it goes on with the one that it had there', async (t) => {
   const f = await readoptFixture(t);
   const direct = await f.ended('私聊');
+  const task = f.topics.task(direct);
   f.start('w2:p7');
   await f.adopt('评审群', 'w2:p7');
   const inGroup = f.holding('w2:p7');
-  assert.equal(f.store.links.idFor(inGroup.id), f.store.links.idFor(direct.id));
+  assert.notEqual(f.topics.task(inGroup), task);
   await f.release(inGroup, 'w2:p7', 'w2:p8');
   await f.adopt('私聊', 'w2:p8');
-  assert.equal(f.holding('w2:p8').id, direct.id);
+  assert.deepEqual([f.holding('w2:p8').id, f.topics.task(direct)], [direct.id, task]);
   f.replies.length = 0;
   await f.say('私聊', '继续', { rootId: direct.rootId });
   f.endTurn('w2:p8', '只给所有者的回复');
   await f.commit();
-  assert.deepEqual(
-    [words(f.inThread(direct.rootId)).includes('只给所有者的回复'), f.inThread(inGroup.rootId).length],
-    [true, 0],
-  );
-  // Back in the group, the conversation goes on in the topic that it had there.
-  await f.release(direct, 'w2:p8', 'w2:p9');
-  await f.adopt('评审群', 'w2:p9');
-  assert.equal(f.holding('w2:p9').id, inGroup.id);
-  f.replies.length = 0;
-  await f.say('评审群', '在群里继续', { rootId: inGroup.rootId });
-  f.endTurn('w2:p9', '给群里的回复');
-  await f.commit();
-  assert.deepEqual(
-    [words(f.inThread(inGroup.rootId)).includes('给群里的回复'), f.inThread(direct.rootId).length],
-    [true, 0],
-  );
+  assert.deepEqual([f.inThread(direct.rootId), f.inThread(inGroup.rootId)], [[replyOf('只给所有者的回复').card], []]);
 });
+
+for (const [first, second] of [
+  ['私聊', '评审群'],
+  ['评审群', '私聊'],
+]) {
+  test(`the topics of one conversation that an earlier release left with one task, ended in ${first} and then in ${second}: two processes that bind at once each reply in the thread of their own topic, also for a control plane of that release`, async (t) => {
+    const f = await readoptFixture(t);
+    const earlier = await f.ended(first);
+    f.later(1000);
+    const later = await f.ended(second, 'w2:p2');
+    // That release lent the task of a conversation to its next topic, whatever chat that was in.
+    f.store.links.link(later.id, f.topics.task(earlier));
+    f.store.save();
+    f.later(1000);
+    f.start('w2:p7');
+    f.start('w2:p8');
+    await Promise.all([
+      f.api.run(f.m, 'bind', { agent: 'w2:p7', chat: first, title: '接着做' }),
+      f.api.run(f.m, 'bind', { agent: 'w2:p8', chat: second, title: '接着做' }),
+    ]);
+    await f.settle();
+    const inFirst = f.holding('w2:p7');
+    const inSecond = f.holding('w2:p8');
+    assert.deepEqual([inFirst.bindingId, inSecond.id], [earlier.bindingId, later.id]);
+    assert.notEqual(inFirst.id, earlier.id);
+    f.replies.length = 0;
+    await f.say(first, '第一份做', { rootId: inFirst.rootId });
+    await f.say(second, '第二份做', { rootId: inSecond.rootId });
+    f.endTurn('w2:p7', '第一份的回复');
+    f.endTurn('w2:p8', '第二份的回复');
+    await f.commit();
+    assert.deepEqual(
+      [inFirst, inSecond, earlier].map((x) => f.inThread(x.rootId)),
+      [[replyOf('第一份的回复').card], [replyOf('第二份的回复').card], []],
+    );
+    // A control plane of that release posts the replies to a task in the topic that was created last among those that hold it.
+    for (const open of [inFirst, inSecond]) {
+      const holders = f.store.links.holders(f.topics.task(open));
+      const topics = f.store.data.topics.filter((x) => holders.has(x.id));
+      assert.equal(topics.sort((a, b) => a.createdAt - b.createdAt).at(-1)!.id, open.id);
+    }
+  });
+}
 
 test('two processes of one conversation each reply in the thread of their own topic', async (t) => {
   const f = await readoptFixture(t);

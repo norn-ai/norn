@@ -3,8 +3,8 @@ import { agentNameOf } from './agent-name.ts';
 import { slash } from './commands.ts';
 import { adoptedGone } from './lifecycle.ts';
 import { brief } from './notices.ts';
-import { mayRead } from './opened-topics.ts';
 import { visibleTopics } from './storage.ts';
+import { latestForTask } from './task-routing.ts';
 import type { Store } from './storage.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
 import type { Topic } from './contracts.ts';
@@ -18,10 +18,10 @@ const tellAfterMs = 10 * 60000;
 export type Conversation = { machineId: string; kind: string; conversation: string };
 
 // The conversations of the agents that topics took over (see Adoption). The process of such an agent belongs to the owner, who quits it and
-// opens the same conversation again in another one. The topic ends with the process and Bridge cannot start it again, but the conversation
-// goes on: in the same topic once the owner adopts it again in the same chat (see restorable), or in another topic, in another chat or
-// under another root. What comes for an ended topic is therefore for its conversation. It waits in the topic until the conversation is
-// adopted again, or goes on to the open topic that has the conversation now (see passOn).
+// opens the same conversation again in another one. The topic ends with the process and Bridge cannot start it again, but the topic goes on
+// once the owner adopts the conversation again in the same chat (see restorable). What comes for an ended topic waits in it until then, and
+// never goes to another topic: the people of another thread are not those whom it was written for, and only one topic may have it, or the
+// agent would get it twice.
 export class AdoptedConversations {
   #store: Store;
   #topics: Topics;
@@ -34,25 +34,24 @@ export class AdoptedConversations {
   // Whether topic t adopted an agent and ended, so that what comes for it waits for its conversation. The topic of an /adopt that took over
   // no agent has no conversation.
   waits(t: Topic) {
-    return t.state === 'closed' && !t.going && Boolean(t.adopted?.kind && t.machineId && t.conversation);
+    return t.state === 'closed' && !t.going && hasConversation(t);
   }
 
   // The ended topic of binding b in which conversation goes on when an agent on it is adopted there: the one that ended last. There is none
-  // while an open topic has the conversation, since the process that this topic holds is alive and the topic stays its own, and none when
-  // the root message of that topic was withdrawn, since nothing can be posted under it.
+  // while an open topic of b has the conversation, since the process that this topic holds is alive and the topic stays its own; none when
+  // the root message of the topic was withdrawn, since nothing can be posted under it; and none when its task goes on elsewhere, since the
+  // replies of the agent would go there (see task-routing.ts). The topics of an earlier release may share a task over several chats.
   async restorable(a: App, b: Binding, conversation: Conversation): Promise<Topic | undefined> {
     const topics = this.#topics;
     for (const t of await this.#openOf(conversation)) {
+      if (t.bindingId !== b.id) continue;
       if ((await topics.statusOf(t)) !== 'closed') return undefined;
       // The process is gone, which the topic has not read yet.
       await topics.queue(t, () => topics.lifecycle.end(t, adoptedGone, 'Agent 会话已结束'));
     }
-    let last: Topic | undefined;
-    for (const t of visibleTopics(this.#store.data)) {
-      if (t.bindingId !== b.id || !this.waits(t) || !same(conversationOf(t), conversation)) continue;
-      if (!last || endOf(t) >= endOf(last)) last = t;
-    }
-    if (!last || last.rootWithdrawn) return undefined;
+    const last = this.#lastEnded(b.id, conversation);
+    if (!last || last.rootWithdrawn || !this.#latestOfTask(last)) return undefined;
+    if (this.#holdersOfTask(last).some((t) => t !== last && t.state === 'open')) return undefined;
     if (!(await this.#rootGone(a, last))) return last;
     topics.update(last, { rootWithdrawn: true });
     return undefined;
@@ -67,91 +66,86 @@ export class AdoptedConversations {
     }
   }
 
-  // In the queue of ended topic from: what waits in it goes to the open topic that has its conversation now, when that topic may take it
-  // (see mayTake). Each input and each message leaves this topic as it enters the other, in one write, under the id that it has, so that a
-  // restart neither loses it nor gives it twice. A message goes on only when an owner wrote it: one of a member was written to the agent in
-  // that thread, and the other topic would take it for the owner's. What cannot go on waits here, and the owner hears of it after a while
-  // (see tick).
-  async passOn(from: Topic) {
-    if (!this.waits(from) || !waitingIn(from)) return;
-    const open = await this.#openOf(conversationOf(from));
-    // The states are looked at again after the wait, right before the move.
-    if (!this.waits(from)) return;
-    const to = open.filter((t) => t.state === 'open' && this.#mayTake(from, t)).at(-1);
-    if (to) this.#move(from, to);
-    if (waitingIn(from) && !from.held)
-      this.#topics.update(from, { held: { tellAt: this.#topics.now() + tellAfterMs } });
-  }
-
-  #move(from: Topic, to: Topic) {
-    const inputs = from.carry ?? [];
-    const messages = (from.pending ?? []).filter((m) => m.sender?.owner);
-    if (!inputs.length && !messages.length) return;
-    const carried = to.carry ?? [];
-    to.carry = [...carried, ...inputs.filter((x) => !carried.some((y) => y.id === x.id))];
-    for (const { id } of inputs) if (from.given?.[id]) to.given = { ...to.given, [id]: from.given[id] };
-    // The messages of the thread before this one are not in the thread of the other topic.
-    to.pending = [...(to.pending ?? []), ...messages.map(({ inThread: _, ...m }) => m)];
-    const rest = (from.pending ?? []).filter((m) => !messages.includes(m));
-    delete from.carry;
-    delete from.given;
-    if (rest.length) from.pending = rest;
-    else {
-      delete from.pending;
-      delete from.held;
-    }
-    this.#store.save();
-    this.#store.log('话题转交', `${agentNameOf(from)}：对话现在由话题「${to.title}」接管，等着的内容已转给它`);
-    // Not awaited: this runs in the queue of from, and no queue waits for another one.
-    void this.#topics.track(this.#topics.queue(to, () => this.#topics.lifecycle.giveWaiting(to)));
-    for (const m of messages) void this.#topics.track(this.#topics.reactions.dropOf(from, m.messageId));
-  }
-
-  // Every ended topic in which something waits passes it on when it can (see passOn). Not awaited, since a caller may be in the queue of a
-  // topic.
-  passAllOn() {
+  #lastEnded(bindingId: string, conversation: Conversation) {
+    let last: Topic | undefined;
     for (const t of visibleTopics(this.#store.data)) {
-      if (this.waits(t) && waitingIn(t)) void this.#topics.track(this.#topics.queue(t, () => this.passOn(t)));
+      if (t.bindingId !== bindingId || !this.waits(t) || !recorded(t, conversation)) continue;
+      if (!last || endOf(t) >= endOf(last)) last = t;
     }
+    return last;
   }
 
-  // Every 10 seconds (see Topics.tick): what waits goes on when it can, and once it waited for tellAfterMs the owner hears of it, once until
-  // the conversation is adopted again. Never rejects.
+  // The topics that hold the task of topic t.
+  #holdersOfTask(t: Topic) {
+    const task = this.#store.links.idFor(t.id);
+    if (!task) return [];
+    const holders = this.#store.links.holders(task);
+    return visibleTopics(this.#store.data).filter((x) => holders.has(x.id));
+  }
+
+  // Whether what the agent of topic t replies goes to the thread of t.
+  #latestOfTask(t: Topic) {
+    const task = this.#store.links.idFor(t.id);
+    return !task || latestForTask(visibleTopics(this.#store.data), this.#store.links, task) === t;
+  }
+
+  // Whether ended topic t may still go on with its conversation, by the records (see restorable): no later topic of its chat has it.
+  #mayGoOn(t: Topic) {
+    if (t.rootWithdrawn || !this.#latestOfTask(t)) return false;
+    const conversation = conversationOf(t);
+    const open = visibleTopics(this.#store.data).some(
+      (x) => x.state === 'open' && x.bindingId === t.bindingId && recorded(x, conversation),
+    );
+    return !open && this.#lastEnded(t.bindingId, conversation) === t;
+  }
+
+  // Every 10 seconds (see Topics.tick): the owner hears of what waited in an ended topic for tellAfterMs. Never rejects.
   tick() {
     for (const t of visibleTopics(this.#store.data)) {
-      if (!this.waits(t) || !waitingIn(t)) continue;
-      void this.#topics.track(
-        this.#topics
-          .queue(t, async () => {
-            await this.passOn(t);
-            await this.#tell(t);
-          })
-          .catch((e) => this.#store.log('话题转交', `${agentNameOf(t)}：${brief(e)}`, 'error')),
-      );
+      if (!this.waits(t) || !this.#untold(t)) continue;
+      const tellAt = t.held?.tellAt;
+      if (tellAt === undefined)
+        this.#topics.update(t, { held: { ...t.held, tellAt: this.#topics.now() + tellAfterMs } });
+      else if (this.#topics.now() >= tellAt)
+        void this.#topics.track(
+          this.#topics
+            .queue(t, () => this.#tell(t))
+            .catch((e) => this.#store.log('话题转交', `${agentNameOf(t)}：${brief(e)}`, 'error')),
+        );
     }
   }
 
-  // In the queue of ended topic t: tells the owner that something waits in it, in its thread, or in person when the thread takes nothing,
-  // as one whose root message was withdrawn, or belongs to a chat that the owner disabled. A notice that went out neither way is tried
-  // again later.
+  // Whether something waits in ended topic t that the owner has yet to hear of. The owner hears once that something waits for the
+  // conversation to be adopted again. What will never be given is lost to the agent, so there the owner hears of all of it.
+  #untold(t: Topic) {
+    const waiting = waitingIn(t);
+    const told = t.held?.told;
+    if (!waiting || told === undefined) return waiting > 0;
+    return waiting > told && !this.#mayGoOn(t);
+  }
+
+  // In the queue of ended topic t: tells the owner what waits in it, in its thread, or in person when the thread takes nothing, as one whose
+  // root message was withdrawn, or belongs to a chat that the owner disabled. A notice that went out neither way is tried again later.
   async #tell(t: Topic) {
-    const now = this.#topics.now();
-    if (!this.waits(t) || !t.held || t.held.told || now < t.held.tellAt) return;
-    const text = await this.#heldText(t);
+    if (!this.waits(t) || !this.#untold(t) || this.#topics.now() < (t.held?.tellAt ?? 0)) return;
+    const waiting = waitingIn(t);
+    const mayGoOn = this.#mayGoOn(t);
+    const text = mayGoOn ? await this.#waitingText(t) : lostText(waiting);
     const inThread = !t.rootWithdrawn && this.#topics.chats.of(t)?.enabled;
-    let told = Boolean(inThread && (await this.#topics.notify(t, text)));
-    if (!told) {
+    let sent = Boolean(inThread && (await this.#topics.notify(t, text)));
+    if (!sent) {
       try {
         await this.#topics.tellOwners(t.appId, `话题「${t.title}」：${text}`);
-        told = true;
+        sent = true;
       } catch (e) {
         this.#store.log('话题转交', `${agentNameOf(t)}：没能告诉所有者有内容在等，${brief(e)}`, 'error');
       }
     }
-    this.#topics.update(t, { held: told ? { ...t.held, told: true } : { tellAt: now + tellAfterMs } });
+    if (sent) this.#topics.update(t, { held: { told: mayGoOn ? 0 : waiting } });
+    else this.#topics.update(t, { held: { ...t.held, tellAt: this.#topics.now() + tellAfterMs } });
   }
 
-  async #heldText(t: Topic) {
+  async #waitingText(t: Topic) {
     const chat = `「${this.#topics.chats.of(t)?.name}」`;
     const again = `再在${chat}里发送 ${slash.adopt} 接管它，之后自动投递。`;
     const what = `有 ${waitingIn(t)} 条发给 Agent 的内容还没有投递`;
@@ -160,8 +154,7 @@ export class AdoptedConversations {
     return `${what}：原来的对话现在没有话题接管。在终端里打开它，${again}`;
   }
 
-  // The open topics that have conversation, the oldest first (see latest). One whose agent went on to another conversation in its terminal,
-  // as after /clear, has that one.
+  // The open topics that have conversation. One whose agent went on to another conversation in its terminal, as after /clear, has that one.
   async #openOf(conversation: Conversation) {
     const found: Topic[] = [];
     for (const t of visibleTopics(this.#store.data)) {
@@ -169,25 +162,25 @@ export class AdoptedConversations {
         continue;
       if ((await this.#topics.conversationOf(t)) === conversation.conversation) found.push(t);
     }
-    return found.sort((a, b) => (a.restoredAt ?? a.createdAt) - (b.restoredAt ?? b.createdAt));
-  }
-
-  // Whether topic to may take what came for topic from: only what the people who read the chat of to may read (see mayRead). What came in
-  // the direct chat of the owner never goes into a group, nor does what came in one group go into another.
-  #mayTake(from: Topic, to: Topic) {
-    return mayRead(from, { chatId: to.chatId, direct: this.#topics.chats.of(to)?.chatType === 'p2p' });
+    return found;
   }
 }
 
-// The conversation of topic t, which adopted an agent and ended (see AdoptedConversations.waits).
+const lostText = (waiting: number) =>
+  `有 ${waiting} 条发给 Agent 的内容没有投递，以后也不会投递：这个话题不会再被接回。需要这些内容时，请在接管这段对话的话题里让 Agent 重新查看。`;
+
+const hasConversation = (t: Topic) => Boolean(t.adopted?.kind && t.machineId && t.conversation);
+
+// The conversation that topic t recorded, which adopted an agent (see hasConversation).
 const conversationOf = (t: Topic): Conversation => ({
   machineId: t.machineId!,
   kind: t.adopted!.kind!,
   conversation: t.conversation!,
 });
 
-const same = (a: Conversation, b: Conversation) =>
-  a.machineId === b.machineId && a.kind === b.kind && a.conversation === b.conversation;
+// Whether conversation is the one that topic t recorded.
+export const recorded = (t: Topic, { machineId, kind, conversation }: Conversation) =>
+  t.machineId === machineId && t.adopted?.kind === kind && t.conversation === conversation;
 
 // A topic of an earlier release may have ended without a time.
 const endOf = (t: Topic) => t.endedAt ?? t.createdAt;

@@ -52,11 +52,11 @@ import type { Kind } from '../capabilities/contracts.ts';
 // it waits (see Topics.withdraw and ApiDigests.accessChanged).
 //
 // A topic that adopted an agent ends with the process of the agent, whose conversation the owner may open again and adopt again (see
-// AdoptedConversations). restoredAt is when the topic last went on with its conversation after it had ended: of the topics that share a task,
-// the task goes on in the one that opened or went on last (see latest in task-routing.ts). What comes for the topic while it is ended waits
-// in carry and pending, and held says when the owner hears that something waits, and that the owner did. unread are the messages of the
-// thread that its session has and that no turn took yet: one that never reached the agent, because the session closed, goes back to pending.
-// adopted.released marks a topic that the owner ended with /release, whose thread said that it gives the agent no more messages.
+// AdoptedConversations). What comes for the topic while it is ended waits in carry and pending. held says when the owner hears of it (tellAt),
+// and once the owner did, of how much of it the owner heard that it will never be given (told), which is 0 while the topic may go on.
+// unread are the messages of the owner in the thread that its session has and that no turn took yet: one that never reached the agent,
+// because the session closed, goes back to pending. adopted.released marks a topic that the owner ended with /release, whose thread said
+// that it gives the agent no more messages.
 export type Topic = {
   id: string;
   bindingId: string;
@@ -89,8 +89,7 @@ export type Topic = {
   conversation?: string;
   machineId?: string;
   adopted?: { picker?: string; kind?: string; released?: true };
-  restoredAt?: number;
-  held?: { tellAt: number; told?: true };
+  held?: { tellAt?: number; told?: number };
   unread?: UnreadMessage[];
   task?: { messageId: string; content: string; resources?: ResourceDescriptor[] };
   opener?: Person;

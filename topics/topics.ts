@@ -377,16 +377,14 @@ export class Topics {
 
   // Goes on from the records: every topic reads under its consumer again, also one without a session, for which what other sessions hand it
   // may wait (see handOff); those that follow each open topic follow its session; it starts again the topics that were starting, a topic
-  // whose takeover of an agent was cut off goes on with it (see Adoption.start), what waits in ended topics goes on to the topics that have
-  // their conversations, and the residents whose day is over renew (see ResidentSessions.start). Resolves once that is done; what fails is
-  // logged.
+  // whose takeover of an agent was cut off goes on with it (see Adoption.start), and the residents whose day is over renew (see
+  // ResidentSessions.start). Resolves once that is done; what fails is logged.
   async start() {
     for (const t of visibleTopics(this.store.data)) {
       this.follow(t);
     }
     await this.lifecycle.start();
     await this.adoption.start();
-    this.conversations.passAllOn();
     await this.residentSessions.start();
   }
 
@@ -396,7 +394,7 @@ export class Topics {
     this.#readings.clear();
   }
 
-  // Every 10 seconds (see server.ts): starts again the topics whose start waits for a machine, sees to what waits in ended topics (see
+  // Every 10 seconds (see server.ts): starts again the topics whose start waits for a machine, tells the owner what waits in ended topics (see
   // AdoptedConversations.tick), posts again the request cards that Feishu refused, renews the residents whose time came (see
   // ResidentSessions.tick), and tells the owners what the machines do (see OutageNotices). Never rejects.
   async tick() {
@@ -649,9 +647,9 @@ export class Topics {
 
   // In the queue of topic t: what message msg meets. An open topic gives it to its session; a starting one keeps it until its session is
   // open; one that failed starts again, and one that ended opens a new session on its conversation, both with it (see Lifecycle.restart). A
-  // topic that waits for an agent to adopt asks for the choice. One that adopted an agent and ended keeps the message for the conversation
-  // of the agent (see AdoptedConversations), unless the owner ended it with /release, which said that its thread gives the agent no more. Any
-  // other topic that cannot start again takes nothing.
+  // topic that waits for an agent to adopt asks for the choice. One that adopted an agent and ended keeps the message of an owner until the
+  // conversation of the agent is adopted again (see AdoptedConversations), unless the owner ended it with /release, which said that its
+  // thread gives the agent no more. Any other topic that cannot start again takes nothing.
   async takeMessage(a: App, b: Binding, t: Topic, msg: Message, replyTo?: Consumer) {
     if (t.going) return this.reactions.dropOf(t, msg.messageId);
     if (t.state === 'choosing') {
@@ -662,8 +660,14 @@ export class Topics {
     if (t.state === 'starting') return this.lifecycle.keep(t, msg, replyTo);
     if (this.lifecycle.restarts(t)) return this.lifecycle.restart(t, msg, replyTo);
     if (!this.conversations.waits(t) || t.adopted!.released) return this.reactions.dropOf(t, msg.messageId);
+    if (!this.#outlives(t, msg)) return this.reactions.dropOf(t, msg.messageId);
     this.#keepWaiting(t, msg, replyTo);
-    return this.conversations.passOn(t);
+  }
+
+  // Whether message msg of topic t, which its session never gave the agent, waits for the next session. The next session of an adopted topic
+  // may be days away, and only the owner decides that there is one: there only the messages of an owner wait.
+  #outlives(t: Topic, msg: Message) {
+    return !t.adopted || Boolean(msg.sender?.owner);
   }
 
   // In the queue of open topic t: puts message msg into its session's inbox, with its attachments stored and the messages of the thread that
@@ -671,21 +675,22 @@ export class Topics {
   // into its terminal does (see Sessions.send). The message is an input of the topic's task first (see record). A session that closed before the topic read its close does not take it: the message waits in
   // pending, with its reaction, for the next session, which the topic opens once it reads the close (see TopicEvents), and the promise
   // resolves to false, since that session takes nothing more (see keepWaiting). One that the session does not take for any other reason gets
-  // a notice that asks to send it again; what the session layer said goes to the log alone. An adopted topic keeps the message until a turn
-  // took it (see Topic.unread), since its session ends with an agent that Bridge cannot start again.
+  // a notice that asks to send it again; what the session layer said goes to the log alone. An adopted topic keeps the message of an owner
+  // until a turn took it (see Topic.unread), since its session ends with an agent that Bridge cannot start again, and drops any other that a
+  // closed session does not take (see outlives).
   async sendMessage(a: App, b: Binding, t: Topic, msg: Message, replyTo?: Consumer) {
     this.record(t, msg);
     const { text, seenUntil } = await this.promptOf(a, b, t, msg);
     const id = messageInput(msg.messageId);
     const note = await this.#noteFor(t, { id, text }, msg);
-    if (t.adopted) this.#keepUnread(t, msg, replyTo);
+    if (t.adopted && this.#outlives(t, msg)) this.#keepUnread(t, msg, replyTo);
     try {
       await this.deps.sessions.send(t.session!, { id, text, ...(note && { note }) }, replyTo && { replyTo });
     } catch (e) {
       this.#forgetUnread(t, [id]);
       this.store.log('消息投递', `${a.name} → ${b.name}：${brief(e)}`, 'error');
       if (e.code === 'closed') {
-        this.#keepWaiting(t, msg, replyTo);
+        if (this.#outlives(t, msg)) this.#keepWaiting(t, msg, replyTo);
         return false;
       }
       await this.reactions.dropOf(t, msg.messageId);
@@ -891,8 +896,8 @@ export class Topics {
   // topic outlives its sessions. A topic whose start failed keeps input without trying again, so that a topic that cannot start does not
   // try, and say so, for each thing that other sessions hand it; a message of its thread starts it again (see Lifecycle.restart), and so
   // does input with startAgain, which is as good as one (see promptRun). The resident gets it as what Bridge tells it (see ResidentSessions.tell).
-  // A topic that adopted an agent and ended keeps input for the conversation of the agent, or passes it on to the topic that has it now (see
-  // AdoptedConversations); its last session may have had input before. A topic that is going, one of before the projects that ended, one
+  // A topic that adopted an agent and ended keeps input until the conversation of the agent is adopted again (see AdoptedConversations); its
+  // last session may have had input before. A topic that is going, one of before the projects that ended, one
   // whose root message was withdrawn, and one that waits for an agent to adopt, take nothing, which is logged. Resolves to whether the agent
   // of the topic gets it.
   async relay(t: Topic, input: SessionInput, { startAgain = false } = {}) {
@@ -906,7 +911,6 @@ export class Topics {
     if (this.conversations.waits(t)) {
       if (t.session && this.deps.sessions.inputAcceptedAt(t.session, input.id)) return true;
       this.#carry(t, input);
-      await this.conversations.passOn(t);
       return true;
     }
     if (!this.lifecycle.restarts(t)) {
