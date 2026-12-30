@@ -615,6 +615,7 @@ export class Messages {
       const asDrafted = !this.edited(d) && !unansweredSend(d, progress);
       if (asDrafted && !(onCard && this.wayOf(d, progress).by === 'official')) return;
     }
+    this.editing.delete(d.id);
     void this.draw(t, d, 'pending');
     throw refused('changed', '内容或发送方式已经变了，请看最新的卡片');
   }

@@ -1102,6 +1102,19 @@ for (const [name, { logins, request = {}, given, goes }] of Object.entries(chang
       assert.equal(f.deliveryOf(id).state, 'delivered');
       assert.deepEqual([...f.feishu.contents(), ...f.channel.seen].slice(-goes.length), goes);
     });
+test('a send of the web page that is refused as out of date also closes the form of the card, so that the agent can take the draft back', async (t) => {
+  const f = fixture(t);
+  const id = await f.draft('send', {});
+  const { version } = (await f.running.messages.waitingDrafts()).items[0];
+  const value: ButtonValue = { ...sendButton(newest(f))!, draft: 'edit' };
+  await f.clickSend({}, undefined, value);
+  f.running.changeLogins([]);
+  await assert.rejects(f.running.messages.decide(id, { action: 'send', version }), { code: 'changed' });
+  await f.flush();
+  assert.doesNotMatch(f.card(), /"tag":"form"/);
+  await f.ask('withdraw', { draftId: id });
+  assert.equal(f.deliveryOf(id).state, 'rejected');
+});
 test('a card stays good while nothing changes, whatever Bridge draws again and through a restart, and its form sends what the owner writes', async (t) => {
   for (const logins of [undefined, []]) {
     const f = fixture(t, { logins });
