@@ -54,7 +54,7 @@ test('what the agent attaches and drafts through norn message lands in the same 
       judgments: noJudgments,
       updateCard: f.deps.updateCard,
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
-      prefix: false,
+      agentPrefix: () => false,
       routes: noLogins.routes,
     });
     await commandsOf(f, [messages]).run(f.m, 'messages', 'attach', { agent: 'a1', messageId: 'om_x' });
@@ -83,7 +83,7 @@ test('the record of a draft that the judgment sent from a group topic goes to th
       judge: { timeoutMs: 60000 },
       updateCard: f.deps.updateCard,
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
-      prefix: false,
+      agentPrefix: () => false,
       routes: noLogins.routes,
     });
     const commands = commandsOf(f, [messages]);
@@ -153,7 +153,7 @@ function judgingMessages(f: TopicFixture) {
     judge: { timeoutMs: 60000 },
     updateCard: f.deps.updateCard,
     outbox: new Outbox(path.join(f.store.dir, 'outbox')),
-    prefix: false,
+    agentPrefix: () => false,
     routes: noLogins.routes,
   });
 }

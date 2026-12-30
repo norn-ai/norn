@@ -74,7 +74,7 @@ async function pendingFixture() {
     updateCard: async () => {},
     judgments: new Judgments(':memory:'),
     outbox: new Outbox(path.join(f.dir, 'outbox')),
-    prefix: false,
+    agentPrefix: () => false,
     routes: noLogins.routes,
     now,
   });
@@ -407,11 +407,12 @@ test('a decision takes effect once: 200 for the first, 409 for the same item aga
   const inBackground = (await f.items()).find((item) => item.title === '评审 MR')!;
   const inTopic = (await f.items()).find((item) => item.kind === 'permission' && item !== inBackground && item.chat)!;
   const answer = { answers: { '用哪种数据库？': ['MySQL'] } };
+  const draft = await f.only('draft');
   const decisions: [string, string, object?][] = [
     [inBackground.id, 'deny'],
     [inTopic.id, 'allow'],
     [(await f.only('question')).id, 'answer', answer],
-    [(await f.only('draft')).id, 'send', { text: '改过的正文' }],
+    [draft.id, 'send', { version: draft.version, text: '改过的正文' }],
     [(await f.only('proposal')).id, 'confirm'],
   ];
   for (const [id, action, more] of decisions) {
@@ -473,7 +474,11 @@ test('what is no decision on the item is refused with 400 and changes nothing; a
     ['proposal', 'send'],
     ['blocked', 'allow'],
   ] as [PendingItem['kind'], unknown, object?][]) {
-    const { status, body } = await f.decide((await f.only(kind)).id, action, more);
+    const item = await f.only(kind);
+    const { status, body } = await f.decide(item.id, action, {
+      ...('version' in item && { version: item.version }),
+      ...more,
+    });
     assert.equal(status, 400, `${kind} ${action} ${JSON.stringify(more)}`);
     assert.ok('error' in body && body.error);
   }
@@ -563,7 +568,11 @@ test('while a machine is disconnected everything is listed as before, and a deci
       status: 502,
       body: { error: 'machine-b 与 Bridge 断开连接' },
     });
-  assert.deepEqual(await f.decide(`draft.${draft.id}`, 'send'), { status: 502, body: { error: failure } });
+  const { version } = before.find((item) => item.kind === 'draft') as PendingItem & { kind: 'draft' };
+  assert.deepEqual(await f.decide(`draft.${draft.id}`, 'send', { version }), {
+    status: 502,
+    body: { error: failure },
+  });
   assert.deepEqual(
     (await f.items()).map((item) => item.id),
     before.map((item) => item.id),

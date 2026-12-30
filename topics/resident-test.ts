@@ -663,7 +663,7 @@ test('what the resident brings in through norn message shows in the main flow of
       judgments: noJudgments,
       updateCard: f.deps.updateCard,
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
-      prefix: false,
+      agentPrefix: () => false,
       routes: noLogins.routes,
     });
     // What went out before is the reply to om_1, which quotes it.

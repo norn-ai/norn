@@ -78,7 +78,6 @@ export const login = (a: App, { expired, invalid, as = me }: LoginOptions = {}) 
 export type Options = {
   logins?: ReturnType<typeof login>[];
   judge?: boolean;
-  prefix?: boolean;
   // The people who may use the apps, each of whom gets a copy of every card.
   owners?: Person[];
 };
@@ -87,7 +86,7 @@ export type Options = {
 // that keep what people would see.
 export function fixture(
   t: Pick<TestContext, 'after'>,
-  { logins = [login(appA)], judge = false, prefix = true, owners = [me, zhao] }: Options = {},
+  { logins = [login(appA)], judge = false, owners = [me, zhao] }: Options = {},
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-official-')),
     file = path.join(dir, 'tasks.db');
@@ -205,6 +204,7 @@ export function fixture(
     });
     const ids = new OfficialIds(file);
     const settings = new Settings(file, { own: ownSettings, now: () => clock, log: () => {} });
+    const agentPrefix = () => settings.isOn('agent-prefix');
     const routes = new Routes({
       officialSend: () => settings.isOn('official-send'),
       account: (a) => ownerLogins.account(a),
@@ -223,7 +223,7 @@ export function fixture(
       sinks: {
         'as-owner': ownerSink({
           outbox,
-          prefix,
+          agentPrefix,
           routes,
           originOf: (id) => messages.originOf(id),
           now: () => clock,
@@ -259,7 +259,7 @@ export function fixture(
         cards.push(card);
       },
       outbox,
-      prefix,
+      agentPrefix,
       routes,
       now: () => clock,
     });

@@ -48,11 +48,20 @@ export function boundRoute({ route, text, unanswered }: Progress, { unansweredBe
   // one that Feishu may have sent (see Messages.editable).
   return text || unanswered || unansweredBefore ? { by: 'channel' } : undefined;
 }
+// Whether the text goes out behind the agent prefix when the draft is sent again, by the progress of its send; nothing when that is still to be
+// decided. A text that may have gone out is asked for again as it was, since it goes under the same id, by which the owner channel tells a
+// repetition from another message. A version that did not keep how it asked for the text did so behind the prefix, which was on by default,
+// unless it asked Feishu.
+export function boundPrefix({ route, text, unanswered, prefixed }: Progress): boolean | undefined {
+  if (text) return Boolean(prefixed);
+  if (unanswered) return unanswered.prefixed ?? !(typeof route === 'object' && route.by === 'official');
+  return undefined;
+}
 // The message id (the delivery key for the text, else the id of the attachment) that was asked to be sent without an answer:
 // it may have gone out. reason is why none came, and is missing when a stop of Bridge cut the send. later is why a later try to send it did
 // not go out, which says nothing about this one. at is when it was first asked for, for a way that sends one message for an id only for
-// some time after that (see Way in owner-sink.ts).
-export type Unanswered = { id: string; reason?: string; later?: string; at?: number };
+// some time after that (see Way in owner-sink.ts). prefixed says of the text whether it was asked for behind the agent prefix.
+export type Unanswered = { id: string; reason?: string; later?: string; at?: number; prefixed?: boolean };
 // The first line of a record of which something went out by Feishu's API, or may have; the JSON follows it. A version that knows only the
 // owner channel would send the rest through it, or all of it again, and it stops when it cannot read a record. While surely nothing went
 // out, the record is plain JSON, and such a version can send the draft.

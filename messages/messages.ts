@@ -43,7 +43,7 @@ import {
   notOut,
   unansweredSend,
 } from './send-words.ts';
-import { boundRoute, type Outbox, type Progress } from './outbox.ts';
+import { boundPrefix, boundRoute, type Outbox, type Progress } from './outbox.ts';
 import { cutShort, unsettled } from '../tasks/task-core.ts';
 import { refused } from '../tasks/decisions.ts';
 import type { Tasks } from '../tasks/task-core.ts';
@@ -107,8 +107,8 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // (see Clients.call); topics.postFor(id,{card}) posts a card where a topic talks (its thread, or the main flow of the direct chat for the
 // resident agent) and resolves to its message id, send(app,chatId,{card}) posts one at the top level of a chat, and
 // updateCard(app,messageId,card) replaces it; outbox keeps the bytes of attachments and the progress of sends, shared with ownerSink; now()
-// is the clock; prefix says whether the text of a draft goes out behind the agent prefix through the owner channel (see agentPrefixFrom); and
-// routes says which way a draft will go out.
+// is the clock; agentPrefix says whether the text of a draft goes out behind the agent prefix through the owner channel, as the owner has it
+// switched now; and routes says which way a draft will go out.
 type Deps = {
   tasks: Tasks;
   topics: Pick<Topics, 'callerId' | 'withTask' | 'actingMember' | 'postFor' | 'tellDraft'>;
@@ -121,7 +121,7 @@ type Deps = {
   send: Platforms['send'];
   updateCard: Platforms['updateCard'];
   outbox: Outbox;
-  prefix: boolean;
+  agentPrefix: () => boolean;
   routes: Pick<Routes, 'open' | 'expected' | 'unclear' | 'login'>;
   now?: () => number;
 };
@@ -140,6 +140,7 @@ const textWentOut = '正文已经发出，不能再修改';
 const textMayBeOut = '这条消息可能已经发出，正文不能再改：可以原样再发，或者不发';
 // Why a text that the owner changed did not go out at once (see Messages.revise).
 const wayChanged = '发送方式、账号或者会 @ 的人变了';
+const prefixChanged = '开头加不加【Agent 消息】变了';
 // How long a reply waits for its source to be read again, in ms (see Messages.addition).
 const rereadMs = 5000;
 // answer as the client of the agent's machine gets it: whose ids a draft holds, and what Bridge asked the channel for it, are the affair of
@@ -446,7 +447,8 @@ export class Messages {
       version: anyId.slice(0, versionLength),
       now,
       quoted,
-      prefix: this.deps.prefix,
+      // The owner can switch the prefix on until the draft is sent.
+      prefix: true,
       ...saysHow,
       // The card that a judgment to ask or a dry run gives has one more line; measure the longest.
       ...(this.deps.judge && { judgment: { send: false, reason: '字'.repeat(reasonLimit), dryRun: true, at: now } }),
@@ -694,12 +696,12 @@ export class Messages {
   // send it, or to change its text when sending is false. It can have become something else since: they sent another text from elsewhere, a
   // send ended without an answer, another account logged in, or a setting changed, and there may be no card yet that says so. What names no
   // version was drawn by a release that did not know them, or is a page that does not send it. The owner then saw the draft as it was drafted,
-  // on its way through the channel, and can send no other; the form that changes the text shows the way again.
+  // on its way through the channel behind the agent prefix (a deployment that had the prefix off gets a new card once), and can send no other;
+  // the form that changes the text shows the way again.
   checkShown(t: TopicRoute, d: Delivery, version: unknown, { sending = true } = {}): void {
     if (version === undefined) {
       const progress = this.progress(d);
-      const byChannel = this.wayOf(d, progress).by === 'channel';
-      if (this.asDrafted(d) && !unansweredSend(d, progress) && (byChannel || !sending)) return;
+      if (this.asDrafted(d) && !unansweredSend(d, progress) && (this.prefixed(d, progress) || !sending)) return;
     } else if (version === this.versionOf(d)) return;
     this.editing.delete(d.id);
     void this.draw(t, d, 'pending');
@@ -710,11 +712,9 @@ export class Messages {
     if (way.by === 'official') return { sentBy: { app: way.appName, account: way.account.name } };
     return way.reason === undefined ? {} : { notOfficial: way.reason };
   }
-  // Whether the text of draft d goes out behind the agent prefix, with progress for what of its send went out: a text that went out keeps the
-  // prefix that it went out with, whatever the switch says now.
+  // Whether the text of draft d goes out behind the agent prefix, with progress for what of its send went out (see ownerSink, which does it).
   prefixed(d: Delivery, progress: Progress): boolean {
-    if (progress.text) return Boolean(progress.prefixed);
-    return this.deps.prefix && this.wayOf(d, progress).by === 'channel';
+    return boundPrefix(progress) ?? (this.deps.agentPrefix() && this.wayOf(d, progress).by === 'channel');
   }
   // The drafts that wait for the decision of an owner (see notWaiting), whether or not their card reached Feishu, each with the topic that
   // shows it (see topicOf) and what the card tells: whom it goes to, all that it says and what it answers, what it carries, what the judge made
@@ -1134,15 +1134,20 @@ export class Messages {
   revise(t: TopicRoute, d: Delivery, body: Body): void {
     const { tasks, outbox } = this.deps;
     const seen = this.sentAs(d);
-    const { route } = this.progress(d);
+    const progress = this.progress(d);
+    const { route } = progress;
+    const seenPrefixed = this.prefixed(d, progress);
     const revised = tasks.revise(d.id, body);
     // The record says that nothing of the new text went out, also when Bridge stopped during the send before (see markUnanswered).
     const kept = typeof route === 'object' && route.by === 'channel' ? route : 'choosing';
     outbox.record(revised.key, { route: kept, attachments: {} });
     outbox.remove([], [d.key]);
-    if (JSON.stringify(this.sentAs(revised)) === JSON.stringify(seen)) return;
-    void this.draw(t, revised, 'pending', { notBegun: `正文已保存，但${wayChanged}，请看过再发送` });
-    throw refused('changed', `正文已保存，还没有发送：${wayChanged}，请看过最新的卡片再发送`);
+    const sameWay = JSON.stringify(this.sentAs(revised)) === JSON.stringify(seen);
+    // A text that may have gone out keeps its prefix, and the new one in its place goes by the switch.
+    if (sameWay && this.prefixed(revised, this.progress(revised)) === seenPrefixed) return;
+    const changed = sameWay ? prefixChanged : wayChanged;
+    void this.draw(t, revised, 'pending', { notBegun: `正文已保存，但${changed}，请看过再发送` });
+    throw refused('changed', `正文已保存，还没有发送：${changed}，请看过最新的卡片再发送`);
   }
   // The body of draft d with text as its text, and without those mentions that the new text does not name any more: the channel gets everybody
   // whose @<name> is in the text, which it reads itself, and Feishu's own API only whom it surely mentions (see mentionsIn). The core gives
@@ -1219,14 +1224,6 @@ export class Messages {
     if (typeof value !== 'string' || !value.trim()) throw Error(`缺少${label} ID`);
     return value.trim();
   }
-}
-
-// Whether drafts go out behind the agent prefix through the owner channel, by BRIDGE_AGENT_MESSAGE_PREFIX of env: on, which is also the default, or off. Anything
-// else is refused, so that a typo does not silently send messages without the prefix.
-export function agentPrefixFrom(env: NodeJS.ProcessEnv): boolean {
-  const value = env.BRIDGE_AGENT_MESSAGE_PREFIX?.trim() || 'on';
-  if (value !== 'on' && value !== 'off') throw Error(`BRIDGE_AGENT_MESSAGE_PREFIX 只能是 on 或 off，现在是 ${value}`);
-  return value === 'on';
 }
 
 // Whether drafts are held for a judgment, and for how long, by BRIDGE_DRAFT_JUDGE (on or off, which is the default) and

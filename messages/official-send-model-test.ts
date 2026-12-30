@@ -359,13 +359,15 @@ async function runOn(f: Fixture, { draft: which, first, off = [], ops }: Sequenc
   const pages: Surface[] = [];
   let cardsSeen = 0;
   const look = async () => {
+    const item = (await f.running.messages.waitingDrafts()).items.find((x) => x.draftId === id);
+    const page = item && pageSurface(item);
     for (const card of f.cards.slice(cardsSeen)) {
       const surface = cardSurface(card);
+      // A form says nothing of the prefix, which is the one that the owner saw on the card before it.
+      if (surface?.kind === 'form') surface.prefixed = Boolean(page?.prefixed);
       if (surface && JSON.stringify(surface) !== JSON.stringify(cards.at(-1))) cards.push(surface);
     }
     cardsSeen = f.cards.length;
-    const item = (await f.running.messages.waitingDrafts()).items.find((x) => x.draftId === id);
-    const page = item && pageSurface(item);
     if (page?.risk && !mayBeOut)
       violated('it says that something may have gone out, and nothing was asked for', { page });
     if (page?.way === 'official' && !mayBeOut && !sent.length && !f.running.settings.isOn('official-send'))
@@ -395,8 +397,7 @@ async function runOn(f: Fixture, { draft: which, first, off = [], ops }: Sequenc
         return 'it mentions others than the owner saw';
     } else if (message.what === 'text') {
       if (message.content.replace(agentPrefix, '') !== text) return 'it says something else than the owner saw';
-      if (surface.kind !== 'form' && message.content.startsWith(agentPrefix) !== surface.prefixed)
-        return 'the prefix is not as the owner saw it';
+      if (message.content.startsWith(agentPrefix) !== surface.prefixed) return 'the prefix is not as the owner saw it';
       if (message.mentioned.some((name) => !text.includes('@' + name))) return 'it mentions others than the owner saw';
       const { answered = '' } = message;
       if (![...surface.mentioned, surface.text, text].some((x) => x.includes(answered)))
@@ -769,6 +770,24 @@ const once: Record<string, Sequence> = {
       { ...page, outcome: unanswered },
       { do: 'switch', key: 'official-send', to: 'off' },
       { do: 'restart' },
+      { ...card, outcome: well },
+    ],
+  },
+  'the prefix is switched off, and the text that is changed then may have gone out behind it': {
+    draft: 0,
+    first: 'none',
+    ops: [
+      { ...page, outcome: unanswered },
+      { do: 'switch', key: 'agent-prefix', to: 'off' },
+      { ...page, text: 1, outcome: well },
+    ],
+  },
+  'the prefix is switched off, and the text that may have gone out behind it is sent again': {
+    draft: 0,
+    first: 'none',
+    ops: [
+      { ...page, outcome: { at: 0, end: 'lost' } },
+      { do: 'switch', key: 'agent-prefix', to: 'off' },
       { ...card, outcome: well },
     ],
   },

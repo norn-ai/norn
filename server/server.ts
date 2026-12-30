@@ -49,7 +49,7 @@ import { ApiDigests } from '../topics/api-digests.ts';
 import { ApiResident } from '../topics/api-resident.ts';
 import { TopicDetail } from '../topics/topic-detail.ts';
 import { FeishuLinks } from '../topics/feishu-links.ts';
-import { Messages, sinkName, agentPrefixFrom, judgeFrom } from '../messages/messages.ts';
+import { Messages, sinkName, judgeFrom } from '../messages/messages.ts';
 import { ownerSink } from '../messages/owner-sink.ts';
 import { Routes } from '../messages/routes.ts';
 import { OfficialIds } from '../messages/official-ids.ts';
@@ -222,8 +222,8 @@ const owner = () => clients.owner(),
   channel = () => clients.channelName();
 // The images and files of drafts, in outbox of the state directory, until the owner sent them or did not (see outbox.ts).
 const outbox = new Outbox(path.join(dir, 'outbox'));
-// Whether what goes out as the owner starts with 【Agent 消息】 (see agentPrefixFrom); a bad value stops Bridge from starting.
-const prefix = agentPrefixFrom(process.env);
+// Whether what goes out through the owner channel starts with 【Agent 消息】 now.
+const agentPrefix = () => settings.isOn('agent-prefix');
 // Whether drafts wait for a judge's judgment before they go to the owner, and how long (see judgeFrom); a bad value stops Bridge from starting.
 const judge = judgeFrom(process.env);
 // Sending as the owner by Feishu's own API, with the login of the owner to the app of a topic (see routes.ts).
@@ -257,7 +257,7 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
   sinks: {
     [sinkName]: ownerSink({
       outbox,
-      prefix,
+      agentPrefix,
       routes,
       originOf: (id) => messages.originOf(id),
       now: Date.now,
@@ -484,7 +484,7 @@ const messages = new Messages(store.messages, {
   send: (...args) => platforms.send(...args),
   updateCard: (...args) => platforms.updateCard(...args),
   outbox,
-  prefix,
+  agentPrefix,
   routes,
   judgments,
   ...(judge && { judge }),

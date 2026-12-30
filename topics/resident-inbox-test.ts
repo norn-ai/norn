@@ -317,7 +317,7 @@ function judgingMessages(f: Fixture) {
     judge: { timeoutMs: 60000 },
     updateCard: f.deps.updateCard,
     outbox: new Outbox(path.join(f.store.dir, 'outbox')),
-    prefix: false,
+    agentPrefix: () => false,
     routes: noLogins.routes,
   });
 }

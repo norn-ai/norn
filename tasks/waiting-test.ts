@@ -78,7 +78,7 @@ async function waitingFixture({ judge = false } = {}) {
     judgments: new Judgments(':memory:'),
     ...(judge && { judge: { timeoutMs: 10 * 60000 } }),
     outbox: new Outbox(path.join(f.dir, 'outbox')),
-    prefix: true,
+    agentPrefix: () => true,
     routes: noLogins.routes,
     now: () => f.clock.now,
   });

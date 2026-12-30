@@ -110,7 +110,7 @@ async function world() {
     send: async () => 'om_card',
     updateCard: async () => {},
     outbox: new Outbox(path.join(f.dir, 'outbox')),
-    prefix: false,
+    agentPrefix: () => false,
     routes: noLogins.routes,
     judgments: new Judgments(':memory:'),
   });

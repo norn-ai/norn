@@ -18,5 +18,14 @@ export const ownSettings = [
     values: onOff,
     default: 'on',
   },
+  {
+    // Read by Messages for what a card shows, and by ownerSink for what goes out.
+    key: 'agent-prefix',
+    name: '消息开头加【Agent 消息】',
+    about:
+      '打开时，经所有者通道发送的消息以「【Agent 消息】」开头，收到的人能看出是 Agent 起草的；关闭后只发正文。经飞书官方接口发送的消息两种情况都不加，因为飞书已经标明由哪个应用发送。',
+    values: onOff,
+    default: 'on',
+  },
 ] as const satisfies Definition[];
 export type OwnKey = (typeof ownSettings)[number]['key'];

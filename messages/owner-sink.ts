@@ -4,7 +4,7 @@ import type { Sink } from '../tasks/task-types.ts';
 import { channelWay, type ChannelDeps } from './channel-way.ts';
 import { officialWay, type OfficialDeps } from './official-way.ts';
 import { nextMessage, notBegun, notOut, refusedBefore } from './send-words.ts';
-import { boundRoute, type Outbox, type Progress, type Route } from './outbox.ts';
+import { boundPrefix, boundRoute, type Outbox, type Progress, type Route } from './outbox.ts';
 import type { Origin, Routes } from './routes.ts';
 
 // The sink of the task core that sends what an agent drafted as the owner (see Messages). A draft is a text and the images and files that
@@ -37,8 +37,8 @@ export type Way = {
 
 type Deps = {
   outbox: Outbox;
-  // Whether what goes out through the owner channel starts with the agent prefix.
-  prefix: boolean;
+  // Whether what goes out through the owner channel starts with the agent prefix, as the owner has it switched now.
+  agentPrefix: () => boolean;
   routes: Pick<Routes, 'expected' | 'prepare'>;
   originOf: (delivery: string) => Origin;
   now: () => number;
@@ -46,7 +46,7 @@ type Deps = {
   official: OfficialDeps;
 };
 
-export function ownerSink({ outbox, prefix, routes, originOf, now, channel, official }: Deps): Sink {
+export function ownerSink({ outbox, agentPrefix, routes, originOf, now, channel, official }: Deps): Sink {
   // The way of a draft, which is chosen before anything of it goes out. Rejects with why when the owner confirmed it for Feishu's own API and it
   // cannot go out by it.
   const routeOf = async (progress: Progress, { key, to, body }: Outgoing, delivery: string): Promise<Route> => {
@@ -62,6 +62,8 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
   };
   return {
     async send(to, body, key, delivery) {
+      // The owner confirmed the draft as it looked at this moment, so this comes before anything is waited for, like the way (see routeOf).
+      const prefixOn = agentPrefix();
       const outgoing = { key, to: to as Address, body: body as Body };
       const { attachments = [], docAccess } = outgoing.body;
       const progress = outbox.progress(key);
@@ -97,11 +99,16 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
           throw Error(left ? notBegun(progress, reason) : reason);
         }
       }
-      // Sends message id with ask, and rejects with what followed by why it did not go out. A try that failed says nothing about an earlier
-      // one without an answer: a message is refused for much besides the message, such as a login that ran out.
-      const attempt = async <T>(id: string, what: string, ask: () => Promise<T>): Promise<T> => {
+      // Sends message id with ask, and rejects with what followed by why it did not go out; prefixed says of the text whether it goes behind the
+      // agent prefix. A try that failed says nothing about an earlier one without an answer: a message is refused for much besides the message,
+      // such as a login that ran out.
+      const attempt = async <T>(id: string, what: string, ask: () => Promise<T>, prefixed?: boolean): Promise<T> => {
         const earlier = progress.unanswered?.id === id ? progress.unanswered : undefined;
-        const asked = { id, ...(way.forgets && { at: earlier?.at ?? now() }) };
+        const asked = {
+          id,
+          ...(way.forgets && { at: earlier?.at ?? now() }),
+          ...(prefixed !== undefined && { prefixed }),
+        };
         progress.unanswered = asked;
         outbox.record(key, progress);
         try {
@@ -118,10 +125,9 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
           throw Error(what + reason);
         }
       };
-      // A text that already went out keeps the prefix it went out with, whatever the switch says now.
-      const prefixed = progress.text ? Boolean(progress.prefixed) : way.takesPrefix && prefix;
+      const prefixed = boundPrefix(progress) ?? (way.takesPrefix && prefixOn);
       if (!progress.text) {
-        progress.text = await attempt(key, '', () => way.text(prefixed));
+        progress.text = await attempt(key, '', () => way.text(prefixed), prefixed);
         if (prefixed) progress.prefixed = true;
         outbox.record(key, progress);
       }

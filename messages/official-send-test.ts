@@ -7,7 +7,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { OfficialIds, type Found } from './official-ids.ts';
 import { draftsOf } from './context.ts';
 import { coded } from '../testing/fixtures.ts';
-import { ownSettings } from '../settings/own-settings.ts';
 import {
   agentPrefix,
   appA,
@@ -1154,19 +1153,25 @@ test('a text that is taken fits on its card with the longest reason to go throug
   assert.ok(f.cards.every((card) => /发送走所有者通道：缺少权限/.test(JSON.stringify(card))));
 });
 test('a text that is taken fits on its card whatever is switched afterwards', async (t) => {
-  for (const key of ownSettings.map((x) => x.key))
-    for (const before of ['on', 'off'] as const) {
-      const f = fixture(t, { logins: [longReason] });
-      f.switch(key, before);
-      const id = await longestReply(f);
-      const topic = { ...f.store.data.topics[0], resident: false };
-      for (const official of ['on', 'off'] as const) {
-        f.switch('official-send', official);
-        await f.running.messages.draw(topic, f.deliveryOf(id), 'pending');
-        assert.equal(/缺少权限/.test(f.card()), official === 'on');
-        assert.ok(fits(newest(f)), `${key} was ${before}, official-send is ${official}`);
-      }
+  const values = ['on', 'off'] as const;
+  const all = values.flatMap((official) => values.map((prefix) => ({ official, prefix })));
+  for (const before of all) {
+    const f = fixture(t, { logins: [longReason] });
+    const change = ({ official, prefix }: (typeof all)[number]) => {
+      f.switch('official-send', official);
+      f.switch('agent-prefix', prefix);
+    };
+    change(before);
+    const id = await longestReply(f);
+    const topic = { ...f.store.data.topics[0], resident: false };
+    for (const after of all) {
+      change(after);
+      await f.running.messages.draw(topic, f.deliveryOf(id), 'pending');
+      assert.equal(/缺少权限/.test(f.card()), after.official === 'on');
+      assert.equal(/【Agent 消息】长/.test(f.card()), after.prefix === 'on');
+      assert.ok(fits(newest(f)), JSON.stringify({ before, after }));
     }
+  }
 });
 test('what the owner did not confirm goes through the channel, and nothing is said about it', async (t) => {
   const f = fixture(t, { judge: true });
@@ -1316,6 +1321,17 @@ const changes: Record<string, Change> = {
     given: (f) => f.switch('official-send', 'on'),
     goes: ['正文'],
   },
+  'the prefix was switched off': {
+    logins: [],
+    given: (f) => f.switch('agent-prefix', 'off'),
+    goes: ['正文'],
+  },
+  'the prefix was switched on': {
+    logins: [],
+    first: (f) => f.switch('agent-prefix', 'off'),
+    given: (f) => f.switch('agent-prefix', 'on'),
+    goes: [agentPrefix + '正文'],
+  },
   'the owner changed the text, which the channel refused': {
     logins: [],
     given: async (f, id) => {
@@ -1401,6 +1417,61 @@ test('a text that Feishu may have sent is sent again by Feishu under the same id
   // Feishu takes both for one message.
   assert.deepEqual(f.feishu.contents(), ['正文']);
   nothingBy(f, 'channel');
+});
+test('a text that the channel may have sent is sent again as it was, with or without the prefix, also after a switch and a restart', async (t) => {
+  for (const [before, after, text] of [
+    ['on', 'off', agentPrefix + '正文'],
+    ['off', 'on', '正文'],
+  ] as const) {
+    const f = fixture(t, { logins: [] });
+    f.switch('agent-prefix', before);
+    const id = await f.draft('send', {});
+    f.channel.fault = () => ({ error: coded('channel_unreachable', ''), received: false });
+    assert.match((await f.send(id))!, unsure);
+    f.channel.fault = () => undefined;
+    f.switch('agent-prefix', after);
+    await f.restart();
+    const { prefix = '' } = (await f.running.messages.waitingDrafts()).items[0];
+    assert.equal(prefix + '正文', text);
+    assert.equal(await f.send(id), undefined);
+    // The channel tells a repetition by its id, so the same id has to say the same.
+    const asked = f.channel.asked.filter((x) => x.method === 'ownerSend').map((x) => x.params);
+    assert.deepEqual(
+      asked.map((x) => [x.clientId, x.text]),
+      Array(2).fill([asked[0].clientId, text]),
+    );
+    assert.equal(Boolean(f.receipt(id).prefixed), before === 'on');
+  }
+});
+test('a new text in place of one that may have gone out behind the prefix waits until the owner saw it without', async (t) => {
+  const f = fixture(t, { logins: [] });
+  const id = await f.draft('send', {});
+  f.channel.fault = () => ({ error: coded('channel_unreachable', ''), received: false });
+  await f.send(id);
+  f.channel.fault = () => undefined;
+  f.switch('agent-prefix', 'off');
+  assert.match((await f.send(id, '改过的'))!, /^正文已保存，还没有发送：.*【Agent 消息】/);
+  assert.deepEqual(f.channel.seen, []);
+  assert.doesNotMatch(f.card(), /【Agent 消息】改过的/);
+  assert.equal(await f.send(id), undefined);
+  assert.deepEqual(f.channel.seen, ['改过的']);
+});
+test('a click counts for the prefix that its card showed, also when the switch changes right after it', async (t) => {
+  const f = fixture(t, { logins: [] });
+  await f.draft('send', {});
+  const clicked = f.clickSend(newest(f));
+  f.switch('agent-prefix', 'off');
+  assert.equal(await clicked, '正在发送');
+  assert.deepEqual(f.channel.seen, [agentPrefix + '正文']);
+  assert.match(f.card(), /【Agent 消息】正文/);
+});
+test('the prefix is nothing to a draft that Feishu sends, whose card stays good', async (t) => {
+  const f = fixture(t);
+  await f.draft('send', {});
+  const card = newest(f);
+  f.switch('agent-prefix', 'off');
+  assert.equal(await f.clickSend(card), '正在发送');
+  assert.deepEqual(f.feishu.contents(), ['正文']);
 });
 test('a draft that is under way as official sending is switched off goes out as its card said', async (t) => {
   const f = fixture(t);
@@ -1512,7 +1583,7 @@ test('a card stays good while nothing changes, whatever Bridge draws again and t
   }
 });
 test('a card of a version before this one sends a draft that is as it was drafted, by the way that such a card knows', async (t) => {
-  // Such a card says nothing of a version, and always shows the way through the channel.
+  // Such a card says nothing of a version, and shows the way through the channel, behind the agent prefix unless the deployment had it off.
   const old = (id: string): ButtonValue => ({ draft: 'send', deliveryId: id, render: 1 });
   const f = fixture(t, { logins: [] });
   const id = await f.draft('send', {});
@@ -1529,6 +1600,7 @@ test('a card of a version before this one sends a draft that is as it was drafte
       await g.send(id, '改过的');
     },
     'a draft that goes out by Feishu now': (g) => g.running.changeLogins([login(appA)]),
+    'a draft that goes out without the agent prefix now': (g) => g.switch('agent-prefix', 'off'),
   };
   for (const [name, given] of Object.entries(cases)) {
     const g = fixture(t, { logins: [] });
