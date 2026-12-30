@@ -893,6 +893,48 @@ test('a stop between any two writes of what went out sends nothing twice', async
   }
   assert.equal(f.outbox.progress(key).route, undefined, 'the record goes once the draft went out');
 });
+test('a version that knows only the channel cannot read what went out by Feishu, and so sends none of it again', async (t) => {
+  const f = fixture(t);
+  // Such a version stops when the record of a draft is no JSON (see progress in outbox.ts).
+  const readable = (id: string) => {
+    const record = fs.readFileSync(path.join(f.dir, 'outbox', f.deliveryOf(id).key + '.json'), 'utf8');
+    try {
+      return Boolean(JSON.parse(record));
+    } catch {
+      return false;
+    }
+  };
+  let sends = 0;
+  f.feishu.fault = (step) => (step === 'send' && ++sends === 2 ? 'lost' : undefined);
+  const begun = await f.draft('send', { attachments: files });
+  await f.send(begun);
+  const open = await f.draft('send', { text: '没有回答' });
+  f.feishu.fault = (step) => (step === 'send' ? 'unanswered' : undefined);
+  await f.send(open);
+  assert.deepEqual([begun, open].map(readable), [false, false]);
+  // Nothing of these went out, and the channel can send them.
+  const refused = await f.draft('send', { text: '被拒绝' });
+  f.feishu.fault = (step) => (step === 'send' ? { status: 400, body: { code: 230027, msg: 'no' } } : undefined);
+  await f.send(refused);
+  const stopped = await f.draft('send', { text: '没有开始', attachments: files });
+  f.feishu.fault = (step) => (step === 'upload file' ? 'stuck' : undefined);
+  await f.sendStuck(stopped);
+  assert.deepEqual([refused, stopped].map(readable), [true, true]);
+  // This version reads them all.
+  f.feishu.fault = () => undefined;
+  await f.restart();
+  for (const id of [begun, open, refused, stopped]) assert.equal(await f.send(id), undefined);
+  assert.deepEqual(f.feishu.contents(), [
+    '正文',
+    '没有回答',
+    'image_key',
+    'file_key',
+    '没有开始',
+    'image_key',
+    'file_key',
+  ]);
+  assert.deepEqual(f.channel.seen, [agentPrefix + '被拒绝']);
+});
 test('a draft stays on the way that it began, whatever changes before it is sent again', async (t) => {
   // Refused by Feishu, and the login is gone when the owner tries again.
   const f = fixture(t);

@@ -52,6 +52,16 @@ export function boundRoute({ route, text, unanswered }: Progress, { unansweredBe
 // not go out, which says nothing about this one. at is when it was first asked for, for a way that sends one message for an id only for
 // some time after that (see Way in owner-sink.ts).
 export type Unanswered = { id: string; reason?: string; later?: string; at?: number };
+// The first line of a record of which something went out by Feishu's API, or may have; the JSON follows it. A version that knows only the
+// owner channel would send the rest through it, or all of it again, and it stops when it cannot read a record. While surely nothing went
+// out, the record is plain JSON, and such a version can send the draft.
+const officialRecord = 'norn-official-send-1\n';
+const written = (p: Progress) => {
+  const begun = typeof p.route === 'object' && p.route.by === 'official' && (p.text || p.unanswered);
+  return (begun ? officialRecord : '') + JSON.stringify(p);
+};
+const read = (record: string): Progress =>
+  JSON.parse(record.startsWith(officialRecord) ? record.slice(officialRecord.length) : record);
 // Ids are UUIDs that Bridge made, so no id can name a path outside the directory.
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const checked = (id: string) => {
@@ -83,7 +93,7 @@ export class Outbox {
   // could send again what went out.
   progress(key: string): Progress {
     try {
-      return JSON.parse(fs.readFileSync(path.join(this.dir, checked(key) + '.json'), 'utf8'));
+      return read(fs.readFileSync(path.join(this.dir, checked(key) + '.json'), 'utf8'));
     } catch (e) {
       if (e?.code === 'ENOENT') return { attachments: {} };
       throw Error(`这条消息的发送记录读不出来（${key}.json），不能确定已经发出了哪些`, { cause: e });
@@ -93,7 +103,7 @@ export class Outbox {
   record(key: string, p: Progress) {
     const file = path.join(this.dir, checked(key) + '.json'),
       temporary = file + '.' + randomUUID();
-    fs.writeFileSync(temporary, JSON.stringify(p), { mode: 0o600 });
+    fs.writeFileSync(temporary, written(p), { mode: 0o600 });
     fs.renameSync(temporary, file);
   }
   // Removes the bytes of ids and the progress of keys; what is gone already is fine.
