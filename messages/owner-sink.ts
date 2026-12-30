@@ -38,7 +38,7 @@ type Deps = {
   outbox: Outbox;
   // Whether what goes out through the owner channel starts with the agent prefix.
   prefix: boolean;
-  routes: Pick<Routes, 'choose'>;
+  routes: Pick<Routes, 'expected' | 'prepare'>;
   originOf: (delivery: string) => Origin;
   now: () => number;
   channel: ChannelDeps;
@@ -46,24 +46,40 @@ type Deps = {
 };
 
 export function ownerSink({ outbox, prefix, routes, originOf, now, channel, official }: Deps): Sink {
-  // The way of a draft, which is chosen before anything of it goes out.
+  // The way of a draft, which is chosen before anything of it goes out. Rejects with why when the owner confirmed it for Feishu's own API and it
+  // cannot go out by it.
   const routeOf = async (progress: Progress, { key, to, body }: Outgoing, delivery: string): Promise<Route> => {
     const bound = boundRoute(progress, body);
-    if (bound) return (progress.route = bound);
+    if (bound) return bound;
+    const draft = { ...originOf(delivery), to, body };
+    // The owner confirmed the draft for the login of this moment, so this comes before anything is waited for.
+    const expected = routes.expected(draft);
+    if (expected.by === 'channel') return expected;
     // From here to the first request a stop of Bridge leaves a record that says that nothing went out.
-    progress.route = 'choosing';
-    outbox.record(key, progress);
-    const route = await routes.choose({ ...originOf(delivery), to, body });
-    progress.route = route;
-    outbox.record(key, progress);
-    return route;
+    outbox.record(key, { ...progress, route: 'choosing' });
+    return routes.prepare(draft, expected);
   };
   return {
     async send(to, body, key, delivery) {
       const outgoing = { key, to: to as Address, body: body as Body };
       const { attachments = [], docAccess, unansweredBefore } = outgoing.body;
       const progress = outbox.progress(key);
-      const route = await routeOf(progress, outgoing, delivery);
+      // Records that the draft goes through the channel when it is sent again, for reason: Feishu's API cannot send it, or refused to, and would
+      // most likely do so again. The owner confirmed it for that way, so it waits for them to see the other one and to send it again.
+      const leaveOfficial = (reason: string) => {
+        progress.route = { by: 'channel', reason };
+        outbox.record(key, progress);
+      };
+      let route: Route;
+      try {
+        route = await routeOf(progress, outgoing, delivery);
+      } catch (e) {
+        leaveOfficial(e.message);
+        throw e;
+      }
+      progress.route = route;
+      outbox.record(key, progress);
+      const surelyUnsent = () => !progress.text && !progress.unanswered && !unansweredBefore;
       const way =
         route.by === 'official'
           ? officialWay(official, route, outgoing)
@@ -74,6 +90,7 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
           await way.ready();
         } catch (e) {
           const reason: string = e.message;
+          if (route.by === 'official' && surelyUnsent()) leaveOfficial(reason);
           if (progress.unanswered)
             outbox.record(key, { ...progress, unanswered: { ...progress.unanswered, later: reason } });
           throw Error(left ? notBegun(progress, reason) : reason);
@@ -95,10 +112,8 @@ export function ownerSink({ outbox, prefix, routes, originOf, now, channel, offi
           if (way.unsure(e)) progress.unanswered = { ...asked, reason };
           else if (earlier) progress.unanswered = { ...earlier, later: reason };
           else delete progress.unanswered;
-          // Feishu would refuse the same message again, so while surely nothing went out, the owner can send it through the channel.
-          if (route.by === 'official' && !progress.text && !progress.unanswered && !unansweredBefore)
-            progress.route = { by: 'channel', reason: refusedBefore(reason) };
-          outbox.record(key, progress);
+          if (route.by === 'official' && surelyUnsent()) leaveOfficial(refusedBefore(reason));
+          else outbox.record(key, progress);
           throw Error(what + reason);
         }
       };

@@ -9,11 +9,12 @@ import type { OfficialLookup } from './official-lookup.ts';
 import type { Outbox, Route } from './outbox.ts';
 import { explained, label } from './send-words.ts';
 
-// Which way a draft goes out: by Feishu's own API with the owner's login to the app of the topic, or through the owner channel. It is chosen
-// once, before anything of the draft goes out, and everything that the official way needs is found and uploaded by then, so that a draft
-// never goes out half by one way and half by the other. Whatever stands in the way of the official one sends the whole draft through the
-// channel. The owner reads the reason when the draft would have gone by the official way otherwise; an app without a login, a draft that the
-// judgment sent and one that opens docs are the usual cases, and not worth a word.
+// Which way a draft goes out: by Feishu's own API with the owner's login to the app of the topic, or through the owner channel. What shows
+// without asking Feishu decides it (expected), so the card tells the way before the owner sends. Everything that the official way needs is
+// then found and uploaded (prepare) before anything of the draft goes out, so that a draft never goes out half by one way and half by the
+// other. When that fails nothing goes out: the owner confirmed another message than the channel would send (see ownerSink). The owner reads why a
+// draft goes through the channel when it would have gone by the official way otherwise; an app without a login, a draft that the judgment sent
+// and one that opens docs are the usual cases, and not worth a word.
 
 // Where a draft comes from: the app of its topic, if it is still there, whether the owner confirmed the draft rather than the judgment
 // sending it, and the message that it quotes.
@@ -22,6 +23,7 @@ export type Draft = Origin & { to: Address; body: Body };
 // A way as a card tells of it: as whom Feishu sends the message, and the app, with its name, that Feishu says beside it.
 export type Expected =
   { by: 'channel'; reason?: string } | { by: 'official'; app: string; appName: string; account: Somebody };
+type ByOfficial<W> = Extract<W, { by: 'official' }>;
 
 // How long finding the ids of a draft may take, in ms.
 const lookupMs = 60000;
@@ -42,7 +44,7 @@ export class Routes {
   open(app: App | undefined): boolean {
     return Boolean(app && this.#deps.account(app)?.valid);
   }
-  // The way that draft will probably take, as far as that shows without asking Feishu.
+  // The way that draft takes when the owner sends it now, unless what the official way needs cannot be had (see prepare).
   expected(draft: Draft): Expected {
     const { app } = draft;
     const account = app && this.#deps.account(app);
@@ -67,11 +69,9 @@ export class Routes {
       return '正文太长，官方接口的一条消息放不下';
     return this.#deps.lookup.missing(draft);
   }
-  // The way that draft takes. Nothing of it goes out here. Never rejects: what fails is the reason to go through the channel.
-  async choose(draft: Draft): Promise<Route> {
-    // As whom the draft goes out is settled here, before anything is waited for: the owner confirmed it for the account of this moment.
-    const expected = this.expected(draft);
-    if (expected.by === 'channel') return expected;
+  // The route of draft by the official way, as whom and by which app expected says: the owner confirmed it for these. Nothing of the draft goes
+  // out here. Rejects with why it cannot go this way, for the owner to read.
+  async prepare(draft: Draft, expected: ByOfficial<Expected>): Promise<ByOfficial<Route>> {
     const app = draft.app!;
     const { lookup, messages } = this.#deps;
     try {
@@ -86,7 +86,7 @@ export class Routes {
       for (const a of draft.body.attachments ?? []) keys[a.id] = await this.#upload(app, a);
       return { ...expected, place, people, ...(answered && { answered }), keys };
     } catch (e) {
-      return { by: 'channel', reason: explained(e?.message) || '未知错误' };
+      throw Error(explained(e?.message) || '未知错误');
     }
   }
   async #upload(app: App, a: Attachment): Promise<string> {

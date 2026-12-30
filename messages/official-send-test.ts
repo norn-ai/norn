@@ -106,6 +106,23 @@ test('a topic group answers inside the topic either way, so a reply to its first
   assert.deepEqual(f.feishu.contents(), ['<ou_a_zhao> 正文']);
 });
 
+// What stands in the way of Feishu is on the card before the first send when it is known by then. What only shows as the owner sends the draft
+// keeps it back: nothing goes out, the card says that it goes through the channel and why, and the owner sends it again.
+async function sendThroughChannel(f: Fixture, id: string, reason: RegExp) {
+  const before = f.channel.seen.length;
+  if (!/发送走所有者通道/.test(f.card())) {
+    const failure = await f.send(id);
+    assert.match(failure!, /^发送失败：/);
+    assert.match(failure!, reason);
+    assert.equal(f.channel.seen.length, before);
+    assert.match(f.card(), /再次发送走所有者通道：/);
+    assert.match(f.card(), /【Agent 消息】/);
+    assert.doesNotMatch(f.card(), /飞书会标明/);
+  }
+  assert.equal(await f.send(id), undefined);
+  assert.match(f.receipt(id).notOfficial!, reason);
+}
+
 // ---- whom a reply notifies, which is the same as through the owner channel
 
 type Reply = {
@@ -217,9 +234,8 @@ test('the owner of the channel and the account of the login have to be one perso
     f.message('m1', { own }, { from });
     await f.attach('m1');
     const id = await f.draft('reply', { messageId: 'm1' });
-    assert.equal(await f.send(id), undefined);
+    await sendThroughChannel(f, id, /不是同一个账号/);
     nothingBy(f, 'official');
-    assert.match(f.receipt(id).notOfficial!, /不是同一个账号/);
   }
 });
 test('a second reply in a thread mentions the sender without looking for the message again', async (t) => {
@@ -374,12 +390,11 @@ for (const [name, { reason, op = 'send', request, given }] of Object.entries(unm
     await given(f);
     const id = await f.draft(op, { ...(op === 'reply' && { messageId: 'm1' }), ...request });
     const { text } = f.deliveryOf(id).body as { text: string };
-    assert.equal(await f.send(id), undefined);
+    await sendThroughChannel(f, id, reason);
     nothingBy(f, 'official');
     assert.equal(f.channel.seen[0], agentPrefix + text);
     assert.equal(f.channel.seen.length, (request && 'attachments' in request ? files.length : 0) + 1);
     const { notOfficial, official, prefixed } = f.receipt(id);
-    assert.match(notOfficial!, reason);
     assert.deepEqual([official, prefixed], [undefined, true]);
     assert.ok(f.card().includes('没有走飞书官方接口：' + notOfficial));
     assert.ok(f.card().includes(JSON.stringify(agentPrefix + text).slice(1, -1)));
@@ -443,10 +458,9 @@ for (const [name, { step, data, mentions }] of Object.entries(incomplete))
     f.feishu.fault = (now) => (now === step ? { status: 200, body: { code: 0, data: data(at) } } : undefined);
     const sun = { text: '@孙七 看', mentions: [{ id: 'u-sun', name: '孙七' }] };
     const id = await f.draft('reply', { messageId: 'm1', ...(mentions && sun) });
-    assert.equal(await f.send(id), undefined);
+    await sendThroughChannel(f, id, /./);
     nothingBy(f, 'official');
     assert.equal(f.channel.seen.length, 1);
-    assert.ok(f.receipt(id).notOfficial);
   });
 test('a message of which Feishu does not say that a known person sent it is not taken for theirs', async (t) => {
   const f = fixture(t);
@@ -460,7 +474,7 @@ test('a message of which Feishu does not say that a known person sent it is not 
       ? { status: 200, body: { code: 0, data: inList(listed({ message_id: 'om_m2', sender: undefined }))(at) } }
       : undefined;
   const id = await f.draft('reply', { messageId: 'm2' });
-  assert.equal(await f.send(id), undefined);
+  await sendThroughChannel(f, id, /没有给出被引用消息的发送人/);
   assert.deepEqual([f.feishu.contents(), f.channel.seen], [['<ou_a_zhao> 正文'], [agentPrefix + '正文']]);
 });
 test('a thread whose messages cannot be read to the end has no match, though one was sent at that time', async (t) => {
@@ -472,9 +486,8 @@ test('a thread whose messages cannot be read to the end has no match, though one
       ? { status: 200, body: { code: 0, data: inList(listed(), { has_more: true })(at) } }
       : undefined;
   const id = await f.draft('reply', { messageId: 'm1' });
-  assert.equal(await f.send(id), undefined);
+  await sendThroughChannel(f, id, /列表不完整/);
   nothingBy(f, 'official');
-  assert.ok(f.receipt(id).notOfficial);
 });
 test('the id of a chat is the one that the channel gives with the draft, and none from before stands in for it', async (t) => {
   const f = fixture(t);
@@ -524,9 +537,8 @@ test('a match that contradicts what was known sends the draft through the channe
     f.running.ids.record(realm, other, official, 'time');
     const id = await f.draft('reply', { messageId: 'm1' });
     const logs = f.store.data.logs.length;
-    assert.equal(await f.send(id), undefined);
+    await sendThroughChannel(f, id, /和以前查到的不一致/);
     nothingBy(f, 'official');
-    assert.match(f.receipt(id).notOfficial!, /和以前查到的不一致/, name);
     const right = kind === 'user' ? ['u-zhao', 'ou_a_zhao'] : ['m1', 'om_m1'];
     assert.deepEqual([f.running.ids.of(realm, other), f.running.ids.of(realm, right[0])], [undefined, undefined], name);
     const said = JSON.stringify(f.store.data.logs.slice(logs).filter((x) => /官方 ID/.test(JSON.stringify(x))));
@@ -552,8 +564,7 @@ test('a draft names each person in a place of its own; one from before that does
     { ...mention, mentions: namesake },
   ]) {
     const id = await f.oldDraft(body);
-    assert.equal(await f.send(id), undefined);
-    assert.match(f.receipt(id).notOfficial!, /正文里的 @赵六 对不上唯一的人/);
+    await sendThroughChannel(f, id, /正文里的 @赵六 对不上唯一的人/);
   }
   nothingBy(f, 'official');
 });
@@ -660,8 +671,7 @@ test('a login that does not work any more sends through the channel and says so'
   g.feishu.fault = (step) =>
     step === 'renew' ? { status: 400, body: { code: 20064, error: 'invalid_grant' } } : undefined;
   const late = await g.draft('send', {});
-  assert.equal(await g.send(late), undefined);
-  assert.match(g.receipt(late).notOfficial!, /飞书登录已失效/);
+  await sendThroughChannel(g, late, /飞书登录已失效/);
   for (const x of [f, g]) assert.deepEqual([x.feishu.seen.length, x.channel.seen], [0, [agentPrefix + '正文']]);
 });
 test('without a login nothing is asked of Feishu and nothing is said about it', async (t) => {
@@ -915,14 +925,13 @@ test('wherever a send is cut, sending again sends only the rest and by the same 
           await f.sendStuck(id);
           await f.restart();
         } else await f.send(id);
-        // A step before the first message either fails the official way, and all goes through the channel, or is cut by the stop.
-        const waits = f.deliveryOf(id).state === 'failed';
-        assert.equal(waits, stuck || step === 'send');
-        if (waits) assert.equal(unsure.test(await f.failure(id)), step === 'send');
-        if (waits) assert.equal(await f.send(id), undefined);
-        assert.equal(f.deliveryOf(id).state, 'delivered');
-        const byChannel = f.channel.seen.length > 0;
-        assert.equal(byChannel, !stuck && step !== 'send');
+        assert.equal(f.deliveryOf(id).state, 'failed');
+        assert.equal(unsure.test(await f.failure(id)), step === 'send');
+        nothingBy(f, 'channel');
+        // A step before the first message either fails, and the owner reads that all goes through the channel then, or is cut by the stop.
+        const byChannel = !stuck && step !== 'send';
+        assert.equal(/再次发送走所有者通道/.test(f.card()), byChannel);
+        assert.equal(await f.send(id), undefined);
         if (byChannel) {
           assert.deepEqual(f.channel.seen, [agentPrefix + '@孙七 请看', '截图.png', '季度报告.pdf']);
           nothingBy(f, 'official');
@@ -1165,6 +1174,9 @@ test('a draft whose people were found for one account does not go out as another
   assert.match((await f.send(id))!, /另一个账号/);
   nothingBy(f, 'official');
   nothingBy(f, 'channel');
+  assert.match(f.card(), /再次发送走所有者通道：.*另一个账号/);
+  assert.equal(await f.send(id), undefined);
+  assert.deepEqual(f.channel.seen, [agentPrefix + '正文', '截图.png', '季度报告.pdf']);
 });
 test('a send that Bridge began by the channel before it knew another way goes on by the channel', async (t) => {
   const f = fixture(t);
@@ -1282,8 +1294,7 @@ test('the sender of a matched message is known from then on, and a person found 
   assert.equal(f.feishu.contents().at(-1), '<ou_a_zhao> 看');
   assert.deepEqual(f.feishu.steps.slice(steps), ['send']);
   const byName = await f.draft('send', { text: '@孙七 看', mentions: [{ id: 'u-sun', name: '孙七' }] });
-  await f.send(byName);
-  assert.match(f.receipt(byName).notOfficial!, /不止一位 孙七/);
+  await sendThroughChannel(f, byName, /不止一位 孙七/);
 });
 test('each app sends by its own login and its own ids, and never by those of another', async (t) => {
   const f = fixture(t);
