@@ -917,7 +917,11 @@ test('GET /api/pending and POST /api/pending/decide answer the access key only, 
     ]),
   );
   const failure = '发送失败：没有在线的机器提供所有者通道';
-  assert.deepEqual(await decide({ ...decision, action: 'send' }), { status: 502, body: { error: failure } });
+  const { version } = (await items()).find((item) => item.kind === 'draft') as PendingItem & { kind: 'draft' };
+  assert.deepEqual(await decide({ ...decision, action: 'send', version }), {
+    status: 502,
+    body: { error: failure },
+  });
   assert.deepEqual(
     (await items()).map((item) => 'failure' in item && item.failure),
     [false, failure],

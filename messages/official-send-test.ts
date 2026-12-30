@@ -1511,42 +1511,6 @@ test('the form in which the owner changes a text says what became of the last se
   assert.ok(f.card().includes(JSON.stringify(await f.failure(id)).slice(1, -1)));
   assert.match(f.card(), /可能已经发出：.*改了正文再发，可能会多发一条/);
 });
-test('a web page that names no version sends a draft only by the channel, as it was drafted', async (t) => {
-  const cases: Record<string, { logins?: Options['logins']; given?: (f: Fixture, id: string) => unknown }> = {
-    'it goes out by Feishu': {},
-    'somebody logged in since': { logins: [], given: (f) => f.running.changeLogins([login(appA)]) },
-    'the text may have gone out': {
-      logins: [],
-      given: async (f, id) => {
-        f.channel.fault = () => ({ error: coded('channel_unreachable', ''), received: true });
-        await f.send(id);
-      },
-    },
-    'the text was changed, and changed back': {
-      logins: [],
-      given: async (f, id) => {
-        f.channel.fault = () => ({ error: coded('channel_refused', 'no'), received: false });
-        await f.send(id, '改过的');
-        await f.send(id, '正文');
-      },
-    },
-  };
-  for (const [name, { logins, given }] of Object.entries(cases)) {
-    const f = fixture(t, { logins });
-    const id = await f.draft('send', {});
-    await given?.(f, id);
-    f.channel.fault = () => undefined;
-    const before = f.channel.seen.length;
-    for (const text of [undefined, '别的'])
-      await assert.rejects(f.running.messages.decide(id, { action: 'send', text }), { code: 'changed' }, name);
-    await f.flush();
-    assert.deepEqual([f.feishu.steps, f.channel.seen.length], [[], before], name);
-  }
-  const f = fixture(t, { logins: [] });
-  const id = await f.draft('send', {});
-  await f.running.messages.decide(id, { action: 'send' });
-  assert.deepEqual(f.channel.seen, [agentPrefix + '正文']);
-});
 test('a send of the web page that is refused as out of date also closes the form of the card, so that the agent can take the draft back', async (t) => {
   const f = fixture(t);
   const id = await f.draft('send', {});
@@ -1582,56 +1546,69 @@ test('a card stays good while nothing changes, whatever Bridge draws again and t
     );
   }
 });
-test('a card of a version before this one sends a draft that is as it was drafted, by the way that such a card knows', async (t) => {
-  // Such a card says nothing of a version, and shows the way through the channel, behind the agent prefix unless the deployment had it off.
-  const old = (id: string): ButtonValue => ({ draft: 'send', deliveryId: id, render: 1 });
-  const f = fixture(t, { logins: [] });
-  const id = await f.draft('send', {});
-  assert.equal(await f.clickSend({}, undefined, old(id)), '正在发送');
-  assert.deepEqual(f.channel.seen, [agentPrefix + '正文']);
-
-  const cases: Record<string, (g: Fixture, id: string) => unknown> = {
-    'a text that may have gone out': async (g, id) => {
-      g.channel.fails = coded('channel_unreachable', '');
-      await g.send(id);
-    },
-    'a text that the owner changed': async (g, id) => {
-      g.channel.fails = coded('client_offline', '');
-      await g.send(id, '改过的');
-    },
-    'a draft that goes out by Feishu now': (g) => g.running.changeLogins([login(appA)]),
-    'a draft that goes out without the agent prefix now': (g) => g.switch('agent-prefix', 'off'),
-  };
-  for (const [name, given] of Object.entries(cases)) {
-    const g = fixture(t, { logins: [] });
-    const id = await g.draft('send', {});
-    await given(g, id);
-    g.channel.fails = undefined;
-    assert.equal(await g.clickSend({}, undefined, old(id)), outdated, name);
-    assert.deepEqual([g.channel.seen, g.feishu.seen], [[], []], name);
-    assert.equal(await g.clickSend(newest(g)), '正在发送', name);
-    assert.equal(g.deliveryOf(id).state, 'delivered');
+// What a draft is as the owner decides with something that names no version, by what happened to it since it was drafted.
+const unversioned: Record<
+  string,
+  {
+    logins?: Options['logins'];
+    request?: object;
+    first?: (f: Fixture) => void;
+    given?: (f: Fixture, id: string) => unknown;
   }
-});
-test('修改 of a card of a version before this one opens the form of a draft that is as it was drafted, and that surely did not go out', async (t) => {
-  const value = (id: string): ButtonValue => ({ draft: 'edit', deliveryId: id, render: 1 });
-  // The form tells how the draft goes out, whatever that card said.
-  for (const logins of [[], [login(appA)]]) {
-    const f = fixture(t, { logins });
-    const id = await f.draft('send', {});
-    assert.equal(await f.clickEdit({}, value(id)), '请修改正文');
-    assert.match(f.card(), logins.length ? /飞书会标明由/ : /"tag":"form"/);
-  }
-  const f = fixture(t);
-  const id = await f.draft('send', {});
-  f.feishu.fault = (step) => (step === 'send' ? 'unanswered' : undefined);
-  await f.send(id);
-  f.advance(3600000);
-  assert.equal(await f.clickEdit({}, value(id)), outdated);
-  assert.doesNotMatch(f.card(), /"tag":"form"/);
-  assert.match(f.card(), /可能已经发出/);
-  assert.equal(f.feishu.seen.length, 1);
-});
+> = {
+  'a draft that is as it was drafted': {},
+  'a draft without the agent prefix': { first: (f) => f.switch('agent-prefix', 'off') },
+  'a draft that gets the agent prefix since': {
+    first: (f) => f.switch('agent-prefix', 'off'),
+    given: (f) => f.switch('agent-prefix', 'on'),
+  },
+  'a draft that goes out by Feishu': { logins: [login(appA)] },
+  'a text that may have gone out': {
+    given: async (f, id) => {
+      f.channel.fails = coded('channel_unreachable', '');
+      await f.send(id);
+    },
+  },
+  'a text that the owner changed, and changed back': {
+    given: async (f, id) => {
+      f.channel.fails = coded('channel_refused', 'no');
+      await f.send(id, '改过的');
+      await f.send(id, '正文');
+    },
+  },
+  'a draft of which only the attachments are left': {
+    request: { attachments: files },
+    given: async (f, id) => {
+      f.channel.fault = (index) => (index ? { error: coded('channel_refused', 'no'), received: false } : undefined);
+      await f.send(id);
+    },
+  },
+};
+for (const [name, { logins = [], request = {}, first, given }] of Object.entries(unversioned))
+  for (const where of ['card', 'form', 'web page', 'button to edit'])
+    test(`${name}: a ${where} that names no version sends nothing and opens no form, and the card shows it as it is now, to be sent from there`, async (t) => {
+      const f = fixture(t, { logins });
+      first?.(f);
+      const id = await f.draft('send', request);
+      await given?.(f, id);
+      f.channel.fails = undefined;
+      f.channel.fault = () => undefined;
+      const went = [f.channel.seen.length, f.feishu.seen.length];
+      const drawn = f.cards.length;
+      // A button as a release that knew no versions drew it.
+      const value = (draft: 'send' | 'edit'): ButtonValue => ({ draft, deliveryId: id, render: 1 });
+      if (where === 'web page')
+        for (const text of [undefined, '别的'])
+          await assert.rejects(f.running.messages.decide(id, { action: 'send', text }), { code: 'changed' });
+      else if (where === 'button to edit') assert.equal(await f.clickEdit({}, value('edit')), outdated);
+      else assert.equal(await f.clickSend({}, where === 'form' ? '别的' : undefined, value('send')), outdated);
+      await f.flush();
+      assert.deepEqual([f.channel.seen.length, f.feishu.seen.length], went);
+      assert.ok(f.cards.length > drawn);
+      assert.doesNotMatch(f.card(), /"tag":"form"/);
+      assert.equal(await f.clickSend(newest(f)), '正在发送');
+      assert.equal(f.deliveryOf(id).state, 'delivered');
+    });
 
 // ---- never twice, never by two ways
 

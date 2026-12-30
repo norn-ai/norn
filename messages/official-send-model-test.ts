@@ -488,12 +488,8 @@ async function runOn(f: Fixture, { draft: which, first, off = [], ops }: Sequenc
       action: { value, ...(text !== undefined && { formValue: { text } }) },
     });
   };
-  // The owner sends what shown shows, with written in place of its text where it can be changed. Returns what they saw and sent.
-  const send = (shown: Surface, written?: string, unversioned = false): Cause => {
-    // What has no version is from before the versions, and showed every draft as one for the channel, which mentions a bot as well.
-    const mentioned = drafted.toBot ? [...shown.mentioned, someBot.name] : shown.mentioned;
-    const before: Surface = { ...shown, way: 'channel', account: undefined, prefixed: true, mentioned };
-    const surface = unversioned ? before : shown;
+  // The owner sends what surface shows, with written in place of its text where it can be changed. Returns what they saw and sent.
+  const send = (surface: Surface, written?: string, unversioned = false): Cause => {
     const text = surface.kind === 'card' ? undefined : written;
     if (surface.kind === 'page')
       f.running.messages
@@ -542,11 +538,11 @@ async function runOn(f: Fixture, { draft: which, first, off = [], ops }: Sequenc
       faultOf(op.outcome, op);
       f.updates.fail = Boolean(op.cardsFail);
       const before = count();
-      const causes = [op, ...(op.also ? [op.also] : [])].map(({ on, pick, text, unversioned }) => {
+      const causes = [op, ...(op.also ? [op.also] : [])].flatMap(({ on, pick, text, unversioned }) => {
         const surface = pickFrom(on === 'card' ? cards : pages, pick);
-        // A card without a version is from before there was another way than the channel.
-        const old = Boolean(unversioned) && (surface.kind === 'page' || surface.way === 'channel');
-        return send(surface, text === undefined ? undefined : written[text], old);
+        const cause = send(surface, text === undefined ? undefined : written[text], unversioned);
+        // Nobody knows what somebody saw who names no version, so nothing may go out for it.
+        return unversioned ? [] : [cause];
       });
       await f.flush();
       check(before, f.now(), causes);
@@ -697,6 +693,15 @@ const once: Record<string, Sequence> = {
     ops: [
       { do: 'login', as: 'wang' },
       { ...page, pick: -1, unversioned: true, outcome: well },
+    ],
+  },
+  'the prefix is switched on, and a card without a version showed the text without it': {
+    draft: 0,
+    first: 'none',
+    off: ['agent-prefix'],
+    ops: [
+      { do: 'switch', key: 'agent-prefix', to: 'on' },
+      { ...card, pick: -1, unversioned: true, outcome: well },
     ],
   },
   'a card without a version sends another text than it shows': {

@@ -693,16 +693,11 @@ export class Messages {
     return createHash('sha256').update(JSON.stringify(seen)).digest('hex').slice(0, versionLength);
   }
   // Throws changed, and brings the card of draft d of topic t up to date, unless d is still what the owner saw as version when they decided to
-  // send it, or to change its text when sending is false. It can have become something else since: they sent another text from elsewhere, a
-  // send ended without an answer, another account logged in, or a setting changed, and there may be no card yet that says so. What names no
-  // version was drawn by a release that did not know them, or is a page that does not send it. The owner then saw the draft as it was drafted,
-  // on its way through the channel behind the agent prefix (a deployment that had the prefix off gets a new card once), and can send no other;
-  // the form that changes the text shows the way again.
-  checkShown(t: TopicRoute, d: Delivery, version: unknown, { sending = true } = {}): void {
-    if (version === undefined) {
-      const progress = this.progress(d);
-      if (this.asDrafted(d) && !unansweredSend(d, progress) && (this.prefixed(d, progress) || !sending)) return;
-    } else if (version === this.versionOf(d)) return;
+  // send it or to change its text. It can have become something else since: they sent another text from elsewhere, a send ended without an
+  // answer, another account logged in, or a setting changed, and there may be no card yet that says so. A card of a release that did not know
+  // versions names none, and neither does a page that leaves it out: nobody knows what the owner saw there, so that never counts as the draft.
+  checkShown(t: TopicRoute, d: Delivery, version: unknown): void {
+    if (version === this.versionOf(d)) return;
     this.editing.delete(d.id);
     void this.draw(t, d, 'pending');
     throw refused('changed', '内容或发送方式已经变了，请看最新的卡片');
@@ -1035,9 +1030,7 @@ export class Messages {
     }
     if (v.draft === 'send' || v.draft === 'edit') {
       try {
-        // A card that names its version has no 修改 once the text went out.
-        if (v.draft === 'edit' && v.version === undefined && this.progress(d).text) return toast('info', textWentOut);
-        this.checkShown(topic, d, v.version, { sending: v.draft === 'send' });
+        this.checkShown(topic, d, v.version);
       } catch (e) {
         return toast('error', brief(e));
       }

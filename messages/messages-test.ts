@@ -340,12 +340,16 @@ const waitingCard = (
 ) => draftCard(d, state, { ...options, version: f.messages.versionOf({ ...d, target: current(f, d).target }) });
 // The version of the draft d that its card and the web page show now.
 const versionNow = (f: ReturnType<typeof fixture>, d: Delivery) => f.messages.versionOf(current(f, d));
-// A click of 发送 on the card messageId of the draft d as it is now, with text when the card shows the form.
-function clickSend(f: ReturnType<typeof fixture>, d: Delivery, text?: string, messageId?: string): Click {
-  const evt = click(d, 'send', text, messageId);
+// evt as a click on a card of the draft d that shows it as it is now.
+function onCurrent(f: ReturnType<typeof fixture>, d: Delivery, evt: Click): Click {
   evt.action.value = { ...(evt.action.value as object), version: versionNow(f, d) };
   return evt;
 }
+// A click of 发送 on the card messageId of the draft d as it is now, with text when the card shows the form, and one of 修改.
+const clickSend = (f: ReturnType<typeof fixture>, d: Delivery, text?: string, messageId?: string) =>
+  onCurrent(f, d, click(d, 'send', text, messageId));
+const clickEdit = (f: ReturnType<typeof fixture>, d: Delivery, messageId?: string) =>
+  onCurrent(f, d, click(d, 'edit', undefined, messageId));
 const bodyOf = (d: Delivery) => d.body as Body;
 const lastLog = (f: ReturnType<typeof fixture>) => f.store.data.logs.at(-1)!;
 const toast = (content: string) => ({ toast: { type: 'info', content } });
@@ -730,7 +734,7 @@ test('withdraw refuses a missing id, a draft of another task, an ambiguous prefi
   await f.flush();
   await assert.rejects(withdraw(dropped.id), (e: Error) => e.message === '这份草稿已经不发了，不用撤回');
   const edited = await draft();
-  f.messages.click(app, click(edited, 'edit'));
+  f.messages.click(app, clickEdit(f, edited));
   await f.flush();
   await assert.rejects(
     withdraw(edited.id),
@@ -746,7 +750,7 @@ test('edit draws the form and cancel restores the pending card without changing 
   t.after(f.close);
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '原正文', mentions: [] });
   const drafted = current(f, d);
-  assert.deepEqual(f.messages.click(app, click(d, 'edit')), toast('请修改正文'));
+  assert.deepEqual(f.messages.click(app, clickEdit(f, d)), toast('请修改正文'));
   await f.flush();
   assert.deepEqual(f.updates.at(-1)!.card, waitingCard(f, d, 'editing', { topic: '话题', render: 2, now }));
   assert.deepEqual(f.messages.click(app, click(d, 'cancel', '没有保存的正文')), toast('已取消修改'));
@@ -899,7 +903,7 @@ test('a click that arrives before the card id was saved records the card id of t
   t.after(f.close);
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
   f.store.messages.cards.forgetTopic(f.topic.id);
-  f.messages.click(app, click(d, 'edit', undefined, 'om_early'));
+  f.messages.click(app, clickEdit(f, d, 'om_early'));
   await f.flush();
   assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_early');
   assert.equal(f.updates.at(-1)!.messageId, 'om_early');
@@ -1057,7 +1061,7 @@ test('a draft that is made after the task moved to a later topic is drawn in tha
   assert.deepEqual(f.replies, []);
   assert.equal(f.store.messages.cards.primary(second.id, d.id), 'om_dm_1');
   f.store.messages.cards.forgetTopic(second.id);
-  f.messages.click(app, click(d, 'edit', undefined, 'om_early'));
+  f.messages.click(app, clickEdit(f, d, 'om_early'));
   await f.flush();
   assert.equal(f.store.messages.cards.primary(second.id, d.id), 'om_early');
   assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), undefined);
@@ -1273,10 +1277,6 @@ test('an attachment that fails fails the delivery with what already went out; �
     f.updates.at(-1)!.card,
     waitingCard(f, failed, 'pending', { topic: '话题', render: 2, now, failure, textOut: true, editable: false }),
   );
-  const updates = f.updates.length;
-  assert.deepEqual(f.messages.click(app, click(d, 'edit')), toast('正文已经发出，不能再修改'));
-  await f.flush();
-  assert.equal(f.updates.length, updates);
   assert.deepEqual(f.kept(), [...ids, d.key + '.json'].sort());
   down = false;
   f.calls.length = 0;
@@ -1447,7 +1447,7 @@ test('an edited body is sent with the prefix once, and the edit form does not ho
   t.after(f.close);
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '原正文', mentions: [] });
   assert.match(JSON.stringify(f.sends.at(-1)!.card), /【Agent 消息】原正文/);
-  f.messages.click(app, click(d, 'edit'));
+  f.messages.click(app, clickEdit(f, d));
   await f.flush();
   assert.doesNotMatch(JSON.stringify(f.updates.at(-1)!.card), /【Agent 消息】/);
   f.messages.click(app, clickSend(f, d, '新正文'));
@@ -1518,7 +1518,7 @@ test('with several owners, each gets the draft card, a click on any copy decides
     f.sends.map((x) => x.chatId),
     ['ou_owner', 'ou_second'],
   );
-  assert.deepEqual(f.messages.click(app, click(d, 'edit', undefined, 'om_dm_2')), toast('请修改正文'));
+  assert.deepEqual(f.messages.click(app, clickEdit(f, d, 'om_dm_2')), toast('请修改正文'));
   await f.flush();
   assert.deepEqual(
     f.updates.map((u) => u.messageId),
@@ -1573,7 +1573,7 @@ test('clicks on a card in the direct chat send, edit and drop, and the redraws g
   f.store.data.bindings.push(binding('dm', 'p2p'));
   const sendIt = await draftOfSend(f),
     dropIt = await draftOfSend(f);
-  assert.deepEqual(f.messages.click(app, click(sendIt, 'edit', undefined, 'om_dm_1')), toast('请修改正文'));
+  assert.deepEqual(f.messages.click(app, clickEdit(f, sendIt, 'om_dm_1')), toast('请修改正文'));
   await f.flush();
   assert.equal(f.updates.at(-1)!.messageId, 'om_dm_1');
   assert.deepEqual(f.messages.click(app, clickSend(f, sendIt, '改过的正文', 'om_dm_1')), toast('正在发送'));
@@ -2267,8 +2267,9 @@ test('drafting a reply, showing its card and every click on it read no task whol
   const press = async (...[d, action, text, card]: Parameters<typeof click>) => {
     const evt = click(d, action, text, card);
     // The version comes from the card itself: asking Bridge for it here would read the task.
-    const version = action === 'send' ? json(f.updates.at(-1)!.card).match(/"version":"(\w+)"/)![1] : undefined;
-    evt.action.value = { ...(evt.action.value as object), ...(version && { version }) };
+    const shown = [...f.sends, ...f.updates].map((x) => json(x.card)).filter((x) => x.includes(d.id));
+    const version = shown.at(-1)!.match(/"version":"(\w+)"/)?.[1];
+    evt.action.value = { ...(evt.action.value as object), version };
     f.messages.click(app, evt);
     await f.flush();
   };
