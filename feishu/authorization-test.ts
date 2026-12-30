@@ -36,6 +36,8 @@ const day = 86400000;
 function fixture(t: TestContext) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: day });
   const sdk = Promise.withResolvers<RegisterAppResult>();
+  // The channels whose connection stands. Several can have the same secret, one after the other or at once.
+  const standing = new Set<{ secret: string }>();
   const fake = {
     granted: scopes(owner),
     failCheck: false,
@@ -56,7 +58,9 @@ function fixture(t: TestContext) {
     checks: [] as string[],
     connect: async () => {},
     // The secrets of the connections that stand.
-    connected: [] as string[],
+    get connected() {
+      return [...standing].map((channel) => channel.secret);
+    },
     info: async () => ({ code: 0, bot: { open_id: 'ou_bot' }, data: { items: registered } }),
   };
   const answer = async (r: Request) => {
@@ -122,21 +126,19 @@ function fixture(t: TestContext) {
     },
     channelFactory: (o) => {
       const secret = o.appSecret!;
-      let connected = false;
+      const channel = { secret };
       return fakeChannel({
         on() {},
         onRawEvent() {},
         disconnect: async () => {
-          connected = false;
-          fake.connected = fake.connected.filter((x) => x !== secret);
+          standing.delete(channel);
         },
         connect: async () => {
           fake.connections.push(secret);
           await fake.connect();
-          connected = true;
-          fake.connected.push(secret);
+          standing.add(channel);
         },
-        getConnectionStatus: () => (connected ? { state: 'connected' } : undefined),
+        getConnectionStatus: () => (standing.has(channel) ? { state: 'connected' } : undefined),
         rawClient: { request: async () => fake.info() },
       });
     },
