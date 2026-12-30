@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   askFixture,
+  coded,
   residentOpener,
   scheduleFixture,
   daily,
@@ -15,6 +16,7 @@ import {
 import { beginPrompted } from '../topics/api-topics.ts';
 import { GoalStore } from './store.ts';
 import { AgentGoals } from './agent-goals.ts';
+import { waitingNote } from './waiting-note.ts';
 
 const spec = { name: '检查', goal: '交付检查表' };
 async function setup(t: test.TestContext, kind?: 'claude' | 'codex' | 'agy') {
@@ -95,6 +97,56 @@ test('member turn can record work and finish agent items, but cannot end or answ
   await run('done', { todo: x.id, answer: '继续' });
   await run('end', { outcome: 'achieved', reason: '完成' });
   assert.equal(store.read(id).state, 'done');
+});
+
+test("a turn that merges the owner's message, which brings the todos, with a member's lets the agent complete no todo of the owner; the next turn of the owner does", async (t) => {
+  const { f, run, store } = await setup(t);
+  f.store.data.bindings.find((b) => b.id === f.t.bindingId)!.access = 'replies';
+  f.deps.turnNote = (topicId, said) => waitingNote(store, topicId, said);
+  const id = (await run('new', spec)).goals[0].id;
+  await run('todo', { who: 'owner', text: '默认用哪种格式？' });
+  const [todo] = store.read(id).todos;
+  // The terminal takes the first message only at the second try, by when the other one waits too, so that both go to the agent as one prompt.
+  f.rt.on.prompt = () => {
+    throw coded('agent_busy', '输入框里有内容');
+  };
+  await f.send({ messageId: 'om_owner', rootId: f.t.rootId, content: '先看一下' });
+  const member = { senderId: 'ou_member', senderName: '赵六' };
+  await f.send({ messageId: 'om_member', rootId: f.t.rootId, content: '用 CSV', ...member });
+  await f.commit();
+  await f.tick();
+  await f.commit();
+  const prompt = f.prompts('a1').at(-1)!;
+  assert.ok(prompt.includes('先看一下') && prompt.includes(todo.id) && prompt.includes('用 CSV'), prompt);
+  await assert.rejects(run('done', { todo: todo.id, answer: '用 CSV' }), /替群成员做事时不能完成所有者的待办/);
+  assert.equal(store.read(id).todos[0].done, undefined);
+
+  f.endTurn('a1', '好的');
+  await f.commit();
+  await f.send({ messageId: 'om_owner_2', rootId: f.t.rootId, content: '用 CSV' });
+  await f.settle();
+  await run('done', { todo: todo.id, answer: '用 CSV' });
+  assert.equal(store.read(id).todos[0].done?.answer, '用 CSV');
+});
+
+test('a todo is completed by its ID alone in a topic of several goals, and one of another goal is refused like one that does not exist', async (t) => {
+  const { f, run, store } = await setup(t);
+  await run('new', spec);
+  const second = (await run('new', { ...spec, name: '复查' })).goals[0].id;
+  await run('todo', { id: second, who: 'owner', text: '确认' });
+  const [todo] = store.read(second).todos;
+  assert.equal((await run('done', { todo: todo.id, answer: '可以' })).goals[0].id, second);
+  assert.equal(store.read(second).todos[0].done?.answer, '可以');
+  const hidden = store.create({ session: 'other' }, spec, 'other');
+  store.add({ session: 'other' }, hidden, { who: { kind: 'owner' }, text: '别的任务', topicId: 'other' });
+  const attempt = (todo: string) =>
+    run('done', { todo }).then(
+      () => assert.fail(),
+      (e) => e.message,
+    );
+  assert.equal(await attempt(store.read(hidden).todos[0].id), await attempt('missing'));
+  assert.equal(store.read(hidden).todos[0].done, undefined);
+  assert.equal(f.t.state, 'open');
 });
 
 test('direct organizers manage any goal and page through local topic messages, a group follower blocks access', async (t) => {

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { Permissions, type ReturnedSecret } from './permissions.ts';
 import { OwnerLogins } from './owner-login.ts';
 import { openPlatformUrl } from './auth-http.ts';
@@ -336,6 +337,10 @@ export function normalizeUnboundGroups(b: UnboundGroupsFields, data: BindingData
 // not tell (its codes send_timeout and unknown, which a network error that came after the request left also gets). Any other failure, such as
 // Feishu refusing the message or the app not being connected, kept it from going out.
 export const mayHaveSent = (e: { code?: unknown }) => e.code === 'send_timeout' || e.code === 'unknown';
+// The uuid of a message that says one thing (see Platforms.reply and Platforms.send), from the names that tell this thing from any other, so
+// that it is the same when the message is sent again after a restart. Feishu takes at most 50 characters.
+export const messageUuid = (...names: (string | number)[]) =>
+  createHash('sha256').update(JSON.stringify(names)).digest('hex').slice(0, 32);
 // The codes of a call to Feishu that did not get an answer in time or could not reach Feishu: those of the HTTP client (a timeout, a
 // connection that was reset or refused, a name that did not resolve, the network) and the channel library's send that timed out.
 const unreachedCodes = new Set([
@@ -367,6 +372,11 @@ export function transient(e: unknown) {
     status >= 500
   );
 }
+// The code of a call that found the app not connected to Feishu, as while the control plane starts.
+const notConnectedCode = 'app_not_connected';
+// Whether a call to Feishu that failed with e may pass once Feishu is back, for a caller that keeps what it has to say for as long as that
+// takes: one that may pass in a few seconds (see transient), and one that found the app not connected.
+export const passesLater = (e: unknown) => transient(e) || (e as { code?: unknown })?.code === notConnectedCode;
 // Bridge takes every message of a person. Mentions are left to routing and topic handling.
 export const routable = (msg: Pick<NormalizedMessage, 'senderType' | 'senderId'>) =>
   msg.senderType === 'user' && Boolean(msg.senderId);
@@ -1315,9 +1325,18 @@ export class Platforms {
   // chat (oc_…), or the open_id of a person (ou_…), whose direct chat with the bot gets it, whether or not it has a binding (see
   // ownerChats); the channel sends by the receive_id_type that the prefix says. content is {card} like for reply; resolves to the id of the
   // message sent. Feishu refuses a person outside the availability of the app. Whether a message whose send failed may still have gone out
-  // is told by mayHaveSent.
-  async send(a: App, to: string, content: { card: object }) {
-    return (await this.connected(a).send(to, content)).messageId;
+  // is told by mayHaveSent. A uuid works as for reply, so that a message whose answer did not come can be sent again. The channel library takes
+  // none, so such a message calls the OpenAPI directly (see openApi).
+  async send(a: App, to: string, content: { card: object }, { uuid }: { uuid?: string } = {}) {
+    if (!uuid) return (await this.connected(a).send(to, content)).messageId;
+    const d = await openApi(this.connected(a), {
+      method: 'POST',
+      url: '/open-apis/im/v1/messages',
+      params: { receive_id_type: to.startsWith('ou_') ? 'open_id' : 'chat_id' },
+      data: { receive_id: to, msg_type: 'interactive', content: JSON.stringify(content.card), uuid },
+    });
+    if (!d?.message_id) throw Error('飞书未返回 message_id');
+    return d.message_id as string;
   }
   // Replaces the whole content of a card the bot sent.
   async updateCard(a: App, messageId: string, card: object) {
@@ -1393,7 +1412,8 @@ export class Platforms {
   }
   connected(a: App) {
     const channel = this.runtime.get(a.id)?.channel;
-    if (!channel || channel.getConnectionStatus()?.state !== 'connected') throw Error('飞书未连接');
+    if (!channel || channel.getConnectionStatus()?.state !== 'connected')
+      throw Object.assign(Error('飞书未连接'), { code: notConnectedCode });
     return channel;
   }
 }

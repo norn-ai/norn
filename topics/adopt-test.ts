@@ -98,7 +98,8 @@ async function holdAs(f: Awaited<ReturnType<typeof adoptFixture>>, topicId: stri
   });
   return session;
 }
-// Releases the topic whose thread starts at root and adopts the same agent again in a new topic, whose picker is the next message of the bot.
+// Releases the topic whose thread starts at root, whose root message is then withdrawn, so that the same agent is adopted again in a new
+// topic, whose picker is the next message of the bot.
 async function readopt(
   f: Awaited<ReturnType<typeof adoptFixture>>,
   root: string,
@@ -106,6 +107,7 @@ async function readopt(
   choice: object = claudeChoice,
 ) {
   await f.send({ messageId: 'om_rel_' + newRoot, rootId: root, content: '/release' });
+  f.thread.withdrawn.push(root);
   return adoptTopic(f, newRoot, choice);
 }
 test('an agent is named by its first label, the most specific name that people gave where it runs, else its reference; agents that would share a name are told apart by their references', () => {
@@ -1258,7 +1260,7 @@ test("an adopted topic prompts the owner's text as it is, also with attachments,
     f.close();
   }
 });
-test("adopting an agent session that an earlier topic adopted continues that topic's task if it is open: the new topic holds the same task; its replies and the notices of the task go to the new thread", async () => {
+test("an agent session that cannot go on in its earlier topic, whose root message was withdrawn, continues that topic's task in a new one if it is open: the new topic holds the same task; its replies and the notices of the task go to the new thread", async () => {
   const f = await adopting();
   try {
     const one = await adoptTopic(f, 'om_cmd', claudeChoice),

@@ -139,8 +139,11 @@ export class AgentGoals {
     };
   }
 
-  #target({ local, organize }: Access, op: Operation, requested: unknown) {
+  #target({ local, organize }: Access, op: Operation, { id: requested, todo }: Body) {
     if (requested === undefined) {
+      // The ID of a todo names its goal as well, so a topic of several goals needs no other to complete one.
+      const held = op === 'done' && typeof todo === 'string' ? this.#store.goalOfTodo(todo) : undefined;
+      if (held && (organize || local.includes(held))) return held;
       if (local.length === 1 && !restricted.includes(op)) return local[0];
       if (!local.length) throw Error('这个话题没有任务，请先用 norn goal new，整理时用 --id 指定任务');
       const choices = local.map((id) => this.#store.read(id).name + '（' + id + '）');
@@ -210,7 +213,7 @@ export class AgentGoals {
     if (op === 'list') return { goals: show(this.#store.list(b.all === true)) };
     if (op === 'new') return { goals: show([this.#create(access, b)]) };
     if (op === 'show' && b.id === undefined) return { goals: show(access.local) };
-    const id = this.#target(access, op, b.id);
+    const id = this.#target(access, op, b);
     const note = this.#apply(access, id, op, b);
     return { goals: show([id]), ...(note && { note }) };
   }

@@ -71,7 +71,8 @@ norn task refs
 - 根消息和需求群里开的话题同样走机器人发根消息，发不出时返回 `bot_cannot_post` 的同一类原因。
 - 之后的状态和接管卡片选择后一样：会话层接管这个 Agent（外部回答设置打开），话题标题是 Agent 给的标题，话题里有同样的接管说明和最近一条回复。
 - 记为接管来的话题：`adopted` 有 Agent 类型，话题另记下 Agent 当时的对话 ID（`conversation`），没有卡片。
-- 同一台机器、同一类型、同一会话的更早的话题的任务还开着时，延续它。
+- 同一段对话之前在这个聊天里有过话题、那个话题已经结束时，接回原来的话题：不发根消息，标题仍是原来的，`--title` 不起作用。规则和 `/adopt` 一样，见 [话题](topics.md) 的「重新接管同一段对话」。
+- 更早的话题接不回来（在别的聊天里、根消息被撤回），而它的任务还开着时，新话题延续那个任务。
 - `/release` 同样结束话题而 Agent 继续运行。
 
 聊天名称要和列表里的完全一致，是防止发到错的群的核对。以下情况都拒绝，并写明 Agent 该怎么办：
@@ -208,7 +209,8 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 - 状态 `state`：`starting`（会话还没开好）、`open`、`failed`（会话开好之前失败了，原因在 `error`）、`closed`；
 - `askers`：每条还没有结果的输入是谁交的，按输入 ID 记；`lastInputAt`：最近一次交给它输入的时间；
 - 会话不在以后读对话和管理台显示要用的：Agent 类型、机器、对话 ID 和会话最近一次的报告 `report`；
-- `releasing`：工作目录在等删除；创建和结束的时间。
+- `releasing`：工作目录在等删除；创建和结束的时间；
+- `forOwners`：等它的一方已经不在、要由机器人私聊告诉所有者的结果，所有者收到后去掉（见「Agent 交办一件事」的「交办方已经不在时」）。
 
 请求的文字只在会话收下它之前留在记录上（`text`）。记录放在状态文件里，不删除：管理台要读得到以前的后台会话。
 
@@ -337,6 +339,7 @@ Agent 要把一件事交给新的 Agent 另外做时，`norn task open` 在 `--c
 
 - 提请求的会话已经结束（它的话题结束了、后台会话结束了）时，会话层不交，订阅在两个会话中任何一个结束时取消，记一条日志；话题结束时提请求的会话订阅的 `turn.ended` 一起结束。话题的会话再开一个新的时（见 [话题](topics.md) 的「继续做」），话题记着的订阅者再订阅一次，已经不在的丢掉。
 - 提请求的话题的 Agent 空闲 2 小时后被会话层关掉不要紧：交回的东西是它的会话的输入，在收件箱里等，会话层重新启动它的 Agent 再交给它（见 [话题](topics.md) 的「空闲的 Agent 退出」）。提请求的话题不用为了等结果一直开着。
+- 提请求的是接管来的话题、它的 Agent 退出了时，结果留在话题里，等所有者在同一个聊天里重新接管同一段对话时交给 Agent，不转给别的话题（见 [话题](topics.md) 的「重新接管同一段对话」）。接回以后话题 ID 不变，Agent 照样能追加要求、接着问。
 - 提请求的是私聊的常驻 Agent 时，交回的东西同样是它的会话的输入（见 [常驻 Agent](resident.md)）。它的会话关掉（配置变了、私聊关了常驻）以后，交不到。
 
 ### 接着问
@@ -417,7 +420,7 @@ SQLite 的读取是同步的，读的时候控制面不处理别的事，所以�
 
 **输入不指定消费方。** 交办的输入（第一条和之后每次 `delegate --topic`）都不带 `replyTo`，所以会话层找不到它们的消费方；子会话也没有默认消费方，所以子 Agent 为它请帮手、帮手的结果回来以后写的轮次也不交给交办方（见 [会话层](sessions.md) 的「会话的默认消费方」）。会话层不知道交办：它只是照常处理一条没有消费方的输入。交办方怎样拿到汇报和故障，由后台会话插件自己从会话的事件里读出来，交给记录上的交办方。
 
-**交办方收到什么。** 后台会话插件以 `ask-<ID>` 订阅子会话的 `turn.ended`、`failed`、`closed`、`ended`、`stuck` 和 `request.opened`，按下表交给交办方。除上游错误通知外，交给交办方的输入 ID 是 `delegated:<后台会话 ID>:<事件的游标>`，一个事件只交一次，控制面在交的前后重启也一样：要改的记录先落盘，再交；交给会话的输入会话层按 ID 只收一次，交给话题的话题在 `carry` 里按 ID 只记一次。
+**交办方收到什么。** 后台会话插件以 `ask-<ID>` 订阅子会话的 `turn.ended`、`failed`、`closed`、`ended`、`stuck` 和 `request.opened`，按下表交给交办方。除上游错误通知外，交给交办方的输入 ID 是 `delegated:<后台会话 ID>:<事件的游标>`，一个事件只交一次，控制面在交的前后重启也一样：交到了才把「还欠汇报」清掉，在这之前停下，重启后用同一个 ID 再交一次；交给会话的输入会话层按 ID 只收一次，交给话题的话题按 ID 只记一次。
 
 | 子会话里发生的事 | 交办方收到的 |
 | --- | --- |
@@ -436,7 +439,9 @@ SQLite 的读取是同步的，读的时候控制面不处理别的事，所以�
 
 交办方是话题时，经 `Topics.handOff` 交给话题，话题转交给它当时的会话（见 [话题](topics.md) 的「交给话题的东西」），**线程里不加任何一行**：所有者看到的是话题的 Agent 收到汇报以后写的回复。交办方是后台会话时，作为一条输入写进它的会话。汇报是一条没有消费方的输入，它收到汇报以后写的结论交给它自己的会话的默认消费方：话题请后台会话 A 做事，A 交办给 B，B 的汇报让 A 写出的结论回到话题，因为话题是 A 的默认消费方。
 
-**汇报什么时候交出。** 子会话报 `ended` 时，插件把汇报记在 `delegation.report` 上，到这一轮结束（`turn.ended`）时用 `Sessions.finalReply` 取这一轮的最终回复，一起交出，然后清掉 `report`、把 `owed` 记为 false。这一轮以 Agent 退出（`failed`，`exited`）或者会话结束（`failed`，`closed`，或 `closed`）收尾时，在那时交出。
+**汇报什么时候交出。** 子会话报 `ended` 时，插件把汇报记在 `delegation.report` 上，到这一轮结束（`turn.ended`）时用 `Sessions.finalReply` 取这一轮的最终回复，一起交出，交办方收下之后才清掉 `report`、把 `owed` 记为 false。这一轮以 Agent 退出（`failed`，`exited`）或者会话结束（`failed`，`closed`，或 `closed`）收尾时，在那时交出。
+
+**交办方已经不在时。** 交办方的话题随聊天解除绑定被移除、或者交办方的后台会话已经结束时，汇报和故障通知没有 Agent 能收。以前只记一行日志，所有者不知道事情做完了。现在 Bridge 把这段文字记在后台会话上（`forOwners`），由机器人私聊告诉所有者：「一条后台会话的结果没有交出去，等它的会话已经不在了：」，换行接原文。飞书没有收下时 1 分钟后再试，之后每次等待加倍，最长 1 小时，控制面重启后接着试。每条结果带固定的去重键，飞书已经收下、控制面没等到回答就停了时，重启后再发，所有者也只看到一条；飞书的去重只管 1 小时，控制面停得比这更久时可能看到两条。提请求的一方不在了、而请求没能启动时（见上面的「后台会话」）也这样告诉所有者。交办方是接管来的话题、只是 Agent 退出了的，不算不在：汇报留在它的话题里，重新接管同一段对话时交给它（见 [话题](topics.md) 的「重新接管同一段对话」）。
 
 **问交办方。** 子 Agent 需要交办方拍板时用现有的 `norn task ask --topic <交办方 ID>`。`ask --topic` 本来不让后台会话里的 Agent 给没问过的话题或后台会话发消息（见上面的「接着问」），交办方是例外：`AgentTasks.continueAsked` 看到调用方是一个交办的后台会话、目标正是它的交办方（话题，或者后台会话）时放行。消息带的标记是「[你交办的会话「<标题>」（ID <后台会话 ID>）的 Agent]」，这条消息的结果照 `ask --topic` 交给子 Agent：交办方的回复作为一条输入回到子会话。交办方是话题时，机器人照 `ask --topic` 在线程里发「Agent 的消息」卡片，这是要交办方（往往是所有者）做决定的事。
 
@@ -603,7 +608,7 @@ Agent 开始负责一个外部对象时，例如它开了一个合并请求、�
 ## 实现
 
 - `tasks/agent-tasks.ts` 的 `AgentTasks` 处理 `norn task` 的操作（`end`、`chats`、`bind`、`open`、`list`、`targets`、`ask`、`continue`、`agents`、`history`、`waiting`）；`ref`、`unref` 和 `refs` 由 `tasks/agent-refs.ts` 的 `AgentRefs` 自己登记和处理（见上面的「跟进外部对象：挂在任务上的链接」）；`agents` 和 `history` 交给 `tasks/agent-history.ts` 的 `AgentHistory`（调用方检查、ID 的解析、列表和对话的读取都在那里），`waiting` 交给 `tasks/waiting.ts` 的 `Waiting`（见上面），不写 `--chat` 的 `ask` 和发给后台会话的 `continue` 交给 `asks/asks.ts` 的 `Asks`（见上面的「后台会话」）。服务端把它接在 `/api/state` 用的同一份最近一次的 Agent 列表和客户端的 `readTranscript` 上。
-- **绑定（`bind`）**：`norn task bind` 经客户端的 `tasks` 请求到 `AgentTasks.bind`（操作名是请求里的字符串）：按名称找绑定。调用的 Agent 是自动化任务运行的 Agent 时，话题接管运行的会话和工作目录（`Schedules.handOver` 和 `Topics.takeOver`，见上面的「Agent 自己绑定」）；否则 `topics/adoption.ts` 的 `Adoption.bind` 读一次运行时的 Agent 列表，核对这个 Agent 没有被会话持有、是有类型的 Agent 而且上报了会话 ID，在内存里记下正在接管它（两个 `bind` 同时绑定一个 Agent 时只有一个成功），让机器人发根消息（发不出时什么也不留下，拒绝），再创建话题，用 `Sessions.open` 的 `adopt` 接管这个 Agent，这一步和 `/adopt` 的选择共用（见 [话题](topics.md) 的「接管的实现」）。根消息卡片（`feishu/topic-cards.ts`）不带所有者的名字，因为控制面不知道所有者的名字。`open`、`ask --chat` 的根消息和 `ask --topic` 的消息也由同一个模块画，和定时任务卡片共用 `feishu/card-layout.ts` 的排版。
+- **绑定（`bind`）**：`norn task bind` 经客户端的 `tasks` 请求到 `AgentTasks.bind`（操作名是请求里的字符串）：按名称找绑定。调用的 Agent 是自动化任务运行的 Agent 时，话题接管运行的会话和工作目录（`Schedules.handOver` 和 `Topics.takeOver`，见上面的「Agent 自己绑定」）；否则 `topics/adoption.ts` 的 `Adoption.bind` 读一次运行时的 Agent 列表，核对这个 Agent 没有被会话持有、是有类型的 Agent 而且上报了会话 ID，在内存里记下正在接管它（两个 `bind` 同时绑定一个 Agent 时只有一个成功）。同一段对话在这个聊天里有能接回的话题时接回它；没有时让机器人发根消息（发不出时什么也不留下，拒绝），再创建话题，用 `Sessions.open` 的 `adopt` 接管这个 Agent，这一步和 `/adopt` 的选择共用（见 [话题](topics.md) 的「接管的实现」）。根消息卡片（`feishu/topic-cards.ts`）不带所有者的名字，因为控制面不知道所有者的名字。`open`、`ask --chat` 的根消息和 `ask --topic` 的消息也由同一个模块画，和定时任务卡片共用 `feishu/card-layout.ts` 的排版。
 - **根会话和关系图**：哪个会话因为哪个会话才有，由 `tasks/graph.ts` 从话题、后台会话和自动化任务的记录推出来，它只读输入、不碰存储。`tasks/session-graph.ts` 的 `SessionGraph` 向各插件取输入（`TopicViews.graphFacts`、`Asks.graphFacts`、`Schedules.consoleList`），每次请求从头算一遍，不缓存也不落盘。节点挂在哪里只看记录、不看会话的状态，所以只要根的时候（`SessionGraph.rootKeys`，给 `GET /api/pending` 用）只取各插件的 `graphLinks`，不读会话；两种读法用的是同一个 `places`。话题的最近活动和任务状态用任务核心的 `Tasks.lastRecordTimes` 和 `Tasks.list` 一次读完，话题和后台会话的会话状态用会话层的 `Sessions.standings`（话题经 `Topics.statusesOf`）一次读完，不逐个查：打开着的页面每 10 秒取一次，几百个会话逐个查，每次要占住控制面的主线程几十毫秒。节点上机器和 Agent 的名字、机器是不是断开了（`offline`），由 `TopicViews.graphFacts` 和 `Asks.graphFacts` 用 `capabilities/agent-configs.ts` 的 `whereItRunsNow` 给出，客户端连没连上来自 `Clients.online`；`tasks/graph.ts` 只照抄这些事实，不读机器的状态。
 - 按引用找 Agent：`norn task bind` 按引用找 Agent，隐藏的 Agent 也可以绑定自己（接管的卡片只列不在隐藏工作区里的条目，见 [话题](topics.md)）。
 - **调用方是谁**：Agent 运行 `norn task`、`norn goal`、`norn message`、`norn schedule`、`norn knowledge`、`norn skill` 和 `norn call` 时，命令只把定位信息交给本机客户端。客户端独立调用运行时的 `caller`，将确认的进程 ID 或未受管的 Agent 引用随命令发给控制面。控制面从连接确定机器，忽略正文中的身份。识别超时、进程已失效或身份冲突时拒绝命令。普通终端或其他 Herdr session 仍可无调用方查询 `agents` 和 `history`。每条命令都登记在能力层的命令登记处（`capabilities/commands.ts` 的 `Commands`）：各模块用 `register(种类, 操作, { needs, words, run })` 登记自己的命令，`words` 是 Agent 运行它时敲的词（例如 `norn task`），共同的拒绝用它称呼命令；链接上七种命令请求（`tasks`、`goals`、`messages`、`schedules`、`skills`、`knowledge`、`services`）都交给 `Commands.run(机器, 种类, 操作, 内容, 调用方身份)`。`run` 先找命令，找不到回答「未知的操作：<操作>」；再按命令要的调用方（`needs`）检查，每一级都包括前一级：`nothing` 什么都不要，Bridge 断开了桥接的机器也能用，只有 `norn call`（服务能做什么由提供它的机器的配置限定）；`machine` 要 Bridge 在用的机器，`norn skill` 的读和 `norn task agents`、`history`（允许没有 Agent 的普通终端）；`agent` 要有 Agent 的引用、不要求会话持有它，`norn task chats`、`bind`、`open` 和 `targets`；`session` 要有会话持有这个 Agent，其余的命令都是。调用方经会话层的 `Sessions.caller(机器, 进程 ID)` 认出：持有这个 Agent 的会话和它的标签（会话结束、Agent 还没关掉时也算）。未受管的 Agent 由机器直接标识（见 [会话层](sessions.md) 的「命令的调用方」）。所有命令共同的拒绝只在登记处写一次：请求没有引用时「缺少 Agent 的引用：norn <命令> 要由运行时里的 Agent 运行」，机器断开了桥接时「Bridge 已断开机器 <机器名> 的桥接」，要会话的命令遇到没有会话持有的 Agent 时「这个 Agent 不属于 Bridge 的任何会话：norn <命令> 要由会话里的 Agent 运行」。能力层不知道上面有哪些插件，这些拒绝只说出了什么问题，不列会话的种类，也不说下一步怎么做：在终端里的 Agent 先绑定话题、`norn task end` 被拒绝时跳过，写在各命令的 `--help` 和 norn skill 里。插件按会话的标签认自己的会话，各自公开查询：`Topics.topicOf`（打开着的话题）、`Schedules.runOf`（哪个任务的第几次运行）、`ApiRuns.holds`、`Asks.holds` 和 `askOf`；回答每次调用时从会话现推，不另存一份，所以不会和记录对不上。`norn task bind` 把自动化任务运行的会话交给话题时，会话换了标签（`Sessions.configure`），Agent 从这一刻起属于话题。插件对别的模块登记的命令有自己的规则时，用 `Commands.guard` 加一条检查，登记处在命令之前跑，检查回答拒绝的说法就拒绝：话题拒绝已经属于话题的 Agent 用 `bind`，拒绝常驻 Agent 用 `end` 和 `ref`；接口运行和后台会话拒绝自己的 Agent 用 `bind`；后台会话拒绝自己的 Agent 用 `norn message` 和 `norn schedule`。要分清几种调用方的命令（`end`、`bind`、`agents`、`history`、`waiting`、`ask --topic`、`norn goal`、`norn knowledge`）依次问这些插件的查询，只读这些公开的查询交回的东西，不自己去状态里找别的插件的记录：话题和后台会话的聊天经 `Topics.chats`（`topics/chats.ts`，交回整条绑定，`bind`、`open` 和 `ask` 读其中的应用、聊天、名称、默认项目和固定的配置；`waiting` 也用它判断一个话题能不能列出），话题跟着谁经 `Topics.followsReplies`，别的 Agent 的消息能不能交给一个话题、由哪个应用发到哪个聊天经 `Topics.receiving`，`agents` 里话题的说明和 `history` 读话题对话的地方经 `Topics.described` 和 `Topics.transcriptOf`；`norn knowledge` 写入时自动记下的项目、聊天和来源由持有调用方的插件回答：话题经 `Topics.placeOf`，自动化任务的运行经 `Schedules.runPlaceOf`，后台会话经 `Asks.placeOf`。接口运行的 Agent 被认出来，但除了不需要话题的操作（`chats`、`targets`、写了 `--chat` 的 `open`、`agents`、`history`）都被拒绝，提示文字和以前一样；`bind` 拒绝（见上面「Agent 自己绑定」）。

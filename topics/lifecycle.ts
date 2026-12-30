@@ -124,7 +124,7 @@ export class Lifecycle {
   async #settle(t: Topic) {
     try {
       await this.#topics.readSession(t, t.session!);
-      await this.#handOn(t, t.session!);
+      await this.handOn(t, t.session!);
       const state = await this.#deps.sessions.get(t.session!);
       const waiting = new Set([...state.current, ...state.queued]);
       await this.#topics.requestCards.expireStale(t);
@@ -144,7 +144,7 @@ export class Lifecycle {
   // In the queue of topic t, whose session is session and open: who follows the topic follows the session (see subscribeFollowers), the
   // messages that waited go to the session in order (see flush), and so does what was handed to the agent while the topic had no open
   // session (see Topics.giveCarried).
-  async #handOn(t: Topic, session: string) {
+  async handOn(t: Topic, session: string) {
     await this.#subscribeFollowers(t, session);
     await this.flush(t);
     await this.#topics.giveCarried(t);
@@ -258,7 +258,7 @@ export class Lifecycle {
   // was: the topic takes it rather than opening another (see leftOpen). The first session of a topic has the id of the topic; when a session
   // that is not the topic's has that id, the topic opens one with an id of its own.
   async openSession(t: Topic, spec: SessionSpec) {
-    const left = await this.#leftOpen(t);
+    const left = await this.leftOpen(t);
     if (left) return left;
     const consumers = await this.#consumersOf(t);
     if (t.session) return (await this.#deps.sessions.open(spec, { consumers })).session;
@@ -270,8 +270,8 @@ export class Lifecycle {
     }
   }
 
-  // The latest open session labelled as topic t's, or nothing (see openSession).
-  async #leftOpen(t: Topic) {
+  // The latest open session labelled as topic t's, or nothing (see openSession, and Adoption for one that a takeover opened).
+  async leftOpen(t: Topic) {
     const open = await this.#deps.sessions.list({ labels: topicLabels(t.id), open: true });
     return open.at(-1)?.session;
   }
@@ -329,7 +329,7 @@ export class Lifecycle {
     const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
     const configNote = config ? `，${chosenConfigText(config, routed?.choice)}` : '';
     this.#store.log('Agent 会话', `${b.name}：已启动 ${agentNameOf(t)}${configNote}`);
-    await this.#handOn(t, session);
+    await this.handOn(t, session);
   }
 
   // Has those that follow topic t follow session, its session (see Topic.subscribers), as a session that the topic opens has them from its
@@ -674,9 +674,11 @@ export class Lifecycle {
   // with it: its branch name is free again unless the machine kept the branch (see AgentSpecs.releaseWorkspace). What cannot be done now, as
   // on a machine that is offline, is tried again (see tick and sweep); a release that waits for its machine to be enabled and online is no
   // failure, and is not logged as one. A topic whose start runs now is left to the next tick: the start may be preparing the workspace, and
-  // it closes what it opened once it sees the topic going (see start, and ResidentSessions.starting for the resident). Never rejects.
+  // it closes what it opened once it sees the topic going (see start, and ResidentSessions.starting for the resident); one that is taking an
+  // agent over is cleaned up once the takeover let the agent go again (see Adoption). Never rejects.
   async cleanUp(t: Topic) {
     if (this.#cleaning.has(t.id) || this.#starting.has(t.id) || this.#topics.residentSessions.starting(t)) return;
+    if (t.takeover && !t.takeover.taken) return;
     this.#cleaning.add(t.id);
     try {
       if (t.session && t.state === 'open') {

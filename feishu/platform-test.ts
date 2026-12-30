@@ -398,6 +398,36 @@ test('a reply that carries a uuid asks Feishu to post one message for every requ
     f.close();
   }
 });
+test('a message to a chat or to a person that carries a uuid asks Feishu to send one message for every request with it', async () => {
+  const f = platformFixture(),
+    requests: ApiRequest[] = [];
+  try {
+    f.platforms.runtime.set(
+      'a',
+      runtimeOf({
+        getConnectionStatus: () => ({ state: 'connected' }),
+        rawClient: {
+          request: async (o: ApiRequest) => {
+            requests.push(o);
+            return { code: 0, data: { message_id: 'om_s' + requests.length } };
+          },
+        },
+      }),
+    );
+    const card = { schema: '2.0' };
+    assert.equal(await f.platforms.send(allowed, 'oc_1', { card }, { uuid: 'n-1' }), 'om_s1');
+    assert.equal(await f.platforms.send(allowed, 'ou_1', { card }, { uuid: 'n-2' }), 'om_s2');
+    const sent = (receiveIdType: string, to: string, uuid: string) => ({
+      method: 'POST',
+      url: '/open-apis/im/v1/messages',
+      params: { receive_id_type: receiveIdType },
+      data: { receive_id: to, msg_type: 'interactive', content: JSON.stringify(card), uuid },
+    });
+    assert.deepEqual(requests, [sent('chat_id', 'oc_1', 'n-1'), sent('open_id', 'ou_1', 'n-2')]);
+  } finally {
+    f.close();
+  }
+});
 test('a call to Feishu that was not answered in time, could not reach it or found it busy may pass when made again; one that Feishu refused may not', () => {
   const failed = (fields: object) => Object.assign(Error('x'), fields);
   for (const e of [
