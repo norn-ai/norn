@@ -3,6 +3,7 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { OfficialIds } from './official-ids.ts';
 import { draftsOf } from './context.ts';
 import { coded } from '../testing/fixtures.ts';
@@ -560,16 +561,97 @@ test('the id of a chat is the one that the channel gives with the draft, and non
   );
   assert.equal(f.channel.seen.length, 3);
 });
-test('while nobody knows whose ids a draft holds, right after Bridge started, nothing is matched, and a card from before is good again afterwards', async (t) => {
+// What the web page shows of the first draft that waits.
+const listedDraft = async (f: Fixture) => (await f.running.messages.waitingDrafts()).items[0];
+const sunToo = { text: '@孙七 看', mentions: [{ id: 'u-sun', name: '孙七' }] };
+test('a draft shows and sends the same whether or not the channel is back after a restart, also without a login', async (t) => {
+  for (const logins of [undefined, []])
+    for (const back of [true, false]) {
+      const f = fixture(t, { logins });
+      f.message('m1');
+      await f.attach('m1');
+      const id = await f.draft('reply', { messageId: 'm1', ...sunToo });
+      const shown = await listedDraft(f);
+      assert.equal(shown.replyTo?.text, '原消息');
+      assert.match(shown.notes!.at(-1)!, logins ? /^回复会 @ 赵六$/ : /^会 @ 赵六、孙七$/);
+      const card = newest(f);
+      f.channel.name = null;
+      await f.restart();
+      assert.deepEqual(await listedDraft(f), shown);
+      if (back) f.channel.name = 'fake-chat';
+      assert.deepEqual(await listedDraft(f), shown);
+      if (back) assert.equal(await f.clickSend(card), '正在发送');
+      else await f.running.messages.decide(id, { action: 'send', version: shown.version });
+      const { params } = f.channel.asked.at(-1)!;
+      if (logins) assert.deepEqual([params.messageId, params.text], ['m1', agentPrefix + sunToo.text]);
+      else assert.deepEqual([f.feishu.seen[0].replyTo, f.feishu.contents()], ['om_m1', ['<ou_a_zhao> <ou_a_sun> 看']]);
+      nothingBy(f, logins ? 'official' : 'channel');
+    }
+});
+test('the ids of a draft are never taken for those of another channel that came since', async (t) => {
+  for (const logins of [undefined, []]) {
+    const f = fixture(t, { logins });
+    const original = f.message('m1');
+    await f.attach('m1');
+    const id = await f.draft('reply', { messageId: 'm1', ...sunToo });
+    const shown = await listedDraft(f);
+    // For the other channel the same ids are of another message and of other people, and that message is a source of the topic too.
+    f.running.ids.record({ app: 'cli_a', channel: 'other-chat' }, [
+      { kind: 'message', id: 'm1', official: 'om_other', foundBy: 'time' },
+      { kind: 'user', id: 'u-sun', official: 'ou_a_zhao', foundBy: 'sender' },
+    ]);
+    f.channel.name = 'other-chat';
+    f.channel.messages.m1 = { ...original, text: '别的消息', sender: { id: 'u-zhao', name: '王芳' } };
+    await f.attach('m1');
+    const now = await listedDraft(f);
+    assert.deepEqual(now.replyTo, shown.replyTo);
+    if (logins) {
+      // Without a login nothing is new: the channel that is there gets what it always got.
+      assert.deepEqual(now, shown);
+      assert.equal(await f.send(id), undefined);
+      assert.equal(f.receipt(id).notOfficial, undefined);
+      continue;
+    }
+    assert.deepEqual(now.notes, [
+      '发送走所有者通道：起草以后换了所有者通道，不能核对消息和人的官方 ID',
+      '回复会 @ 赵六',
+    ]);
+    const stale = f.running.messages.decide(id, { action: 'send', version: shown.version });
+    await assert.rejects(stale, { code: 'changed' });
+    await sendThroughChannel(f, id, /换了所有者通道/);
+    assert.deepEqual([f.feishu.steps, f.channel.seen], [[], [agentPrefix + sunToo.text]]);
+    assert.match(f.card(), /回复 @ 了 赵六/);
+  }
+});
+test('the channel that a draft was made with is told to no machine', async (t) => {
+  const f = fixture(t, { logins: [] });
+  f.message('m1');
+  await f.attach('m1');
+  const { delivery: reply } = await f.ask('reply', { messageId: 'm1', text: '正文', attachments: files });
+  const { delivery: sent } = await f.ask('send', { chatId: 'chat-1', text: '正文' });
+  const { delivery: dropped } = await f.ask('withdraw', { draftId: sent.id });
+  await f.send(reply.id);
+  assert.equal(f.channel.seen.length, 3);
+  assert.doesNotMatch(JSON.stringify([reply, sent, dropped, f.channel.asked]), /fake-chat/);
+});
+// A draft of a release that did not keep the channel.
+function withoutChannel(f: Fixture, id: string) {
+  const db = new DatabaseSync(path.join(f.dir, 'tasks.db'));
+  db.prepare("update deliveries set target=json_remove(target,'$.to.channel') where id=?").run(id);
+  db.close();
+}
+test('a draft that does not say whose ids it holds is not matched right after Bridge started, and its card is good again afterwards', async (t) => {
   const f = fixture(t);
   // The person whom the group calls 孙七 is somebody else for the channel than the one whom the draft mentions.
   f.running.ids.record({ app: 'cli_a', channel: 'fake-chat' }, [
     { kind: 'user', id: 'u-other', official: 'ou_a_sun', foundBy: 'sender' },
   ]);
-  const id = await f.draft('send', { text: '@孙七 看', mentions: [{ id: 'u-sun', name: '孙七' }] });
+  const id = await f.draft('send', sunToo);
   f.message('m1');
   await f.attach('m1');
   const reply = await f.draft('reply', { messageId: 'm1' });
+  for (const old of [id, reply]) withoutChannel(f, old);
+  assert.equal(await f.clickSend(newest(f)), outdated);
   const card = newest(f);
   f.channel.name = null;
   await f.restart();
@@ -1261,6 +1343,8 @@ test('a draft stays on the way that it began, whatever changes before it is sent
   assert.doesNotMatch(f.card(), /【Agent 消息】/);
   nothingBy(f, 'channel');
   f.saveLogins([login(appA)]);
+  // What is left needs none of the ids of the channel, so another one makes no difference.
+  f.channel.name = 'other-chat';
   await f.restart();
   assert.equal(await f.send(id), undefined);
   assert.deepEqual(f.feishu.contents(), ['正文', 'image_key', 'file_key']);

@@ -1,5 +1,5 @@
 import type { App } from '../feishu/contracts.ts';
-import { senderToMention } from '../feishu/outbound-cards.ts';
+import { channelOf, senderToMention } from '../feishu/outbound-cards.ts';
 import type { Address, Body } from '../feishu/outbound-cards.ts';
 import { isId } from '../feishu/owner-messages.ts';
 import type { OfficialMessage, OwnerMessages, Place, Somebody } from '../feishu/owner-messages.ts';
@@ -27,7 +27,7 @@ export class OfficialLookup {
   readonly #channel: () => string | null;
   readonly #messages: OwnerMessages;
   readonly #log: (text: string) => void;
-  // channel() is the name of the owner channel, whose ids the drafts hold.
+  // channel() is the name of the owner channel that is there, or was last, and null when none came since Bridge started.
   constructor(deps: {
     ids: OfficialIds;
     channel: () => string | null;
@@ -39,26 +39,29 @@ export class OfficialLookup {
     this.#messages = deps.messages;
     this.#log = deps.log;
   }
-  #source(app: App): Source {
-    // A draft whose ids matter is not asked for while the channel has no name (see missing).
-    return { app: app.appId, channel: this.#channel() ?? '' };
+  // Whose ids a draft holds. One whose ids matter is not asked for while its channel has no name (see missing).
+  #source({ app, to }: Wanted): Source {
+    return { app: app.appId, channel: channelOf(to, this.#channel()) ?? '' };
   }
-  #known(app: App, kind: Realm['kind'], id: string) {
-    return this.#ids.of({ ...this.#source(app), kind }, id);
+  #known(wanted: Wanted, kind: Realm['kind'], id: string) {
+    return this.#ids.of({ ...this.#source(wanted), kind }, id);
   }
   // The quoted message of a draft into a thread, when it is known and so is its sender, if they are to be mentioned. Then nothing has to be
   // looked for in the thread.
   #knownInThread(wanted: Wanted) {
-    const { app, to } = wanted;
     const sender = senderToMention(wanted);
-    if (sender && !this.#known(app, 'user', sender.id)) return undefined;
-    return this.#known(app, 'message', to.replyTo!);
+    if (sender && !this.#known(wanted, 'user', sender.id)) return undefined;
+    return this.#known(wanted, 'message', wanted.to.replyTo!);
   }
   // What is missing of what the channel has to tell for a draft, which can be said without asking Feishu.
   missing(wanted: Wanted): string | undefined {
     const { to, body, quoted } = wanted;
-    // Until a client named the channel after Bridge started, nothing tells what the ids of the draft were found to be, or belie.
-    if ((to.replyTo || body.mentions.length) && this.#channel() === null)
+    // The owner uses another channel by now, and what is found for the ids of the one before would go on to count for them.
+    const current = this.#channel();
+    if (to.channel && current && current !== to.channel) return '起草以后换了所有者通道，不能核对消息和人的官方 ID';
+    // Until a client named the channel after Bridge started, nothing tells what the ids of a draft that does not say whose they are were found
+    // to be, or belie.
+    if ((to.replyTo || body.mentions.length) && !channelOf(to, current))
       return '所有者通道还没有连上，不能核对消息和人的官方 ID';
     // The channel gives it with every draft: another one, or one from before, is that of another chat.
     if (!isId(to.openChatId, 'oc')) return '所有者通道没有给出这个聊天的官方 ID';
@@ -68,14 +71,14 @@ export class OfficialLookup {
   }
   // Everything that the draft needs, for a reply sent by the account with that open_id. A draft for which something is missing is not asked for.
   async find(wanted: Wanted, account: string, signal: AbortSignal): Promise<Targets> {
-    const { app, to } = wanted;
+    const { to } = wanted;
     const chatId = to.openChatId!;
     const replyTo = to.replyTo && (await this.#quotedMessage(wanted, account, signal));
     const people = await this.#people(wanted, chatId, signal);
     const place = { chatId, ...(replyTo && { replyTo }), ...(to.thread && { thread: true as const }) };
     const sender = senderToMention(wanted);
     if (!sender) return { place, people };
-    const openId = this.#known(app, 'user', sender.id);
+    const openId = this.#known(wanted, 'user', sender.id);
     if (!openId) throw Error(noSender);
     // The card says that the reply mentions them, as the channel does not tell whose message it is.
     if (openId === account) throw Error('被引用的消息是登录的账号自己发的，不能 @ 自己');
@@ -84,14 +87,14 @@ export class OfficialLookup {
   // The id of the message that the draft quotes. What tells which message it is, and who sent it, is kept only once all of it agrees; when it
   // does not, nothing that is known of any of it can be trusted, and the next draft finds everything out again.
   async #quotedMessage(wanted: Wanted, account: string, signal: AbortSignal): Promise<string> {
-    const { app, to } = wanted;
+    const { to } = wanted;
     const quoted = wanted.quoted!;
     const { sender, root } = quoted;
     const found: Found[] = [];
     try {
       const known = to.thread ? this.#knownInThread(wanted) : undefined;
       if (known) {
-        checkOwner(quoted, this.#known(app, 'user', sender.id), account);
+        checkOwner(quoted, this.#known(wanted, 'user', sender.id), account);
         return known;
       }
       const { messageId, senderId } = await (to.thread
@@ -100,14 +103,14 @@ export class OfficialLookup {
       found.push({ kind: 'message', id: quoted.messageId, official: messageId, foundBy: 'time' });
       if (senderId) found.push({ kind: 'user', id: sender.id, official: senderId, foundBy: 'sender' });
       // Whom Feishu knows as a person it names, so a message that does not name the known person who sent this one may be another.
-      else if (this.#known(app, 'user', sender.id)) throw new Contradiction(noSender);
+      else if (this.#known(wanted, 'user', sender.id)) throw new Contradiction(noSender);
       checkOwner(quoted, senderId, account);
-      if (!this.#ids.record(this.#source(app), found))
+      if (!this.#ids.record(this.#source(wanted), found))
         throw new Contradiction('被引用的消息或者它的发送人的官方 ID 和以前查到的不一致');
       return messageId;
     } catch (e) {
       if (e instanceof Contradiction) {
-        this.#ids.forget(this.#source(app), [
+        this.#ids.forget(this.#source(wanted), [
           ...found,
           { kind: 'message', id: quoted.messageId },
           { kind: 'user', id: sender.id },
@@ -154,7 +157,7 @@ export class OfficialLookup {
     const people: Somebody[] = [];
     let members: Somebody[] | undefined;
     for (const { id, name } of body.mentions) {
-      const known = this.#known(app, 'user', id);
+      const known = this.#known(wanted, 'user', id);
       if (known) {
         people.push({ id: known, name });
         continue;
@@ -163,7 +166,7 @@ export class OfficialLookup {
       const named = members.filter((m) => m.name === name);
       if (named.length > 1) throw Error(`群成员里有不止一位 ${name}`);
       // Somebody whom the channel is known to call otherwise only has the same name.
-      const other = named[0] && this.#ids.channelId({ ...this.#source(app), kind: 'user' }, named[0].id);
+      const other = named[0] && this.#ids.channelId({ ...this.#source(wanted), kind: 'user' }, named[0].id);
       if (!named[0] || other) throw Error(`群成员里没有找到 ${name}`);
       people.push(named[0]);
     }

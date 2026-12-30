@@ -1,6 +1,6 @@
 // Random sequences of what can happen to one draft, checked after every step against what its owner saw. The other tests pin down single
 // cases (see official-send-test.ts); this one looks for the cases between them: an old card that is clicked, a text that is changed back, a
-// login that changes, a request without an answer, a restart, in any order and also two at once.
+// login that changes, a request without an answer, a restart, another owner channel, in any order and also two at once.
 //
 // The sequences come from fixed seeds, so a run repeats. SEND_MODEL_SEEDS=1-5000 runs other seeds than the usual ones. A failure names its
 // seed and the shortest sequence that still fails.
@@ -49,6 +49,8 @@ const logins = {
   none: undefined,
 };
 type LoginName = keyof typeof logins;
+// The channel that the draft is made with, and one for which its ids are of others.
+const channels = ['fake-chat', 'other-chat'] as const;
 
 // How the requests of one send end: well, or the one that at names does not. That is a message by its number, or what is asked for before the
 // first one.
@@ -80,7 +82,9 @@ type Op =
   | { do: 'edit'; pick: number; unversioned?: true }
   | { do: 'drop' }
   | { do: 'login'; as: LoginName }
-  | { do: 'restart' }
+  // away says that no client has named its channel yet when Bridge is back.
+  | { do: 'restart'; away?: true }
+  | { do: 'channel'; as: (typeof channels)[number] }
   | { do: 'wait'; minutes: number };
 type Sequence = { draft: number; first: LoginName; ops: Op[] };
 
@@ -127,7 +131,8 @@ function sequenceOf(seed: number): Sequence {
     if (n < 0.77) return { do: 'edit', pick: pick(), ...(chance(0.15) && { unversioned: true }) };
     if (n < 0.78) return { do: 'drop' };
     if (n < 0.88) return { do: 'login', as: someLogin() };
-    if (n < 0.92) return { do: 'restart' };
+    if (n < 0.92) return { do: 'restart', ...(chance(0.4) && { away: true }) };
+    if (n < 0.95) return { do: 'channel', as: one(channels) };
     return { do: 'wait', minutes: one([10, 50, 61]) };
   };
   const ops = Array.from({ length: 4 + below(9) }, op).filter((x) => !never || x.do !== 'login');
@@ -140,11 +145,12 @@ function sequenceOf(seed: number): Sequence {
 
 // ---- what the owner sees
 
-// A card, its form, or the page as the owner saw it: the text, how it goes out and as whom, whom it mentions beside or in the text, that and
-// whether sending again can repeat something, and what the buttons send back.
+// A card, its form, or the page as the owner saw it: the text, whether it answers a message, how it goes out and as whom, whom it mentions
+// beside or in the text, that and whether sending again can repeat something, and what the buttons send back.
 type Surface = {
   kind: 'card' | 'form' | 'page';
   text: string;
+  answers: boolean;
   prefixed: boolean;
   way: 'official' | 'channel';
   account?: string;
@@ -180,12 +186,14 @@ function cardSurface(card: object): Surface | undefined {
     ? (input.default_value as string)
     : texts.find((x) => lines.includes((prefixed ? agentPrefix : '') + x));
   assert.ok(text !== undefined, 'the card shows the text');
-  return { kind: input ? 'form' : 'card', text, prefixed, ...said(lines), send, edit: button('edit') };
+  const answers = lines.some((line) => line.includes('，引用 赵六 '));
+  return { kind: input ? 'form' : 'card', text, answers, prefixed, ...said(lines), send, edit: button('edit') };
 }
 type Item = Awaited<ReturnType<Fixture['running']['messages']['waitingDrafts']>>['items'][number];
-const pageSurface = ({ text, prefix, notes = [], failure = '', version }: Item): Surface => ({
+const pageSurface = ({ text, replyTo, prefix, notes = [], failure = '', version }: Item): Surface => ({
   kind: 'page',
   text,
+  answers: replyTo?.sender === '赵六',
   prefixed: prefix !== undefined,
   ...said([...notes, failure]),
   version,
@@ -276,6 +284,10 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
     await f.attach('m1');
   }
   const place = drafted.op === 'send' ? 'oc_1' : drafted.thread ? 'om_m1 in its thread' : 'om_m1';
+  f.running.ids.record({ app: appA.appId, channel: 'other-chat' }, [
+    { kind: 'message', id: 'm1', official: 'om_other', foundBy: 'time' },
+    { kind: 'user', id: 'u-sun', official: FakeMessageApi.openId(appA, zhao), foundBy: 'sender' },
+  ]);
   const id = await f.draft(drafted.op, {
     text: texts[0],
     mentions: drafted.mentions,
@@ -310,6 +322,7 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
   const wrong = (message: Received, { surface, text }: Cause, now: number): string | undefined => {
     if (message.way !== surface.way) return 'it went another way than the owner saw';
     if (message.account !== surface.account) return 'it went out as another account than the owner saw';
+    if (surface.answers !== (drafted.op === 'reply')) return 'the owner did not see which message it answers';
     if (message.what === 'text' && message.way === 'official') {
       const beside = message.mentioned.filter((name) => !text.includes('@' + name));
       if (message.content !== beside.map((name) => `@${name} `).join('') + text)
@@ -321,6 +334,9 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
       if (surface.kind !== 'form' && message.content.startsWith(agentPrefix) !== surface.prefixed)
         return 'the prefix is not as the owner saw it';
       if (message.mentioned.some((name) => !text.includes('@' + name))) return 'it mentions others than the owner saw';
+      // The channel mentions the sender of what a message answers by itself.
+      const told = [...surface.mentioned, surface.text, text].some((x) => x.includes('赵六'));
+      if (drafted.op === 'reply' && !told) return 'it mentions others than the owner saw';
     }
     const again = sent.some((x) => x.what === message.what && (x.what === 'text' || x.content === message.content));
     if (again && !mayRepeat(surface, message.what, text, now))
@@ -442,7 +458,10 @@ async function runOn(f: Fixture, { draft: which, first, ops }: Sequence): Promis
       await f.flush();
     } else if (op.do === 'login') {
       changeLogin(op.as);
-    } else if (op.do === 'restart') await restart();
+    } else if (op.do === 'restart') {
+      if (op.away) f.channel.name = null;
+      await restart();
+    } else if (op.do === 'channel') f.channel.name = op.as;
     else f.advance(op.minutes * 60000);
     await look();
   }
@@ -486,7 +505,7 @@ const failureOf = (sequence: Sequence) =>
 function* shorterThan({ ops, ...rest }: Sequence): Generator<Sequence> {
   for (const [i, op] of ops.entries()) {
     yield { ...rest, ops: ops.toSpliced(i, 1) };
-    for (const beside of ['also', 'login', 'cardsFail', 'hangs', 'unversioned', 'text'])
+    for (const beside of ['also', 'login', 'cardsFail', 'hangs', 'unversioned', 'text', 'away'])
       if (beside in op) yield { ...rest, ops: ops.with(i, { ...op, [beside]: undefined }) };
   }
 }
@@ -573,6 +592,22 @@ const once: Record<string, Sequence> = {
       { ...page, outcome: unanswered },
       { ...page, text: 1, outcome: { at: 'upload', end: 'refused' } },
       { ...page, outcome: well },
+    ],
+  },
+  'the page does not say what a reply answers until the channel is back after a restart': {
+    draft: 1,
+    first: 'none',
+    ops: [
+      { do: 'restart', away: true },
+      { ...page, outcome: well },
+    ],
+  },
+  'the ids of a draft are taken for those of the channel that came since': {
+    draft: 0,
+    first: 'me',
+    ops: [
+      { do: 'channel', as: 'other-chat' },
+      { ...card, outcome: well },
     ],
   },
 };

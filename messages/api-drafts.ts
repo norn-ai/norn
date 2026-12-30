@@ -80,7 +80,7 @@ export class ApiDrafts {
       if (!d) continue;
       const to = (d.target as { to: Address }).to,
         body = d.body as Body,
-        quoted = to.replyTo ? this.deps.messages.quoted(row.task, to.replyTo) : undefined;
+        quoted = this.deps.messages.quoted(row.task, to);
       drafts.push({
         id: d.id,
         createdAt: d.createdAt,

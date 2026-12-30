@@ -36,8 +36,12 @@ const column = (content: string, type: string, value: ButtonValue) => ({
   elements: [click(content, type, value)],
 });
 // Where a message that the owner sends goes: a chat, the message it replies to when it quotes one (the id the owner channel gave it), and thread, true
-// when that message is inside a thread, where the reply goes too.
-export type Address = OwnerChat & { replyTo?: string; thread?: boolean };
+// when that message is inside a thread, where the reply goes too. channel is the name of the owner channel whose ids these are, and those of the
+// people whom the message mentions; it stays in Bridge.
+export type Address = OwnerChat & { replyTo?: string; thread?: boolean; channel?: string };
+// The name of the owner channel whose ids address and its message hold: another one can have come since they were drafted, or none after Bridge
+// started. A draft of a release that did not keep it takes the one that is there, current, which is null when none is.
+export const channelOf = ({ channel }: Pick<Address, 'channel'>, current: string | null) => channel ?? current;
 // An image or a file that goes out after the text of a message, as the draft keeps it: kind, its name in the chat, its size in bytes, and id,
 // under which the outbox keeps its bytes (see outbox.ts) and with which the owner channel sends it.
 export type Attachment = { kind: 'image' | 'file'; name: string; size: number; id: string };

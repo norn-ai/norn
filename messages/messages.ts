@@ -9,6 +9,7 @@ import {
   linksIn,
   oversized,
   reasonLimit,
+  channelOf,
   senderToMention,
 } from '../feishu/outbound-cards.ts';
 import { mentionsIn } from '../feishu/draft-mentions.ts';
@@ -138,6 +139,13 @@ const textWentOut = '正文已经发出，不能再修改';
 const textMayBeOut = '这条消息可能已经发出，正文不能再改：可以原样再发，或者不发';
 // Why a text that the owner changed did not go out at once (see Messages.revise).
 const wayChanged = '发送方式、账号或者会 @ 的人变了';
+// answer as the client of the agent's machine gets it: whose ids a draft holds is the affair of Bridge (see Address).
+function forClient(answer: Answers[Op]): Answers[Op] {
+  if (!('delivery' in answer)) return answer;
+  const { delivery } = answer;
+  const { channel: _channel, ...to } = (delivery.target as { to: Address }).to;
+  return { ...answer, delivery: { ...delivery, target: { ...delivery.target, to } as Delivery['target'] } };
+}
 // How a draft ended, or that its send did not succeed, as its agent is told (see Messages.tell).
 type DraftOutcome = 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed';
 // What a drawing of the card of a draft shows besides the draft (see Messages.cardOf).
@@ -200,7 +208,7 @@ export class Messages {
       commands.register('messages', op, {
         needs: 'session',
         words: 'norn message',
-        run: (caller, body) => this.call(caller, op, body),
+        run: async (caller, body) => forClient(await this.call(caller, op, body)),
       });
   }
   // Request op of caller, done for the topic of its agent. Resolves to what the agent reads, and rejects with what to tell it.
@@ -247,7 +255,8 @@ export class Messages {
     request: MessageRequest,
   ): Promise<Answers['reply']> {
     const messageId = this.id(request.messageId, '消息'),
-      quoted = this.quoted(task, messageId);
+      source = { replyTo: messageId, ...this.channelNow() },
+      quoted = this.quoted(task, source);
     if (!quoted) throw Error('这条消息不在本话题的来源里，先用 attach 放进来');
     const { chatId, chatName, chatType, openChatId, inThread } = quoted;
     const address: Address = {
@@ -255,7 +264,7 @@ export class Messages {
       chatName,
       chatType,
       ...(openChatId && { openChatId }),
-      replyTo: messageId,
+      ...source,
       ...(inThread && { thread: true }),
     };
     const { files, ...body } = this.checked(request);
@@ -271,7 +280,8 @@ export class Messages {
     owner: Machine,
   ): Promise<Answers['send']> {
     const chatId = this.id(request.chatId, '聊天'),
-      { files, ...body } = this.checked(request);
+      { files, ...body } = this.checked(request),
+      channel = this.channelNow();
     let chat;
     try {
       chat = await this.deps.channelOps.ownerChat(owner, { chatId, ...this.officialIds(task) });
@@ -279,7 +289,7 @@ export class Messages {
       throw Error(failure(owner, e));
     }
     const judging = await this.held(t);
-    const delivery = await this.draft(task, chat, body, { topic: t.title, judging }, files);
+    const delivery = await this.draft(task, { ...chat, ...channel }, body, { topic: t.title, judging }, files);
     return { delivery, ...(judging && { judging }) };
   }
   // Takes back draft draftId of the task while it waits for the owner, who did not change its text and is not doing it. Its card is redrawn
@@ -314,10 +324,16 @@ export class Messages {
     const channel = this.deps.channel();
     return channel ? ownerRef(channel, messageId) : '';
   }
-  // The message that input messageId of task is, if it is one. A draft that answers no message has no messageId.
-  quoted(task: string, messageId: string | undefined): OwnerMessage | undefined {
-    const ref = messageId && this.refOf(messageId);
-    return ref ? (this.deps.tasks.inputByRef(task, ref)?.body as OwnerMessage | undefined) : undefined;
+  // The channel that a message is drafted with now, for its address.
+  channelNow(): Pick<Address, 'channel'> {
+    const channel = this.deps.channel();
+    return channel ? { channel } : {};
+  }
+  // The message that a draft of task to address to answers, if it answers one, as the topic got it from the channel of the draft.
+  quoted(task: string, to: Pick<Address, 'replyTo' | 'channel'>): OwnerMessage | undefined {
+    const channel = channelOf(to, this.deps.channel());
+    if (!to.replyTo || !channel) return undefined;
+    return this.deps.tasks.inputByRef(task, ownerRef(channel, to.replyTo))?.body as OwnerMessage | undefined;
   }
   // Adds body as an output of task, with files as its attachments, and delivers it to as-owner at address, whose policy leaves it awaiting;
   // its card, which shows the title of topic, is drawn from the journal: held for the judgment first when judging says so (see held). A card
@@ -573,7 +589,7 @@ export class Messages {
     return {
       app: this.appOf(this.topicOf(d.task, id)),
       confirmed: this.deps.judgments.get(id)?.state !== 'sent',
-      quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
+      quoted: this.quoted(d.task, (d.target as { to: Address }).to),
     };
   }
   // The app of topic, unless it was removed: such a one has no login, and the owner can still send what waits.
@@ -597,7 +613,7 @@ export class Messages {
   // The person whom draft d mentions besides those of its text, when it answers a message (see senderToMention).
   answeredBy(d: Delivery): OwnerMessage['sender'] | undefined {
     const { to } = d.target as { to: Address };
-    return senderToMention({ to, body: d.body as Body, quoted: this.quoted(d.task, to.replyTo) });
+    return senderToMention({ to, body: d.body as Body, quoted: this.quoted(d.task, to) });
   }
   // How draft d goes out, as far as it is not in its text: by Feishu's own API these are the app, the account and everybody whom it mentions.
   // The owner channel is always the owner's own, and reads the text itself.
@@ -625,7 +641,7 @@ export class Messages {
     const body = d.body as Body;
     const seen = [
       d.key,
-      [to.chatId, to.openChatId, to.replyTo, to.thread],
+      [to.channel, to.chatId, to.openChatId, to.replyTo, to.thread],
       [body.text, this.prefixed(d, progress), body.mentions.map(({ id, name }) => [id, name])],
       [(body.attachments ?? []).map(({ id }) => id), body.docAccess],
       this.sentAs(d),
@@ -670,7 +686,7 @@ export class Messages {
       if (!topic) return [];
       const { to } = d.target as { to: Address };
       const { text, attachments = [], docAccess } = d.body as Body;
-      const quoted = this.quoted(d.task, to.replyTo);
+      const quoted = this.quoted(d.task, to);
       const progress = this.progress(d);
       const judgment = judgmentLine(this.deps.judgments.get(d.id)?.judgment ?? undefined);
       const failure = this.failureOf(d);
@@ -898,7 +914,7 @@ export class Messages {
       render: ++this.renders,
       version: this.versionOf(d),
       now: this.deps.now(),
-      quoted: this.quoted(d.task, (d.target as { to: Address }).to.replyTo),
+      quoted: this.quoted(d.task, (d.target as { to: Address }).to),
       prefix: this.prefixed(d, progress),
       ...this.outlook(this.wayOf(d, progress)),
       textOut: Boolean(progress.text),
@@ -1117,8 +1133,7 @@ export class Messages {
     const { to } = d.target as { to: Address };
     const topic = this.topicOf(d.task, d.id);
     const where = { title: topic?.title ?? '', app: this.appOf(topic) };
-    if (!this.cardFits(to, changed, where, this.quoted(d.task, to.replyTo)))
-      throw refused('invalid_request', cardTooLong);
+    if (!this.cardFits(to, changed, where, this.quoted(d.task, to))) throw refused('invalid_request', cardTooLong);
     return changed;
   }
   // The text and mentions of a new draft, its images and files with their bytes, and its doc access. Whitespace-only text is empty, every

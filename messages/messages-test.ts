@@ -328,13 +328,14 @@ function click(
 // The delivery d as the task core has it now.
 const current = (f: ReturnType<typeof fixture>, d: Delivery) =>
   f.tasks.get(f.store.links.idFor(f.topic.id)!).deliveries.find((x) => x.id === d.id)!;
-// The card of the draft d that waits for the owner: its 发送 button names the version of the draft that the card shows.
+// The card of the draft d that waits for the owner: its 发送 button names the version of the draft that the card shows. d can be what its agent
+// got, which does not say all of its target.
 const waitingCard = (
   f: ReturnType<typeof fixture>,
   d: Delivery,
   state: 'pending' | 'editing',
   options: Parameters<typeof draftCard>[2],
-) => draftCard(d, state, { ...options, version: f.messages.versionOf(d) });
+) => draftCard(d, state, { ...options, version: f.messages.versionOf({ ...d, target: current(f, d).target }) });
 // The version of the draft d that its card and the web page show now.
 const versionNow = (f: ReturnType<typeof fixture>, d: Delivery) => f.messages.versionOf(current(f, d));
 // A click of 发送 on the card of the draft d as it is now, with text when the card shows the form.
@@ -742,12 +743,13 @@ test('edit draws the form and cancel restores the pending card without changing 
   const f = fixture();
   t.after(f.close);
   const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '原正文', mentions: [] });
+  const drafted = current(f, d);
   assert.deepEqual(f.messages.click(app, click(d, 'edit')), toast('请修改正文'));
   await f.flush();
   assert.deepEqual(f.updates.at(-1)!.card, waitingCard(f, d, 'editing', { topic: '话题', render: 2, now }));
   assert.deepEqual(f.messages.click(app, click(d, 'cancel', '没有保存的正文')), toast('已取消修改'));
   await f.flush();
-  assert.deepEqual(current(f, d), d);
+  assert.deepEqual(current(f, d), drafted);
   assert.deepEqual(f.updates.at(-1)!.card, waitingCard(f, d, 'pending', { topic: '话题', render: 3, now }));
   assert.equal(
     f.calls.some((c) => c.method === 'ownerSend'),
@@ -2802,10 +2804,11 @@ test('a text changed by the owner that does not fit the card is refused as a dra
   const f = fixture();
   t.after(f.close);
   const d = await draftOfSend(f);
+  const drafted = current(f, d);
   const text = '长'.repeat(60000);
   const tooLong = { code: 'invalid_request', message: '正文太长，确认卡片放不下，请缩短' };
   await assert.rejects(f.messages.decide(d.id, { action: 'send', text }), tooLong);
-  assert.deepEqual(current(f, d), d);
+  assert.deepEqual(current(f, d), drafted);
   f.respond(() => {
     throw Error('坏了');
   });
