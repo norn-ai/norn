@@ -1,7 +1,13 @@
 // Dev-only fake API middleware for previewing the console without running the real server or connecting to Feishu.
 // Loaded only by Vite's dev server in `--mode preview`; never imported by web/src or included in `npm run build`.
 
+import QRCode from 'qrcode';
 import { isWorking } from '../tasks/graph.ts';
+
+const demoQrPromise = QRCode.toDataURL('https://open.example.test/feishu/confirm?demo=1', {
+  margin: 1,
+  width: 220,
+});
 
 const toBase64 = (text) => Buffer.from(text, 'utf8').toString('base64');
 
@@ -39,6 +45,14 @@ function createPreviewState() {
     host: 'norn-demo-01',
     version: '0.1.0',
     registration: null,
+    permissionGrant: {
+      id: 'grant-demo-submitted',
+      appId: 'app-5',
+      key: 'bot',
+      status: 'submitted',
+      message: '权限申请已提交，尚未全部开通。请在飞书查看审批进度。',
+    },
+    ownerLoginFlow: null,
     apps: [
       {
         id: 'app-1',
@@ -50,6 +64,13 @@ function createPreviewState() {
         verifiedAt: baseTime - 3_600_000,
         avatar: { type: 'image/svg+xml', updatedAt: 1760235300000 },
         allowedUsers: ['ou_demo_owner_01', 'ou_demo_owner_02', 'ou_demo_owner_03'],
+        ownerLogin: {
+          name: '林雾',
+          authorizedAt: baseTime - 86_400_000,
+          expiresAt: baseTime + 7_200_000,
+          valid: true,
+          missing: [],
+        },
         error: '',
       },
       {
@@ -71,8 +92,16 @@ function createPreviewState() {
         domain: 'feishu',
         enabled: false,
         connection: 'disabled',
-        verifiedAt: null,
-        allowedUsers: [],
+        verifiedAt: baseTime - 86_400_000,
+        allowedUsers: ['ou_demo_owner_01'],
+        ownerLogin: {
+          name: '陈北',
+          authorizedAt: baseTime - 10 * 86_400_000,
+          expiresAt: baseTime - 3_600_000,
+          valid: false,
+          missing: [],
+          reason: '飞书登录已失效，请重新授权。',
+        },
         error: '',
       },
       {
@@ -88,6 +117,17 @@ function createPreviewState() {
           'ou_demo_owner_02',
           'ou_demo_owner_03_very_long_open_id_identifier_1234567890',
         ],
+        error: '',
+      },
+      {
+        id: 'app-5',
+        name: '审批流程演示应用',
+        appId: 'cli_a1b2c3d4e505',
+        domain: 'feishu',
+        enabled: true,
+        connection: 'connected',
+        verifiedAt: baseTime - 3_600_000,
+        allowedUsers: ['ou_demo_owner_01'],
         error: '',
       },
     ],
@@ -1959,6 +1999,145 @@ export function previewApiPlugin() {
             });
           }
           return sendJson(res, state);
+        }
+
+        if (path === '/api/apps/permissions' && req.method === 'POST') {
+          const body = await readJson(req);
+          const app = state.apps.find((a) => a.id === body.id);
+          if (!app) return sendJson(res, { error: '应用不存在' }, 400);
+          const now = Date.now();
+          if (app.id === 'app-1' || app.id === 'app-3') {
+            return sendJson(res, {
+              groups: [
+                { key: 'bot', name: '收发消息', missing: [], granted: true },
+                { key: 'owner', name: '以你的身份发送', missing: [], granted: true },
+              ],
+              checkedAt: now,
+            });
+          }
+          if (app.id === 'app-5') {
+            return sendJson(res, {
+              groups: [
+                {
+                  key: 'bot',
+                  name: '收发消息',
+                  missing: [{ scope: 'im:message.group_msg.include_bot:read', identity: 'tenant' }],
+                  granted: false,
+                },
+                { key: 'owner', name: '以你的身份发送', missing: [], granted: true },
+              ],
+              checkedAt: now,
+            });
+          }
+          return sendJson(res, {
+            groups: [
+              {
+                key: 'bot',
+                name: '收发消息',
+                missing: [
+                  { scope: 'im:message.group_msg.include_bot:read', identity: 'tenant' },
+                  { scope: 'application:app_slash_command:write', identity: 'tenant' },
+                ],
+                granted: false,
+              },
+              {
+                key: 'owner',
+                name: '以你的身份发送',
+                missing: [
+                  { scope: 'im:message.send_as_user', identity: 'user' },
+                  { scope: 'im:message.group_msg:get_as_user', identity: 'user' },
+                  { scope: 'im:message.p2p_msg:get_as_user', identity: 'user' },
+                  { scope: 'offline_access', identity: 'user' },
+                ],
+                granted: false,
+              },
+            ],
+            checkedAt: now,
+          });
+        }
+
+        if (path === '/api/apps/permissions/add' && req.method === 'POST') {
+          const body = await readJson(req);
+          const app = state.apps.find((a) => a.id === body.id);
+          if (!app) return sendJson(res, { error: '应用不存在' }, 400);
+          if (app.domain.startsWith('https://')) {
+            return sendJson(res, { error: '自定义域名不支持在线申请' }, 400);
+          }
+          const qr = await demoQrPromise;
+          const flow = {
+            id: `grant-${Date.now()}`,
+            appId: app.id,
+            key: body.key === 'owner' ? 'owner' : 'bot',
+            status: 'pending',
+            url: 'https://open.example.test/feishu/confirm?demo=permission',
+            qr,
+            expiresAt: Date.now() + 600_000,
+            message: '请扫码或打开链接，确认权限申请。',
+          };
+          state.permissionGrant = flow;
+          return sendJson(res, flow);
+        }
+
+        if (path === '/api/apps/permissions/cancel' && req.method === 'POST') {
+          const body = await readJson(req);
+          if (!state.permissionGrant || state.permissionGrant.id !== body.id) {
+            return sendJson(res, { error: '没有正在进行的权限申请' }, 400);
+          }
+          state.permissionGrant = {
+            ...state.permissionGrant,
+            status: 'cancelled',
+            url: undefined,
+            qr: undefined,
+            expiresAt: undefined,
+            message: '已取消。',
+          };
+          return sendJson(res, state.permissionGrant);
+        }
+
+        if (path === '/api/apps/owner-login/start' && req.method === 'POST') {
+          const body = await readJson(req);
+          const app = state.apps.find((a) => a.id === body.id);
+          if (!app) return sendJson(res, { error: '应用不存在' }, 400);
+          if (app.domain.startsWith('https://')) {
+            return sendJson(res, { error: '自定义域名不支持在线登录' }, 400);
+          }
+          const qr = await demoQrPromise;
+          const flow = {
+            id: `login-${Date.now()}`,
+            appId: app.id,
+            status: 'pending',
+            url: 'https://open.example.test/feishu/confirm?demo=owner-login',
+            qr,
+            expiresAt: Date.now() + 600_000,
+            message: '请扫码或打开链接，确认授权登录。',
+          };
+          state.ownerLoginFlow = flow;
+          return sendJson(res, flow);
+        }
+
+        if (path === '/api/apps/owner-login/cancel' && req.method === 'POST') {
+          const body = await readJson(req);
+          if (!state.ownerLoginFlow || state.ownerLoginFlow.id !== body.id) {
+            return sendJson(res, { error: '没有正在进行的登录' }, 400);
+          }
+          state.ownerLoginFlow = {
+            ...state.ownerLoginFlow,
+            status: 'cancelled',
+            url: undefined,
+            qr: undefined,
+            expiresAt: undefined,
+            message: '已取消。',
+          };
+          return sendJson(res, state.ownerLoginFlow);
+        }
+
+        if (path === '/api/apps/owner-login/remove' && req.method === 'POST') {
+          const body = await readJson(req);
+          const app = state.apps.find((a) => a.id === body.id);
+          if (!app) return sendJson(res, { error: '应用不存在' }, 400);
+          delete app.ownerLogin;
+          if (state.ownerLoginFlow?.appId === app.id) state.ownerLoginFlow = null;
+          return sendJson(res, { ok: true });
         }
 
         if (path === '/api/apps/avatar') {
