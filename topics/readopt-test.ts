@@ -261,6 +261,112 @@ test('what comes for an ended topic reaches the agent once when it is adopted ag
   assert.equal(promptsOf(f).length, f.prompts('w2:p7').length);
 });
 
+// The next look at the sessions that a topic had, those that ended among them, fails once.
+function failNextLook(f: Fixture) {
+  const sessions = f.sessions;
+  const list = sessions.list.bind(sessions);
+  let failed = false;
+  sessions.list = async (filter) => {
+    if (failed || !filter?.labels?.topic || filter.open) return list(filter);
+    failed = true;
+    throw Error('database is locked');
+  };
+  return () => failed;
+}
+
+for (const then of ['the next tick', 'a restart', 'the same result handed over again']) {
+  test(`a result whose check against the earlier sessions failed as it came reaches the agent once, after ${then}`, async (t) => {
+    const f = await readoptFixture(t);
+    const old = await f.ended('私聊');
+    f.start('w2:p7');
+    await f.adopt('私聊', 'w2:p7');
+    const failed = failNextLook(f);
+    assert.equal(await f.hand(old.id, 'r1', '查询失败时来的结果'), true);
+    assert.ok(failed());
+    if (then === 'the next tick') await f.tick();
+    else if (then === 'a restart') await f.restartAsks();
+    else await f.hand(old.id, 'r1', '查询失败时来的结果');
+    assert.equal(f.times('查询失败时来的结果'), 1);
+
+    await f.hand(old.id, 'r1', '查询失败时来的结果');
+    await f.restartAsks();
+    await f.tick();
+    f.endTurn('w2:p7');
+    await f.commit();
+    assert.equal(f.times('查询失败时来的结果'), 1);
+  });
+}
+
+test('the reply of what the agent asked in another chat reaches it once, though the check failed as the topic read the reply', async (t) => {
+  const f = await readoptFixture(t);
+  f.start('w2:p1');
+  await f.adopt('私聊', 'w2:p1');
+  const question = { chat: '个人助手', title: '查日志', text: '看看昨晚的日志' };
+  await f.api.run(f.m, 'ask', { agent: 'w2:p1', ...question });
+  await f.settle();
+  const failed = failNextLook(f);
+  f.endTurn('a2', '日志里没有报错');
+  await f.commit();
+  assert.ok(failed());
+  await f.tick();
+  assert.equal(f.times('日志里没有报错'), 1);
+  await f.restartAsks();
+  await f.tick();
+  assert.equal(f.times('日志里没有报错'), 1);
+});
+
+test('the task of a schedule whose check failed is not refused, since the agent gets it, once', async (t) => {
+  const f = await readoptFixture(t);
+  f.start('w2:p1');
+  await f.adopt('私聊', 'w2:p1');
+  const failed = failNextLook(f);
+  // A rejection makes the schedule report the run as failed.
+  await f.topics.promptRun(f.holding('w2:p1'), { messageId: 'om_card', content: '写周报' });
+  assert.ok(failed());
+  await f.tick();
+  await f.tick();
+  assert.equal(f.times('写周报'), 1);
+});
+
+test('a result whose check failed while its topic had ended waits there, and reaches the agent once it is adopted again', async (t) => {
+  const f = await readoptFixture(t);
+  const old = await f.ended('私聊');
+  const failed = failNextLook(f);
+  assert.equal(await f.hand(old.id, 'r1', '查询失败时来的结果'), true);
+  assert.ok(failed());
+  await f.restartAsks();
+  // The check fails once more as the topic is about to give the result.
+  f.start('w2:p7');
+  const failedAgain = failNextLook(f);
+  await f.adopt('私聊', 'w2:p7');
+  assert.ok(failedAgain());
+  await f.tick();
+  await f.tick();
+  assert.equal(f.times('查询失败时来的结果'), 1);
+});
+
+test('a result that the agent took before is not given again when it is handed over once more and its check fails', async (t) => {
+  for (const ended of [false, true]) {
+    const f = await readoptFixture(t);
+    f.start('w2:p1');
+    await f.adopt('私聊', 'w2:p1');
+    const old = f.holding('w2:p1');
+    await f.hand(old.id, 'r1', '已经看过的结果');
+    f.endTurn('w2:p1');
+    await f.commit();
+    await f.quit('w2:p1');
+    f.start('w2:p7');
+    if (!ended) await f.adopt('私聊', 'w2:p7');
+    const failed = failNextLook(f);
+    await f.hand(old.id, 'r1', '已经看过的结果');
+    assert.ok(failed());
+    if (ended) await f.adopt('私聊', 'w2:p7');
+    await f.tick();
+    assert.equal(f.holding('w2:p7').id, old.id);
+    assert.equal(f.times('已经看过的结果'), 1);
+  }
+});
+
 test('what an agent took before it quit is not given again when it is handed over once more after the exit', async (t) => {
   const f = await readoptFixture(t);
   f.start('w2:p1');

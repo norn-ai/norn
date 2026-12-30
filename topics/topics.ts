@@ -389,11 +389,12 @@ export class Topics {
   }
 
   // Every 10 seconds (see server.ts): starts again the topics whose start waits for a machine, goes on with the takeovers of agents that have
-  // steps left (see Adoption.tick), tells the owner what waits in ended topics (see AdoptedConversations.tick), posts again the request cards that Feishu refused, renews the residents whose time came (see
+  // steps left (see Adoption.tick), gives the agents what could not be given to them before (see giveLeft), tells the owner what waits in ended topics (see AdoptedConversations.tick), posts again the request cards that Feishu refused, renews the residents whose time came (see
   // ResidentSessions.tick), and tells the owners what the machines do (see OutageNotices). Never rejects.
   async tick() {
     await this.lifecycle.tick();
     this.adoption.tick();
+    this.#giveLeft();
     this.conversations.tick();
     await this.requestCards.postAgain();
     await this.residentSessions.tick();
@@ -905,21 +906,23 @@ export class Topics {
   // topic outlives its sessions. A topic whose start failed keeps input without trying again, so that a topic that cannot start does not
   // try, and say so, for each thing that other sessions hand it; a message of its thread starts it again (see Lifecycle.restart), and so
   // does input with startAgain, which is as good as one (see promptRun). The resident gets it as what Bridge tells it (see ResidentSessions.tell).
-  // A topic that adopted an agent and ended keeps input until the conversation of the agent is adopted again (see AdoptedConversations), and
-  // takes none that a session of its had before (see hadBefore). A topic that is going, one of before the projects that ended, one whose
+  // A topic that adopted an agent and ended keeps input until the conversation of the agent is adopted again (see AdoptedConversations). What
+  // a session of its had before leaves the carry again (see dropHad): input is on disk before the sessions are asked, so that a question that
+  // fails loses nothing, and the topic gives it later (see giveLeft). A topic that is going, one of before the projects that ended, one whose
   // root message was withdrawn, and one that waits for an agent to adopt, take nothing, which is logged. Resolves to whether the agent of
   // the topic gets it.
   async relay(t: Topic, input: SessionInput, { startAgain = false } = {}) {
     if (t.going) return false;
     if (this.store.residents.has(t.id)) return this.#tellResident(t, input);
-    if (t.adopted && (await this.#hadBefore(t, input.id))) return true;
-    if (t.state === 'open' || t.state === 'starting') {
+    if (t.state === 'open' || t.state === 'starting' || this.conversations.waits(t)) {
       this.#carry(t, input);
-      if (t.state === 'open') await this.giveCarried(t);
-      return true;
-    }
-    if (this.conversations.waits(t)) {
-      this.#carry(t, input);
+      try {
+        if (t.state === 'open') await this.giveCarried(t);
+        else await this.#dropHad(t);
+      } catch (e) {
+        if (!t.adopted) throw e;
+        this.#leftInCarry(t, e);
+      }
       return true;
     }
     if (!this.lifecycle.restarts(t)) {
@@ -929,6 +932,13 @@ export class Topics {
     this.#carry(t, input);
     if (t.state === 'closed' || startAgain) this.lifecycle.reopen(t);
     return true;
+  }
+
+  // In the queue of topic t: when it adopted an agent, what waits in its carry and a session of its had before leaves it (see hadBefore). An
+  // input that the topic gives again waits there under an id that no session had yet (see inputsFailed), and stays.
+  async #dropHad(t: Topic) {
+    if (!t.adopted) return;
+    for (const { id } of t.carry ?? []) if (await this.#hadBefore(t, id)) this.#uncarry(t, [id]);
   }
 
   // Whether a session of topic t, of the present one and those that ended, had input id in its inbox, also under an id under which the topic
@@ -953,6 +963,21 @@ export class Topics {
     return true;
   }
 
+  // Gives the agents of the open topics that adopted one what still waits in the carry of the topic, since the session layer failed as it was
+  // to be given (see giveCarried). The takeover of an agent gives what waited for it itself (see Adoption). In a topic whose agent Bridge
+  // starts, carry holds what a start that failed left, which waits for the next turn (see inputsFailed).
+  #giveLeft() {
+    for (const t of visibleTopics(this.store.data)) {
+      if (!t.adopted || t.state !== 'open' || t.takeover || !t.carry?.length) continue;
+      void this.queue(t, () => this.giveCarried(t)).catch((e) => this.#leftInCarry(t, e));
+    }
+  }
+
+  // Logs that the session layer failed with e, so that what waits in the carry of adopted topic t is given later (see giveLeft).
+  #leftInCarry(t: Topic, e: Error) {
+    this.store.log('话题转交', `${agentNameOf(t)}：等着的内容还没有交给 Agent，${brief(e)}，稍后再试`, 'error');
+  }
+
   // Whether input id waits in the carry of topic t, also under the id of one that is given again (see againId).
   #carries(t: Topic, id: string) {
     return Boolean(t.carry?.some((x) => firstId(x.id) === firstId(id)));
@@ -965,9 +990,11 @@ export class Topics {
   }
 
   // In the queue of open topic t: gives its session what waits in its carry, in order; each leaves the carry once the session has it (see
-  // handTo). A digest that the topic may not get any more is dropped instead (see digestWithheld). What a
-  // session that closed meanwhile did not take stays in carry, for the next session.
+  // handTo). What an earlier session had goes first (see dropHad), and a digest that the topic may not get any more is dropped instead (see
+  // digestWithheld). What a session that closed meanwhile did not take stays in carry, for the next session. Rejects when the session layer
+  // fails, with the rest still in carry.
   async giveCarried(t: Topic) {
+    if (t.state === 'open') await this.#dropHad(t);
     while (t.state === 'open' && t.carry?.length) {
       const [next] = t.carry;
       if (this.#digestWithheld(t, t.given?.[next.id])) {
