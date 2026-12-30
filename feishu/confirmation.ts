@@ -1,6 +1,12 @@
 import QRCode from 'qrcode';
 import type { Confirmation } from './contracts.ts';
 
+// The hosts of the pages on which an owner creates an app or confirms its permissions. The console opens no other link for a new app, so
+// one that was accepted here would leave the flow waiting for a confirmation that nobody can give.
+const openHosts = ['open.feishu.cn', 'open.larkoffice.com', 'open.larksuite.com'];
+// The device login also uses the accounts pages.
+export const loginHosts = [...openHosts, 'accounts.feishu.cn', 'accounts.larkoffice.com', 'accounts.larksuite.com'];
+
 export type ConfirmationOptions = {
   qr?: (url: string) => Promise<string>;
   timeoutMs?: number;
@@ -28,7 +34,7 @@ export class Run<T extends Confirmation<string>> {
     this.timer.unref();
   }
 
-  pending(url: string, seconds: number, message: string) {
+  pending(url: string, seconds: number, message: string, hosts = openHosts) {
     if (this.signal.aborted) return;
     const u = new URL(url);
     if (
@@ -36,14 +42,7 @@ export class Run<T extends Confirmation<string>> {
       u.username ||
       u.password ||
       u.port ||
-      ![
-        'open.feishu.cn',
-        'open.larkoffice.com',
-        'open.larksuite.com',
-        'accounts.feishu.cn',
-        'accounts.larksuite.com',
-        'accounts.larkoffice.com',
-      ].includes(u.hostname) ||
+      !hosts.includes(u.hostname) ||
       ['device_code', 'access_token', 'refresh_token', 'client_secret', 'app_secret'].some((key) =>
         u.searchParams.has(key),
       ) ||

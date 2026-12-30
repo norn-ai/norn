@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import timers from 'node:timers/promises';
 import { uuid, isRecord } from '../store/core.ts';
-import { Confirmations } from './confirmation.ts';
+import { Confirmations, loginHosts } from './confirmation.ts';
 import type { App, OwnerLogin, OwnerLoginFlow, OwnerLoginRemoval } from './contracts.ts';
 import type { Store } from './storage.ts';
 import { accountsHost, openPlatformUrl, request } from './auth-http.ts';
@@ -211,7 +211,7 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
         [device.device_code, a.appSecret].some((secret) => decodeURIComponent(url).includes(secret))
       )
         throw Error('无效的登录链接');
-      run.pending(url, device.expires_in, '请扫码或打开链接，确认授权登录。');
+      run.pending(url, device.expires_in, '请扫码或打开链接，确认授权登录。', loginHosts);
       const result = await this.poll(a, device.device_code, device.interval, signal);
       run.confirmed();
       const data = tokens(result);

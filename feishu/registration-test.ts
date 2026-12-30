@@ -99,17 +99,21 @@ test('denial, expiry and errors do not expose SDK details or credentials', async
   }
 });
 test('registration rejects unsafe URLs, handles missing owner and honors Lark tenant brand', async () => {
-  const bad = registrationFixture(async (o) => {
-    o.onQRCodeReady({ url: 'https://attacker.example/qr', expireIn: 600 });
-    return {};
-  });
-  try {
-    bad.registrations.start({ name: 'test' })!;
-    await bad.registrations.current!.done;
-    assert.equal(bad.registrations.status()!.status, 'error');
-    assert.equal(bad.registrations.status()!.url, undefined);
-  } finally {
-    bad.close();
+  // The console only opens a creation page of the open platform, so a link to the login pages would leave it waiting for nothing.
+  for (const url of ['https://attacker.example/qr', 'https://accounts.feishu.cn/page/launcher?user_code=test']) {
+    const bad = registrationFixture(async (o) => {
+      o.onQRCodeReady({ url, expireIn: 600 });
+      return { client_id: 'cli_bad', client_secret: 'secret' };
+    });
+    try {
+      bad.registrations.start({ name: 'test' })!;
+      await bad.registrations.current!.done;
+      assert.equal(bad.registrations.status()!.status, 'error');
+      assert.equal(bad.registrations.status()!.url, undefined);
+      assert.equal(bad.store.data.apps.length, 0);
+    } finally {
+      bad.close();
+    }
   }
   const f = registrationFixture(async (o) => {
     ready(o);

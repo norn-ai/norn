@@ -42,6 +42,7 @@ function fixture(t: TestContext) {
     openId: 'ou_owner',
     name: '示例用户',
     poll: [] as string[],
+    confirmUrl: 'https://open.feishu.cn/confirm?user_code=test',
     initial: tokens(1),
     renew: async (): Promise<unknown> => tokens(2),
     requests: [] as Request[],
@@ -100,7 +101,7 @@ function fixture(t: TestContext) {
     fetch,
     register: async (o) => {
       fake.options = o;
-      o.onQRCodeReady({ url: 'https://open.feishu.cn/confirm?user_code=test', expireIn: 3600 });
+      o.onQRCodeReady({ url: fake.confirmUrl, expireIn: 3600 });
       return sdk.promise;
     },
     channelFactory: (o) =>
@@ -235,6 +236,17 @@ for (const status of ['granted', 'submitted', 'denied', 'expired', 'cancelled', 
     assert.doesNotMatch(JSON.stringify(store.data.logs), secrets);
   });
 }
+test('a permission link outside the open platform is refused instead of waiting for a confirmation', async (t) => {
+  const { a, permissions, fake } = fixture(t);
+  // The host of the login pages is only for logins.
+  for (const url of ['https://accounts.feishu.cn/confirm?user_code=test', 'https://open.example.com/confirm']) {
+    fake.confirmUrl = url;
+    permissions.start(a, 'bot');
+    await permissions.current!.done;
+    assert.equal(permissions.status()?.status, 'error');
+    assert.equal(permissions.status()?.url, undefined);
+  }
+});
 test('custom platforms only support checking, and errors cannot echo the request', async (t) => {
   const { a, fake, permissions, logins } = fixture(t);
   a.domain = 'https://open.example.com';
