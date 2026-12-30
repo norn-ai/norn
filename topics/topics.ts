@@ -2,7 +2,7 @@ import { visibleTopics } from './storage.ts';
 import { uuid, enqueue } from '../store/core.ts';
 import { clip } from '../feishu/request-cards.ts';
 import { notice } from '../feishu/message-cards.ts';
-import { bareMention, isRootWithdrawn, mayHaveSent, supported, transient } from '../feishu/platform.ts';
+import { bareMention, isRootWithdrawn, messageUuid, supported, transient } from '../feishu/platform.ts';
 import { titleOf } from '../feishu/attachments.ts';
 import { readTimeoutMs } from '../feishu/thread-context.ts';
 import { slash } from './commands.ts';
@@ -1554,13 +1554,13 @@ export class Topics {
   // not go out, which is logged. Never rejects. A notice in a thread that failed only because Feishu was not reached, did not answer in
   // time or was busy (see transient) is tried again, at most twice, after the waits of noticeRetryWaits: a notice is how the thread learns
   // that a message did not reach the agent or that the machine is away, and one that a busy moment of the control plane or of Feishu cost
-  // was lost for good. Every try carries the same uuid, so Feishu posts the notice once also when a try that timed out did reach it. A
+  // was lost for good. Every try carries the same uuid, so Feishu posts the notice once also when a try that timed out did reach it. A caller
+  // that notifies again what a stop of the control plane cut short gives the uuid itself (see messageUuid). A
   // notice of the resident goes into the main flow of the direct chat through the channel library, which takes no uuid, so a try that may
   // have reached Feishu is not repeated there, as no send of Bridge is (see mayHaveSent). The tries hold up the topic's queue, at most for
   // the waits and three timeouts of a call.
-  async notify(t: Topic, text: string): Promise<string | undefined> {
+  async notify(t: Topic, text: string, key: string = uuid()): Promise<string | undefined> {
     const content = { card: notice(text) };
-    const key = uuid();
     const waits = this.store.residents.has(t.id) ? [] : noticeRetryWaits;
     for (let tried = 0; ; tried++) {
       try {
@@ -1576,9 +1576,10 @@ export class Topics {
   }
 
   // Tells the owners of app appId text in person, in their direct chats with its bot (see ownerChats), for what has no thread to say it in.
-  // Rejects when none of them got it, so that the caller tries again; a message that may have gone out counts as sent (see mayHaveSent), and
-  // an app without an owner has nobody to tell, which is logged.
-  async tellOwners(appId: string, text: string) {
+  // Rejects when none of them got it, so that the caller tries again. key names what is told, and is the same when the caller tries again, also
+  // after a restart: an owner whom a try reached whose answer did not come gets the message once, within the hour for which Feishu knows it.
+  // An app without an owner has nobody to tell, which is logged.
+  async tellOwners(appId: string, text: string, key: string) {
     const a = this.deps.app(appId);
     const chats = this.store.ownerChats(a);
     if (!chats.length) this.store.log('话题通知', `${a.name}：应用没有所有者，没能告诉所有者：${text}`, 'error');
@@ -1586,11 +1587,10 @@ export class Topics {
     let told = false;
     for (const chat of chats) {
       try {
-        await this.deps.send(a, chat, { card: notice(text) });
+        await this.deps.send(a, chat, { card: notice(text) }, { uuid: messageUuid(key, chat) });
         told = true;
       } catch (e) {
-        if (mayHaveSent(e)) told = true;
-        else refusal = e;
+        refusal = e;
         this.store.log('话题通知', `${a.name}：没能告诉一位所有者，${brief(e)}`, 'error');
       }
     }

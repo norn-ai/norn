@@ -101,31 +101,51 @@ test('what comes of a delegation whose delegator is gone is told to the owner in
   assert.ok(told[0].includes('修登录') && told[0].includes('登录修好了') && told[0].includes('改动都合并了'), told[0]);
 });
 
-test('a result on its way to the owner in person as the control plane stops is told once when it is back', async (t) => {
+for (const accepted of [false, true]) {
+  test(`a result on its way to the owner in person as the control plane stops, ${accepted ? 'which Feishu had taken' : 'which Feishu had not got'}, is told once when it is back`, async (t) => {
+    const f = await readoptFixture(t);
+    f.start('w2:p1');
+    await f.adopt('评审群', 'w2:p1');
+    const id = await delegate(f, 'w2:p1');
+    f.store.data.bindings = f.store.data.bindings.filter((b) => b.name !== '评审群');
+    await f.topics.lifecycle.unbind('review');
+    await report(f, '登录修好了');
+    const { send } = f.deps;
+    // The message to the owner begins and never ends, as in a control plane that is killed then.
+    await new Promise<void>((begun) => {
+      f.deps.send = async (...args) => {
+        if (accepted) await send(...args);
+        begun();
+        return new Promise(() => {});
+      };
+      void f.runtimes.commit(f.m);
+    });
+    f.deps.send = send;
+    await f.restartAsks();
+    await f.tick();
+    await f.tick();
+    const told = inPerson(f);
+    assert.equal(told.length, 1);
+    assert.ok(told[0].includes('登录修好了'), told[0]);
+    assert.equal(owed(f, id), false);
+  });
+}
+
+test('two results that nobody takes any more are each told to the owner, also when they say the same', async (t) => {
   const f = await readoptFixture(t);
   f.start('w2:p1');
   await f.adopt('评审群', 'w2:p1');
-  const id = await delegate(f, 'w2:p1');
+  await delegate(f, 'w2:p1');
+  await delegate(f, 'w2:p1');
   f.store.data.bindings = f.store.data.bindings.filter((b) => b.name !== '评审群');
   await f.topics.lifecycle.unbind('review');
-  await report(f, '登录修好了');
-  const { send } = f.deps;
-  // The message to the owner begins and never ends, as in a control plane that is killed then.
-  await new Promise<void>((begun) => {
-    f.deps.send = () => {
-      begun();
-      return new Promise(() => {});
-    };
-    void f.runtimes.commit(f.m);
-  });
-  f.deps.send = send;
-  await f.restartAsks();
+  for (const agent of ['a2', 'a3']) {
+    await f.api.run(f.m, 'end', { agent, outcome: 'achieved', reason: '改动都合并了' });
+    f.endTurn(agent, '登录修好了');
+  }
+  await f.commit();
   await f.tick();
-  await f.tick();
-  const told = inPerson(f);
-  assert.equal(told.length, 1);
-  assert.ok(told[0].includes('登录修好了'), told[0]);
-  assert.equal(owed(f, id), false);
+  assert.equal(inPerson(f).length, 2);
 });
 
 test('a request that could not start, whose asker is gone, is told to the owner in person', async (t) => {

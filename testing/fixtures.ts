@@ -470,7 +470,7 @@ export function topicFixture({
   const b = first.data.bindings[0];
   let sent = 0,
     cots = 0;
-  const repliesByUuid = new Map<string, string>();
+  const sentByUuid = new Map<string, string>();
   const reach = (m: Machine) => {
     const { down } = rt.hosts[m.id] ?? rt;
     if (down) throw down instanceof Error ? down : Error(down);
@@ -626,24 +626,28 @@ export function topicFixture({
       if (r instanceof Error) throw r;
       return r;
     },
-    // Replies that carry one uuid are one message, as Feishu has it.
+    // Messages that carry one uuid are one message, as Feishu has it.
     reply: async (a, chatId, rootId, content, { uuid } = {}) => {
       if (thread.withdrawn.includes(rootId))
         throw Object.assign(Error('飞书接口错误 230011：The message was withdrawn.'), { code: 230011 });
-      const before = uuid && repliesByUuid.get(uuid);
+      const before = uuid && sentByUuid.get(uuid);
       if (before) return before;
       replies.push([a.id, chatId, rootId, content as { card: Card }]);
       const id = 'om_bot_' + ++sent;
-      if (uuid) repliesByUuid.set(uuid, id);
+      if (uuid) sentByUuid.set(uuid, id);
       return id;
     },
     quote: async (a, chatId, messageId, content) => {
       quotes.push([a.id, chatId, messageId, content as { card: Card }]);
       return 'om_bot_' + ++sent;
     },
-    send: async (a, chatId, content) => {
+    send: async (a, chatId, content, { uuid } = {}) => {
+      const before = uuid && sentByUuid.get(uuid);
+      if (before) return before;
       posted.push([a.id, chatId, content as { card: Card }]);
-      return 'om_bot_' + ++sent;
+      const id = 'om_bot_' + ++sent;
+      if (uuid) sentByUuid.set(uuid, id);
+      return id;
     },
     react: async (a, messageId, emojiType) => {
       reacted.push([a.id, messageId, emojiType]);

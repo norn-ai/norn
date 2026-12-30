@@ -22,7 +22,7 @@ import { agentNameOf } from './agent-name.ts';
 import { pluginLabel, topicLabels } from './topics.ts';
 import { brief, toast } from './notices.ts';
 import { notice } from '../feishu/message-cards.ts';
-import { passesLater } from '../feishu/platform.ts';
+import { messageUuid, passesLater } from '../feishu/platform.ts';
 import type { Store } from './storage.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
@@ -318,7 +318,7 @@ export class Adoption {
     } catch (e) {
       if (passesLater(e)) return false;
       this.#store.log('话题接管', `${agentNameOf(t)}：接管卡片未能更新，${brief(e)}`, 'error');
-      if (asked !== t) await this.#postTaken(asked, card, `${t.session}:picker`);
+      if (asked !== t) await this.#postTaken(asked, card, messageUuid('taken over', t.session!, 'picker'));
     }
     this.#leave(t, { picker: undefined });
     return true;
@@ -340,7 +340,8 @@ export class Adoption {
     while (t.takeover!.notices.length) {
       const [text, ...rest] = t.takeover!.notices;
       try {
-        await this.#topics.post(t, { card: notice(text) }, { uuid: `${t.session}:${rest.length}` });
+        const key = messageUuid('taken over', t.session!, rest.length);
+        await this.#topics.post(t, { card: notice(text) }, { uuid: key });
       } catch (e) {
         if (passesLater(e)) return false;
         this.#store.log('话题通知', `${agentNameOf(t)}：${brief(e)}`, 'error');

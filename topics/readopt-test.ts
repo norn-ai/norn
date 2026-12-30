@@ -526,6 +526,53 @@ test('the owner hears once, in the thread, that something waits for a conversati
   assert.equal(f.times('等着的结果') + f.times('群里的结果') + f.times('群里写的'), 0);
 });
 
+for (const place of ['in the thread', 'in person']) {
+  test(`what the owner hears ${place} of what waits is said once when the control plane stops after Feishu took it, and again for what waits after the next takeover`, async (t) => {
+    const f = await readoptFixture(t);
+    const old = await f.ended('私聊');
+    await f.hand(old.id, 'r1', '等着的结果');
+    await f.tick();
+    f.later(minutes(11));
+    const said = () => f.feishu().filter((sent) => JSON.stringify(sent).includes('发给 Agent 的内容还没有投递')).length;
+    const { reply, send } = f.deps;
+    if (place === 'in person')
+      f.deps.reply = async () => {
+        throw Error('飞书接口错误 230002：Bot is not in the chat.');
+      };
+    await new Promise<void>((stopped) => {
+      const hang =
+        <A extends unknown[]>(call: (...args: A) => Promise<unknown>) =>
+        async (...args: A): Promise<never> => {
+          await call(...args);
+          stopped();
+          return new Promise(() => {});
+        };
+      if (place === 'in person') f.deps.send = hang(send);
+      else f.deps.reply = hang(reply);
+      void f.topics.tick();
+    });
+    f.deps.send = send;
+    if (place === 'in the thread') f.deps.reply = reply;
+    await f.restartAsks();
+    await f.waitAndTick();
+    await f.waitAndTick();
+    assert.equal(said(), 1);
+
+    // Another time, which is soon after.
+    f.deps.reply = reply;
+    f.start('w2:p7');
+    await f.adopt('私聊', 'w2:p7');
+    await f.quit('w2:p7');
+    await f.hand(old.id, 'r2', '后来的结果');
+    if (place === 'in person')
+      f.deps.reply = async () => {
+        throw Error('飞书接口错误 230002：Bot is not in the chat.');
+      };
+    await f.waitAndTick();
+    assert.equal(said(), 2);
+  });
+}
+
 test('nothing is said of an ended topic that nothing waits for', async (t) => {
   const f = await readoptFixture(t);
   await f.ended('私聊');

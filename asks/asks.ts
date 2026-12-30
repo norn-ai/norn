@@ -839,12 +839,13 @@ export class Asks {
   }
 
   // In the queue of ask: tells the owners of its app in person what its asker could not take (see tell). What Feishu refuses is told later
-  // (see tick).
+  // (see tick). The id of the input names it, so that a restart tells it to nobody twice.
   async #tellOwners(ask: Ask) {
     while (ask.forOwners?.length) {
-      const [{ text }, ...rest] = ask.forOwners;
+      const [{ id, text }, ...rest] = ask.forOwners;
+      const told = `一条后台会话的结果没有交出去，等它的会话已经不在了：\n${text}`;
       try {
-        await this.#deps.topics.tellOwners(ask.appId, `一条后台会话的结果没有交出去，等它的会话已经不在了：\n${text}`);
+        await this.#deps.topics.tellOwners(ask.appId, told, `ask ${ask.id} ${id}`);
       } catch (e) {
         this.#ownerRetries.set(ask.id, this.#retryAfter(this.#ownerRetries.get(ask.id)));
         this.#store.log(logKind, `${askText(ask)}的结果没能告诉所有者，${brief(e)}，之后会再试`, 'error');

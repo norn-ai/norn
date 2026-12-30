@@ -1,4 +1,4 @@
-import { isRootWithdrawn } from '../feishu/platform.ts';
+import { isRootWithdrawn, messageUuid } from '../feishu/platform.ts';
 import { agentNameOf } from './agent-name.ts';
 import { slash } from './commands.ts';
 import { adoptedGone } from './lifecycle.ts';
@@ -151,10 +151,13 @@ export class AdoptedConversations {
     const mayGoOn = this.#mayGoOn(t);
     const text = mayGoOn ? await this.#waitingText(t) : lostText(waiting);
     const inThread = !t.rootWithdrawn && this.#topics.chats.of(t)?.enabled;
-    let sent = Boolean(inThread && (await this.#topics.notify(t, text)));
+    // Names what the owner hears of now, the same for a try that a stop of the control plane cut short: what waits is told once each time that
+    // the topic ended, and what will never be given is told again when there is more of it.
+    const telling = `held ${t.id} ${endOf(t)} ${t.held?.told ?? 'first'}`;
+    let sent = Boolean(inThread && (await this.#topics.notify(t, text, messageUuid(telling))));
     if (!sent) {
       try {
-        await this.#topics.tellOwners(t.appId, `话题「${t.title}」：${text}`);
+        await this.#topics.tellOwners(t.appId, `话题「${t.title}」：${text}`, telling);
         sent = true;
       } catch (e) {
         this.#store.log('话题转交', `${agentNameOf(t)}：没能告诉所有者有内容在等，${brief(e)}`, 'error');
