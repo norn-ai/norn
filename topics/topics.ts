@@ -1418,18 +1418,22 @@ export class Topics {
 
   // The sender of the first message among inputs that someone other than an owner sent in topic t, if one. The topic has the latest such
   // messages as they come (see Topic.memberMessages), but only so many of them. The record of the input has the sender of every one that went
-  // to the agent, so that a message that waited behind many others is its member's all the same. An input that an earlier release recorded
-  // names no id: it is some member's, and counts as the latest member's who talked, as whatever is not known does (see actingMember).
+  // to the agent, so that a message that waited behind many others is its member's all the same, also one whose text Bridge wrote (see
+  // recordedInput). A message whose record names no sender may be a member's, as when the record could not be written: it counts as the
+  // latest member's who talked, as whatever is not known does (see actingMember). What Bridge itself gives the agent is no message, or its
+  // record says that no person sent it.
   #memberAmong(t: Topic, inputs: string[]): Person | undefined {
+    let unnamed = false;
     for (const input of inputs) {
       const message = messageOfInput(input);
       if (!message) continue;
       const latest = t.memberMessages?.find((m) => m.messageId === message);
       if (latest) return latest.sender;
       const recorded = this.#recordedMessage(t, message);
-      if (recorded?.role === 'member') return recorded.sender ?? t.memberMessages?.at(-1)?.sender;
+      if (recorded?.sender) return recorded.sender;
+      if (!recorded || recorded.role === 'unknown' || recorded.sentBy === 'member') unnamed = true;
     }
-    return undefined;
+    return unnamed ? t.memberMessages?.at(-1)?.sender : undefined;
   }
 
   // Message message as an input of the task of topic t records it (see record), if it does.
@@ -1447,9 +1451,9 @@ export class Topics {
     for (const input of inputs) {
       const message = messageOfInput(input);
       if (!message) continue;
-      const role = this.#recordedMessage(t, message)?.role;
-      if (role === 'member') return 'member';
-      if (role === 'owner') owner = true;
+      const sentBy = this.#recordedMessage(t, message)?.sentBy;
+      if (sentBy === 'member') return 'member';
+      if (sentBy === 'owner') owner = true;
     }
     if (owner) return 'owner';
   }
