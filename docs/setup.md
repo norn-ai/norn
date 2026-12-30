@@ -393,7 +393,7 @@ Bridge 在飞书里发的消息都是卡片：
 - 话题的会话 ID（`session`，话题的第一个会话用话题的 ID）、Agent 最近的对话 ID（`conversation`，下一个会话接着它启动）和 Agent 所在的机器（`machineId`）；Agent 的进程、状态和收件箱在会话层的记录里，见 [会话层](sessions.md)；
 - 尚未取消的表情（消息 ID 和表情 ID）；
 - 等待中请求的卡片（请求 ID、卡片消息 ID 和卡片标题，例如「权限确认 · Bash」）；
-- 接管来的话题的 `adopted`（卡片消息 ID、接管的 Agent 类型，以及是不是由 `/release` 结束的）、结束以后有东西在等时什么时候告诉所有者、已经告诉过多少（`held`），和交给了会话、Agent 还没有读到的所有者的消息（`unread`）；
+- 接管来的话题的 `adopted`（卡片消息 ID、接管的 Agent 类型，以及是不是由 `/release` 结束的）、结束以后有东西在等时什么时候告诉所有者、已经告诉过多少（`held`），和交给了会话、Agent 还没有读到的所有者的消息（`unread`）；话题正在接管 Agent 时，这次接管还剩哪些步骤（`takeover`，做完就去掉，见 [话题](topics.md) 的「接管的实现」）；
 - 进行中的 COT（`cot`：COT ID、COT 消息 ID、它回复的消息 ID、是否显示为等待确认；没有这个字段按没有进行中的 COT 处理）；
 - 写过附件的话题的附件目录（`attachmentDir`，绝对路径，删除后去掉；接管来的 Agent 结束时 Bridge 已经问不到它的工作目录，所以记下来）；
 - 经接口开的话题的幂等键 `openKey`（请求带了 `key` 时）；

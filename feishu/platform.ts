@@ -370,6 +370,11 @@ export function transient(e: unknown) {
     status >= 500
   );
 }
+// The code of a call that found the app not connected to Feishu, as while the control plane starts.
+const notConnectedCode = 'app_not_connected';
+// Whether a call to Feishu that failed with e may pass once Feishu is back, for a caller that keeps what it has to say for as long as that
+// takes: one that may pass in a few seconds (see transient), and one that found the app not connected.
+export const passesLater = (e: unknown) => transient(e) || (e as { code?: unknown })?.code === notConnectedCode;
 // Bridge takes every message of a person. Mentions are left to routing and topic handling.
 export const routable = (msg: Pick<NormalizedMessage, 'senderType' | 'senderId'>) =>
   msg.senderType === 'user' && Boolean(msg.senderId);
@@ -1239,7 +1244,8 @@ export class Platforms {
   }
   connected(a: App) {
     const channel = this.runtime.get(a.id)?.channel;
-    if (!channel || channel.getConnectionStatus()?.state !== 'connected') throw Error('飞书未连接');
+    if (!channel || channel.getConnectionStatus()?.state !== 'connected')
+      throw Object.assign(Error('飞书未连接'), { code: notConnectedCode });
     return channel;
   }
 }

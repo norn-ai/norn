@@ -48,15 +48,14 @@ export async function readoptFixture(t: test.TestContext) {
     const caller = f.sessions.caller(machine, ref);
     return topic(caller.labels!.topic);
   };
-  // /adopt in the chat named name, whose picker the owner submits with the agent ref chosen, as the picker names it with choice besides;
-  // resolves to the root message of the command.
-  const adopt = async (name: string, ref: string, machine = 'm', choice: { instance?: string } = {}) => {
-    const root = await say(name, '/adopt');
+  // The owner submits the picker in the thread of root, the message of an /adopt, with the agent ref chosen, as the picker names it with
+  // choice besides.
+  const choose = (root: string, ref: string, machine = 'm', choice: { instance?: string } = {}) => {
     const picking = f.store.data.topics.find((x) => x.rootId === root)!;
     const agent = (f.rt.hosts[machine] ?? f.rt).agents.find((a) => a.ref === ref)!;
     f.topics.click(allowed, {
       messageId: picking.adopted!.picker,
-      chatId: chat(name).chatId,
+      chatId: picking.chatId,
       operator: { openId: 'ou_user' },
       action: {
         tag: 'button',
@@ -67,6 +66,11 @@ export async function readoptFixture(t: test.TestContext) {
         },
       },
     } as Click);
+  };
+  // /adopt in the chat named name, and the owner's choice (see choose); resolves to the root message of the command.
+  const adopt = async (name: string, ref: string, machine = 'm', choice: { instance?: string } = {}) => {
+    const root = await say(name, '/adopt');
+    choose(root, ref, machine, choice);
     await Promise.all(f.topics.adoption.answering.values());
     await f.settle();
     return root;
@@ -87,6 +91,7 @@ export async function readoptFixture(t: test.TestContext) {
     release,
     say,
     holding,
+    choose,
     adopt,
     ended,
     // What another session hands topic id, as every outcome, report and event of another session comes to it.

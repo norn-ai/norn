@@ -4,6 +4,20 @@ import type { Message } from './inbound.ts';
 import type { Consumer, SessionEventType, SessionInput } from '../sessions/session-types.ts';
 import type { Person } from '../feishu/contracts.ts';
 import type { Kind } from '../capabilities/contracts.ts';
+// A takeover of an agent in the terminal by a topic (see Adoption), from before its session opens until all that follows from it is done. It
+// is on record so that a stop of the control plane at any point, and a step that fails, leave it to be gone on with. becomes is what the
+// topic is once it has the agent, which it has when taken is set; a topic without taken is what it was before. The rest is left to do then,
+// each until it is done: picker is the topic of the /adopt whose picker offered the agent, and the card that this picker shows from then on;
+// notices are what the thread is told, in order, and reply is the latest reply of the agent, which follows them, with the id of the output
+// of the task once it is one. What waits for the topic goes to its session last.
+export type Takeover = {
+  becomes: { machineId: string; title: string; cwd?: string; conversation: string; kind: string };
+  taken?: true;
+  picker?: { topic: string; card: object };
+  notices: string[];
+  reply?: { text: string; output?: string };
+};
+
 // A Feishu topic of a binding (see topics.ts): the thread of a message in a bound chat, whose agent runs in a session of the session layer
 // (see docs/sessions.md). For the resident agent of a direct chat it is the main flow of the chat instead (see Resident).
 //
@@ -56,7 +70,7 @@ import type { Kind } from '../capabilities/contracts.ts';
 // and once the owner did, of how much of it the owner heard that it will never be given (told), which is 0 while the topic may go on.
 // unread are the messages of the owner in the thread that its session has and that no turn took yet: one that never reached the agent,
 // because the session closed, goes back to pending. adopted.released marks a topic that the owner ended with /release, whose thread said
-// that it gives the agent no more messages.
+// that it gives the agent no more messages. takeover is the takeover of an agent that is under way (see Takeover).
 export type Topic = {
   id: string;
   bindingId: string;
@@ -90,6 +104,7 @@ export type Topic = {
   machineId?: string;
   adopted?: { picker?: string; kind?: string; released?: true };
   held?: { tellAt?: number; told?: number };
+  takeover?: Takeover;
   unread?: UnreadMessage[];
   task?: { messageId: string; content: string; resources?: ResourceDescriptor[] };
   opener?: Person;

@@ -59,7 +59,7 @@ export class AdoptedConversations {
     if (!last || last.rootWithdrawn || !this.#latestOfTask(last)) return undefined;
     if (this.#holdersOfTask(last).some((t) => t !== last && t.state === 'open')) return undefined;
     await this.#readOut(last);
-    if (!(await this.#rootGone(a, last))) return last;
+    if (!(await this.rootGone(a, last))) return last;
     topics.update(last, { rootWithdrawn: true });
     return undefined;
   }
@@ -77,7 +77,7 @@ export class AdoptedConversations {
   }
 
   // Whether the root message of topic t is known to be gone. Feishu that cannot be asked says nothing of it.
-  async #rootGone(a: App, t: Topic) {
+  async rootGone(a: App, t: Topic) {
     try {
       return !(await this.#topics.deps.message(a, t.rootId));
     } catch (e) {

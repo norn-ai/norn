@@ -1,7 +1,7 @@
 import test from 'node:test';
 import { assert, bash, promptsOf, replyOf, type Card } from '../testing/fixtures.ts';
 import { readoptFixture } from '../testing/readopt.ts';
-import { allEventTypes, topicConsumer, topicLabels } from './topics.ts';
+import { topicConsumer } from './topics.ts';
 import type { Topic } from './contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
 
@@ -489,22 +489,6 @@ test('a message of the owner in the thread of an ended topic reaches the agent o
   assert.deepEqual(owners.map(f.times), [1, 1, 1]);
   assert.deepEqual(['成员排着的', '成员退出后写的'].map(f.times), [0, 0]);
   assert.ok(JSON.stringify(cotRequests(f)).includes(early));
-});
-
-test('a control plane that stops between taking the agent over and recording it goes on in the topic when it is back', async (t) => {
-  const f = await readoptFixture(t);
-  const old = await f.ended('私聊');
-  await f.hand(old.id, 'r1', '等着的结果');
-  f.start('w2:p7');
-  const { session } = await f.sessions.open(
-    { title: old.title, labels: topicLabels(old.id), agent: { machine: 'm', adopt: 'w2:p7' } },
-    { consumers: [{ consumer: { external: topicConsumer(old.id) }, types: allEventTypes }] },
-  );
-  await f.restartAsks();
-  assert.deepEqual([f.topic(old.id).state, f.topic(old.id).session], ['open', session]);
-  assert.equal(f.times('等着的结果'), 1);
-  await f.say('私聊', '继续', { rootId: old.rootId });
-  assert.equal(f.prompts('w2:p7').at(-1), '继续');
 });
 
 test('the owner hears once, in the thread, that something waits for a conversation that is not adopted again, and in person when the thread takes nothing', async (t) => {

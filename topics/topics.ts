@@ -397,11 +397,12 @@ export class Topics {
     this.#readings.clear();
   }
 
-  // Every 10 seconds (see server.ts): starts again the topics whose start waits for a machine, tells the owner what waits in ended topics (see
-  // AdoptedConversations.tick), posts again the request cards that Feishu refused, renews the residents whose time came (see
+  // Every 10 seconds (see server.ts): starts again the topics whose start waits for a machine, goes on with the takeovers of agents that have
+  // steps left (see Adoption.tick), tells the owner what waits in ended topics (see AdoptedConversations.tick), posts again the request cards that Feishu refused, renews the residents whose time came (see
   // ResidentSessions.tick), and tells the owners what the machines do (see OutageNotices). Never rejects.
   async tick() {
     await this.lifecycle.tick();
+    this.adoption.tick();
     this.conversations.tick();
     await this.requestCards.postAgain();
     await this.residentSessions.tick();

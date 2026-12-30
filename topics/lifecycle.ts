@@ -258,7 +258,7 @@ export class Lifecycle {
   // was: the topic takes it rather than opening another (see leftOpen). The first session of a topic has the id of the topic; when a session
   // that is not the topic's has that id, the topic opens one with an id of its own.
   async openSession(t: Topic, spec: SessionSpec) {
-    const left = await this.#leftOpen(t);
+    const left = await this.leftOpen(t);
     if (left) return left;
     const consumers = await this.#consumersOf(t);
     if (t.session) return (await this.#deps.sessions.open(spec, { consumers })).session;
@@ -270,8 +270,8 @@ export class Lifecycle {
     }
   }
 
-  // The latest open session labelled as topic t's, or nothing (see openSession).
-  async #leftOpen(t: Topic) {
+  // The latest open session labelled as topic t's, or nothing (see openSession, and Adoption for one that a takeover opened).
+  async leftOpen(t: Topic) {
     const open = await this.#deps.sessions.list({ labels: topicLabels(t.id), open: true });
     return open.at(-1)?.session;
   }
@@ -674,9 +674,11 @@ export class Lifecycle {
   // with it: its branch name is free again unless the machine kept the branch (see AgentSpecs.releaseWorkspace). What cannot be done now, as
   // on a machine that is offline, is tried again (see tick and sweep); a release that waits for its machine to be enabled and online is no
   // failure, and is not logged as one. A topic whose start runs now is left to the next tick: the start may be preparing the workspace, and
-  // it closes what it opened once it sees the topic going (see start, and ResidentSessions.starting for the resident). Never rejects.
+  // it closes what it opened once it sees the topic going (see start, and ResidentSessions.starting for the resident); one that is taking an
+  // agent over is cleaned up once the takeover let the agent go again (see Adoption). Never rejects.
   async cleanUp(t: Topic) {
     if (this.#cleaning.has(t.id) || this.#starting.has(t.id) || this.#topics.residentSessions.starting(t)) return;
+    if (t.takeover && !t.takeover.taken) return;
     this.#cleaning.add(t.id);
     try {
       if (t.session && t.state === 'open') {
