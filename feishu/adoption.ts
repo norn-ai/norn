@@ -111,7 +111,17 @@ export function picker(groups: Group[], render: number, notice?: string) {
 // The picker once the person openId adopted agent x of machine, called name: nothing is left to choose.
 export const adoptedPicker = (machine: Machine, x: Offered, name: string, openId: string) =>
   card('接管 Agent', 'green', [plain(summary(machine, x, name)), by('已接管', openId)]);
-// The first message of a topic that adopted agent x of machine, called name. latest tells whether the agent's latest reply follows it.
+// The picker once the person openId adopted agent x of machine, called name, whose conversation goes on in the topic that link opens; without
+// a link, when Feishu does not say where the topic is, the card only says so.
+export const restoredPicker = (machine: Machine, x: Offered, name: string, openId: string, link: string | undefined) =>
+  card('接管 Agent', 'green', [
+    plain(summary(machine, x, name)),
+    by('已接管', openId),
+    plain('已接回原来的话题'),
+    ...(link ? [{ tag: 'markdown', content: `[打开话题](${link})` }] : []),
+  ]);
+// The first message of a topic that adopted agent x of machine, called name, and what the thread of a topic says when the conversation of
+// the agent goes on in it. latest tells whether the agent's latest reply follows it.
 export function intro(machine: Machine, x: Offered, name: string, latest: unknown) {
   return [
     `已接管 ${machine.name} 上的 ${kind(x)} · ${name}`,

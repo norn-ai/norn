@@ -50,6 +50,13 @@ import type { Kind } from '../capabilities/contracts.ts';
 // either, since only the session decides which of them the agent gets, as the input goes to it (see SessionInput). given marks the digests
 // among the inputs that the topics plugin gave the session of the topic and that no turn took yet, so that a digest can be taken back while
 // it waits (see Topics.withdraw and ApiDigests.accessChanged).
+//
+// A topic that adopted an agent ends with the process of the agent, whose conversation the owner may open again and adopt again (see
+// AdoptedConversations). restoredAt is when the topic last went on with its conversation after it had ended: of the topics that share a task,
+// the task goes on in the one that opened or went on last (see latest in task-routing.ts). What comes for the topic while it is ended waits
+// in carry and pending, and held says when the owner hears that something waits, and that the owner did. unread are the messages of the
+// thread that its session has and that no turn took yet: one that never reached the agent, because the session closed, goes back to pending.
+// adopted.released marks a topic that the owner ended with /release, whose thread said that it gives the agent no more messages.
 export type Topic = {
   id: string;
   bindingId: string;
@@ -81,7 +88,10 @@ export type Topic = {
   session?: string;
   conversation?: string;
   machineId?: string;
-  adopted?: { picker?: string; kind?: string };
+  adopted?: { picker?: string; kind?: string; released?: true };
+  restoredAt?: number;
+  held?: { tellAt: number; told?: true };
+  unread?: UnreadMessage[];
   task?: { messageId: string; content: string; resources?: ResourceDescriptor[] };
   opener?: Person;
   memberMessages?: { messageId: string; sender: Person }[];
@@ -118,6 +128,8 @@ export type OpenedBy = SessionRef | { schedule: string; run: number };
 export type Segment = { cursor: string; shown?: 'cot' | 'thread' } & ({ output: string } | { session: string });
 // A message that waits for the session of its topic, with the consumer that gets what comes of it (see Topics.deliver).
 export type Pending = Message & { replyTo?: Consumer };
+// A message that the session of an adopted topic has and no turn took yet (see Topic), with how far the agent had read the thread before it.
+export type UnreadMessage = Pending & { readUntil: number };
 // Who follows a topic, the consumer that each session of the topic has, for events of types: a topic, under the external consumer under
 // which it reads (see topicConsumer), or the session of a background ask. brief marks a follower that may not read the chat of the topic,
 // which gets facts without content, decided once when the topic opened (see AgentTasks.openerOf); a topic follower reads the mark here,

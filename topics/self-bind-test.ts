@@ -295,17 +295,19 @@ test('a bind whose agent has records that the machine cannot read is refused wit
   }
 });
 
-test("norn task bind in a pane whose agent session an earlier topic adopted continues that topic's task if it is open, and gives a task of its own when it ended or the session is another one", async () => {
+test("norn task bind in a pane whose agent session cannot go on in its earlier topic, whose root message was withdrawn, continues that topic's task if it is open, and gives a task of its own when it ended or the session is another one", async () => {
   const f = await selfBindFixture();
   try {
     const one = await f.adopt('om_cmd', claudeChoice),
       task = f.store.links.idFor(one!.id)!;
     await f.send({ messageId: 'om_rel', rootId: 'om_cmd', content: '/release' });
+    f.thread.withdrawn.push('om_cmd');
     await f.bind({});
     const two = f.topic('om_root_1')!;
     assert.deepEqual([two.state, f.store.links.idFor(two.id)], ['open', task]);
     f.tasks.end(task, 'achieved', '好了');
     await f.send({ messageId: 'om_rel2', rootId: 'om_root_1', content: '/release' });
+    f.thread.withdrawn.push('om_root_1');
     await f.bind({ title: '再来一次' });
     const three = f.topic('om_root_2')!;
     assert.notEqual(f.store.links.idFor(three.id), task);

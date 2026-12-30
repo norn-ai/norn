@@ -343,6 +343,7 @@ const topics = new Topics(store.topics, {
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
     appOfSession: (session) => schedules.appOf(session.labels) ?? asks.appOf(session),
     turnNote: (topicId, said) => waitingNote(goalStore, topicId, said),
+    topicLink: async (t) => (await feishuLinks.threadUrls([t])).get(t.id),
   }),
   chatBindings = new ChatBindings(store.feishu, {
     reply: (...args) => platforms.reply(...args),

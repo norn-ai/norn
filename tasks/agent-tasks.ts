@@ -300,8 +300,9 @@ export class AgentTasks {
     return { chats: this.deps.topics.chats.list() };
   }
   // bind: opens a topic in the chat of the binding that request.chat names exactly, titled request.title, for the agent of the request: its
-  // root message says that an agent works there, and the topic takes the agent over (see Adoption.bind). Nothing is left behind when a check
-  // fails or the bot cannot post. The agent of a run of an automation task takes its run along: the topic takes over the run's session and
+  // root message says that an agent works there, and the topic takes the agent over (see Adoption.bind). An agent whose conversation had a
+  // topic in that chat goes on in it instead, under the title that the topic has. Nothing is left behind when a check fails or the bot
+  // cannot post. The agent of a run of an automation task takes its run along: the topic takes over the run's session and
   // its workspace in the run's hand-over (see Schedules.handOver and Topics.takeOver), only while the run is active, so that the run's end
   // never closes the agent that the topic now has; the agent of a run that is over is refused.
   async bind(caller: CallerOf<'agent'>, request: Record<string, unknown>): Promise<BindAnswer> {
@@ -317,7 +318,7 @@ export class AgentTasks {
           this.deps.topics.takeOver(a, b, await post(), { title, openedBy: openedByRun(run), ...handed }),
         )
       : await this.deps.adoption.bind(a, b, caller.machine, caller.agent!, { title, post });
-    return { topicId: t.id, chat: b.name, title, rootMessageId: t.rootId };
+    return { topicId: t.id, chat: b.name, title: t.title, rootMessageId: t.rootId };
   }
   // open: opens a topic with a new agent for the work that request.prompt describes, in the chat of the binding that request.chat names
   // exactly or else the owner's direct chat with the bot of the calling agent (see chatOf), as if the owner had written the prompt there as

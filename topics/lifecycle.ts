@@ -124,7 +124,7 @@ export class Lifecycle {
   async #settle(t: Topic) {
     try {
       await this.#topics.readSession(t, t.session!);
-      await this.#handOn(t, t.session!);
+      await this.handOn(t, t.session!);
       const state = await this.#deps.sessions.get(t.session!);
       const waiting = new Set([...state.current, ...state.queued]);
       await this.#topics.requestCards.expireStale(t);
@@ -141,11 +141,16 @@ export class Lifecycle {
     }
   }
 
-  // In the queue of topic t, whose session is session and open: who follows the topic follows the session (see subscribeFollowers), the
-  // messages that waited go to the session in order (see flush), and so does what was handed to the agent while the topic had no open
-  // session (see Topics.giveCarried).
-  async #handOn(t: Topic, session: string) {
+  // In the queue of topic t, whose session is session and open: who follows the topic follows the session (see subscribeFollowers), and what
+  // waited for the session goes to it (see giveWaiting).
+  async handOn(t: Topic, session: string) {
     await this.#subscribeFollowers(t, session);
+    await this.giveWaiting(t);
+  }
+
+  // In the queue of topic t: while it is open, the messages that waited go to its session in order (see flush), and so does what was handed
+  // to the agent while the topic had no open session (see Topics.giveCarried).
+  async giveWaiting(t: Topic) {
     await this.flush(t);
     await this.#topics.giveCarried(t);
   }
@@ -329,7 +334,7 @@ export class Lifecycle {
     const config = this.#store.data.agentConfigs.find((c) => c.id === t.agentConfigId);
     const configNote = config ? `，${chosenConfigText(config, routed?.choice)}` : '';
     this.#store.log('Agent 会话', `${b.name}：已启动 ${agentNameOf(t)}${configNote}`);
-    await this.#handOn(t, session);
+    await this.handOn(t, session);
   }
 
   // Has those that follow topic t follow session, its session (see Topic.subscribers), as a session that the topic opens has them from its

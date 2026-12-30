@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { askFixture, refOf } from '../testing/fixtures.ts';
+import { readoptFixture } from '../testing/readopt.ts';
 import { topicHolder } from '../tasks/task-refs.ts';
 import { GoalStore } from './store.ts';
 import { LeadMonitor } from './monitor.ts';
@@ -343,4 +344,42 @@ test('a person joining a failed wake gets one answer and the next identical retr
   assert.ok(f.prompts('a1').at(-1)!.includes('检查进展'));
   await upstreamFailure(f);
   assert.equal(f.replies.length, 1);
+});
+
+test('an adopted topic whose agent is adopted again still belongs to its goal; it leads it no more until it is made the lead again', async (t) => {
+  const f = await readoptFixture(t);
+  f.start('w2:p1');
+  await f.adopt('私聊', 'w2:p1');
+  const topic = f.holding('w2:p1');
+  const db = new GoalStore(
+    ':memory:',
+    () => f.topics.now(),
+    undefined,
+    (session, input) => f.sessions.inputAcceptedAt(session, input),
+  );
+  const agent = { session: 'A', topicId: topic.id };
+  const id = db.create(agent, { name: '交付', goal: '完成' }, topic.id);
+  const monitor = new LeadMonitor(db, {
+    topics: f.topics,
+    asks: f.asks,
+    refs: f.store.taskRefs,
+    log: (message) => assert.fail(message),
+  });
+  db.assign(agent, id, topic.id);
+  const wake = async (head: string) => {
+    db.edit({ session: 'other' }, id, { head });
+    f.later(3 * 60000);
+    await monitor.tick();
+    await f.settle();
+    return f.prompts('w2:p7').filter((prompt) => prompt.includes(head)).length;
+  };
+  await f.quit('w2:p1');
+  f.start('w2:p7');
+  await f.adopt('私聊', 'w2:p7');
+  assert.equal(f.holding('w2:p7').id, topic.id);
+  assert.deepEqual(db.read(id).topicIds, [topic.id]);
+  assert.equal(db.read(id).leadTopicId, undefined);
+  assert.equal(await wake('没有负责会话时的进展'), 0);
+  db.assign(agent, id, topic.id);
+  assert.equal(await wake('重新指定以后的进展'), 1);
 });

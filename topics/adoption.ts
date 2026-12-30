@@ -3,6 +3,7 @@ import { uuid } from '../store/core.ts';
 import {
   picker,
   adoptedPicker,
+  restoredPicker,
   intro,
   nameOf,
   stillChosen,
@@ -17,7 +18,7 @@ import { latest } from './task-routing.ts';
 import { slash } from './commands.ts';
 import { threadSinkName } from './thread-sink.ts';
 import { agentNameOf } from './agent-name.ts';
-import { topicLabels } from './topics.ts';
+import { pluginLabel, topicLabels } from './topics.ts';
 import { brief, toast } from './notices.ts';
 import type { Store } from './storage.ts';
 import type { App, Binding } from '../feishu/contracts.ts';
@@ -58,7 +59,9 @@ function bindFailure(e: Error & { code?: unknown }) {
 // /adopt and norn task bind from an agent outside any session: a topic takes over an agent that runs in a terminal, which the topics plugin
 // did not start, as an adopted session (see Sessions.open). The picker offers the agents of the machines that nothing holds; the owner's
 // choice opens the session, and /release lets the agent go again. The topic has no workspace: the agent's directory is not the plugin's to
-// remove. It is kept separate from Topics because its picker cards and its claims in flight have their own lifecycle.
+// remove. A conversation that a topic of the same chat had before goes on in that topic (see AdoptedConversations.restorable): the topic
+// keeps its id, its thread, its title and its task, and with them all that others hold of it. It is kept separate from Topics because its picker
+// cards and its claims in flight have their own lifecycle.
 export class Adoption {
   // In memory: the picker clicks being handled, by '<topic id> adopt'; the agents being taken over now, as '<machine id> <ref>', which a
   // second adoption must not take while the first is under way; and a counter that numbers picker drawings.
@@ -75,6 +78,24 @@ export class Adoption {
 
   get #deps() {
     return this.#topics.deps;
+  }
+
+  // At the start of the topics: a topic that went on with a conversation again, but whose record a stop of the control plane cut off from the
+  // session that took the agent over, is open with that session.
+  async start() {
+    const conversations = this.#topics.conversations;
+    const cutOff = visibleTopics(this.#store.data).filter((t) => conversations.waits(t) && !t.rootWithdrawn);
+    if (!cutOff.length) return;
+    const open = await this.#deps.sessions.list({ labels: { plugin: pluginLabel }, open: true });
+    for (const t of cutOff) {
+      const left = open.find((s) => s.session !== t.session && s.spec.labels?.topic === t.id);
+      if (!left) continue;
+      await this.#topics.queue(t, async () => {
+        this.#goesOn(t, left.session, {});
+        await this.#topics.notify(t, '已重新接管 Agent，话题里的消息会发给它');
+        await this.#readAndGive(t, left.session);
+      });
+    }
   }
 
   // /adopt as the root message msg of binding b: a topic that waits for the owner's choice, with the picker of the agents that can be taken
@@ -117,18 +138,13 @@ export class Adoption {
   }
 
   // In the queue of topic t: takes over agent x of machine m in an adopted session of the topic, named name, under title. The thread hears
-  // where the agent works and gets its latest reply; a topic that took over the same agent session of the same machine before, whose task
-  // is still open, lends the new topic its task. The session opens as a start of the topic opens one (see Lifecycle.openSession), with the
-  // topic as a consumer from its first event, so that the topic reads its close also when the agent goes right after it was taken over.
-  // Rejects when the session layer cannot take the agent over.
-  async #link(
-    a: App,
-    t: Topic,
-    m: Machine,
-    x: Offered,
-    { name, title, picker }: { name: string; title: string; picker?: string },
-  ) {
+  // where the agent works and gets its latest reply, unless it is the last one that the topic showed before it ended. A topic that took over
+  // the same agent session of the same machine before, in another thread, lends a new topic its task while that task is open. The session
+  // opens as a start of the topic opens one (see Lifecycle.openSession), with the topic as a consumer from its first event, so that the
+  // topic reads its close also when the agent goes right after it was taken over. Rejects when the session layer cannot take the agent over.
+  async #link(a: App, t: Topic, m: Machine, x: Offered, { name, title }: { name: string; title: string }) {
     const binding = this.#store.data.bindings.find((y) => y.id === t.bindingId)?.name || a.name;
+    const goesOn = this.#topics.conversations.waits(t);
     let previewMissing = false;
     let lastReply: AgentReply | null = null;
     try {
@@ -137,28 +153,53 @@ export class Adoption {
       previewMissing = true;
       this.#store.log('话题接管', `${binding}：未能读取最近一条回复，${brief(e)}`, 'error');
     }
+    if (goesOn && lastReply?.text === this.#lastShown(t)) lastReply = null;
     const session = await this.#topics.lifecycle.openSession(t, {
       title,
       labels: topicLabels(t.id),
       agent: { machine: m.id, adopt: x.ref },
     });
-    const earlier = this.#continued(t, m.id, x);
+    const earlier = goesOn ? undefined : this.#continued(t, m.id, x);
     if (earlier) this.#store.links.link(t.id, earlier);
-    this.#topics.update(t, {
+    this.#goesOn(t, session, {
       machineId: m.id,
       title,
-      state: 'open',
-      session,
       ...(x.cwd && { cwd: x.cwd }),
       conversation: x.resume,
-      adopted: { ...(picker && { picker }), kind: x.kind },
+      adopted: { ...t.adopted, kind: x.kind },
     });
-    this.#store.log('话题接管', `${binding}：已接管 ${m.name} 上的 ${name}${earlier ? '，延续此前话题的任务' : ''}`);
+    const how = goesOn ? '，接回原来的话题' : earlier ? '，延续此前话题的任务' : '';
+    this.#store.log('话题接管', `${binding}：已接管 ${m.name} 上的 ${name}${how}`);
     await this.#topics.notify(t, intro(m, x, name, lastReply));
     if (previewMissing || (await this.#deps.sessions.get(session)).repliesIncomplete)
       await this.#topics.notify(t, '接管之前的部分回复可能没有补上');
     if (lastReply) await this.#relay(t, lastReply.text);
+    await this.#readAndGive(t, session);
+  }
+
+  // In the queue of topic t, whose adopted session is session: the topic is open with it, and fields are what the takeover found. A topic
+  // that had ended is the one in which its conversation, and the task of its topics, goes on from now (see Topic.restoredAt).
+  #goesOn(t: Topic, session: string, fields: Partial<Topic>) {
+    const { released: _, ...adopted } = fields.adopted ?? t.adopted!;
+    if (t.state === 'closed') t.restoredAt = this.#topics.now();
+    delete t.endedAt;
+    delete t.held;
+    this.#topics.update(t, { ...fields, adopted, state: 'open', session, error: '' });
+  }
+
+  // In the queue of open topic t, whose session is session: the topic reads the session, what waits for it goes to the session, and so does
+  // what waits in other topics that had its conversation, when it may take that (see AdoptedConversations.passOn).
+  async #readAndGive(t: Topic, session: string) {
     await this.#topics.readSession(t, session);
+    await this.#topics.lifecycle.handOn(t, session);
+    this.#topics.conversations.passAllOn();
+  }
+
+  // The text of the last reply that topic t recorded, or nothing.
+  #lastShown(t: Topic) {
+    const task = this.#store.links.idFor(t.id);
+    const output = task && this.#topics.tasks.latestEntries([task]).get(task)?.output;
+    return (output as { text?: string } | null | undefined)?.text;
   }
 
   // Posts reply text of the agent of topic t in its thread, as a reply of the agent (see TopicEvents). Never rejects.
@@ -166,6 +207,7 @@ export class Adoption {
     try {
       const tasks = this.#topics.tasks;
       const task = this.#topics.task(t);
+      if (tasks.state(task) !== 'open') tasks.reopen(task, 'the agent replied again');
       const output = tasks.addOutput(task, { text });
       const d = await tasks.deliver(output.id, { sink: threadSinkName, to: task });
       if (d.state === 'failed') this.#store.log('话题通知', `${agentNameOf(t)}：${d.error}`, 'error');
@@ -174,11 +216,28 @@ export class Adoption {
     }
   }
 
-  // norn task bind from agent, an agent on machine m that no session held as the command began: a new topic of binding b, titled title,
-  // whose root post makes, takes it over (see link). The plugins refuse the agents of their sessions before (see Commands.guard). Another
-  // bind or an adoption from a card may take the agent while this one waits for the list of agents, so once the list is there this refuses
-  // an agent that is being taken over now or that a session holds by then, as the adoption from a card does; and an agent that cannot be
-  // taken over, saying why. The root is posted only once the agent can be taken over. Resolves to the topic.
+  // In the chat of binding b: takes over agent x of machine m, called name, in the topic that had its conversation there, which goes on under
+  // its title (see AdoptedConversations.restorable). Resolves to that topic, or to nothing when there is none and a new topic takes the
+  // agent over.
+  async #restored(a: App, b: Binding, m: Machine, x: Offered, name: string): Promise<Topic | undefined> {
+    const conversations = this.#topics.conversations;
+    const t = await conversations.restorable(a, b, { machineId: m.id, kind: x.kind, conversation: x.resume });
+    if (!t) return undefined;
+    const linked = await this.#topics.queue(t, async () => {
+      // Another process of the conversation may have been taken over in this topic meanwhile.
+      if (!conversations.waits(t)) return false;
+      await this.#link(a, t, m, x, { name, title: t.title });
+      return true;
+    });
+    return linked ? t : undefined;
+  }
+
+  // norn task bind from agent, an agent on machine m that no session held as the command began: the topic of binding b that had its
+  // conversation takes it over (see restored), or a new topic, titled title, whose root post makes (see link). The plugins refuse the agents
+  // of their sessions before (see Commands.guard). Another bind or an adoption from a card may take the agent while this one waits for the
+  // list of agents, so once the list is there this refuses an agent that is being taken over now or that a session holds by then, as the
+  // adoption from a card does; and an agent that cannot be taken over, saying why. The root is posted only once the agent can be taken over
+  // and no topic had its conversation. Resolves to the topic.
   async bind(a: App, b: Binding, m: Machine, agent: string, { title, post }: Bind): Promise<Topic> {
     const agents = await this.#deps.agents.list(m);
     if (this.#held(m.id, agent)) throw Error(inTopicAlready);
@@ -190,6 +249,13 @@ export class Adoption {
     const hold = m.id + ' ' + agent;
     this.#claims.add(hold);
     try {
+      let restored;
+      try {
+        restored = await this.#restored(a, b, m, x, called);
+      } catch (e) {
+        throw bindFailure(e);
+      }
+      if (restored) return restored;
       const root = await post();
       const t = this.#unlinked(a, b, root);
       this.#store.data.topics.push(t);
@@ -274,7 +340,8 @@ export class Adoption {
   }
 
   // In the queue of topic t, which waits for the owner's choice: takes over the agent of choice v, which must still run as the picker showed
-  // it and be held by nothing, and shows on the picker who chose it. Anything else draws the picker again with what went wrong.
+  // it and be held by nothing, and shows on the picker who chose it. When its conversation goes on in an earlier topic (see restored), t ends,
+  // and the picker says so with the link to that topic. Anything else draws the picker again with what went wrong.
   async #adopt(a: App, t: Topic, v: Choice | null, operator: Click['operator']) {
     const b = this.#store.data.bindings.find((x) => x.id === t.bindingId);
     const name = b?.name || a.name;
@@ -294,19 +361,17 @@ export class Adoption {
       if (!isOffered(x)) return await this.#redraw(a, t, unreportedNotice);
       const called = nameOf(this.#shown(m, agents), x);
       const hold = m.id + ' ' + x.ref;
+      const agent = { ...x, ref: v.agent };
+      let restored: Topic | undefined;
       this.#claims.add(hold);
       try {
-        await this.#link(
-          a,
-          t,
-          m,
-          { ...x, ref: v.agent },
-          { name: called, title: '接管 · ' + called, picker: t.adopted!.picker },
-        );
+        restored = b && (await this.#restored(a, b, m, agent, called));
+        if (!restored) await this.#link(a, t, m, agent, { name: called, title: '接管 · ' + called });
       } finally {
         // Before the picker is drawn again, so that an agent that could not be taken over is on it.
         this.#claims.delete(hold);
       }
+      if (restored) return await this.#sayRestored(a, t, restored, { m, x, called, operator });
       try {
         await this.#deps.updateCard(a, t.adopted!.picker!, adoptedPicker(m, x, called, operator.openId));
       } catch (e) {
@@ -318,12 +383,36 @@ export class Adoption {
     }
   }
 
-  // The task of the latest other topic that took over the same agent session x of machine machineId, while that task is still open.
+  // In the queue of topic t of an /adopt, whose choice went on in topic restored: t ends, since its thread is about nothing else, and its
+  // picker says where the conversation goes on. When the picker cannot be drawn again, a card in the thread says it.
+  async #sayRestored(
+    a: App,
+    t: Topic,
+    restored: Topic,
+    { m, x, called, operator }: { m: Machine; x: Offered; called: string; operator: Click['operator'] },
+  ) {
+    this.#topics.update(t, { state: 'closed', endedAt: this.#topics.now() });
+    const card = restoredPicker(m, x, called, operator.openId, await this.#deps.topicLink(restored));
+    try {
+      await this.#deps.updateCard(a, t.adopted!.picker!, card);
+    } catch (e) {
+      this.#store.log('话题接管', `${agentNameOf(restored)}：接管卡片未能更新，${brief(e)}`, 'error');
+      await this.#topics
+        .post(t, { card })
+        .catch((e) =>
+          this.#store.log('话题接管', `${agentNameOf(restored)}：没能说明已接回原来的话题，${brief(e)}`, 'error'),
+        );
+    }
+  }
+
+  // The task of the latest other topic that took over the same agent session x of machine machineId, while that task is still open and that
+  // topic has ended: a topic whose agent still runs goes on with its task alone, since the replies to a task go to one thread.
   #continued(t: Topic, machineId: string, x: Offered): string | undefined {
     const same = visibleTopics(this.#store.data).filter(
       (o) => o !== t && o.machineId === machineId && o.adopted?.kind === x.kind && o.conversation === x.resume,
     );
     const last = latest(same);
+    if (last?.state === 'open') return undefined;
     const task = last && this.#store.links.idFor(last.id);
     if (task && this.#topics.tasks.state(task) === 'open') return task;
   }
@@ -351,6 +440,7 @@ export class Adoption {
       return;
     }
     this.#store.log('话题接管', `${b.name}：已结束接管 ${agentNameOf(t)}`);
+    this.#topics.update(t, { adopted: { ...t.adopted, released: true } });
     await this.#topics.lifecycle.end(t, '已结束接管。Agent 仍在终端里运行，话题里的消息不再发给它', '已结束接管');
   }
 }

@@ -24,9 +24,9 @@ export const resumeFailedLine = '未能恢复之前的 Agent 会话，已启动�
 // What a topic does with what it reads under its consumer (see Topics.follow), in the topic's queue. The events of its session: the thread
 // shows the final replies, the requests and what goes wrong, the COT of each turn shows how it goes (see TurnReplies), and the task log
 // keeps the replies and the end (see docs/topics.md). The events of other sessions that are addressed to the topic, as the outcomes of what
-// its agent asked or how a topic that it follows goes, are handed to its agent (see handOff). Events of an earlier session of the topic are
-// left as they are. Never rejects: what Feishu refuses is logged, since an event whose handling fails would be read again and again (see
-// Sessions.consume).
+// its agent asked or how a topic that it follows goes, are handed to its agent (see handOff). Events of an earlier session of the topic only
+// settle what the topic gave that session (see settleEarlier). Never rejects: what Feishu refuses is logged, since an event whose handling
+// fails would be read again and again (see Sessions.consume).
 export class TopicEvents {
   #store: Store;
   #topics: Topics;
@@ -47,7 +47,7 @@ export class TopicEvents {
         // A session of t that it has not recorded yet, whose start is under way (its first events, as resume.failed, come as it opens), is
         // its own; one that closed is an earlier session of t.
         if (source.status !== 'closed') return await this.#handle(t, event);
-        return;
+        return await this.#settleEarlier(t, event);
       }
       await this.#handOff(t, event, source);
     } catch (e) {
@@ -83,6 +83,7 @@ export class TopicEvents {
       case 'stuck':
         return this.#stuck(t, event);
       case 'turn.ended': {
+        topics.inputsTaken(t, event.inputs);
         const outcome = topics.turnEnded(t, event);
         await this.#replies.ended(t, event);
         // A COT whose message this turn did not take stays open for the turn that takes it, so that the message gets no second one.
@@ -152,6 +153,17 @@ export class TopicEvents {
     }
   }
 
+  // Event of an earlier session of topic t, which closed before the topic read all of it, as when the owner adopts a conversation again right
+  // after quitting its agent: what a turn took is done, and what never reached the agent goes to the session that the topic has now, or
+  // waits for the next one.
+  async #settleEarlier(t: Topic, event: SessionEvent) {
+    if (event.type === 'turn.started' || event.type === 'turn.ended') this.#topics.inputsTaken(t, event.inputs);
+    if (event.type !== 'failed') return;
+    this.#topics.inputsFailed(t, event.inputs, event.reason);
+    await this.#topics.lifecycle.giveWaiting(t);
+    await this.#topics.conversations.passOn(t);
+  }
+
   // The machine cannot read what the agent of topic t says any more. The thread of an adopted topic hears it, since the agent goes on in its
   // terminal and the owner would wait for replies that do not come. The agent of any other topic works only on what the topic gave it, and
   // the owner hears in person of the inputs that wait on the machine (see Sessions.machineWaits), not in the thread.
@@ -180,8 +192,9 @@ export class TopicEvents {
   // only what the topic's agent asked comes back as one. An event of a topic that the agent follows is written briefly when the record of
   // that topic says so for this topic, or when the record is gone. A subscription to another topic brings only
   // final replies. A background ask also hands terminal errors to its default consumer.
-  // The end of a continuation, the report of background work, goes only to a topic that is open with a session and an open task: it opens
-  // no topic again. An event of a session that is gone is dropped. Events without a hand-off text are not handed on, among them a reply
+  // The end of a continuation, the report of background work, goes only to a topic whose task is open, and which is open with a session: it
+  // opens no topic again. A topic that adopted an agent is never opened by what comes for it, so there it waits like the rest (see
+  // Topics.relay). An event of a session that is gone is dropped. Events without a hand-off text are not handed on, among them a reply
   // or the confirmation that a progress segment was the final reply, which a topic that followed another before this release still reads.
   async #handOff(t: Topic, event: SessionEvent, source: SessionState | undefined) {
     if (!source) {
@@ -193,15 +206,7 @@ export class TopicEvents {
     const error = event.type === 'turn.ended' ? event.error : undefined;
     const defaultError = error && source.spec.labels?.plugin !== pluginLabel;
     if (event.type === 'turn.ended' && opened && !event.replied && !defaultError) return;
-    if (
-      event.type === 'turn.ended' &&
-      event.continuesTurnId &&
-      (t.state !== 'open' ||
-        !t.session ||
-        this.#topics.tasks.state(this.#topics.task(t)) !== 'open' ||
-        (await this.#sessionOf(t.session))?.status === 'closed')
-    )
-      return;
+    if (event.type === 'turn.ended' && event.continuesTurnId && !(await this.#takesContinuation(t))) return;
     const isBrief = opened && this.#briefFor(t, source, from);
     const final = event.type === 'turn.ended' ? this.#topics.sessions.finalReply(event) : undefined;
     const retryHint = error && askRetryHint(event.session);
@@ -214,6 +219,13 @@ export class TopicEvents {
     if (!content) return;
     const input = { id: error?.id ?? `relay:${event.cursor}`, ...content };
     await this.#topics.relay(t, input);
+  }
+
+  // Whether topic t gets the end of a continuation in another session (see handOff).
+  async #takesContinuation(t: Topic) {
+    if (this.#topics.tasks.state(this.#topics.task(t)) !== 'open') return false;
+    if (t.adopted) return true;
+    return t.state === 'open' && Boolean(t.session) && (await this.#sessionOf(t.session!))?.status !== 'closed';
   }
 
   // The topic whose session source is, while its record is there.
@@ -314,13 +326,15 @@ export class TopicEvents {
   // The session of topic t closed, other than by the topic itself: an adopted agent went, and the topic ends with its notice; any other
   // ends quietly, and the next message opens a new session on its conversation. What came for the agent as the session closed waits for the
   // next session, a message of the thread in pending (see Topics.sendMessage) and what was handed to the agent in carry (see Topics.relay
-  // and Topics.inputsFailed), and opens the topic again at once when Bridge can start it; a topic that cannot start again drops it. The
+  // and Topics.inputsFailed), and opens the topic again at once when Bridge can start it. In an adopted topic it waits for the conversation of
+  // the agent, or goes on to the topic that has it now (see AdoptedConversations); any other topic that cannot start again drops it. The
   // resident goes on with a new session (see ResidentSessions).
   async #closed(t: Topic) {
     if (this.#store.residents.has(t.id)) return this.#topics.residentSessions.closed(t);
     const lifecycle = this.#topics.lifecycle;
     await lifecycle.end(t, t.adopted ? adoptedGone : undefined, 'Agent 会话已结束');
     if (t.state === 'starting') return;
+    if (this.#topics.conversations.waits(t)) return this.#topics.conversations.passOn(t);
     if (!lifecycle.restarts(t)) return this.#topics.dropWaiting(t);
     if (t.carry?.length || t.pending?.length) lifecycle.reopen(t);
   }
