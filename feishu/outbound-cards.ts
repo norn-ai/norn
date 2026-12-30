@@ -227,8 +227,10 @@ export function draftNotes(
 // editing: a form whose input, named text, holds the text, with 发送, which submits it, and 取消; it holds the body without the agent prefix,
 // which prefix shows on the other views while it is on. sentBy and notOfficial say how the draft goes out (see Outlook); the receipt says it
 // once it is sent. Both views also say whom a reply mentions besides its text, and so does what became of one that was sent. sent, dropped
-// and withdrawn keep the text but have no buttons; sent says what became of the doc access. Every button carries {draft:<its action>,deliveryId:d.id,render}: every drawing of a card that can be clicked
-// needs its own render number (see pending in request-cards.ts). onWeb says that the owner sent it on the web page, which sent then tells.
+// and withdrawn keep the text but have no buttons; sent says what became of the doc access. Every button carries
+// {draft:<its action>,deliveryId:d.id,render}: every drawing of a card that can be clicked needs its own render number (see pending in
+// request-cards.ts). 发送 also carries version, by which Bridge sends only what this card shows (see versionOf in messages.ts). onWeb says
+// that the owner sent it on the web page, which sent then tells.
 export function draftCard(
   d: Delivery,
   view: DraftView,

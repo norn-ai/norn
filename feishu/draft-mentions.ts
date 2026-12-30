@@ -23,9 +23,9 @@ const matchesAt = (pattern: RegExp, text: string, at: number) => {
   return pattern.test(text);
 };
 
-// The places in text that mention one of people, or answered, the person whom a reply mentions besides (see senderToMention in outbound-cards.ts). The longest
-// name wins, since one name can start with another. Where the name is that of two people nobody can tell who is meant, and the place mentions
-// none of them.
+// The places in text that mention one of people, or answered, the person whom a reply mentions besides (see senderToMention in
+// outbound-cards.ts). The longest name wins, since one name can start with another. Where the name is that of two people nobody can tell
+// who is meant, and the place mentions none of them.
 export function mentionsIn(text: string, people: Mention[], answered?: Mention): MentionPlace[] {
   const names = [...new Set([...people, ...(answered ? [answered] : [])].map((p) => p.name))]
     .filter((name) => name.trim())
