@@ -1,0 +1,500 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
+import type { RegisterAppOptions, RegisterAppResult } from '@larksuite/channel';
+import { fakeChannel, platformFixture, registered } from '../testing/fixtures.ts';
+import { Store } from '../server/storage.ts';
+import { OwnerLogins } from './owner-login.ts';
+import { normalizeApp } from './platform.ts';
+
+const owner = [
+  'im:message',
+  'im:message.send_as_user',
+  'im:message.group_msg:get_as_user',
+  'im:message.p2p_msg:get_as_user',
+  'im:chat.members:read',
+  'offline_access',
+];
+const scopes = (names: string[], scope_type = 'user') =>
+  names.map((scope_name) => ({ scope_name, scope_type, grant_status: 1 }));
+const tokens = (n: number) => ({
+  code: 0,
+  access_token: 'private-access-' + n,
+  refresh_token: 'private-refresh-' + n,
+  expires_in: 7200,
+  refresh_token_expires_in: 604800,
+  scope: owner.join(' '),
+});
+const secrets = /private-(access|refresh|device|secret|tenant|rotated)/;
+const leaked = 'private-secret private-access-1 private-refresh-1 private-device private-tenant';
+const day = 86400000;
+
+function fixture(t: TestContext) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: day });
+  const sdk = Promise.withResolvers<RegisterAppResult>();
+  const fake = {
+    granted: scopes(owner),
+    failCheck: false,
+    refuseRevoke: false,
+    revoked: [] as string[],
+    openId: 'ou_owner',
+    name: '示例用户',
+    poll: [] as string[],
+    initial: tokens(1),
+    renew: async (): Promise<unknown> => tokens(2),
+    requests: [] as Request[],
+    options: undefined as RegisterAppOptions | undefined,
+    connections: [] as string[],
+    refreshes: [] as string[],
+    codes: [] as string[],
+    checks: [] as string[],
+    connect: async () => {},
+    disconnected: [] as string[],
+    info: () => ({ code: 0, bot: { open_id: 'ou_bot' }, data: { items: registered } }),
+  };
+  const fetch: typeof globalThis.fetch = async (url, init) => {
+    const r = new Request(url, init);
+    fake.requests.push(r);
+    const { pathname } = new URL(r.url);
+    if (pathname.endsWith('/tenant_access_token/internal')) {
+      fake.checks.push(((await r.json()) as { app_secret: string }).app_secret);
+      return Response.json({ code: 0, tenant_access_token: 'private-tenant' });
+    }
+    if (pathname.endsWith('/application/v6/scopes')) {
+      if (fake.failCheck) return Response.json({ code: 123, msg: leaked });
+      return Response.json({ code: 0, data: { scopes: fake.granted } });
+    }
+    if (pathname.endsWith('/oauth/v1/revoke')) {
+      fake.revoked.push(String((await r.formData()).get('token')));
+      return fake.refuseRevoke
+        ? Response.json({ error: leaked }, { status: 400 })
+        : new Response(null, { status: 200 });
+    }
+    if (pathname.endsWith('/device_authorization')) {
+      fake.codes.push((await r.formData()).get('scope') as string);
+      return Response.json({
+        device_code: 'private-device',
+        verification_uri_complete: 'https://accounts.feishu.cn/confirm?user_code=test',
+        expires_in: 600,
+        interval: 5,
+      });
+    }
+    if (pathname.endsWith('/authen/v2/oauth/token')) {
+      const data = await r.formData();
+      if (data.get('grant_type') === 'refresh_token') {
+        fake.refreshes.push(String(data.get('refresh_token')));
+        return Response.json(await fake.renew());
+      }
+      assert.equal(data.get('device_code'), 'private-device');
+      assert.equal(data.get('grant_type'), 'urn:ietf:params:oauth:grant-type:device_code');
+      const error = fake.poll.shift();
+      return error ? Response.json({ error, error_description: leaked }, { status: 400 }) : Response.json(fake.initial);
+    }
+    if (pathname.endsWith('/authen/v1/user_info'))
+      return Response.json({ code: 0, data: { open_id: fake.openId, name: fake.name } });
+    throw Error('unexpected request');
+  };
+  const f = platformFixture({
+    fetch,
+    register: async (o) => {
+      fake.options = o;
+      o.onQRCodeReady({ url: 'https://open.feishu.cn/confirm?user_code=test', expireIn: 3600 });
+      return sdk.promise;
+    },
+    channelFactory: (o) =>
+      fakeChannel({
+        on() {},
+        onRawEvent() {},
+        disconnect: async () => {
+          fake.disconnected.push(o.appSecret!);
+        },
+        connect: async () => {
+          fake.connections.push(o.appSecret!);
+          await fake.connect();
+        },
+        getConnectionStatus: () => ({ state: 'connected' }),
+        rawClient: { request: async () => fake.info() },
+      }),
+  });
+  const a = normalizeApp({
+    name: '测试',
+    appId: 'cli_example',
+    appSecret: 'private-secret',
+    allowedUsers: ['ou_owner'],
+  });
+  f.store.data.apps.push(a);
+  f.store.save();
+  const { permissions, ownerLogins: logins } = f.platforms;
+  const file = path.join(f.dir, 'owner-logins.json');
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await setImmediate();
+  };
+  const begin = async () => {
+    const flow = logins.start(a);
+    assert.equal(flow.status, 'starting');
+    assert.equal(flow.appId, a.id);
+    await setImmediate();
+    assert.equal(logins.status()?.status, 'pending');
+    return flow;
+  };
+  const login = async () => {
+    await begin();
+    await tick(5000);
+    await logins.current!.done;
+    assert.equal(logins.status()?.status, 'completed');
+  };
+  const restart = () => {
+    logins.stop();
+    const store = new Store(f.dir);
+    const next = new OwnerLogins(store.feishu, fetch);
+    t.after(() => next.stop());
+    return next;
+  };
+  t.after(async () => {
+    permissions.stop();
+    logins.stop();
+    await f.platforms.stop(a.id);
+    assert.doesNotMatch(
+      JSON.stringify([permissions.status(), logins.status(), f.platforms.status(a), f.store.data.logs]),
+      secrets,
+    );
+    assert.doesNotMatch(fs.readFileSync(f.store.file, 'utf8'), /private-(access|refresh|device|tenant)/);
+    f.close();
+  });
+  return { ...f, fake, sdk, a, permissions, logins, file, tick, begin, login, restart };
+}
+
+test('checks the identity, grant status and documented combinations for each capability', async (t) => {
+  const { fake, a, permissions } = fixture(t);
+  fake.granted = [
+    ...scopes(
+      [
+        'im:message',
+        'im:message.p2p_msg',
+        'im:chat',
+        'im:resource:upload',
+        'im:message.group_msg.include_bot:read',
+        'application:bot.basic_info:read',
+        'application:app_slash_command:write',
+        'application:app_slash_command:read',
+      ],
+      'tenant',
+    ),
+    ...scopes([...owner.slice(1), 'im:chat:readonly'].filter((s) => s !== 'im:chat.members:read')),
+    { scope_name: 'im:message', scope_type: 'user', grant_status: 0 },
+  ];
+  const result = await permissions.check(a);
+  assert.equal(result.checkedAt, Date.now());
+  assert.deepEqual(result.groups, [
+    { key: 'bot', name: '收发消息', missing: [], granted: true },
+    { key: 'owner', name: '以你的身份发送', missing: [{ scope: 'im:message', identity: 'user' }], granted: false },
+  ]);
+  fake.granted = scopes(
+    ['im:message.history:readonly', 'im:message.group_msg', 'im:message:send', 'im:message:update'],
+    'tenant',
+  );
+  const missing = (await permissions.check(a)).groups[0].missing.map((m) => m.scope);
+  assert.ok(missing.includes('im:message.group_msg.include_bot:read'));
+  assert.ok(!missing.includes('im:message.group_at_msg:readonly'));
+  assert.ok(!missing.includes('im:message:readonly'));
+  assert.ok(!missing.includes('im:message:send_as_bot'));
+  assert.equal(fake.requests[1].headers.get('authorization'), 'Bearer private-tenant');
+});
+
+for (const status of ['granted', 'submitted', 'denied', 'expired', 'cancelled', 'error']) {
+  test('permission grant: ' + status, async (t) => {
+    const { fake, a, permissions, sdk, store, platforms, dir } = fixture(t);
+    await platforms.setEnabled(a, true);
+    fake.granted = scopes(owner.slice(1));
+    const flow = permissions.start(a, 'owner');
+    assert.equal(flow.status, 'starting');
+    await setImmediate();
+    assert.equal(permissions.status()?.status, 'pending');
+    assert.equal(permissions.status()?.expiresAt, Date.now() + 3600000);
+    assert.equal(fake.options!.appId, a.appId);
+    assert.deepEqual(fake.options!.addons, { preset: false, scopes: { user: ['im:message'] } });
+    assert.doesNotMatch(JSON.stringify(permissions.status()), secrets);
+    assert.throws(() => permissions.cancel('stale'));
+    if (status === 'cancelled') permissions.cancel(flow.id);
+    if (status === 'granted') fake.granted = scopes(owner);
+    if (status === 'denied' || status === 'expired')
+      sdk.reject({ code: status === 'denied' ? 'access_denied' : 'expired_token', description: leaked });
+    else sdk.resolve({ client_id: status === 'error' ? 'cli_other' : a.appId, client_secret: 'private-rotated' });
+    await permissions.current!.done;
+    assert.equal(permissions.status()?.status, status);
+    assert.equal(permissions.status()?.url, undefined);
+    const rotated = ['granted', 'submitted'].includes(status);
+    const expected = rotated ? ['private-secret', 'private-rotated'] : ['private-secret'];
+    assert.deepEqual(fake.connections, expected);
+    assert.deepEqual(fake.checks, expected);
+    assert.equal(platforms.status(a).connection, 'connected');
+    assert.equal(new Store(dir).data.apps[0].appSecret, expected.at(-1));
+    assert.doesNotMatch(JSON.stringify(store.data.logs), secrets);
+  });
+}
+test('custom platforms only support checking, and errors cannot echo the request', async (t) => {
+  const { a, fake, permissions, logins } = fixture(t);
+  a.domain = 'https://open.example.com';
+  await permissions.check(a);
+  assert.ok(fake.requests.every((r) => new URL(r.url).origin === a.domain));
+  assert.throws(() => permissions.start(a, 'bot'), /不支持/);
+  assert.throws(() => logins.start(a), /不支持/);
+  fake.failCheck = true;
+  await assert.rejects(permissions.check(a), (e) => !secrets.test(String(e)));
+});
+test('Lark uses its own accounts and API hosts for both flows', async (t) => {
+  const { a, permissions, logins, fake, sdk } = fixture(t);
+  a.domain = 'lark';
+  permissions.start(a, 'bot');
+  logins.start(a);
+  await setImmediate();
+  assert.equal(fake.options!.domain, 'accounts.larksuite.com');
+  assert.ok(fake.requests.some((r) => r.url === 'https://accounts.larksuite.com/oauth/v1/device_authorization'));
+  assert.ok(fake.requests.every((r) => new URL(r.url).hostname.endsWith('.larksuite.com')));
+  permissions.stop();
+  sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
+  await permissions.current!.done;
+  assert.equal(a.appSecret, 'private-secret');
+});
+test('device login honors pending and slow_down, persists privately and survives restart', async (t) => {
+  const { a, fake, begin, logins, file, tick, platforms, restart } = fixture(t);
+  fake.poll.push('authorization_pending', 'slow_down');
+  await assert.rejects(logins.accessToken(a.id), /登录/);
+  await begin();
+  assert.doesNotMatch(JSON.stringify(logins.status()), secrets);
+  assert.deepEqual(fake.codes, [owner.join(' ')]);
+  assert.equal(
+    fake.requests.find((r) => r.url.endsWith('/device_authorization'))!.headers.get('authorization'),
+    'Basic ' + Buffer.from(a.appId + ':' + a.appSecret).toString('base64'),
+  );
+  await tick(5000);
+  await tick(5000);
+  await tick(9999);
+  assert.equal(logins.status()?.status, 'pending');
+  await tick(1);
+  await logins.current!.done;
+  assert.equal(logins.status()?.status, 'completed');
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(platforms.status(a).ownerLogin, {
+    name: '示例用户',
+    authorizedAt: Date.now(),
+    expiresAt: Date.now() + 7200000,
+    valid: true,
+    missing: [],
+  });
+  assert.equal(await restart().accessToken(a.id), 'private-access-1');
+});
+for (const [outcome, status] of Object.entries({
+  access_denied: 'denied',
+  expired_token: 'expired',
+  unexpected: 'error',
+  outsider: 'error',
+  cancel: 'cancelled',
+  stop: 'cancelled',
+  timeout: 'expired',
+})) {
+  test('device login: ' + outcome, async (t) => {
+    const { a, fake, begin, logins, file, tick } = fixture(t);
+    const r = await begin();
+    if (outcome === 'outsider') fake.openId = 'ou_other';
+    else if (outcome === 'cancel') logins.cancel(r.id);
+    else if (outcome === 'stop') logins.stop();
+    else fake.poll.push(outcome);
+    await tick(outcome === 'timeout' ? 600000 : 5000);
+    await logins.current!.done;
+    assert.equal(logins.status()?.status, status);
+    if (outcome === 'outsider') assert.match(logins.status()!.message, /允许名单/);
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(logins.summary(a), undefined);
+  });
+}
+test('missing scopes need fresh consent even when an access token was returned', async (t) => {
+  const { a, fake, login, logins } = fixture(t);
+  fake.initial.scope = owner.slice(1).join(' ');
+  await login();
+  assert.deepEqual(logins.summary(a)?.missing, ['im:message']);
+  assert.equal(logins.summary(a)?.valid, false);
+  await assert.rejects(logins.accessToken(a.id), /im:message/);
+});
+test('concurrent callers share rotation, keep the old credentials on no answer and persist explicit invalidation', async (t) => {
+  const { a, login, fake, logins, tick, file, restart } = fixture(t);
+  await login();
+  await tick(7200000);
+  const old = fs.readFileSync(file, 'utf8');
+  fake.renew = async () => {
+    throw Error(leaked);
+  };
+  await assert.rejects(logins.accessToken(a.id), (e) => !secrets.test(String(e)));
+  assert.equal(fs.readFileSync(file, 'utf8'), old);
+  assert.equal(logins.summary(a)?.valid, true);
+  fake.renew = async () => tokens(2);
+  const get = () => logins.accessToken(a.id);
+  assert.deepEqual(await Promise.all([get(), get(), get()]), Array(3).fill('private-access-2'));
+  assert.deepEqual(fake.refreshes, ['private-refresh-1', 'private-refresh-1']);
+  assert.match(fs.readFileSync(file, 'utf8'), /private-refresh-2/);
+  await tick(7200000);
+  fake.renew = async () => ({ code: 20073, error: 'invalid_grant', error_description: leaked });
+  await assert.rejects(get(), /重新授权/);
+  assert.equal(fake.refreshes.at(-1), 'private-refresh-2');
+  assert.equal(restart().summary(a)?.valid, false);
+});
+test('idle logins renew after downtime and periodically until stopped', async (t) => {
+  const { a, fake, login, restart, tick } = fixture(t);
+  await login();
+  await tick(4 * day);
+  const next = restart();
+  next.schedule();
+  await setImmediate();
+  assert.equal(await next.accessToken(a.id), 'private-access-2');
+  fake.renew = async () => tokens(3);
+  await tick(7200000);
+  assert.deepEqual(fake.refreshes, ['private-refresh-1', 'private-refresh-2']);
+  next.stop();
+  await tick(day);
+  assert.equal(fake.refreshes.length, 2);
+});
+test('restart after refresh expiry asks for authorization without trying the expired token', async (t) => {
+  const { a, login, restart, tick, fake } = fixture(t);
+  await login();
+  await tick(14 * day);
+  const next = restart();
+  assert.equal(next.summary(a)?.valid, false);
+  await assert.rejects(next.accessToken(a.id), /重新授权/);
+  assert.deepEqual(fake.refreshes, []);
+});
+for (const change of ['appId', 'allowlist', 'delete', 'logout']) {
+  test('disabling preserves login and ' + change + ' discards it even during renewal', async (t) => {
+    const { a, login, platforms, logins, tick, file, fake } = fixture(t);
+    await login();
+    await platforms.setEnabled(a, true);
+    await platforms.setEnabled(a, false);
+    assert.equal(await logins.accessToken(a.id), 'private-access-1');
+    await tick(7200000);
+    const late = Promise.withResolvers<unknown>();
+    fake.renew = () => late.promise;
+    const result = assert.rejects(logins.accessToken(a.id));
+    await setImmediate();
+    let logout;
+    if (change === 'delete') await platforms.remove(a.id);
+    else if (change === 'logout') logout = logins.remove(a.id);
+    else
+      await platforms.saveApp({
+        ...a,
+        ...(change === 'appId' ? { appId: 'cli_changed' } : { allowedUsers: ['ou_other'] }),
+      });
+    late.resolve(tokens(2));
+    await result;
+    if (change === 'logout') {
+      assert.deepEqual(await logout, { ok: true });
+      assert.deepEqual(fake.revoked, ['private-refresh-2']);
+    }
+    assert.equal(logins.summary(a), undefined);
+    if (fs.existsSync(file)) assert.doesNotMatch(fs.readFileSync(file, 'utf8'), secrets);
+  });
+}
+
+test('rotation keeps serving on the old channel until the replacement connects and hides SDK errors', async (t) => {
+  const { a, platforms, fake, sdk, permissions, tick } = fixture(t);
+  await platforms.setEnabled(a, true);
+  const old = platforms.connected(a);
+  fake.connect = async () => {
+    throw Error('private-rotated');
+  };
+  permissions.start(a, 'bot');
+  await setImmediate();
+  sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
+  await permissions.current!.done;
+  assert.equal(platforms.connected(a), old);
+  assert.deepEqual(fake.disconnected, ['private-rotated']);
+  fake.connect = async () => {};
+  fake.info = () => {
+    throw Error('private-rotated');
+  };
+  await tick(5000);
+  assert.notEqual(platforms.connected(a), old);
+  assert.deepEqual(fake.disconnected, ['private-rotated', 'private-secret']);
+});
+
+test('a failed rename does not expose the new token or consume the same refresh token again', async (t) => {
+  const { login, logins, a, fake, tick, file } = fixture(t);
+  await login();
+  const saved = fs.readFileSync(file, 'utf8');
+  await tick(7200000);
+  const rename = t.mock.method(fs, 'renameSync', () => {
+    throw Error(leaked);
+  });
+  await assert.rejects(logins.accessToken(a.id), (e) => !secrets.test(String(e)));
+  assert.equal(fs.readFileSync(file, 'utf8'), saved);
+  rename.mock.restore();
+  assert.equal(await logins.accessToken(a.id), 'private-access-2');
+  assert.deepEqual(fake.refreshes, ['private-refresh-1']);
+  assert.match(fs.readFileSync(file, 'utf8'), /private-refresh-2/);
+});
+
+test('equivalent member permission is used for authorization and missing offline access requires new consent', async (t) => {
+  const { a, login, logins, fake } = fixture(t);
+  const alternate = owner.map((s) => (s === 'im:chat.members:read' ? 'im:chat' : s));
+  fake.granted = scopes(alternate);
+  fake.initial.scope = alternate.slice(0, -1).join(' ');
+  await login();
+  assert.deepEqual(fake.codes, [alternate.join(' ')]);
+  assert.deepEqual(logins.summary(a)?.missing, ['offline_access']);
+  await assert.rejects(logins.accessToken(a.id), /offline_access/);
+});
+
+test('the user profile cannot echo private request data to the console', async (t) => {
+  const { a, begin, logins, fake, tick } = fixture(t);
+  fake.name = leaked;
+  await begin();
+  await tick(5000);
+  await logins.current!.done;
+  assert.equal(logins.status()?.status, 'error');
+  assert.equal(logins.summary(a), undefined);
+});
+test('logout reports unconfirmed revocation without retaining credentials', async (t) => {
+  const { a, login, fake, logins, file } = fixture(t);
+  await login();
+  fake.refuseRevoke = true;
+  const result = await logins.remove(a.id);
+  assert.ok(result.warning);
+  assert.doesNotMatch(JSON.stringify(result), secrets);
+  assert.deepEqual(fake.revoked, ['private-refresh-1']);
+  assert.equal(logins.summary(a), undefined);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), secrets);
+});
+
+test('an already granted group needs no registration and repeated starts share the same check', async (t) => {
+  const { a, permissions, fake } = fixture(t);
+  const started = permissions.start(a, 'owner');
+  assert.equal(permissions.start(a, 'owner').id, started.id);
+  assert.throws(() => permissions.start(a, 'bot'));
+  await permissions.current!.done;
+  assert.equal(permissions.status()?.status, 'granted');
+  assert.equal(fake.options, undefined);
+  assert.equal(fake.checks.length, 1);
+});
+
+test('removing an application while waiting prevents a late registration from changing credentials', async (t) => {
+  const { a, permissions, sdk, platforms, begin, logins } = fixture(t);
+  permissions.start(a, 'bot');
+  await begin();
+  await platforms.remove(a.id);
+  sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
+  await Promise.all([permissions.current!.done, logins.current!.done]);
+  assert.equal(permissions.status()?.status, 'cancelled');
+  assert.equal(logins.status()?.status, 'cancelled');
+  assert.equal(a.appSecret, 'private-secret');
+});
+
+test('a transient renewal failure before expiry still permits the existing access token', async (t) => {
+  const { login, logins, tick, fake, a } = fixture(t);
+  await login();
+  fake.renew = async () => ({ code: 20050, error: 'server_error', error_description: leaked });
+  await tick(7200000 - 60000);
+  assert.equal(await logins.accessToken(a.id), 'private-access-1');
+  assert.equal(logins.summary(a)?.valid, true);
+  assert.equal(fake.refreshes.length, 1);
+});

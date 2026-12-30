@@ -1,6 +1,6 @@
 import type { Ask } from '../asks/contracts.ts';
 import type { Machine } from '../machines/contracts.ts';
-import type { Binding } from '../feishu/contracts.ts';
+import type { Binding, PermissionGrant, OwnerLoginFlow } from '../feishu/contracts.ts';
 import type { Project, AgentConfig } from '../capabilities/contracts.ts';
 import type { Skill } from '../skill-platform/contracts.ts';
 import type { Log } from '../store/core.ts';
@@ -65,6 +65,8 @@ export type ConsoleState = {
   update: UpdateRecord | null;
   runtimeUpdate?: import('../releases/runtime-updates.ts').RuntimePlan;
   registration: ReturnType<Registrations['status']>;
+  permissionGrant?: PermissionGrant | null;
+  ownerLoginFlow?: OwnerLoginFlow | null;
   machines: ConsoleMachine[];
   apps: ReturnType<Platforms['status']>[];
   projects: ConsoleProject[];

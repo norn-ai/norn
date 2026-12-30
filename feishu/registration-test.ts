@@ -126,7 +126,8 @@ test('registration rejects unsafe URLs, handles missing owner and honors Lark te
     f.close();
   }
 });
-test('begin timeout ignores late callback and does not publish an expired authorization link', async () => {
+test('begin timeout ignores late callback and does not publish an expired authorization link', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   let options!: Parameters<RegisterApp>[0], resolve!: (result: unknown) => void;
   const f = registrationFixture(
     (o) => {
@@ -137,7 +138,7 @@ test('begin timeout ignores late callback and does not publish an expired author
   );
   try {
     f.registrations.start({ name: 'test' })!;
-    await new Promise((r) => setTimeout(r, 25));
+    t.mock.timers.tick(10);
     ready(options);
     resolve({ client_id: 'cli_late', client_secret: 'late' });
     await f.registrations.current!.done;

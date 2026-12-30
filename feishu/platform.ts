@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createLarkChannel } from '@larksuite/channel';
+import { Permissions } from './permissions.ts';
+import { OwnerLogins } from './owner-login.ts';
+import { openPlatformUrl } from './auth-http.ts';
+import { createLarkChannel, type registerApp } from '@larksuite/channel';
 import type {
   LarkChannel,
   LarkChannelOptions,
@@ -23,13 +26,6 @@ import type { ReceivedMessages } from './received-messages.ts';
 const avatarLimit = 1024 * 1024;
 // How many messages of a chat are read to find the replies of one chain (see Platforms.replyChain).
 const maxScanned = 500;
-// The address of the open platform that an app domain stands for: Feishu, Lark, or the https address that the domain is. A domain that is
-// none of them, such as one that an older version stored, is Feishu.
-function openPlatformUrl(domain: string) {
-  if (domain === 'lark') return 'https://open.larksuite.com';
-  if (domain.startsWith('https://')) return domain;
-  return 'https://open.feishu.cn';
-}
 // The domain of an app from what the caller gave: lark, or an https address (a host with an optional port, nothing after it) kept without
 // a trailing slash. Anything else is Feishu, except text that looks like an address and is not one of these, which is refused.
 function domainOf(value: unknown): AppDomain {
@@ -485,9 +481,13 @@ function libraryText(args: unknown[]) {
 // The logger of the Feishu libraries for the channel of app a. Their warnings and errors, such as a connection given up because a ping
 // went unanswered, a failed attempt to connect again or a call that Feishu refused, go to the log as errors of the connection, under the
 // name that the app has at the time; what they report otherwise is routine and dropped.
-function libraryLogger(store: Pick<Store, 'log'>, a: Pick<App, 'name'>): NonNullable<LarkChannelOptions['logger']> {
+function libraryLogger(
+  store: Pick<Store, 'log'>,
+  a: Pick<App, 'name' | 'appSecret'>,
+): NonNullable<LarkChannelOptions['logger']> {
+  const secret = a.appSecret;
   const log = (...args: unknown[]) => {
-    const text = libraryText(args);
+    const text = libraryText(args).replaceAll(secret, '[已隐藏]').replaceAll(a.appSecret, '[已隐藏]');
     if (text) store.log('平台连接', `${a.name}：${text}`, 'error');
   };
   return { error: log, warn: log, info() {}, debug() {}, trace() {} };
@@ -502,6 +502,8 @@ type Runtime = {
   connecting?: Promise<void> | null;
   failures: number;
   retry?: NodeJS.Timeout;
+  // Keep the old connection available until the new secret has established its own connection.
+  previous?: Runtime;
 };
 // What the console shows for a failed connect: of an enabled app, which tries again by itself, and of an app that the owner was enabling,
 // which stays disabled.
@@ -529,8 +531,11 @@ type Deps = {
   received: ReceivedMessages;
   channelFactory?: (options: LarkChannelOptions) => LarkChannel;
   fetch?: typeof globalThis.fetch;
+  register?: typeof registerApp;
 };
 export class Platforms {
+  readonly permissions: Permissions;
+  readonly ownerLogins: OwnerLogins;
   declare store: Store;
   declare onMessage: Deps['onMessage'];
   declare onUnbound: Deps['onUnbound'];
@@ -563,6 +568,7 @@ export class Platforms {
       received,
       channelFactory = createLarkChannel,
       fetch = globalThis.fetch,
+      register,
     }: Deps,
   ) {
     this.store = store;
@@ -574,6 +580,8 @@ export class Platforms {
     this.received = received;
     this.channelFactory = channelFactory;
     this.fetch = fetch;
+    this.permissions = new Permissions(fetch, (a, secret) => this.rotateSecret(a, secret), register);
+    this.ownerLogins = new OwnerLogins(store, fetch);
     this.runtime = new Map();
     this.autoBinding = new Map();
   }
@@ -583,11 +591,14 @@ export class Platforms {
     return a;
   }
   status(a: App) {
-    const r = this.runtime.get(a.id);
+    const runtime = this.runtime.get(a.id);
+    const r = runtime?.previous ?? runtime;
+    const ownerLogin = this.ownerLogins.summary(a);
     return {
       ...a,
       appSecret: undefined,
       hasSecret: !!a.appSecret,
+      ...(ownerLogin && { ownerLogin }),
       connection: a.enabled
         ? r?.state === 'error'
           ? 'error'
@@ -637,7 +648,7 @@ export class Platforms {
     });
     const rt: Runtime = { state: 'idle', error: '', stopped: false, channel, failures: 0 };
     this.runtime.set(a.id, rt);
-    const current = () => this.current(a, rt);
+    const current = () => this.current(a, rt) || this.runtime.get(a.id)?.previous === rt;
     channel.on('message', (msg) => {
       if (current()) this.receive(a, msg);
     });
@@ -675,7 +686,9 @@ export class Platforms {
   }
   // Feishu is the source of the app name and the bot's open_id. A failed avatar download is only logged and keeps the previous avatar.
   async syncBot(a: App, channel: LarkChannel) {
-    const d = await channel.rawClient.request({ url: '/open-apis/bot/v3/info', method: 'GET' });
+    const d = await channel.rawClient.request({ url: '/open-apis/bot/v3/info', method: 'GET' }).catch(() => {
+      throw Error('应用凭证验证失败');
+    });
     const bot = d.bot || d.data?.bot;
     if ((d.code !== undefined && d.code !== 0) || !bot?.open_id) throw Error('应用凭证验证失败');
     a.name = bot.app_name ? String(bot.app_name).slice(0, 60) : a.name;
@@ -726,6 +739,34 @@ export class Platforms {
     }
   }
 
+  private changed(id: string) {
+    const grant = this.permissions.status();
+    if (grant?.appId === id) this.permissions.cancel(grant.id);
+    this.ownerLogins.changed(id);
+  }
+
+  private async rotateSecret(a: App, secret: string) {
+    const saved = a.appSecret;
+    a.appSecret = secret;
+    try {
+      this.store.save();
+    } catch (e) {
+      a.appSecret = saved;
+      throw e;
+    }
+    const old = this.runtime.get(a.id);
+    if (!a.enabled) return this.stop(a.id);
+    const previous = old?.previous ?? (old?.state === 'connected' ? old : undefined);
+    if (old) {
+      clearTimeout(old.retry);
+      this.runtime.delete(a.id);
+      if (old !== previous) void this.dispose(old.channel).catch(() => {});
+    }
+    this.channel(a);
+    this.runtime.get(a.id)!.previous = previous;
+    // A failed handshake schedules the usual retries for enabled apps. The grant check is independent of it.
+    await this.start(a).catch(() => {});
+  }
   async saveApp(b: Parameters<typeof normalizeApp>[0] & { id?: string }) {
     const old = b.id ? this.app(b.id) : undefined;
     if (old?.enabled) throw Error('请先停用应用再编辑');
@@ -735,6 +776,7 @@ export class Platforms {
     if (this.store.data.apps.some((x) => x.id !== a.id && x.appId === a.appId)) throw Error('该应用已添加');
     if (old) Object.assign(old, a);
     else this.store.data.apps.push(a);
+    this.changed(a.id);
     await this.stop(a.id);
     this.store.save();
     return a;
@@ -769,8 +811,9 @@ export class Platforms {
     if (this.store.data.bindings.some((x) => x.appId === id)) throw Error('请先移除该应用的会话绑定');
 
     const a = this.app(id);
-    await this.stop(a.id);
     this.store.data.apps = this.store.data.apps.filter((x) => x !== a);
+    this.changed(id);
+    await this.stop(a.id);
     this.store.save();
     fs.rmSync(this.avatarFile(a.id), { force: true });
   }
@@ -785,6 +828,7 @@ export class Platforms {
     rt.stopped = true;
     clearTimeout(rt.retry);
     this.runtime.delete(id);
+    if (rt.previous) await this.dispose(rt.previous.channel).catch(() => {});
     try {
       await this.dispose(rt.channel);
     } catch {}
@@ -819,6 +863,10 @@ export class Platforms {
           throw Error('连接已停用');
         }
         a.verifiedAt = Date.now();
+        if (rt.previous) {
+          void this.dispose(rt.previous.channel).catch(() => {});
+          delete rt.previous;
+        }
         rt.state = 'connected';
         rt.error = '';
         rt.failures = 0;
@@ -887,7 +935,9 @@ export class Platforms {
         }
       } catch (e) {
         if (!failed++)
-          first = missingScope.includes(e.response?.data?.code) ? '应用缺少权限 im:chat:readonly' : e.message;
+          first = missingScope.includes(e.response?.data?.code)
+            ? '应用缺少权限 im:chat:readonly'
+            : String(e.message).replaceAll(a.appSecret, '[已隐藏]');
       }
     }
     if (failed) this.store.log('会话绑定', `${a.name}：${failed} 个会话绑定的名称未能读取，${first}`, 'error');
@@ -917,7 +967,7 @@ export class Platforms {
     } catch (e) {
       this.store.log(
         '斜杠命令',
-        `${a.name}：未能注册斜杠命令，${missingScope.includes(e.code) ? '应用缺少权限 application:app_slash_command:read / write；命令仍可手动输入' : e.message}`,
+        `${a.name}：未能注册斜杠命令，${missingScope.includes(e.code) ? '应用缺少权限 application:app_slash_command:read / write；命令仍可手动输入' : String(e.message).replaceAll(a.appSecret, '[已隐藏]')}`,
         'error',
       );
     }
@@ -1238,7 +1288,8 @@ export class Platforms {
     };
   }
   connected(a: App) {
-    const channel = this.runtime.get(a.id)?.channel;
+    const rt = this.runtime.get(a.id);
+    const channel = (rt?.previous ?? rt)?.channel;
     if (!channel || channel.getConnectionStatus()?.state !== 'connected') throw Error('飞书未连接');
     return channel;
   }

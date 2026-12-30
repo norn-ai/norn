@@ -41,6 +41,36 @@
 
 `GET /api/state` 没有待绑定聊天的列表。
 
+## 飞书应用权限和所有者登录
+
+这组接口要求管理台登录或访问密钥。请求体为 JSON 对象。除取消流程外，`id` 都取自 `GET /api/state` 的 `apps[].id`。时间均为毫秒时间戳。权限清单和凭证管理见[飞书应用](setup.md#飞书应用)，TypeScript 类型在 `feishu/contracts.ts`。
+
+| 接口 | 请求体 | 回答 |
+| --- | --- | --- |
+| `POST /api/apps/permissions` | `{id}` | 重新查询飞书，返回 `PermissionCheck`。 |
+| `POST /api/apps/permissions/add` | `{id, key}` | 查询并申请指定组缺少的权限，返回 `PermissionGrant`。 |
+| `POST /api/apps/permissions/cancel` | `{id}`（申请流程 ID） | 停止等待确认，返回 `PermissionGrant`。 |
+| `POST /api/apps/owner-login/start` | `{id}` | 开始设备授权，返回 `OwnerLoginFlow`。 |
+| `POST /api/apps/owner-login/cancel` | `{id}`（登录流程 ID） | 停止等待确认，返回 `OwnerLoginFlow`，保留之前的登录。 |
+| `POST /api/apps/owner-login/remove` | `{id}` | 停止该应用的登录流程，删除本地凭证并请求飞书撤销授权。返回 `{ok: true, warning?}`，未能确认远端撤销时 `warning` 给出说明。 |
+
+`PermissionCheck` 为 `{groups, checkedAt}`。每组为 `{key, name, missing, granted}`。先列 `bot`「收发消息」，再列 `owner`「以你的身份发送」。`missing` 每项为 `{scope, identity}`，`identity` 分别为 `tenant` 和 `user`。只有对应身份已经开通的权限及等价权限才计入。缺少的权限为空时 `granted` 为 `true`。
+
+`GET /api/state` 的 `permissionGrant` 和 `ownerLoginFlow` 分别保留最近的申请和登录流程，没有时为 `null`。流程包含 `{id, appId, status, url?, qr?, expiresAt?, message}`。其中 `id` 是流程 ID，`appId` 是 norn 的应用 ID。申请流程还带 `key`。等待确认时可打开 `url` 或扫描 `qr`（PNG 数据 URL），`expiresAt` 为链接到期时间。
+
+| 状态 | 含义 |
+| --- | --- |
+| `starting` | 正在生成链接。 |
+| `pending` | 等待你在飞书或 Lark 确认。确认后核对结果时不再显示链接。 |
+| `granted` | 这一组权限已全部开通。 |
+| `submitted` | 已提交申请，复查仍有权限未开通。请查看审批进度，之后重新查询。 |
+| `completed` | 已登录，实际取得的权限以应用的 `ownerLogin` 为准。 |
+| `denied`、`expired`、`cancelled`、`error` | 分别表示拒绝、链接过期、取消和出错。详情见 `message`。 |
+
+每类流程同时只能进行一个。重复发起同一个申请或登录会返回当前流程。其他应用或权限组需要先等待或取消。取消只停止本地等待，无法撤回已经提交的申请。流程 ID 不匹配、应用不存在、权限组无效或域名不支持时返回 400 和 `{error}`。
+
+`apps[].ownerLogin` 只在有登录记录时出现，包含 `{name, authorizedAt, expiresAt, valid, missing, reason?}`。`authorizedAt` 为授权时间，`expiresAt` 为当前访问凭证到期时间。可续期时即使访问凭证已到期，`valid` 仍为 `true`。`valid: false` 表示需要重新授权，`reason` 说明原因，`missing` 是未取得的用户权限名列表。接口不返回任何登录凭证。
+
 ## 自动化任务的管理接口
 
 这组接口要求登录或访问密钥，请求体必须是 JSON 对象。所有者在控制台里直接操作，不经确认卡片。

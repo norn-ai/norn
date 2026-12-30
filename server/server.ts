@@ -8,6 +8,7 @@ import { runtimeReleases } from '../runtimes/index.ts';
 import { skillFiles } from '../capabilities/machine-files.ts';
 import { ownerChannel } from '../capabilities/owner-channel.ts';
 import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { convertAdopted } from '../capabilities/adopted.ts';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -303,14 +304,14 @@ const platforms = new Platforms(store.feishu, {
       ).click(a, evt),
   }),
   registrations = new Registrations(store.feishu, {
-    connect: async (a) => {
+    connect: async (a, signal) => {
       if (!a.allowedUsers.length) return false;
       if (!a.enabled || platforms.status(a).connection !== 'connected') {
         await platforms.setEnabled(a, true);
       }
       for (let i = 0; i < 20; i++) {
         if (platforms.status(a).connection === 'connected') return true;
-        await new Promise((r) => setTimeout(r, 750));
+        await delay(750, undefined, { signal });
       }
       throw Error('connection_timeout');
     },
@@ -514,6 +515,8 @@ async function state(): Promise<ConsoleState> {
     update: updates.status(),
     runtimeUpdate: runtimeUpdates.plan,
     registration: registrations.status(),
+    permissionGrant: platforms.permissions.status(),
+    ownerLoginFlow: platforms.ownerLogins.status(),
     machines: store.data.machines.map(({ tokenHash, ...m }) => ({
       ...m,
       hasToken: Boolean(tokenHash),
@@ -995,6 +998,18 @@ const server = http.createServer(async (req, res) => {
       result = registrations.start(b);
     } else if (p === '/api/apps/registration/cancel') {
       result = registrations.cancel(b.id);
+    } else if (p === '/api/apps/permissions') {
+      result = await platforms.permissions.check(platforms.app(b.id));
+    } else if (p === '/api/apps/permissions/add') {
+      result = platforms.permissions.start(platforms.app(b.id), b.key);
+    } else if (p === '/api/apps/permissions/cancel') {
+      result = platforms.permissions.cancel(b.id);
+    } else if (p === '/api/apps/owner-login/start') {
+      result = platforms.ownerLogins.start(platforms.app(b.id));
+    } else if (p === '/api/apps/owner-login/cancel') {
+      result = platforms.ownerLogins.cancel(b.id);
+    } else if (p === '/api/apps/owner-login/remove') {
+      result = await platforms.ownerLogins.remove(platforms.app(b.id).id);
     } else if (p === '/api/apps/save') {
       const a = await platforms.saveApp(b);
       result = { id: a.id };
@@ -1163,6 +1178,7 @@ for (const a of store.data.apps)
 // The sessions go on from their records, and then the topics, the runs through the interface, those of the schedules and the background
 // asks read their sessions on from where they read last.
 for (const m of store.data.machines) offline(m.id);
+platforms.ownerLogins.schedule();
 network.start();
 sessions.start();
 void topics.start();
@@ -1190,6 +1206,8 @@ function stop() {
   schedules.stop();
   agentSchedules.stop();
   registrations.stop();
+  platforms.permissions.stop();
+  platforms.ownerLogins.stop();
   apiRuns.stop();
   asks.stop();
   topics.stop();

@@ -55,3 +55,34 @@ export type Binding = {
   seenBots?: SeenBot[];
   resident?: ResidentSetting;
 };
+
+export type PermissionKey = 'bot' | 'owner';
+export type PermissionCheck = {
+  groups: {
+    key: PermissionKey;
+    name: string;
+    missing: { scope: string; identity: 'tenant' | 'user' }[];
+    granted: boolean;
+  }[];
+  checkedAt: number;
+};
+
+export type Confirmation<Outcome extends string> = {
+  id: string;
+  status: 'starting' | 'pending' | 'cancelled' | 'expired' | 'denied' | 'error' | Outcome;
+  url?: string;
+  qr?: string;
+  expiresAt?: number;
+  message: string;
+};
+export type PermissionGrant = Confirmation<'granted' | 'submitted'> & { appId: string; key: PermissionKey };
+export type OwnerLoginFlow = Confirmation<'completed'> & { appId: string };
+export type OwnerLogin = {
+  name: string;
+  authorizedAt: number;
+  expiresAt: number;
+  valid: boolean;
+  missing: string[];
+  reason?: string;
+};
+export type OwnerLoginRemoval = { ok: true; warning?: string };
