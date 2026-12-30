@@ -108,6 +108,8 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
   const feishu = new FakeMessageApi(() => clock);
   feishu.members.oc_1 = [zhao, sun];
   const channel = {
+    // Null until the client of the owner's machine connects, after Bridge started.
+    name: 'fake-chat' as string | null,
     // Everything that the client of the owner's machine was asked, and what of it people see.
     asked: [] as { method: string; params: any }[],
     seen: [] as string[],
@@ -146,7 +148,7 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
       account: (a) => ownerLogins.account(a),
       lookup: new OfficialLookup({
         ids,
-        channel: () => 'fake-chat',
+        channel: () => channel.name,
         messages: official,
         log: (text) => store.log('消息', text, 'error'),
       }),
@@ -186,7 +188,7 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
       },
       app,
       owner: () => machine,
-      channel: () => 'fake-chat',
+      channel: () => channel.name,
       channelOps: ownerChannel(call),
       send: async (_a, _to, { card }) => 'om_dm_' + cards.push(card),
       updateCard: async (_a, _id, card) => void cards.push(card),
@@ -253,6 +255,7 @@ function fixture(t: TestContext, { logins = [login(appA)], judge = false, prefix
       feishu.put(message.inThread ? thread! : 'oc_1', { id: 'om_' + messageId, at, from, thread });
       return message;
     },
+    ask,
     attach: (messageId: string, a = appA) => ask('attach', { messageId }, a),
     draft: async (op: 'reply' | 'send', request: object, a = appA) =>
       (await ask(op, { ...(op === 'send' && { chatId: 'chat-1' }), text: '正文', ...request }, a)).delivery.id,
@@ -1250,6 +1253,38 @@ test('a version that knows only the channel cannot read what went out by Feishu,
     'file_key',
   ]);
   assert.deepEqual(f.channel.seen, [agentPrefix + '被拒绝']);
+});
+test('what a version that knows only the channel went on with stays with the channel when this version is back', async (t) => {
+  // Bridge stops while the way is chosen, or right after it was, and the older version sends the text through the channel.
+  for (const step of ['upload file', 'send'])
+    for (const answered of [true, false]) {
+      const f = fixture(t);
+      const id = await f.draft('send', { attachments: files });
+      const { key } = f.deliveryOf(id);
+      const file = path.join(f.dir, 'outbox', key + '.json');
+      // The last record that such a version can read.
+      let record = '';
+      const write = f.outbox.record.bind(f.outbox);
+      f.outbox.record = (k, p) => {
+        write(k, p);
+        const written = fs.readFileSync(file, 'utf8');
+        if (written.startsWith('{')) record = written;
+      };
+      f.feishu.fault = (now) => (now === step ? 'stuck' : undefined);
+      await f.sendStuck(id);
+      f.outbox.record = write;
+      await f.restart();
+      const text = { messageId: 'sent-1', at: f.now(), owner: '所有者' };
+      const more = answered ? { text, prefixed: true } : { unanswered: { id: key, reason: '所有者通道没有响应' } };
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(record), ...more }));
+      f.feishu.fault = () => undefined;
+      await f.restart();
+      const before = f.feishu.seen.length;
+      assert.equal(await f.send(id), undefined);
+      assert.equal(f.feishu.seen.length, before);
+      const rest = ['截图.png', '季度报告.pdf'];
+      assert.deepEqual(f.channel.seen, answered ? rest : [agentPrefix + '正文', ...rest]);
+    }
 });
 test('a draft stays on the way that it began, whatever changes before it is sent again', async (t) => {
   // Refused by Feishu, and the login is gone when the owner tries again.

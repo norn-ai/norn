@@ -60,8 +60,13 @@ const written = (p: Progress) => {
   const begun = typeof p.route === 'object' && p.route.by === 'official' && (p.text || p.unanswered);
   return (begun ? officialRecord : '') + JSON.stringify(p);
 };
-const read = (record: string): Progress =>
-  JSON.parse(record.startsWith(officialRecord) ? record.slice(officialRecord.length) : record);
+function read(record: string): Progress {
+  if (record.startsWith(officialRecord)) return JSON.parse(record.slice(officialRecord.length));
+  const { route, ...rest }: Progress = JSON.parse(record);
+  // Such a version keeps a route that it does not know as it goes on with the draft, and what went out then went through the owner channel.
+  const overtaken = (rest.text || rest.unanswered) && !(typeof route === 'object' && route.by === 'channel');
+  return { ...rest, ...(route && !overtaken && { route }) };
+}
 // Ids are UUIDs that Bridge made, so no id can name a path outside the directory.
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const checked = (id: string) => {
