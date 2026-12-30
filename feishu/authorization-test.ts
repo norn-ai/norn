@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import type { RegisterAppOptions, RegisterAppResult } from '@larksuite/channel';
-import { fakeChannel, platformFixture, registered } from '../testing/fixtures.ts';
+import { atOnce, fakeChannel, platformFixture, registered } from '../testing/fixtures.ts';
 import { Store } from '../server/storage.ts';
 import { isRecord } from '../store/core.ts';
 import { OwnerLogins } from './owner-login.ts';
@@ -36,6 +36,8 @@ const day = 86400000;
 function fixture(t: TestContext) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: day });
   const sdk = Promise.withResolvers<RegisterAppResult>();
+  // The channels whose connection stands. Several can have the same secret, one after the other or at once.
+  const standing = new Set<{ secret: string }>();
   const fake = {
     granted: scopes(owner),
     failCheck: false,
@@ -56,7 +58,9 @@ function fixture(t: TestContext) {
     checks: [] as string[],
     connect: async () => {},
     // The secrets of the connections that stand.
-    connected: [] as string[],
+    get connected() {
+      return [...standing].map((channel) => channel.secret);
+    },
     info: async () => ({ code: 0, bot: { open_id: 'ou_bot' }, data: { items: registered } }),
   };
   const answer = async (r: Request) => {
@@ -122,21 +126,19 @@ function fixture(t: TestContext) {
     },
     channelFactory: (o) => {
       const secret = o.appSecret!;
-      let connected = false;
+      const channel = { secret };
       return fakeChannel({
         on() {},
         onRawEvent() {},
         disconnect: async () => {
-          connected = false;
-          fake.connected = fake.connected.filter((x) => x !== secret);
+          standing.delete(channel);
         },
         connect: async () => {
           fake.connections.push(secret);
           await fake.connect();
-          connected = true;
-          fake.connected.push(secret);
+          standing.add(channel);
         },
-        getConnectionStatus: () => (connected ? { state: 'connected' } : undefined),
+        getConnectionStatus: () => (standing.has(channel) ? { state: 'connected' } : undefined),
         rawClient: { request: async () => fake.info() },
       });
     },
@@ -530,6 +532,83 @@ test('a disabled app takes a new secret without connecting, and uses it once it 
   await platforms.setEnabled(a, true);
   assert.deepEqual(fake.connections, ['private-rotated']);
 });
+// Feishu returns a new secret while another change of the app is still going on, so that what is asked for meanwhile waits.
+async function secretWhileBusy(t: TestContext) {
+  const f = fixture(t);
+  const { a, platforms, permissions, fake, sdk } = f;
+  permissions.start(a, 'bot');
+  await setImmediate();
+  const held = Promise.withResolvers<void>();
+  const { info } = fake;
+  fake.info = async () => {
+    await held.promise;
+    return info();
+  };
+  const verified = platforms.verify(a);
+  await setImmediate();
+  return {
+    ...f,
+    confirm: async () => {
+      sdk.resolve({ client_id: 'cli_example', client_secret: 'private-rotated' });
+      await setImmediate();
+    },
+    release: async () => {
+      held.resolve();
+      await Promise.allSettled([verified, permissions.current!.done]);
+    },
+    // The settings that count: those in memory, which have to be the ones on the disk.
+    settled: () => {
+      const { appId, appSecret, allowedUsers } = new Store(f.dir).data.apps[0];
+      assert.deepEqual([a.appId, a.appSecret, a.allowedUsers], [appId, appSecret, allowedUsers]);
+      return { appId, appSecret, allowedUsers };
+    },
+  };
+}
+test('a new secret is not given to an app that has got another App ID meanwhile', async (t) => {
+  const { a, platforms, permissions, confirm, release, settled } = await secretWhileBusy(t);
+  const edited = platforms.saveApp({ ...a, appId: 'cli_changed', appSecret: 'private-secret-changed' });
+  await confirm();
+  await release();
+  await edited;
+  assert.deepEqual(settled(), {
+    appId: 'cli_changed',
+    appSecret: 'private-secret-changed',
+    allowedUsers: ['ou_owner'],
+  });
+  assert.equal(permissions.status()?.status, 'cancelled');
+});
+for (const order of ['before', 'after']) {
+  test(`a new secret and an edit that was asked for ${order} it are both kept`, async (t) => {
+    const { a, platforms, confirm, release, settled } = await secretWhileBusy(t);
+    if (order === 'after') await confirm();
+    const edited = platforms.saveApp({ ...a, allowedUsers: ['ou_owner', 'ou_other'] });
+    if (order === 'before') await confirm();
+    await release();
+    await edited;
+    assert.deepEqual(settled(), {
+      appId: 'cli_example',
+      appSecret: 'private-rotated',
+      allowedUsers: ['ou_owner', 'ou_other'],
+    });
+  });
+}
+test('a new secret is dropped when the owner stops waiting for the permission before it is saved', async (t) => {
+  const { permissions, fake, confirm, release, settled } = await secretWhileBusy(t);
+  await confirm();
+  permissions.cancel(permissions.status()!.id);
+  await release();
+  assert.equal(settled().appSecret, 'private-secret');
+  assert.deepEqual(fake.connections, []);
+});
+test('a new secret does not bring back an app that was removed before it was saved', async (t) => {
+  const { a, platforms, fake, store, confirm, release } = await secretWhileBusy(t);
+  const removed = platforms.remove(a.id);
+  await confirm();
+  await release();
+  await removed;
+  assert.deepEqual(store.data.apps, []);
+  assert.deepEqual(fake.connected, []);
+});
 // Enabling an app first connects it and then reads its bot. Each test below asks for another change at one of these points.
 for (const point of ['connecting', 'reading the bot'] as const) {
   const enabling = (f: ReturnType<typeof fixture>) => {
@@ -558,9 +637,9 @@ for (const point of ['connecting', 'reading the bot'] as const) {
     const [saved] = new Store(dir).data.apps;
     assert.deepEqual([saved.enabled, saved.appSecret], [true, 'private-rotated']);
   });
-  test('disabling, editing and removing an app wait until it is enabled: ' + point, async (t) => {
+  test('editing an app waits until it is enabled, and is refused then: ' + point, async (t) => {
     const f = fixture(t);
-    const { a, platforms, fake, store } = f;
+    const { a, platforms, fake } = f;
     const { enabled, release } = enabling(f);
     await setImmediate();
     const edited = assert.rejects(platforms.saveApp({ ...a, appId: 'cli_changed' }), /先停用/);
@@ -569,23 +648,71 @@ for (const point of ['connecting', 'reading the bot'] as const) {
     await Promise.all([enabled, edited]);
     assert.equal(a.appId, 'cli_example');
     assert.deepEqual(fake.connected, ['private-secret']);
-    await platforms.setEnabled(a, false);
-
-    for (const change of ['disable', 'remove']) {
-      const { enabled, release } = enabling(f);
-      await setImmediate();
-      const changed = change === 'disable' ? platforms.setEnabled(a, false) : platforms.remove(a.id);
-      await setImmediate();
-      release();
-      await Promise.all([enabled, changed]);
-      assert.deepEqual(fake.connected, []);
-      assert.deepEqual(
-        store.data.apps.map((x) => x.enabled),
-        change === 'disable' ? [false] : [],
-      );
-    }
+  });
+  for (const change of ['disabled', 'removed']) {
+    test(
+      `an app is ${change} at once although Feishu does not answer while it is being enabled: ` + point,
+      async (t) => {
+        const f = fixture(t);
+        const { a, platforms, fake, store, dir } = f;
+        const { enabled, release } = enabling(f);
+        const interrupted = assert.rejects(enabled, /连接已停止/);
+        await setImmediate();
+        // Feishu answers only after both have ended.
+        await atOnce(change === 'disabled' ? platforms.setEnabled(a, false) : platforms.remove(a.id));
+        await interrupted;
+        const before = structuredClone([a, store.data]);
+        assert.deepEqual(
+          new Store(dir).data.apps.map((x) => x.enabled),
+          change === 'disabled' ? [false] : [],
+        );
+        release();
+        await setImmediate();
+        assert.deepEqual(fake.connected, []);
+        assert.deepEqual([a, store.data], before);
+      },
+    );
+  }
+  test('an app that cannot be disabled because that cannot be saved goes on being enabled: ' + point, async (t) => {
+    const f = fixture(t);
+    const { a, platforms, fake, store } = f;
+    const { enabled, release } = enabling(f);
+    await setImmediate();
+    const repair = f.failReplacing(store.file);
+    await assert.rejects(atOnce(platforms.setEnabled(a, false)), /EIO/);
+    repair();
+    release();
+    await enabled;
+    assert.equal(platforms.status(a).connection, 'connected');
+    assert.deepEqual(fake.connected, ['private-secret']);
   });
 }
+test('an app that is disabled while enabling it still waits stays disabled', async (t) => {
+  const { a, platforms, fake, dir } = fixture(t);
+  fake.info = () => new Promise(() => {});
+  const verified = assert.rejects(platforms.verify(a), /连接已停止/);
+  const enabled = assert.rejects(platforms.setEnabled(a, true), /连接已停止/);
+  await setImmediate();
+  await atOnce(platforms.setEnabled(a, false));
+  await Promise.all([verified, enabled]);
+  assert.deepEqual([a.enabled, new Store(dir).data.apps[0].enabled], [false, false]);
+  assert.deepEqual(fake.connections, []);
+});
+test('an app that is disabled while it connects with a new secret keeps the secret and has no connection', async (t) => {
+  const f = fixture(t);
+  const { a, platforms, fake, sdk, permissions, dir } = f;
+  await platforms.setEnabled(a, true);
+  fake.connect = () => new Promise(() => {});
+  permissions.start(a, 'bot');
+  await setImmediate();
+  sdk.resolve({ client_id: a.appId, client_secret: 'private-rotated' });
+  await setImmediate();
+  assert.deepEqual(fake.connections, ['private-secret', 'private-rotated']);
+  await atOnce(platforms.setEnabled(a, false));
+  await permissions.current!.done;
+  assert.equal(new Store(dir).data.apps[0].appSecret, 'private-rotated');
+  assert.deepEqual([fake.connected, platforms.status(a).connection], [[], 'disabled']);
+});
 test('an app that is being removed is not connected again by a change that was asked for later', async (t) => {
   const { a, platforms, fake, store } = fixture(t);
   await platforms.setEnabled(a, true);
@@ -594,44 +721,103 @@ test('an app that is being removed is not connected again by a change that was a
   assert.deepEqual(store.data.apps, []);
 });
 
-// An app and its login are in two files. When either cannot be written, neither changes.
-for (const broken of ['owner-logins.json', 'state.json']) {
-  for (const change of ['removed', 'edited']) {
-    test(`an app that cannot be ${change} because of ${broken} stays as it was and can be ${change} again`, async (t) => {
-      const { a, login, logins, platforms, permissions, store, fake, dir, crash, credentialFiles, failReplacing } =
-        fixture(t);
-      await login();
-      // Only a disabled app can be edited.
-      if (change === 'removed') await platforms.setEnabled(a, true);
-      permissions.start(a, 'bot');
-      await setImmediate();
-      const before = structuredClone(a);
-      const connected = [...fake.connected];
-      const apply = () =>
-        change === 'removed' ? platforms.remove(a.id) : platforms.saveApp({ ...a, appId: 'cli_changed' });
+// An app and its login are in two files. The app is saved first, and what is left of its login is worth nothing without it.
+for (const change of ['removed', 'edited']) {
+  const apply = ({ platforms, a }: ReturnType<typeof fixture>) =>
+    change === 'removed' ? platforms.remove(a.id) : platforms.saveApp({ ...a, appId: 'cli_changed' });
+  const savedApps = (dir: string) => new Store(dir).data.apps.map((x) => x.appId);
+  const changed = change === 'removed' ? [] : ['cli_changed'];
 
-      const repair = failReplacing(path.join(dir, broken));
-      await assert.rejects(apply());
-      assert.deepEqual(store.data.apps, [before]);
-      assert.equal(await logins.accessToken(a.id), 'private-access-1');
-      assert.deepEqual(fake.connected, connected);
-      assert.equal(permissions.status()?.status, 'pending');
-      repair();
-      assert.deepEqual(new Store(dir).data.apps, [before]);
-      assert.equal(await crash().accessToken(a.id), 'private-access-1');
+  test(`an app that cannot be ${change} because it cannot be saved stays as it was and can be ${change} again`, async (t) => {
+    const f = fixture(t);
+    const { a, login, logins, platforms, permissions, store, fake, dir, file, crash, credentialFiles } = f;
+    await login();
+    // Only a disabled app can be edited.
+    if (change === 'removed') await platforms.setEnabled(a, true);
+    permissions.start(a, 'bot');
+    await setImmediate();
+    const before = structuredClone(a);
+    const connected = [...fake.connected];
+    const saved = fs.readFileSync(file, 'utf8');
+    const repair = f.failReplacing(store.file);
+    await assert.rejects(apply(f));
+    assert.deepEqual(store.data.apps, [before]);
+    assert.equal(await logins.accessToken(a.id), 'private-access-1');
+    assert.equal(fs.readFileSync(file, 'utf8'), saved);
+    assert.deepEqual(fake.connected, connected);
+    assert.equal(permissions.status()?.status, 'pending');
+    repair();
+    assert.deepEqual(new Store(dir).data.apps, [before]);
+    assert.equal(await crash().accessToken(a.id), 'private-access-1');
 
-      await apply();
-      assert.deepEqual(
-        new Store(dir).data.apps.map((x) => x.appId),
-        change === 'removed' ? [] : ['cli_changed'],
-      );
-      assert.equal(logins.summary(a), undefined);
-      assert.deepEqual(fake.connected, []);
-      assert.equal(permissions.status()?.status, 'cancelled');
-      for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+    await apply(f);
+    assert.deepEqual(savedApps(dir), changed);
+    assert.equal(logins.summary(a), undefined);
+    assert.deepEqual(fake.connected, []);
+    assert.equal(permissions.status()?.status, 'cancelled');
+    for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+  });
+  test(`an app is ${change} although its login cannot be deleted from the disk, which is tried again`, async (t) => {
+    const f = fixture(t);
+    const { a, login, logins, store, dir, file, tick, credentialFiles } = f;
+    await login();
+    const repair = f.failReplacing(file);
+    await apply(f);
+    assert.deepEqual(savedApps(dir), changed);
+    assert.equal(logins.summary(a), undefined);
+    await assert.rejects(logins.accessToken(a.id), /先授权登录/);
+    assert.equal(store.data.logs.filter((l) => l.level === 'error').length, 1);
+    logins.schedule();
+    repair();
+    await tick(60000);
+    for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+  });
+  test(`an app that was ${change} right before the process ended has no login at the next start`, async (t) => {
+    const f = fixture(t);
+    const { login, dir, file, crash, credentialFiles } = f;
+    await login();
+    const saved = fs.readFileSync(file, 'utf8');
+    await apply(f);
+    // The process ended before it came to the login.
+    fs.writeFileSync(file, saved);
+    const next = crash();
+    assert.deepEqual(savedApps(dir), changed);
+    for (const app of new Store(dir).data.apps) assert.equal(next.summary(app), undefined);
+    for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+  });
+  test(`an app that was ${change} has no login after a restart while the credentials cannot be written at all`, async (t) => {
+    const f = fixture(t);
+    const { a, login, dir, file, tick, crash, credentialFiles } = f;
+    await login();
+    const { writeFileSync } = fs;
+    const write = t.mock.method(fs, 'writeFileSync', (name: string, text: string, options: fs.WriteFileOptions) => {
+      if (name.startsWith(file)) throw Error(leaked);
+      writeFileSync(name, text, options);
     });
-  }
+    await apply(f);
+    for (let i = 0; i < 2; i++) {
+      const next = crash();
+      next.schedule();
+      await tick(60000);
+      assert.deepEqual(savedApps(dir), changed);
+      for (const app of new Store(dir).data.apps) assert.equal(next.summary(app), undefined);
+      await assert.rejects(next.accessToken(a.id), /先授权登录/);
+    }
+    write.mock.restore();
+    crash();
+    for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+  });
 }
+test('logging out of an app whose login is still on the disk succeeds only once it is gone from there', async (t) => {
+  const { a, login, logins, platforms, file, credentialFiles, failReplacing } = fixture(t);
+  await login();
+  const repair = failReplacing(file);
+  await platforms.saveApp({ ...a, appId: 'cli_changed' });
+  await assert.rejects(logins.remove(a.id), /状态目录/);
+  repair();
+  assert.deepEqual(await logins.remove(a.id), { ok: true });
+  for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
+});
 test('an app that cannot be added because it cannot be saved can be added again', async (t) => {
   const { platforms, store, failReplacing } = fixture(t);
   const other = { name: '另一个', appId: 'cli_other', appSecret: 'private-secret', allowedUsers: ['ou_owner'] };
@@ -754,6 +940,78 @@ test('a file whose write was cut short is ignored at the next start and deleted'
   assert.equal(next.summary(a)?.name, '示例用户');
   // The answer never reached the disk, and Feishu does not take the old token again. Only a new login helps, and the owner is told so.
   await assert.rejects(next.accessToken(a.id), /重新授权/);
+});
+test('a file left behind without the fields of a complete one is deleted at the next start', async (t) => {
+  const { login, a, dir, crash, file, credentialFiles } = fixture(t);
+  await login();
+  for (const [i, content] of ['', '{"revision":', '{"revision":99999999999999}', '{"logins":[]}', 'null'].entries())
+    fs.writeFileSync(path.join(dir, 'owner-logins.json.renewed-' + i), content);
+  assert.equal(await crash().accessToken(a.id), 'private-access-1');
+  assert.deepEqual(credentialFiles(), [file]);
+});
+test('a renewed login whose file reports an error after its content was written survives a crash', async (t) => {
+  const { login, logins, a, fake, tick, crash, file, credentialFiles } = fixture(t);
+  await login();
+  await tick(7200000);
+  // As when the disk refuses to flush what was written.
+  const { writeFileSync } = fs;
+  const write = t.mock.method(fs, 'writeFileSync', (name: string, text: string, options: fs.WriteFileOptions) => {
+    writeFileSync(name, text, options);
+    if (name.startsWith(file)) throw Error(leaked);
+  });
+  await assert.rejects(logins.accessToken(a.id), /状态目录/);
+  // The timer keeps trying, which must not fill the directory.
+  logins.schedule();
+  for (let i = 0; i < 5; i++) await tick(60000);
+  assert.equal(credentialFiles().length, 2);
+  write.mock.restore();
+  const next = crash();
+  assert.equal(await next.accessToken(a.id), 'private-access-2');
+  assert.deepEqual(fake.refreshes, ['private-refresh-1']);
+  assert.deepEqual(credentialFiles(), [file]);
+});
+// The first start after a crash cannot read the file that holds the renewed login.
+async function unreadableAtStart(t: TestContext) {
+  const f = fixture(t);
+  await f.login();
+  await f.tick(7200000);
+  const repair = f.failReplacing(f.file);
+  await assert.rejects(f.logins.accessToken(f.a.id));
+  repair();
+  const { readFileSync } = fs;
+  const read = t.mock.method(fs, 'readFileSync', (name: string, options: BufferEncoding) => {
+    if (name.includes('.renewed-')) throw Error(leaked);
+    return readFileSync(name, options);
+  });
+  const next = f.crash();
+  return { ...f, next, readable: () => read.mock.restore() };
+}
+test('a renewed login whose file cannot be read at one start is recovered at a later one', async (t) => {
+  const { a, dir, tick, next, crash, readable, file, credentialFiles } = await unreadableAtStart(t);
+  const logged = new Store(dir).data.logs.filter((l) => l.level === 'error');
+  assert.equal(logged.length, 1);
+  assert.doesNotMatch(JSON.stringify(logged), secrets);
+  // Feishu refuses the old refresh token, which says nothing about the one in the file.
+  next.schedule();
+  await tick(60000);
+  await assert.rejects(next.accessToken(a.id), /重新授权/);
+  assert.equal(credentialFiles().length, 2);
+  readable();
+  assert.equal(await crash().accessToken(a.id), 'private-access-2');
+  assert.deepEqual(credentialFiles(), [file]);
+});
+test('a file that could not be read does not bring back a login that the owner ended meanwhile', async (t) => {
+  const { a, tick, next, crash, readable, credentialFiles } = await unreadableAtStart(t);
+  await tick(1000);
+  const remove = t.mock.method(fs, 'rmSync', () => {
+    throw Error(leaked);
+  });
+  await next.remove(a.id);
+  remove.mock.restore();
+  assert.equal(credentialFiles().length, 2);
+  readable();
+  assert.equal(crash().summary(a), undefined);
+  for (const name of credentialFiles()) assert.doesNotMatch(fs.readFileSync(name, 'utf8'), secrets);
 });
 test('logging out deletes a renewed login that could not be saved, and revokes it', async (t) => {
   const { login, logins, a, fake, tick, file, crash, credentialFiles, failReplacing } = fixture(t);

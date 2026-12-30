@@ -138,19 +138,26 @@ export const fakeTenantToken = 't-fake-tenant-token';
 export type FakeFeishu = Awaited<ReturnType<typeof fakeFeishu>>;
 // refused are the paths of calls that the fake answers with HTTP 500 and an error of Feishu's shape. The fake reads the list on every call,
 // so a test that changes it makes Feishu refuse a call for a while. message, when given, gets the content of every message that is sent, and
-// returns the error that the fake answers with HTTP 400, or nothing for a message that it takes.
+// returns the error that the fake answers with HTTP 400, or nothing for a message that it takes. hold, when given, is asked at every call,
+// whose answer waits for what it returns.
 export async function fakeFeishu({
   refused = [],
   message,
-}: { refused?: string[]; message?: (content: string) => { code: number; msg: string } | undefined } = {}) {
+  hold = () => {},
+}: {
+  refused?: string[];
+  message?: (content: string) => { code: number; msg: string } | undefined;
+  hold?: (method: string, url: string) => Promise<void> | void;
+} = {}) {
   let sent = 0;
   const connections: FakeConnection[] = [];
   const waiting: { index: number; resolve: (c: FakeConnection) => void }[] = [];
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => (body += chunk));
-    req.on('end', () => {
+    req.on('end', async () => {
       const url = req.url || '';
+      await hold(req.method || '', url);
       res.setHeader('content-type', 'application/json');
       if (refused.some((path) => url.startsWith(path))) {
         res.statusCode = 500;

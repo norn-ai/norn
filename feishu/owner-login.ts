@@ -20,12 +20,24 @@ type Login = {
   credentials?: { access: string; refresh?: string; refreshExpiresAt?: number };
 };
 // The content of the credentials file. Each write has a higher revision than the one before, which tells whether a file that a failed
-// write left behind is newer than the credentials file (see OwnerLogins.load).
+// write left behind is newer than the credentials file (see OwnerLogins.sortLeftovers).
 type Snapshot = { revision: number; logins: Login[] };
-function readSnapshot(file: string): Snapshot {
-  const snapshot = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!positive(snapshot?.revision) || !Array.isArray(snapshot.logins)) throw Error('unknown content');
-  return snapshot;
+// The logins in file, or undefined when its content is not complete. Throws when the file cannot be read, which says nothing about what
+// is in it.
+function readSnapshot(file: string): Snapshot | undefined {
+  const content = fs.readFileSync(file, 'utf8');
+  try {
+    const snapshot = JSON.parse(content);
+    if (positive(snapshot?.revision) && Array.isArray(snapshot.logins)) return snapshot;
+  } catch {
+    // The syntax error includes fragments of the content, which may be credentials.
+  }
+}
+// Deletes file if it exists. The timer tries again when it cannot be deleted now (see OwnerLogins.schedule).
+function discard(file: string) {
+  try {
+    fs.rmSync(file, { force: true });
+  } catch {}
 }
 const renewAhead = 5 * 60000;
 // How long stop waits for exchanges that already went out. The launcher kills a control plane that has not exited 5 seconds after it was
@@ -93,28 +105,21 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     return this.store.data.apps.find((a) => a.id === id);
   }
 
-  // Reads the newest logins that a write finished, which are in a file beside the credentials file when the write could not replace it.
+  // Reads the newest logins that were written, which are in a file beside the credentials file when that could not be replaced.
   private load() {
-    let newest: Snapshot = { revision: 0, logins: [] };
-    let recovered = false;
+    let saved: Snapshot | undefined = { revision: 0, logins: [] };
     try {
-      if (fs.existsSync(this.file)) newest = readSnapshot(this.file);
+      if (fs.existsSync(this.file)) saved = readSnapshot(this.file);
     } catch {
-      // JSON syntax errors include fragments of the input, which may be credentials.
-      throw Error('无法读取飞书登录凭证文件。');
+      saved = undefined;
     }
-    for (const file of this.recoverable()) {
-      try {
-        const snapshot = readSnapshot(file);
-        if (snapshot.revision <= newest.revision) continue;
-        newest = snapshot;
-        recovered = true;
-      } catch {
-        // The write was cut short, so the credentials file still has the newest logins that were saved.
-      }
-    }
-    this.revision = newest.revision;
-    for (const login of newest.logins) {
+    if (!saved) throw Error('无法读取飞书登录凭证文件。');
+    const { recovered, unread } = this.sortLeftovers(saved.revision);
+    if (unread)
+      this.log(`有 ${unread} 个续期后留下的登录凭证文件读取失败，文件已保留，下次启动时再读取，请检查状态目录。`);
+    const { revision, logins } = recovered ?? saved;
+    this.revision = revision;
+    for (const login of logins) {
       const valid = matches(login, this.app(login.id));
       if (valid) {
         accountsHost(login.domain);
@@ -123,56 +128,81 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
       if (recovered || !valid) this.unsaved.add(login.id);
     }
     if (this.unsaved.size) this.retrySave();
-    else this.clean();
   }
-  private recoverable() {
-    const prefix = path.basename(this.file) + '.renewed-';
-    return fs
-      .readdirSync(this.store.dir)
-      .filter((name) => name.startsWith(prefix))
-      .map((name) => path.join(this.store.dir, name));
-  }
-  // Deletes the files that earlier writes left behind, except keep. They may hold credentials of a login that is gone, so what cannot be
-  // deleted now is tried again by the timer.
-  private clean(keep?: string) {
+  // A log line that cannot be saved must not keep the control plane down or turn a change that was made into one that failed.
+  private log(message: string) {
     try {
-      for (const file of [this.temporary(), ...this.recoverable()]) if (file !== keep) fs.rmSync(file, { force: true });
+      this.store.log('飞书登录', message, 'error');
     } catch {}
   }
   private temporary() {
     return this.file + '.tmp';
   }
+  // The files of writes that did not replace the credentials file. A directory that cannot be listed counts as having none, because this
+  // must fail neither the start nor a save that worked; the timer looks again.
+  private leftovers() {
+    const prefix = path.basename(this.file) + '.renewed-';
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(this.store.dir);
+    } catch {}
+    return names.filter((name) => name.startsWith(prefix)).map((name) => path.join(this.store.dir, name));
+  }
+  // Finds the newest logins that failed writes left behind, if they are newer than revision, and deletes the other files: those whose
+  // content is not complete and those that a newer one makes useless. A file that cannot be read now may hold the only copy of a renewed
+  // login, so it stays, and unread counts it.
+  private sortLeftovers(revision: number) {
+    let recovered: Snapshot | undefined;
+    let newest: string | undefined;
+    let unread = 0;
+    discard(this.temporary());
+    for (const file of this.leftovers()) {
+      let snapshot;
+      try {
+        snapshot = readSnapshot(file);
+      } catch {
+        unread++;
+        continue;
+      }
+      if (!snapshot || snapshot.revision <= (recovered?.revision ?? revision)) {
+        discard(file);
+        continue;
+      }
+      if (newest) discard(newest);
+      recovered = snapshot;
+      newest = file;
+    }
+    return { recovered, unread };
+  }
 
-  // Writes all logins to a new file and moves it over the credentials file. When only the move fails, the new file stays for the next start
-  // if it holds the result of an exchange, which cannot be had again. A change that the owner is told has failed must not take effect
-  // later, so its file is deleted.
+  // Writes all logins to a new file and moves it over the credentials file. When that fails and the logins include the result of an
+  // exchange, which cannot be had again, the new file stays for the next start, also when only flushing it failed, since its content may be
+  // complete. A change that the owner is told has failed must not take effect later, so its file is deleted.
   private save(exchanged: boolean) {
     const next = exchanged ? this.file + '.renewed-' + uuid() : this.temporary();
-    const snapshot: Snapshot = { revision: ++this.revision, logins: [...this.logins.values()] };
-    let written = false;
+    // The time makes the revision higher than that of any file written earlier, also of one that could not be read at the start.
+    this.revision = Math.max(this.revision + 1, Date.now());
+    const snapshot: Snapshot = { revision: this.revision, logins: [...this.logins.values()] };
     try {
       fs.writeFileSync(next, JSON.stringify(snapshot), { mode: 0o600, flush: true });
-      written = true;
       fs.renameSync(next, this.file);
     } catch {
-      if (written && exchanged) {
-        // The new file also has the logins of the files that were left before it.
-        this.clean(next);
-      } else {
-        try {
-          fs.rmSync(next, { force: true });
-        } catch {}
-      }
+      // The new file also has the logins of the files that were left before it, so repeated failures do not add up.
+      if (exchanged) this.sortLeftovers(0);
+      else discard(next);
       throw Error(notSaved);
     }
     this.unsaved.clear();
-    this.clean();
+    for (const file of [this.temporary(), ...this.leftovers()]) discard(file);
   }
+  // Saves what a failed write left unsaved, and tells whether that worked. If not, the timer tries again, and the owner sees the reason
+  // when the login is needed (see accessToken).
   private retrySave() {
     try {
       this.save(true);
+      return true;
     } catch {
-      // The timer tries again, and the owner sees the reason when the login is needed (see accessToken).
+      return false;
     }
   }
   // Puts next in place of the login of app id, or deletes the login without next. A change that cannot be saved is not made.
@@ -208,7 +238,8 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     const a = this.app(id);
     const login = this.logins.get(id);
     const pending = this.renewing.get(id);
-    if (login) this.replace(id);
+    // The login of an app that changed may still be on the disk (see changed), and logging out has to delete that as well.
+    if (login || this.unsaved.has(id)) this.replace(id);
     this.forgetFlow(id);
     if (!a || !login || !matches(login, a)) return { ok: true };
     const { appId, appSecret, domain } = a;
@@ -240,24 +271,19 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     }
   }
 
-  // Saves a change of app id, which save does, and deletes the login if it does not fit the changed app. Both happen or neither: when one
-  // of them fails, this throws and the login is as before.
-  changed(id: string, save: () => void) {
+  // Deletes the login of app id if it no longer fits the app, whose change or removal has been saved. This cannot fail: a login that is
+  // still on the disk does no harm, because it is compared with the app at every start and use, and the timer goes on trying to delete it.
+  changed(id: string) {
     const login = this.logins.get(id);
-    const ended = login && !matches(login, this.app(id));
-    if (ended) this.replace(id);
-    try {
-      save();
-    } catch (e) {
-      if (ended) {
-        this.logins.set(id, login);
-        this.unsaved.add(id);
-        this.retrySave();
-      }
-      throw e;
+    if (!login || matches(login, this.app(id))) {
+      if (this.active()?.appId === id) this.cancel(this.current!.view.id);
+      return;
     }
-    if (ended) this.forgetFlow(id);
-    else if (this.active()?.appId === id) this.cancel(this.current!.view.id);
+    this.logins.delete(id);
+    this.unsaved.add(id);
+    this.forgetFlow(id);
+    if (!this.retrySave())
+      this.log('应用已变更，它的所有者登录已失效，但凭证文件未能更新，正在自动重试，请检查状态目录。');
   }
 
   private token(a: App, grant: Record<string, string>, signal: AbortSignal) {
@@ -374,6 +400,9 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     const next = invalidGrant ? { ...login, credentials: undefined } : { ...login, ...tokens(result) };
     if (this.logins.get(a.id) === login && matches(login, this.app(a.id))) {
       this.logins.set(a.id, next);
+      // A file that could not be read at the start may hold the successor of a token that Feishu refuses. It stays useful for the next
+      // start only as long as nothing newer is saved, and the refusal need not be: Feishu repeats it.
+      if (invalidGrant && this.leftovers().length) return next;
       this.unsaved.add(a.id);
       this.save(true);
     }
@@ -420,7 +449,7 @@ export class OwnerLogins extends Confirmations<OwnerLoginFlow> {
     if (this.timer || this.stopping) return;
     const tick = () => {
       if (this.unsaved.size) this.retrySave();
-      else this.clean();
+      else this.sortLeftovers(this.revision);
       for (const [id, login] of this.logins) {
         if (summary(login).valid) void this.accessToken(id).catch(() => {});
       }

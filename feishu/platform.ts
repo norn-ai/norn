@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Permissions } from './permissions.ts';
+import { Permissions, type ReturnedSecret } from './permissions.ts';
 import { OwnerLogins } from './owner-login.ts';
 import { openPlatformUrl } from './auth-http.ts';
+import { LongConnectionAgent } from './long-connection.ts';
 import { createLarkChannel, type registerApp } from '@larksuite/channel';
 import type {
   LarkChannel,
@@ -480,24 +481,27 @@ function libraryText(args: unknown[]) {
 }
 // The logger of the Feishu libraries for the channel of app a. Their warnings and errors, such as a connection given up because a ping
 // went unanswered, a failed attempt to connect again or a call that Feishu refused, go to the log as errors of the connection, under the
-// name that the app has at the time; what they report otherwise is routine and dropped.
+// name that the app has at the time; what they report otherwise is routine and dropped, as is everything once the connection was stopped:
+// what they still try then has to fail (see LongConnectionAgent).
 function libraryLogger(
   store: Pick<Store, 'log'>,
   a: Pick<App, 'name' | 'appSecret'>,
+  stopped: AbortSignal,
 ): NonNullable<LarkChannelOptions['logger']> {
   const secret = a.appSecret;
   const log = (...args: unknown[]) => {
+    if (stopped.aborted) return;
     const text = libraryText(args).replaceAll(secret, '[已隐藏]').replaceAll(a.appSecret, '[已隐藏]');
     if (text) store.log('平台连接', `${a.name}：${text}`, 'error');
   };
   return { error: log, warn: log, info() {}, debug() {}, trace() {} };
 }
-// The connection of an app (see Platforms.channel). failures counts the attempts to connect that failed in a row, and retry is the timer of
-// the next attempt after them (see Platforms.failed).
+// The connection of an app (see Platforms.channel). stopping aborts when the connection is done with (see Platforms.stop). failures counts
+// the attempts to connect that failed in a row, and retry is the timer of the next attempt after them (see Platforms.failed).
 type Runtime = {
   state: 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
   error: string;
-  stopped: boolean;
+  stopping: AbortController;
   channel: LarkChannel;
   connecting?: Promise<void> | null;
   failures: number;
@@ -506,7 +510,19 @@ type Runtime = {
 // What the console shows for a failed connect: of an enabled app, which tries again by itself, and of an app that the owner was enabling,
 // which stays disabled.
 const retryingError = '飞书连接失败，正在自动重试；一直连不上请检查应用配置',
-  failedError = '飞书连接失败，请检查应用配置';
+  failedError = '飞书连接失败，请检查应用配置',
+  // What a request that was still going on gets when the owner stops the connection.
+  stoppedError = '连接已停止';
+// Settles as work does, but rejects as soon as rt is stopped: Feishu may take many seconds to answer, and the SDK cannot give up a call.
+function unlessStopped<T>(rt: Runtime, work: Promise<T>) {
+  const { signal } = rt.stopping;
+  return new Promise<T>((resolve, reject) => {
+    const stopped = () => reject(Error(stoppedError));
+    if (signal.aborted) stopped();
+    signal.addEventListener('abort', stopped, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stopped));
+  });
+}
 // The wait before an enabled app tries to connect again after failures attempts in a row failed: 5 seconds after the first, twice as long
 // after each further one, and at most 5 minutes. The failure that made the retry necessary was a call to Feishu that timed out right after
 // a restart while the machine was busy, which passes within seconds, so the first retry comes soon. Doubling keeps the attempts few while
@@ -550,12 +566,14 @@ export class Platforms {
   declare autoBinding: Map<string, Promise<unknown>>;
   // The changes of each app that run or wait, by the id of the app (see inTurn).
   private readonly changes = new Map<string, Promise<unknown>>();
+  // How often each app was disabled, which tells an enabling that waited for its turn that the owner has disabled the app since.
+  private readonly disabled = new WeakMap<App, number>();
   // onMessage(app,binding,msg) receives every allowed message of a bound chat, a person's or another bot's that @-mentions the bot;
   // onUnbound(app,msg) those of an owner in a chat without a binding, which ask for one unless they reply to a card of a topic (see
   // Topics.handleUnbound); onCardAction(app,evt) every card click of a person on the allowlist and returns the callback response;
   // onBotMessage receives every message of other bots in enabled bound groups. onConnected(app) is called every time an app connects,
-  // whether started or retrying (see start and failed), once its bot, the names of its bindings and its slash commands are synced; what it
-  // starts runs on its own, without holding up start. received keeps the ids of the messages taken, so that a message that Feishu pushes
+  // whether started or retrying (see start and failed), once its bot, the names of its bindings and its slash commands are synced, which
+  // can be long after start resolved. received keeps the ids of the messages taken, so that a message that Feishu pushes
   // again is handled once. fetch downloads bot avatars.
   constructor(
     store: Store,
@@ -580,7 +598,7 @@ export class Platforms {
     this.received = received;
     this.channelFactory = channelFactory;
     this.fetch = fetch;
-    this.permissions = new Permissions(fetch, (a, secret) => this.rotateSecret(a, secret), register);
+    this.permissions = new Permissions(fetch, (a, returned) => this.replaceSecret(a, returned), register);
     this.ownerLogins = new OwnerLogins(store, fetch);
     this.runtime = new Map();
     this.autoBinding = new Map();
@@ -609,6 +627,7 @@ export class Platforms {
   channel(a: App) {
     const existing = this.runtime.get(a.id);
     if (existing) return existing.channel;
+    const stopping = new AbortController();
     const channel = this.channelFactory({
       appId: a.appId,
       appSecret: a.appSecret,
@@ -643,9 +662,10 @@ export class Platforms {
       // that it takes for final.
       wsConfig: { pingTimeout: pongTimeoutSeconds },
       keepalive: { enabled: true },
-      logger: libraryLogger(this.store, a),
+      agent: new LongConnectionAgent(stopping.signal),
+      logger: libraryLogger(this.store, a, stopping.signal),
     });
-    const rt: Runtime = { state: 'idle', error: '', stopped: false, channel, failures: 0 };
+    const rt: Runtime = { state: 'idle', error: '', stopping, channel, failures: 0 };
     this.runtime.set(a.id, rt);
     const current = () => this.current(a, rt);
     channel.on('message', (msg) => {
@@ -677,9 +697,11 @@ export class Platforms {
     });
     return channel;
   }
-  // Runs change after the changes of app a that were asked for before it. Enabling, disabling, editing, removing, checking the credentials
-  // and connecting with a new secret each take several steps on the settings and the connection of the app, and one that ran between the
-  // steps of another could leave an app enabled without a connection. Rejects when the app was removed meanwhile.
+  // Runs change after the changes of app a that were asked for before it. Enabling, editing, checking the credentials and connecting with a
+  // new secret each take several steps on the settings and the connection of the app, and one that ran between the steps of another could
+  // leave an app enabled without a connection. Rejects when the app was removed meanwhile. Disabling and removing do not take a turn,
+  // because a change before them can wait for Feishu for a long time. They change the settings in one step and then stop the connection,
+  // which ends such a wait, so every change checks after each wait whether the app is still there and enabled.
   private inTurn<T>(a: App, change: () => Promise<T>) {
     return enqueue(this.changes, a.id, () => {
       this.app(a.id);
@@ -688,30 +710,35 @@ export class Platforms {
   }
   verify(a: App) {
     return this.inTurn(a, async () => {
-      await this.syncBot(a, this.channel(a));
+      // channel(a) keeps the runtime of the app.
+      this.channel(a);
+      await this.syncBot(a, this.runtime.get(a.id)!);
       a.verifiedAt = Date.now();
       this.store.save();
       return { verified: true, name: a.name };
     });
   }
   // Feishu is the source of the app name and the bot's open_id. A failed avatar download is only logged and keeps the previous avatar.
-  async syncBot(a: App, channel: LarkChannel) {
-    const d = await channel.rawClient.request({ url: '/open-apis/bot/v3/info', method: 'GET' }).catch(() => {
+  // Rejects as soon as rt is stopped, after which nothing is stored any more.
+  async syncBot(a: App, rt: Runtime) {
+    const info = rt.channel.rawClient.request({ url: '/open-apis/bot/v3/info', method: 'GET' }).catch(() => {
       throw Error('应用凭证验证失败');
     });
+    const d = await unlessStopped(rt, info);
     const bot = d.bot || d.data?.bot;
     if ((d.code !== undefined && d.code !== 0) || !bot?.open_id) throw Error('应用凭证验证失败');
     a.name = bot.app_name ? String(bot.app_name).slice(0, 60) : a.name;
     a.botOpenId = bot.open_id;
     this.store.save();
     try {
-      await this.saveAvatar(a, bot.avatar_url);
+      await unlessStopped(rt, this.saveAvatar(a, rt, bot.avatar_url));
     } catch (e) {
+      if (!this.current(a, rt)) throw e;
       this.store.log('应用信息', `${a.name}：头像未更新，${e.message}`, 'error');
     }
   }
   // Only an https PNG, JPEG, GIF or WebP image of at most 1 MB is stored, as avatars/<app id> in the state directory.
-  async saveAvatar(a: App, url?: string) {
+  async saveAvatar(a: App, rt: Runtime, url?: string) {
     if (!url) return;
     if (new URL(url).protocol !== 'https:') throw Error('头像地址不是 https');
     const r = await this.fetch(url, { signal: AbortSignal.timeout(10000) });
@@ -726,8 +753,8 @@ export class Platforms {
       if (size > avatarLimit) throw Error('头像超过 1 MB');
       chunks.push(chunk);
     }
-    // The app may have been removed while downloading.
-    if (!this.store.data.apps.includes(a)) return;
+    // The app may have been disabled or removed while downloading.
+    if (!this.current(a, rt)) return;
     const file = this.avatarFile(a.id);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file + '.tmp', Buffer.concat(chunks), { mode: 0o600 });
@@ -749,42 +776,51 @@ export class Platforms {
     }
   }
 
-  // Saves a change of the apps that was already made in memory and concerns app id, together with its login, which the change may end.
-  // When one of them cannot be saved, undo takes the change back, so that nothing changed and the owner can try again. The caller touches
-  // the connection only after this.
+  // Saves a change of the apps that was already made in memory and concerns app id. When it cannot be saved, undo takes it back, so that
+  // nothing changed and the owner can try again. The login, which the change may end, and the connection, which is the caller's, are
+  // touched only after this.
   private commit(id: string, undo: () => void) {
     try {
-      this.ownerLogins.changed(id, () => this.store.save());
+      this.store.save();
     } catch (e) {
       undo();
       throw e;
     }
+    this.ownerLogins.changed(id);
+  }
+  // Ends the permission grant of app id, which was removed or is another app in Feishu now. Any other edit leaves the grant alone, because
+  // the secret that Feishu may return at its end is still the one of this app.
+  private endGrant(id: string) {
     const grant = this.permissions.status();
     if (grant?.appId === id) this.permissions.cancel(grant.id);
   }
 
-  // Takes the secret that Feishu returned for app a in place of the one it has. The secret is stored at once, since the old one may be void
-  // already, and an enabled app is then stopped and started again with it. That interrupts the app for a moment, which is acceptable because
-  // Feishu returns the same secret when it only adds permissions.
-  private async rotateSecret(a: App, secret: string) {
-    const saved = a.appSecret;
-    a.appSecret = secret;
-    try {
-      this.store.save();
-    } catch (e) {
-      a.appSecret = saved;
-      throw e;
-    }
-    await this.inTurn(a, async () => {
+  // Puts the secret that Feishu returned for app a in place of the one it has, and connects an enabled app again with it. That interrupts
+  // the app for a moment, which is acceptable because Feishu returns the same secret when it only adds permissions, and then nothing is
+  // done. The changes that were asked for before this one run first, so only then does it show whether the secret is still wanted.
+  private replaceSecret(a: App, { appId, domain, secret, signal }: ReturnedSecret) {
+    return this.inTurn(a, async () => {
+      const saved = a.appSecret;
+      if (signal.aborted || a.appId !== appId || a.domain !== domain || saved === secret) return;
+      a.appSecret = secret;
+      try {
+        this.store.save();
+      } catch (e) {
+        a.appSecret = saved;
+        throw e;
+      }
       await this.stop(a.id);
       // A failed attempt schedules the usual retries, and the check of the permissions does not need the connection.
-      if (a.enabled) await this.start(a).catch(() => {});
+      if (a.enabled && this.store.data.apps.includes(a)) await this.start(a).catch(() => {});
     });
   }
   // Adds an app, or changes the disabled app that b names with its id.
   async saveApp(b: Parameters<typeof normalizeApp>[0] & { id?: string }) {
     const old = b.id ? this.app(b.id) : undefined;
-    return old ? this.inTurn(old, () => this.writeApp(b, old)) : this.writeApp(b);
+    if (!old) return this.writeApp(b);
+    // The secret that the app has already is not a change. By the time this edit has its turn, Feishu may have returned a newer one.
+    const unchanged = b.appId === old.appId && b.appSecret === old.appSecret;
+    return this.inTurn(old, () => this.writeApp(unchanged ? { ...b, appSecret: undefined } : b, old));
   }
   private async writeApp(b: Parameters<typeof normalizeApp>[0], old?: App) {
     if (old?.enabled) throw Error('请先停用应用再编辑');
@@ -796,6 +832,7 @@ export class Platforms {
       const before = { ...old };
       Object.assign(old, a);
       this.commit(a.id, () => Object.assign(old, before));
+      if (before.appId !== a.appId || before.domain !== a.domain) this.endGrant(a.id);
     } else {
       const { apps } = this.store.data;
       this.store.data.apps = [...apps, a];
@@ -804,21 +841,41 @@ export class Platforms {
     await this.stop(a.id);
     return a;
   }
+  // Enabling resolves once the app is connected (see start). Disabling takes effect at once, also on an enabling that is under way or
+  // waits for its turn, which then rejects.
   setEnabled(a: App, enabled: boolean) {
+    return enabled ? this.enable(a) : this.disable(a);
+  }
+  private enable(a: App) {
+    const disabled = this.disabled.get(a);
     return this.inTurn(a, async () => {
-      const before = a.enabled;
+      if (this.disabled.get(a) !== disabled) throw Error(stoppedError);
       try {
-        if (enabled) await this.start(a);
-        a.enabled = enabled;
-        this.store.save();
+        await this.start(a);
+        // The app may have been disabled or removed in the moment in which it got connected.
+        if (!this.runtime.has(a.id)) throw Error(stoppedError);
+        this.saveEnabled(a, true);
       } catch (e) {
-        a.enabled = before;
         // A connection must not stand while the app stays disabled. One that failed keeps its error, which the console shows.
-        if (!before && this.runtime.get(a.id)?.state !== 'error') await this.stop(a.id);
+        if (!a.enabled && this.runtime.get(a.id)?.state !== 'error') await this.stop(a.id);
         throw e;
       }
-      if (!enabled) await this.stop(a.id);
     });
+  }
+  private async disable(a: App) {
+    this.saveEnabled(a, false);
+    this.disabled.set(a, (this.disabled.get(a) ?? 0) + 1);
+    await this.stop(a.id);
+  }
+  private saveEnabled(a: App, enabled: boolean) {
+    const before = a.enabled;
+    a.enabled = enabled;
+    try {
+      this.store.save();
+    } catch (e) {
+      a.enabled = before;
+      throw e;
+    }
   }
   setUnboundGroups(id: string, groups: unknown) {
     const a = this.app(id);
@@ -836,39 +893,41 @@ export class Platforms {
     this.store.data.bindings = this.store.data.bindings.filter((x) => x.id !== id);
     this.store.save();
   }
+  // Takes effect at once, like disabling (see inTurn).
   async remove(id: string) {
     const a = this.app(id);
-    return this.inTurn(a, async () => {
-      if (this.store.data.bindings.some((x) => x.appId === id)) throw Error('请先移除该应用的会话绑定');
-      const { apps } = this.store.data;
-      this.store.data.apps = apps.filter((x) => x !== a);
-      this.commit(id, () => (this.store.data.apps = apps));
-      await this.stop(id);
-      try {
-        fs.rmSync(this.avatarFile(id), { force: true });
-      } catch (e) {
-        // The app is gone by now, so this is no reason to report that removing it failed.
-        this.store.log('应用信息', `${a.name}：头像未删除，${e.message}`, 'error');
-      }
-    });
+    if (this.store.data.bindings.some((x) => x.appId === id)) throw Error('请先移除该应用的会话绑定');
+    const { apps } = this.store.data;
+    this.store.data.apps = apps.filter((x) => x !== a);
+    this.commit(id, () => (this.store.data.apps = apps));
+    this.endGrant(id);
+    await this.stop(id);
+    try {
+      fs.rmSync(this.avatarFile(id), { force: true });
+    } catch (e) {
+      // The app is gone by now, so this is no reason to report that removing it failed.
+      this.store.log('应用信息', `${a.name}：头像未删除，${e.message}`, 'error');
+    }
   }
   async dispose(channel: LarkChannel) {
     // SDK 0.7.1 disconnect() returns early before the handshake; also close that pending socket.
     channel.rawWsClient?.close({ force: true });
     await channel.disconnect();
   }
+  // Ends the connection of app id and whatever waits for Feishu on it.
   async stop(id: string) {
     const rt = this.runtime.get(id);
     if (!rt) return;
-    rt.stopped = true;
+    rt.stopping.abort();
     clearTimeout(rt.retry);
     this.runtime.delete(id);
     try {
       await this.dispose(rt.channel);
     } catch {}
   }
-  // Connects app a now, also when a retry of an earlier failure waits (see failed), and resolves once it is connected and synced. A failure
-  // rejects for the caller to show, such as the console or the start of the control plane, and an enabled app goes on trying by itself.
+  // Connects app a now, also when a retry of an earlier failure waits (see failed), and resolves once it is connected and its bot is read.
+  // The rest is synced after that (see syncRest). A failure rejects for the caller to show, such as the console or the start of the control
+  // plane, and an enabled app goes on trying by itself.
   async start(a: App) {
     if (!a.allowedUsers.length) throw Error('启用前至少指定一位允许操作的飞书用户');
     // channel(a) keeps the runtime of the app.
@@ -883,19 +942,17 @@ export class Platforms {
   }
   // Whether rt is still the runtime of app a: a runtime that was stopped, or replaced by a later start, is done with.
   current(a: App, rt: Runtime) {
-    return !rt.stopped && this.runtime.get(a.id) === rt;
+    return !rt.stopping.signal.aborted && this.runtime.get(a.id) === rt;
   }
-  // One attempt to connect runtime rt of app a, made by start or by a retry. Once connected, the bot, the names of the bindings and the
-  // slash commands are synced and onConnected is called; a failure rejects with what the console shows (see failed).
+  // One attempt to connect runtime rt of app a, made by start or by a retry. Resolves once it is connected and its bot is read; a failure
+  // rejects with what the console shows (see failed). Rejects as soon as rt is stopped.
   attempt(a: App, rt: Runtime) {
-    const channel = rt.channel;
+    const { channel } = rt;
     rt.connecting = (async () => {
+      const connected = channel.connect();
       try {
-        await channel.connect();
-        if (!this.current(a, rt)) {
-          await this.dispose(channel);
-          throw Error('连接已停用');
-        }
+        await unlessStopped(rt, connected);
+        if (!this.current(a, rt)) throw Error(stoppedError);
         a.verifiedAt = Date.now();
         rt.state = 'connected';
         rt.error = '';
@@ -903,20 +960,29 @@ export class Platforms {
         this.store.save();
         this.store.log('平台连接', a.name + ' 已连接');
       } catch {
+        // The channel may get connected only after it is closed here, and then begins to check its connection, until it is closed again.
+        connected.then(() => this.dispose(channel)).catch(() => {});
         await this.dispose(channel).catch(() => {});
-        throw Error(this.failed(a, rt));
+        throw Error(this.current(a, rt) ? this.failed(a, rt) : stoppedError);
       } finally {
         rt.connecting = null;
       }
       // The connection stands even when the bot profile cannot be read.
-      await this.syncBot(a, channel).catch((e) =>
-        this.store.log('应用信息', `${a.name}：未能读取机器人信息，${e.message}`, 'error'),
-      );
-      await this.syncNames(a, channel);
-      await this.syncCommands(a, channel);
-      this.onConnected(a);
+      await this.syncBot(a, rt).catch((e) => {
+        if (!this.current(a, rt)) throw e;
+        this.store.log('应用信息', `${a.name}：未能读取机器人信息，${e.message}`, 'error');
+      });
+      // What Feishu refuses is in the log already, and nobody waits for the result.
+      void this.syncRest(a, rt).catch(() => {});
     })();
     return rt.connecting;
+  }
+  // Syncs the names of the bindings and the slash commands of an app that just connected, and then calls onConnected. This takes a request
+  // for each group and several for the commands, each of which can take 10 seconds, so nothing waits for it. It ends when rt is stopped.
+  private async syncRest(a: App, rt: Runtime) {
+    await this.syncNames(a, rt);
+    await this.syncCommands(a, rt);
+    if (this.current(a, rt)) this.onConnected(a);
   }
   // Records a failed attempt of runtime rt and returns what the console shows for it. An enabled app tries again after retryDelay, for as
   // long as rt is its runtime, which stop ends, and the console says so, since a wrong configuration fails the same way. An app that is not
@@ -924,7 +990,6 @@ export class Platforms {
   // of the first attempt reports its failure, so the log has a line for the retries only, when the failures in a row reach 2, 4, 8 and so
   // on: an app that stays unreachable for a day adds about ten lines to a log that keeps its last 200.
   failed(a: App, rt: Runtime) {
-    if (!this.current(a, rt)) return failedError;
     rt.state = 'error';
     rt.failures++;
     if (!a.enabled) {
@@ -952,18 +1017,22 @@ export class Platforms {
     return (await this.connected(a).getChatInfo(chatId)).name?.trim() || undefined;
   }
   // Names the bindings of app a after their chats (see chatLabel) on every connection, which also names the bindings that a migration left
-  // with a name of their own. A group whose name cannot be read, or that has none, keeps its name; one line counts the first. Never rejects.
-  async syncNames(a: App, channel: LarkChannel) {
+  // with a name of their own. A group whose name cannot be read, or that has none, keeps its name; one line counts the first. Changes nothing
+  // more once rt is stopped.
+  async syncNames(a: App, rt: Runtime) {
     let failed = 0,
       first = '';
     for (const b of this.store.data.bindings.filter((x) => x.appId === a.id)) {
       try {
         if (b.chatType === 'p2p') this.rename(b, chatLabel('p2p'));
         else {
-          const name = (await channel.getChatInfo(b.chatId)).name;
-          if (name?.trim()) this.rename(b, chatLabel('group', name));
+          const name = (await rt.channel.getChatInfo(b.chatId)).name;
+          if (!this.current(a, rt)) return;
+          // The binding may have been removed while its name was read.
+          if (name?.trim() && this.store.data.bindings.includes(b)) this.rename(b, chatLabel('group', name));
         }
       } catch (e) {
+        if (!this.current(a, rt)) return;
         if (!failed++)
           first = missingScope.includes(e.response?.data?.code)
             ? '应用缺少权限 im:chat:readonly'
@@ -986,15 +1055,20 @@ export class Platforms {
     b.name = name;
     this.store.save();
   }
-  // Offers the bridge's commands in the slash command panel of the app on every connection and deletes those it no longer has. Never rejects:
-  // without the scopes, or when Feishu refuses, one line is logged and the commands still work when typed.
-  async syncCommands(a: App, channel: LarkChannel) {
+  // Offers the bridge's commands in the slash command panel of the app on every connection and deletes those it no longer has. Without the
+  // scopes, or when Feishu refuses, one line is logged and the commands still work when typed. Sends and logs nothing more once rt is stopped.
+  async syncCommands(a: App, rt: Runtime) {
+    const request: OpenApi = async (o) => {
+      if (!this.current(a, rt)) throw Error(stoppedError);
+      return openApi(rt.channel, o);
+    };
     try {
-      const { registered, removed } = await registerCommands((o) => openApi(channel, o)),
+      const { registered, removed } = await registerCommands(request),
         list = (names: string[]) => names.map((c) => '/' + c).join('、');
       if (registered.length) this.store.log('斜杠命令', `${a.name}：已注册斜杠命令 ${list(registered)}`);
       if (removed.length) this.store.log('斜杠命令', `${a.name}：已删除斜杠命令 ${list(removed)}`);
     } catch (e) {
+      if (!this.current(a, rt)) return;
       this.store.log(
         '斜杠命令',
         `${a.name}：未能注册斜杠命令，${missingScope.includes(e.code) ? '应用缺少权限 application:app_slash_command:read / write；命令仍可手动输入' : String(e.message).replaceAll(a.appSecret, '[已隐藏]')}`,
