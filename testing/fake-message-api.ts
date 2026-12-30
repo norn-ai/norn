@@ -13,6 +13,8 @@ type Item = {
 };
 export type Seen = {
   app: string;
+  // The person as whom it was sent, by their id, when it is not the usual one.
+  by?: string;
   chat: string;
   replyTo?: string;
   inThread?: boolean;
@@ -30,6 +32,8 @@ export type Fault = 'lost' | 'unanswered' | 'stuck' | 'stuckAfter' | { status: n
 const hour = 3600000;
 const ok = (data: object = {}) => ({ status: 200, body: { code: 0, data } });
 
+const never = new Promise<never>(() => {});
+
 export class FakeMessageApi {
   // The open_id of a person differs from app to app.
   static openId = (app: Pick<App, 'id'>, person: Person) => `ou_${app.id}_${person.id}`;
@@ -46,18 +50,8 @@ export class FakeMessageApi {
   >();
   private readonly answered = new Map<string, { at: number; id: string }>();
   private count = 0;
-  private readonly stuck: PromiseWithResolvers<never>[] = [];
   constructor(now: () => number) {
     this.now = now;
-  }
-  private hang(): Promise<never> {
-    const request = Promise.withResolvers<never>();
-    this.stuck.push(request);
-    return request.promise;
-  }
-  // Ends the connections that never end, once nothing listens for what becomes of them.
-  release() {
-    for (const { reject } of this.stuck) reject(Error('released'));
   }
   // Puts a message into chat, or into the thread that is named instead of a chat.
   put(where: string, message: { at: number; id: string; from?: Person; thread?: string; deleted?: true }) {
@@ -76,11 +70,11 @@ export class FakeMessageApi {
   async step<T>(name: string, work: () => T): Promise<T | { status: number; body: object }> {
     const fault = this.fault(name, this.steps.push(name) - 1);
     if (fault === 'lost') throw TypeError('fetch failed');
-    if (fault === 'stuck') return this.hang();
+    if (fault === 'stuck') return never;
     if (typeof fault === 'object') return fault;
     const done = work();
     if (fault === 'unanswered') throw TypeError('fetch failed');
-    return fault === 'stuckAfter' ? this.hang() : done;
+    return fault === 'stuckAfter' ? never : done;
   }
   // Takes an image or a file from the app, and resolves to its key.
   async upload(kind: 'image' | 'file') {
@@ -100,7 +94,7 @@ export class FakeMessageApi {
     if (pathname === '/open-apis/authen/v2/oauth/token')
       return this.step('renew', () => {
         const refresh = new URLSearchParams(String(init.body)).get('refresh_token')!;
-        const app = /private-refresh-(\w+?)(?:-new)?$/.exec(refresh)![1];
+        const app = /private-refresh-(\w+(?:-by-\w+)?)(?:-new)?$/.exec(refresh)![1];
         return {
           status: 200,
           body: {
@@ -113,9 +107,10 @@ export class FakeMessageApi {
           },
         };
       });
-    const app = /^Bearer private-access-(\w+?)(?:-new)?$/.exec(
-      new Headers(init.headers).get('authorization') ?? '',
-    )?.[1];
+    const [, app, by] =
+      /^Bearer private-access-(\w+?)(?:-by-(\w+))?(?:-new)?$/.exec(
+        new Headers(init.headers).get('authorization') ?? '',
+      ) ?? [];
     if (!app) return Promise.resolve({ status: 400, body: { code: 99991668, msg: 'Invalid access token' } });
     const members = /^\/open-apis\/im\/v1\/chats\/([^/]+)\/members$/.exec(pathname);
     if (members)
@@ -130,7 +125,7 @@ export class FakeMessageApi {
       return this.step('list ' + query.get('container_id_type'), () => this.list(app, query));
     const reply = /^\/open-apis\/im\/v1\/messages\/([^/]+)\/reply$/.exec(pathname);
     if (reply || (pathname === '/open-apis/im/v1/messages' && query.get('receive_id_type') === 'chat_id'))
-      return this.step('send', () => this.send(app, reply?.[1], JSON.parse(String(init.body))));
+      return this.step('send', () => this.send({ app, ...(by && { by }) }, reply?.[1], JSON.parse(String(init.body))));
     throw Error('unexpected request ' + pathname);
   }
   private page<T>(all: T[], query: URLSearchParams) {
@@ -157,13 +152,13 @@ export class FakeMessageApi {
       }));
     return ok(this.page(items, query));
   }
-  private send(app: string, replyTo: string | undefined, body: any) {
+  private send(sender: { app: string; by?: string }, replyTo: string | undefined, body: any) {
     const before = this.answered.get(body.uuid);
     if (before && this.now() - before.at < hour) return ok({ message_id: before.id, create_time: String(before.at) });
     const id = `om_sent_${++this.count}`;
     this.answered.set(body.uuid, { at: this.now(), id });
     this.seen.push({
-      app,
+      ...sender,
       chat: body.receive_id ?? '',
       ...(replyTo && { replyTo }),
       ...(body.reply_in_thread && { inThread: true }),
