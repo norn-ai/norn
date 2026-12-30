@@ -33,6 +33,9 @@ const texts: Record<string, string> = {
   // The longest name wins at each place.
   '@赵六六 看一下，也请@赵六六确认': '<longer> 看一下，也请@赵六六确认',
   '@Li Wang @Li': '<wang> <li>',
+  // It also decides where it goes on: nobody is meant by the shorter one there.
+  '@Li Wang2 请看，@Li': '@Li Wang2 请看，<li>',
+  '@Li Wan 请看': '<li> Wan 请看',
   // A name that goes on is another name.
   '@赵六看下': '@赵六看下',
   '@赵六_1 @Lisa': '@赵六_1 @Lisa',
@@ -41,11 +44,23 @@ const texts: Record<string, string> = {
   // Links, addresses and code are no places.
   '看 https://example.org/@赵六，@赵六 a@赵六.com': '看 https://example.org/@赵六，<zhao> a@赵六.com',
   '看 https://example.org/a-@赵六 和 example.org/@赵六': '看 https://example.org/a-@赵六 和 example.org/@赵六',
+  '看 https://example.org/foo(hi)-@赵六 @赵六': '看 https://example.org/foo(hi)-@赵六 <zhao>',
+  '（见 https://example.org/a）@赵六': '（见 https://example.org/a）<zhao>',
+  '看 ftp://example.org/-@赵六 和 www.example.org/-@赵六': '看 ftp://example.org/-@赵六 和 www.example.org/-@赵六',
   '发给 张三@赵六.com 或 a.b@赵六': '发给 张三@赵六.com 或 a.b@赵六',
   '请发给@Li Wang.com': '请发给@Li Wang.com',
   '`@赵六` @赵六 `a`': '`@赵六` <zhao> `a`',
   '```\n@赵六\n```\n@赵六': '```\n@赵六\n```\n<zhao>',
   '```js\n@赵六': '```js\n@赵六',
+  '```ts title="test"\n@赵六\n```\n@赵六': '```ts title="test"\n@赵六\n```\n<zhao>',
+  '~~~ `a`\n@赵六\n```\n@赵六\n~~~\n@赵六': '~~~ `a`\n@赵六\n```\n@赵六\n~~~\n<zhao>',
+  '````\n@赵六\n```\n@赵六\n````\n@赵六': '````\n@赵六\n```\n@赵六\n````\n<zhao>',
+  '1. ```js\n   @赵六\n   ```\n> ```\n> @赵六\n> ```\n@赵六':
+    '1. ```js\n   @赵六\n   ```\n> ```\n> @赵六\n> ```\n<zhao>',
+  '``a ` @赵六`` @赵六': '``a ` @赵六`` <zhao>',
+  '``` @赵六 ``` @赵六': '``` @赵六 ``` <zhao>',
+  '`a\r\n@赵六` @赵六': '`a\r\n@赵六` <zhao>',
+  '按 ` 键\n\n@赵六 按 ` 键': '按 ` 键\n\n<zhao> 按 ` 键',
 };
 for (const [text, says] of Object.entries(texts))
   test(`whom a text mentions: ${JSON.stringify(text)}`, () => assert.equal(read(text), says));

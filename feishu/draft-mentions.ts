@@ -1,4 +1,3 @@
-import { linksIn } from './outbound-cards.ts';
 import type { Mention } from '../capabilities/owner-channel.ts';
 
 // Whom the text of a draft mentions, and where. Everything that has to know goes by this one reading: the check of a new draft, which people
@@ -23,46 +22,66 @@ const matchesAt = (pattern: RegExp, text: string, at: number) => {
   return pattern.test(text);
 };
 
+// An address, to its end: an @ in it is a part of it. It can have parentheses, though a link that people click ends there (see linksIn in
+// outbound-cards.ts).
+const address = /\b(?:[a-z][a-z\d+.-]{0,20}:\/\/|www\.)[^\s<>"（）「」【】，。；！？、]+/gi;
+
 // The places in text that mention one of people, or answered, the person whom a reply mentions besides (see senderToMention in
-// outbound-cards.ts). The longest name wins, since one name can start with another. Where the name is that of two people nobody can tell
-// who is meant, and the place mentions none of them.
+// outbound-cards.ts). One name can start with another, so the longest one that is there decides: where it goes on, somebody else is named,
+// whom the draft does not know. Where the name is that of two people nobody can tell who is meant, and the place mentions none of them.
 export function mentionsIn(text: string, people: Mention[], answered?: Mention): MentionPlace[] {
   const names = [...new Set([...people, ...(answered ? [answered] : [])].map((p) => p.name))]
     .filter((name) => name.trim())
     .sort((a, b) => b.length - a.length);
   if (!names.length) return [];
-  const literal = [...linksIn(text), ...codeIn(text)];
+  const addresses = [...text.matchAll(address)].map(({ index: at, 0: found }) => ({ at, end: at + found.length }));
+  const literal = [...addresses, ...codeIn(text)];
   const places: MentionPlace[] = [];
   let from = 0;
   for (const { index: at } of text.matchAll(start)) {
     if (at < from) continue;
-    const endOf = (name: string) => at + 1 + name.length;
-    const name = names.find((n) => text.startsWith(n, at + 1) && !matchesAt(goesOn, text, endOf(n)));
+    const name = names.find((n) => text.startsWith(n, at + 1));
     if (name === undefined) continue;
-    const isAddress = mailbox.test(text.slice(at - 1, at)) && matchesAt(restOfAddress, text, endOf(name));
-    if (isAddress || literal.some((part) => at < part.end && part.at < endOf(name))) continue;
-    from = endOf(name);
+    const end = at + 1 + name.length;
+    if (matchesAt(goesOn, text, end)) continue;
+    const isAddress = mailbox.test(text.slice(at - 1, at)) && matchesAt(restOfAddress, text, end);
+    if (isAddress || literal.some((part) => at < part.end && part.at < end)) continue;
+    from = end;
     const named = people.filter((p) => p.name === name);
     const person = named.length ? named[0] : answered!;
-    if (named.every((p) => p.id === person.id)) places.push({ at, end: from, person });
+    if (named.every((p) => p.id === person.id)) places.push({ at, end, person });
   }
   return places;
 }
 
-// The code in text: the blocks between lines of ```, and what is between two ` of a line.
+// The line that opens a block of code, also in a list or a quote, and its fence. What follows a fence of ` has none, or it is code in the line.
+const opening = /^(?:\s|>|[-*+]\s|\d{1,9}[.)]\s)*(`{3,}(?=[^`]*$)|~{3,})/;
+const closing = /^[\s>]*(`{3,}|~{3,})\s*$/;
+// Code in a paragraph, between two runs of as many `.
+const inline = /(?<!`)(`+)(?!`)(?:(?!(?:\r\n|\r(?!\n)|\n)[^\S\r\n]*[\r\n])[^])*?(?<!`)\1(?!`)/g;
+// The code in text: the blocks between two fences, of which the one that closes is of the same kind and no shorter, or to the end of the text
+// when nothing closes them, and what is code in the paragraphs between them.
 function codeIn(text: string): { at: number; end: number }[] {
   const code: { at: number; end: number }[] = [];
-  let block: number | undefined;
+  const addInline = (from: number, to: number) => {
+    for (const { index, 0: span } of text.slice(from, to).matchAll(inline))
+      code.push({ at: from + index, end: from + index + span.length });
+  };
+  let after = 0;
+  let block: { at: number; fence: string } | undefined;
   for (const { index: at, 0: line } of text.matchAll(/[^\r\n]+/g)) {
-    const end = at + line.length;
-    if (block !== undefined) {
-      if (!/^\s*```\s*$/.test(line)) continue;
-      code.push({ at: block, end });
+    if (!block) {
+      const fence = opening.exec(line)?.[1];
+      if (!fence) continue;
+      addInline(after, at);
+      block = { at, fence };
+    } else if (closing.exec(line)?.[1].startsWith(block.fence)) {
+      after = at + line.length;
+      code.push({ at: block.at, end: after });
       block = undefined;
-    } else if (/^\s*```\s*[\w#+.-]*\s*$/.test(line)) block = at;
-    else
-      for (const { index, 0: span } of line.matchAll(/`[^`]+`/g))
-        code.push({ at: at + index, end: at + index + span.length });
+    }
   }
-  return block === undefined ? code : [...code, { at: block, end: text.length }];
+  if (block) code.push({ at: block.at, end: text.length });
+  else addInline(after, text.length);
+  return code;
 }
