@@ -886,7 +886,7 @@ test('cleanup expires after a second launch window', async (t) => {
   f.state.before = (m) => (m === 'agent.start_in_new_workspace' ? null : undefined);
   await assert.rejects(f.runtime.start(f.spec, 'op'));
   f.state.before = () => undefined;
-  const timeout = { code: 'start_failed', message: 'launch_timeout' };
+  const timeout = { code: 'start_failed', message: /等待 Agent.*超时.*launch_timeout/ };
   now += 90000;
   await assert.rejects(f.runtime.start(f.spec, 'op'), timeout);
   now += 89999;
@@ -975,7 +975,10 @@ test('cleanup transport loss preserves timeout', async (t) => {
   // The first snapshot says that the agent is not there, the second one is for the cleanup.
   let snapshots = 0;
   f.state.before = (m) => (m === 'session.snapshot' && ++snapshots > 1 ? null : undefined);
-  await assert.rejects(f.runtime.start(f.spec, 'op'), { code: 'start_failed', message: 'launch_timeout' });
+  await assert.rejects(f.runtime.start(f.spec, 'op'), {
+    code: 'start_failed',
+    message: /等待 Agent.*超时.*launch_timeout/,
+  });
   assert.equal(f.runtime.store.get('operation', 'op')?.state, 'cleanup');
 });
 test('takeover conflict after runtime.db loss preserves the old stream without retry', async (t) => {

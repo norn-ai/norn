@@ -1,7 +1,7 @@
 import { stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
+import { getSystemErrorMessage, getSystemErrorName, isDeepStrictEqual } from 'node:util';
 import { local } from '../../machines/machine-tools.ts';
 import { isRecord } from '../../store/core.ts';
 import { conversationRequired, conversationUnreadable, decisions } from '../../machines/agent-runtime.ts';
@@ -147,6 +147,51 @@ const diagnostic = (value: unknown) =>
 // What went wrong in e, for the log. Only the errors with a code are written here; the message of another may hold text of the peer.
 const faultOf = (e: Error & { code?: unknown; refusal?: unknown; fault?: string }) =>
   e.fault ?? (e.refusal || !e.code ? diagnostic(e.refusal ?? e.message) : e.message);
+// Launch diagnostics go to the requester as well as the console. Use system error descriptions without paths, and never echo argv,
+// terminal output or a peer's free-form message.
+function preparationReason(e: NodeJS.ErrnoException) {
+  if (e.errno !== undefined && e.errno < 0)
+    return `${getSystemErrorName(e.errno)}（${getSystemErrorMessage(e.errno)}）`;
+  if (e.code === 'timed_out') return '准备命令执行超时';
+  if (e.code === 'refused') return '项目的 .codex/config.toml 已存在，无法写入项目说明';
+  if (e.code === 'invalid_params') {
+    const field = /^参数无效：(kind|model|permissionMode|allowedCommands|resume|prompt)(?:：|$)/.exec(e.message);
+    return field ? `参数 ${field[1]} 无效` : '启动参数或工作目录无效';
+  }
+  if (e.message.endsWith('不是有效的 JSON，没有改动它')) return '.claude.json 不是有效的 JSON';
+  if (e.message.endsWith('的内容不是预期的格式，没有改动它')) return '.claude.json 格式不正确';
+  return '无法准备 Agent 配置';
+}
+const launchRefusals = new Map([
+  ['agent_pane_busy', '目标终端尚不能接收命令'],
+  ['agent_pane_unavailable', '目标终端不可用'],
+  ['agent_pane_not_found', '找不到目标终端'],
+  ['agent_start_input_failed', '无法向终端写入启动命令'],
+  ['workspace_create_failed', '无法创建工作区'],
+  ['agent_cwd_not_found', '找不到工作目录'],
+  ['agent_name_taken', 'Agent 名称已被占用'],
+  ['invalid_agent_name', 'Agent 名称无效'],
+  ['invalid_agent_argument', '无法安全地传递启动参数'],
+  ['invalid_agent_timeout', '启动时限无效'],
+  ['unsupported_agent_kind', '不支持该 Agent 类型'],
+]);
+function launchReason(code: unknown) {
+  switch (code) {
+    case 'timeout':
+    case 'launch_timeout':
+      return `等待 Agent 就绪超时（${code}）`;
+    case 'agent_not_ready':
+      return '等待 Agent 就绪时遇到阻塞（agent_not_ready）';
+    case 'agent_kind_mismatch':
+      return '等待 Agent 就绪时检测到类型不符（agent_kind_mismatch）';
+    case 'agent_name_not_found':
+      return '等待 Agent 就绪时丢失了目标终端（agent_name_not_found）';
+    case 'agent_start_failed':
+      return '等待 Agent 就绪失败，未能确认交互状态（agent_start_failed）';
+  }
+  const reason = typeof code === 'string' && launchRefusals.get(code);
+  return reason ? `Herdr 拒绝启动：${reason}（${code}）` : 'Herdr 拒绝启动，未返回可识别的错误码';
+}
 const launchTimeout = 90000;
 // How often the runtime looks for the terminal of an agent while herdr launches it (see #pinLaunch).
 const launchPollMs = 100;
@@ -1458,9 +1503,7 @@ export class DurableRuntime implements AgentRuntime {
         }).catch((e) => {
           // A preparation that did not finish in time fails for good as well, so that no retry holds up the queue for as long again.
           if (this.store.failed) throw e;
-          p.state = 'failed';
-          this.#save(p);
-          throw failure('start_failed', 'launch failed');
+          return this.#failLaunch(p, '准备启动参数失败：' + preparationReason(e), false);
         });
         // The preparation can take a minute. What the start found before must still hold as the launch goes out: a server that started anew
         // meanwhile may have restored the closed pane again, since herdr saves its layout only 5 seconds after a change, and someone may
@@ -1496,10 +1539,7 @@ export class DurableRuntime implements AgentRuntime {
           if (e.notSent) this.#releaseOperation(p);
           if (transient(e) || this.store.failed) throw e;
           delete p.launchUntil;
-          p.state = e.refusal && e.refusal !== 'agent_name_taken' ? 'cleanup' : 'failed';
-          this.#save(p);
-          if (p.state === 'cleanup') await this.#cleanup(p);
-          throw failure('start_failed', 'launch failed');
+          return this.#failLaunch(p, launchReason(e.refusal), Boolean(e.refusal) && e.refusal !== 'agent_name_taken');
         }
       }
       await this.#finish(p, health);
@@ -1619,7 +1659,17 @@ export class DurableRuntime implements AgentRuntime {
     if (found?.agent && found.ready)
       return same({ ...p, terminal: found.agent.terminal_id }, found.agent) ? found.agent : undefined;
     if (Date.now() < (p.launchUntil ?? 0)) throw unreachable('launch pending');
-    p.failure = 'launch_timeout';
+    p.failure = launchReason('launch_timeout');
+  }
+  // Persist the reason before cleanup so a lost reply or a cleanup failure cannot replace it.
+  async #failLaunch(p: Registration, reason: string, cleanup: boolean): Promise<never> {
+    p.failure = reason;
+    if (cleanup) await this.#giveUp(p);
+    else {
+      p.state = 'failed';
+      this.#save(p);
+    }
+    throw failure('start_failed', reason);
   }
   // Gives up registration p, which failed for good. A lost answer of the cleanup cannot change why it failed: the registration keeps the
   // intent to clean up, which is tried again on its own. A takeover that has not claimed the agent yet has nothing to clean up. One that
