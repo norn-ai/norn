@@ -247,7 +247,10 @@ function mayRepeat({ risk, text }: Surface, what: 'text' | 'attachment', sent: s
   if (what === 'text' && sent !== text) return /再发[^；]*可能会多发一条/.test(risk);
   if (until) {
     const [month, day, hour, minute] = until.slice(1).map(Number);
-    return now >= new Date(new Date(now).getFullYear(), month - 1, day, hour, minute).getTime();
+    // The card names no year. Shortly before New Year a day in January is one of the next year.
+    const current = new Date(now);
+    const year = current.getFullYear() + (month < current.getMonth() + 1 ? 1 : 0);
+    return now >= new Date(year, month - 1, day, hour, minute).getTime();
   }
   return what === 'text' ? /再发可能会多发一条/.test(risk) : /重发可能会多发一个/.test(risk);
 }
