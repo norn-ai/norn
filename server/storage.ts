@@ -1,3 +1,5 @@
+import type { Fact, PluginJournal, Transfer } from './plugin-journal.ts';
+import { randomUUID } from 'node:crypto';
 import { renameKnowledgeBase } from '../capabilities/projects.ts';
 import { JsonStore } from '../store/core.ts';
 import type { Log } from '../store/core.ts';
@@ -50,6 +52,7 @@ function initialState() {
     ...scheduleSecretsState(),
     ...asksState(),
     ...skillsState(),
+    pluginEvents: [] as Transfer[],
     logs: [] as Log[],
   };
 }
@@ -67,6 +70,29 @@ function load(saved: Record<string, unknown>): State {
 export class Store extends JsonStore<State> {
   constructor(dir: string) {
     super(dir, load);
+  }
+  #journal?: PluginJournal;
+
+  connect(journal: PluginJournal) {
+    this.#journal = journal;
+    this.#flush();
+  }
+
+  // The next atomic rename commits the fact and the state together. A crash before the SQLite copy leaves
+  // the batch in the file. Its last identifier makes replay harmless even after the event has been consumed.
+  stage(event: Fact) {
+    if (this.#journal?.subscriptions.size) this.data.pluginEvents.push({ id: randomUUID(), event });
+  }
+
+  override save(snapshot = this.data) {
+    super.save(snapshot);
+    this.#flush();
+  }
+
+  #flush() {
+    if (!this.#journal || !this.data.pluginEvents.length) return;
+    this.#journal.transfer(this.data.pluginEvents);
+    this.data.pluginEvents = [];
   }
   // Only ordinary topics and background asks follow their chosen configuration. Residents use configure themselves.
   restartSettings = ({ session, labels }: SessionCaller, machine: string, kind: StartSpec['kind']) => {
