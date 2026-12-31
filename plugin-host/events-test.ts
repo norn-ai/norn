@@ -172,23 +172,6 @@ async function messageFeed(t: test.TestContext) {
       'index.mjs': Buffer.from(code).toString('base64'),
     },
   });
-  return {
-    f,
-    file,
-    name,
-    get host() {
-      return host;
-    },
-    async restart() {
-      await host.plugins.stop();
-      host = open();
-      host.plugins.start();
-    },
-  };
-}
-
-test('bound chat receipts include unmentioned messages once per app and omit unbound chats', async (t) => {
-  const { f, file, name, host } = await messageFeed(t);
   const platforms = new Platforms(f.store.feishu, {
     received: new ReceivedMessages(file),
     onMessage: (...args) => f.topics.handle(...args),
@@ -196,6 +179,25 @@ test('bound chat receipts include unmentioned messages once per app and omit unb
     onCardAction: () => ({}),
   });
   platforms.onReceived = host.received;
+  return {
+    f,
+    file,
+    name,
+    platforms,
+    get host() {
+      return host;
+    },
+    async restart() {
+      await host.plugins.stop();
+      host = open();
+      platforms.onReceived = host.received;
+      host.plugins.start();
+    },
+  };
+}
+
+test('bound chat receipts include unmentioned messages once per app and omit unbound chats', async (t) => {
+  const { f, name, host, platforms } = await messageFeed(t);
   const binding = f.store.data.bindings[0];
   binding.requireMention = true;
   const unmentioned = {
@@ -262,4 +264,38 @@ test('a committed receipt survives a restart before routing completes', async (t
     (response.result as { messageId: string }[]).map((e) => e.messageId),
     [inbound.messageId],
   );
+});
+
+test('a platform echo of an internally recorded message produces a single receipt', async (t) => {
+  const { f, platforms, name, host } = await messageFeed(t);
+  const messageId = 'posted';
+  f.topics.record(f.t, { messageId, content: '转交', source: 'agent' });
+  await platforms.receive(allowed, {
+    ...inbound,
+    messageId,
+    chatId: f.t.chatId,
+    content: '转交',
+    senderType: 'app',
+    senderId: allowed.appId,
+  });
+  const response = await host.plugins.command({ name, caller: null, argv: ['--help'] });
+  assert.equal(response.exitCode, 0);
+  const events = response.result as any[];
+  assert.equal(events.length, 1);
+  assert.partialDeepStrictEqual(events[0], { messageId, topicId: f.t.id, source: 'agent' });
+});
+
+test('a receipt includes the bot sender resolved while routing', async (t) => {
+  const { f, platforms, name, host } = await messageFeed(t);
+  t.mock.method(platforms, 'getMessage', async () => ({ sender: { id: 'other' } }));
+  await platforms.receive(allowed, {
+    ...inbound,
+    messageId: 'bot-answer',
+    chatId: f.t.chatId,
+    senderType: 'bot',
+    senderId: '',
+  });
+  const response = await host.plugins.command({ name, caller: null, argv: ['--help'] });
+  assert.equal(response.exitCode, 0);
+  assert.deepEqual((response.result as any[])[0].sender, { id: 'other', owner: false, bot: true });
 });

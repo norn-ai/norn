@@ -68,9 +68,12 @@ export class PluginJournal {
   // push of the same message cannot produce another event even after the platform retry window.
   receive(db: DatabaseSync, event: Receipt) {
     if (!Array.from(this.subscriptions.values()).some((types) => types.has(event.type))) return false;
-    return !!db
+    // A task can record a posted message before the same app sees its echo. Both paths claim the same key.
+    const added = db
       .prepare('insert or ignore into plugin_messages values(?,?,?)')
-      .run(event.appId, event.messageId, JSON.stringify(event)).changes;
+      .run(event.appId, event.messageId, event.topicId ? null : JSON.stringify(event)).changes;
+    if (added && event.topicId) this.append(db, event);
+    return !!added;
   }
   pendingMessages(): Receipt[] {
     return this.db

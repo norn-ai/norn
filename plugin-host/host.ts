@@ -88,7 +88,11 @@ export function pluginHost(deps: Dependencies) {
       content,
       sender: senderOf(app, msg),
     };
-    if (plugins.journal.receive(db, event)) return () => plugins.publishMessage(event);
+    if (plugins.journal.receive(db, event))
+      return (senderId) => {
+        if (senderId) event.sender = senderOf(app, { ...msg, senderId });
+        plugins.publishMessage(event);
+      };
   };
   topics.onMessageRecorded = (
     db,
@@ -98,7 +102,7 @@ export function pluginHost(deps: Dependencies) {
   ) => {
     // Internally generated inputs have no platform receipt. Human messages must pass the binding check above.
     if (!source || sender) return;
-    plugins.journal.append(db, {
+    plugins.journal.receive(db, {
       type: 'message.received',
       at,
       topicId: t.id,

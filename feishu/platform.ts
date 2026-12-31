@@ -563,7 +563,7 @@ export class Platforms {
   readonly ownerLogins: OwnerLogins;
   declare store: Store;
   // Record the original bound message before any routing filters. Finish after the router has assigned a topic.
-  onReceived?: (db: DatabaseSync, app: App, msg: NormalizedMessage, at: number) => void | (() => void);
+  onReceived?: (db: DatabaseSync, app: App, msg: NormalizedMessage, at: number) => void | ((senderId?: string) => void);
   declare onMessage: Deps['onMessage'];
   declare onUnbound: Deps['onUnbound'];
   declare onCardAction: Deps['onCardAction'];
@@ -1124,7 +1124,7 @@ export class Platforms {
   receive(a: App, msg: NormalizedMessage) {
     if (!a.enabled) return;
     const at = Date.now();
-    let finish: (() => void) | undefined;
+    let finish: ((senderId?: string) => void) | undefined;
     if (
       msg.messageId &&
       !this.received.add(a.id, msg.messageId, at, (db) => {
@@ -1133,17 +1133,9 @@ export class Platforms {
       })
     )
       return;
+    if (isBotMessage(msg) && msg.messageId) return this.receiveFromBot(a, msg, finish);
     try {
       if (routable(msg)) return this.receiveFromPerson(a, msg);
-      if (isBotMessage(msg) && msg.messageId) {
-        const lookup = this.receiveFromBot(a, msg);
-        if (lookup && finish) {
-          const done = finish;
-          finish = undefined;
-          return lookup.finally(done);
-        }
-        return lookup;
-      }
     } finally {
       finish?.();
     }
@@ -1187,17 +1179,24 @@ export class Platforms {
   // groups; other chats ignore it. Its sender comes from the event (see botSenderId), else from the message API, since Feishu's events
   // for bots sometimes carry no sender id. The read of the message API is returned, not fired and forgotten, so that a caller that
   // awaits receive (such as a test) sees where the message went.
-  receiveFromBot(a: App, msg: NormalizedMessage) {
+  receiveFromBot(a: App, msg: NormalizedMessage, finish?: (senderId?: string) => void) {
     const b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
-    if (!b || !b.enabled || b.chatType !== 'group') return;
     const known = botSenderId(msg);
-    if (known) return this.dispatchFromBot(a, b, msg, known);
+    if (!b || !b.enabled || b.chatType !== 'group') return finish?.(known);
+    const dispatch = (senderId: string) => {
+      try {
+        this.dispatchFromBot(a, b, msg, senderId);
+      } finally {
+        finish?.(senderId);
+      }
+    };
+    if (known) return dispatch(known);
     return this.getMessage(a, msg.messageId)
       .then(
         (item) => item?.sender?.id ?? '',
         () => '',
       )
-      .then((senderId) => this.dispatchFromBot(a, b, msg, senderId));
+      .then(dispatch);
   }
   // A message of another bot in group binding b, sent by senderId, which is empty when Bridge could not tell who sent it. The bot's own
   // messages are dropped. Every other one, whatever its kind, cards too, goes to the automations that wait for messages of bots (see
