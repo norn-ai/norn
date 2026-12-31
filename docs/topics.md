@@ -967,7 +967,7 @@ Bridge 创建缺少的命令、更新描述不一致的命令，并删除它自�
 
 ### 项目目录和 Agent 启动准备
 
-代码在 `machines/workspace.ts`、`runtimes/herdr/launch.ts` 和 `runtimes/herdr/command-guard.ts`，都只用 Node.js 自带的模块。仓库的 `repoKey` 和工作目录里各仓库的目录名在 `machines/repos.ts`，客户端和控制面共用。
+代码在 `machines/workspace.ts`、`runtimes/herdr/launch.ts`、`runtimes/herdr/command-guard.ts` 和 `runtimes/herdr/command-hook.ts`，都只用 Node.js 自带的模块。仓库的 `repoKey` 和工作目录里各仓库的目录名在 `machines/repos.ts`，客户端和控制面共用。
 
 #### 目录布局和 git
 
@@ -995,7 +995,7 @@ Bridge 创建缺少的命令、更新描述不一致的命令，并删除它自�
 
 `removeWorkspace` 删除话题的目录和 worktree。每个仓库里分支没有自己的提交（相对 origin 的默认分支）就删分支，否则保留；只要有一个仓库保留了分支就回答 `branchKept`。工作区已经不存在也算成功。
 
-删除之前先在每个 worktree 里运行 `git status --porcelain`：只要有一个 worktree 有未提交的改动（包括 Git 没有跟踪的文件，不包括 Git 忽略的文件），就什么都不删，以错误码 `uncommitted_changes` 拒绝，错误写明是哪些仓库，例如「webapp、api 里有未提交的改动」。Bridge 放进 worktree 的东西（附件所在的 `.herdr-bridge/`、skill、Codex 和 Antigravity 的项目说明文件）都被 Git 忽略，不算改动。`git status` 运行失败的 worktree 也算有改动：说不清的时候保留。以前未提交的改动随目录一起删掉，因为值得留下的工作在分支上；话题在 Agent 空闲之后结束（见 [话题什么时候结束](#话题什么时候结束)）以后，清理会扫到每个安静了一周的话题，其中有 Agent 没来得及提交的工作，所以改成保留。这改变了客户端的行为，协议版本因此升到 19：旧客户端会把这些改动删掉，控制面不接受它。
+删除之前先在每个 worktree 里运行 `git status --porcelain`：只要有一个 worktree 有未提交的改动（包括 Git 没有跟踪的文件，不包括 Git 忽略的文件），就什么都不删，以错误码 `uncommitted_changes` 拒绝，错误写明是哪些仓库，例如「webapp、api 里有未提交的改动」。Bridge 放进 worktree 的东西（附件所在的 `.herdr-bridge/`、skill、Codex 和 Antigravity 的项目说明文件、Antigravity 的 hook 插件）都被 Git 忽略，不算改动。`git status` 运行失败的 worktree 也算有改动：说不清的时候保留。以前未提交的改动随目录一起删掉，因为值得留下的工作在分支上；话题在 Agent 空闲之后结束（见 [话题什么时候结束](#话题什么时候结束)）以后，清理会扫到每个安静了一周的话题，其中有 Agent 没来得及提交的工作，所以改成保留。这改变了客户端的行为，协议版本因此升到 19：旧客户端会把这些改动删掉，控制面不接受它。
 
 同一个仓库或同一个项目目录上的步骤依次执行，同时开的话题不会重复 clone。
 
@@ -1030,12 +1030,26 @@ clone 使用 blobless partial clone（`git clone --filter=blob:none`），保留
 
 Claude 配置了「只允许执行的命令」时，再加 `--tools Bash,Skill,Read --strict-mcp-config`，并且 `--settings` 指向一个设置文件，里面有每条命令一条放行规则 `permissions.allow`（`Bash(<命令> *)`）和一个 PreToolUse hook。`<命令>` 是配置里的整项，带固定词时就是整段，例如 `Bash(mkdir -p images *)`。Claude Code 的规则里结尾的空格加 `*` 也匹配不带参数的命令本身，所以 `mkdir -p images` 单独一条也放行，而 `mkdir -p imagesX` 不放行。例如权限模式 dontAsk 加命令 `butler route messages` 的配置，参数是 `--permission-mode dontAsk --tools Bash,Skill,Read --strict-mcp-config --settings <设置文件>`。
 
-命令和设置放在文件里而不放在参数里，是因为 herdr 把整条启动命令敲进终端，终端一行最多保留 4095 个字节，而一套配置最多可以有 60 条、每条 200 个字符的命令；放进参数（放行规则和 hook 各一份）会超长而被截断。设置文件是 `~/.local/share/herdr-bridge/settings/<内容的 SHA-256>.json`，hook 读的命令列表是 `commands/<SHA-256>.json`，都按内容命名，同时启动的不同配置不会互相覆盖。这样参数的长度和命令的条数无关（没有命令限制的配置，`--settings` 仍是内联的 JSON，只有模型）。
+命令和设置放在文件里而不放在参数里，是因为 herdr 把整条启动命令敲进终端，终端一行最多保留 4095 个字节，而一套配置最多可以有 60 条、每条 200 个字符的命令；放进参数（放行规则和 hook 各一份）会超长而被截断。设置文件是 `~/.local/share/herdr-bridge/settings/<内容的 SHA-256>.json`，hook 读的命令列表是 `commands/<SHA-256>.json`，都按内容命名，同时启动的不同配置不会互相覆盖。这样参数的长度和命令的条数无关（没有命令限制、也不带下面「执行命令之前的 hook」的配置，`--settings` 仍是内联的 JSON，只有模型）。
 
 - 不带 `--disable-slash-commands`：它会连 Skill 工具和所有 skill 一起去掉，限制了命令的 Agent 就拿不到分配给它的 skill（2.1.311 实测）。
 - 客户端把 `runtimes/herdr/command-guard.ts` 安装到 `~/.local/share/herdr-bridge/hooks/`，hook 的参数是命令列表文件的路径。hook 只放行恰好是允许的命令（整项，包括固定词）、后面可以跟参数的 Bash 调用，命令后面紧跟的不是空格或制表符的（例如允许 `mkdir -p images` 时的 `mkdir -p images/a`）不放行：参数里不能有 `; & | \` $ < > ( ) \` 和换行，命令和参数之间只能是空格或制表符。其余一律拒绝，不弹确认，任何权限模式下都有效。
 - hook 命令末尾是 `|| exit 2`：hook 运行不起来（程序被删、Node.js 换了位置）时工具调用被阻止，而不是当作没有 hook 放行。
 - Codex 和 Antigravity 不能限制命令，带 `allowedCommands` 的请求会被拒绝。
+
+#### 执行命令之前的 hook
+
+控制面关注命令时（现在是设置 `knowledge-before-command` 打开时，见 [知识库](knowledge.md) 的「运行命令前先看条目」），启动的 Agent 带一个执行 shell 命令之前运行的 hook。它把事件交给本机的客户端，由客户端决定这条命令要不要先拦下（见 [机器和客户端](machines.md) 的「Agent 执行命令之前」）。三种 Agent 都只用启动参数或 Bridge 准备的工作目录带上它，不改使用者的全局配置；使用者和仓库自己的 hook 照常运行。
+
+| Agent | 做法 |
+| --- | --- |
+| Claude | `--settings` 指向的设置文件里加 PreToolUse（工具 `Bash` 和 `Monitor`，后者在后台运行 shell 命令）和 SessionStart（只在压缩对话之后，`compact`）两个 hook。各处设置里的 hook 会合在一起运行。配置限制了命令时，限制命令的 hook 和它并列，任何一个拒绝都算拒绝。 |
+| Codex | 加两个 `-c`：`hooks.PreToolUse=[…]`（`Bash`）和 `hooks.SessionStart=[…]`（`compact`）。命令行里的 hook 和 `~/.codex/hooks.json`、`config.toml`、项目 `.codex/` 里的并列，不会替换它们（在 codex 0.180.0 上用它自己的 hook 清单核对过）。 |
+| Antigravity | 在工作目录写一个插件 `.agents/plugins/norn-before-command/`（`plugin.json` 和 `hooks.json`），并把路径加进仓库的 `info/exclude`。Antigravity 自己发现工作目录里的插件；用插件是为了不碰仓库自己的 `.agents/hooks.json`。先运行 `agy --version`，低于 1.5.30、5 秒内没有回答或者读不出版本时不写：更早的版本把没有意见的 hook 当成拒绝。下一次不带 hook 的启动会删掉这两个文件，插件目录和 `plugins` 目录空了才一起删；目录里没有这两个文件时什么都不动。 |
+
+- hook 的程序是 `runtimes/herdr/before-command.sh`，启动时安装到 `~/.local/share/herdr-bridge/hooks/`。它把事件用 `curl` 发给本机客户端的 socket，把回答原样交给 Agent，没有回答就什么都不说（对 Antigravity 是空对象 `{}`）。
+- 它和限制命令的 hook 相反，出任何错都放行：不管发生什么都以 0 退出，不输出错误，自己最多等 5 秒，Agent 给它的时限是 10 秒。程序被删掉时，hook 命令末尾的 `|| true`（Antigravity 是 `|| echo '{}'`）让它同样算没有意见。安装不了，或者 Claude 带着它的设置文件写不进去时，Agent 不带它照常启动；限制命令的 hook 仍然带着，它写不进去时启动照样失败。
+- 共用的工作目录里，使用者自己打开的 Antigravity 也会读到这个插件。它不在 Herdr 里时 hook 直接结束；在 Herdr 里但不属于任何会话时，控制面不认识它，一样放行。
 
 #### 项目说明和多仓库说明
 

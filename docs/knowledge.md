@@ -23,6 +23,7 @@ Agent 用 `norn knowledge` 命令查阅和写入；所有者在管理台的「�
 | `preload` | 所有者用：把知识库设为默认加载（`on`）或按需读取（`off`），见「加载方式」 |
 
 - `bases` 的文字输出在默认加载的知识库后面写「默认加载，已用 <X>/<上限> 字」；`--json` 的回答除了 `bases`，还有上限 `preloadLimit`。
+- `add` 和 `update` 用 `--command <命令>` 写明运行哪些命令前要看这一条，可以重复给出，见「运行命令前先看条目」。`update` 给出的是全部命令，替换掉原来的；`--no-command` 去掉全部命令；两个都不写时保持原样。`read`、`search`、`list` 的文字输出和 `--json` 都带着命令。
 - `add` 必须显式指定 `--confidence`，没有默认值。`add` 和 `update` 支持 `--body-file <路径>` 写长正文，路径写 `-` 时从标准输入读取。
 - `list` 用于像每周复查这样要走完整个知识库的场景。它支持 `--base`、`--kind`、`--include-superseded`、`--limit` 和 `--offset`。
 - `list` 的默认文字输出给每条列出 ID、知识库、标题、摘要、最近修改时间和正文长度（`bodyLength`），并报告总数，方便用 `--offset` 翻页。正文长度由 `KnowledgeStore.listEntries` 在列表里一并算出，不需要先读正文。
@@ -90,6 +91,51 @@ Agent 用 `norn knowledge` 命令查阅和写入；所有者在管理台的「�
 
 改动从之后准备的启动参数起生效：说明在每次准备启动参数时算出（`AgentSpecs.agentSpec` 和 `startSpecOf`），已经在运行的 Agent 不变。常驻 Agent 每天换新的上下文时，启动参数在请求交接之前就准备好了，所以交接这一轮里写进默认加载知识库的改动要到第二天的上下文才出现在说明里（见 [常驻 Agent](resident.md) 的「每天换新的上下文」）。
 
+## 运行命令前先看条目
+
+条目写在知识库里，Agent 不一定在用得上的时候去查：一个会话开了几天，开头查过一次知识库，后来就只按自己的印象做。所以条目可以写明「运行哪些命令前要看」（字段 `commands`）。Agent 要运行匹配的命令时，Bridge 先拦下这一次，把条目的标题、ID 和正文作为理由交给它，并写清接下来怎么做：和条目说的不一致就照着改好再运行；已经符合，或者条目说的不是这件事，就原样再运行一次，会放行。
+
+这个功能由设置 `knowledge-before-command` 打开，默认关（见 [部署和配置](setup.md) 的「设置」）。条目里的命令随时可以写，关着的时候只是没有作用。
+
+### 命令怎么写，怎么算匹配
+
+一条命令是连续出现的几个词，例如 `deployctl release`。一条条目最多写 20 条，每条最多 200 个字符。匹配按下面的规则，不支持通配符和正则：
+
+- 命令先按换行、`;`、`&&`、`||`、`|` 和 `&` 切成几段，再按空白分词。条目写的几个词在某一段里挨着出现、写法完全一样，就算匹配，前后有什么都不管。所以 `cd /srv && deployctl release api --zone a` 匹配 `deployctl release`。
+- 词的中间插了参数就不匹配：`deployctl --zone a release` 不匹配 `deployctl release`，有这种写法时另写一条。引号也是词的一部分：`ssh host 'deployctl release'` 里的词是 `'deployctl` 和 `release'`，同样不匹配。
+- 只是看帮助的不算：这一段里有 `--help`，匹配的词后面紧跟 `help`，或者 `-h` 是最后一个词（后面只有重定向也算）。`-h` 后面还有别的词时当成普通参数，因为不少程序用它写主机名。
+
+它不解析 shell，所以会有多余的匹配，例如往文件里写一段提到这条命令的文字。多余的一次只要原样再运行一次。
+
+### 什么时候拦，什么时候放行
+
+- 只有 Agent 用 `norn knowledge read` 读得到的有效条目才会拦它：条目所在的知识库挂在它的项目上，或者是「所有项目」用的。读不到的条目不会拦，也不会提到。
+- 同一个会话里，同一条目在 4 小时内只拦一次。条目被改过，或者 Agent 换了上下文，重新算。换了上下文指开了新的对话（包括常驻 Agent 每天换新的上下文），以及 Claude 和 Codex 压缩了对话；Antigravity 没有压缩对话的事件，压缩以后要等 4 小时或者换了对话才重新算。Agent 派出的子 Agent 有自己的上下文，单独算，因为它没有看过父 Agent 看到的内容。
+- 一条命令匹配几个条目时一次全部给出。它们的正文合计最多 8000 字，平均分给每一条，超出的部分截掉，并写明用 `norn knowledge read <ID>` 看全文。
+- Agent 在同一条消息里同时运行几条匹配的命令时，每个条目只在其中一条上给出。后到的那条还匹配别的没看过的条目时，也会被拦下，只给出那些；没有剩下的就放行。
+- 出任何错都放行，Agent 看不到报错：客户端没有运行、控制面断线或者没有在 4 秒内回答、机器上没有 `curl`、事件的格式不认识。这样放行的一次，Agent 没有看到内容，一般不算看过，下一次运行照样拦。例外是控制面已经登记、只是回答没有及时送到：这一次会算看过，最多少提醒一次。
+
+新写和改过的条目，对正在运行的会话一分钟内生效，会话不用重启。
+
+### 哪些 Agent 有
+
+Bridge 启动 Claude、Codex 和 Antigravity 时带上一个执行工具之前运行的 hook（见 [话题](topics.md) 的「执行命令之前的 hook」），话题、自动化任务的运行、后台会话和常驻 Agent 都一样，包括它们派出的子 Agent。下面这些没有：
+
+- 所有者自己在终端里打开、再接管进来的会话：hook 只能在启动时带上，Bridge 不改使用者的全局配置。
+- 打开设置之前已经启动的会话：重新启动以后才有。打开设置之后启动的会话，关掉再打开设置都不用重启。
+- 低于 1.5.30 的 Antigravity：它的 hook 没有意见时会被当成拒绝，所以不给它带。
+- 接口运行：它不能用 `norn knowledge`，带着 hook 也不会被拦。
+
+### 命令留在本机
+
+命令匹配在 Agent 所在的机器上做。客户端每 20 秒向控制面要一次条目的命令和 ID，匹配上了才把条目的 ID、调用者和上下文的编号交给控制面，由控制面决定拦不拦、给什么内容。命令本身不交给控制面，也不写进任何日志。
+
+不匹配的命令只经过一次本机的请求，2026-12-31 在一台 Linux 机器上用 200 条命令的清单实测，几十个字符的命令，hook 从启动到结束的中位数是 8 毫秒，99% 在 10 毫秒以内；200 KB 的命令中位数是 14 毫秒。hook 因此是一个调用 `curl` 的 shell 脚本：只是启动 Node.js 就要 20 毫秒左右。
+
+### 拦下的记录
+
+每拦下一次记一行，存在 `state/tasks.db` 的 `knowledge_command_stops` 里：哪个条目（ID 和当时的标题）、哪个会话、是谁（话题、自动化任务的运行或后台会话）、什么时间。不记命令。这些记录一直保留，删掉条目也不删，用来看这个功能有没有用；判断「4 小时内拦过」用的也是它，所以控制面重启不会让同一条目再拦一次。用 `GET /api/knowledge/stops` 读取。
+
 ## 数据模型
 
 知识库（`knowledge_bases`）、条目（`knowledge_entries`）和修改记录（`knowledge_revisions`）保存在控制面状态目录的 `state/tasks.db` 里，不放进 `state.json`（见 `knowledge/knowledge.ts`）。
@@ -103,10 +149,13 @@ Agent 用 `norn knowledge` 命令查阅和写入；所有者在管理台的「�
 | 正文 | 最多 50000 字 |
 | 类型 | `fact`、`convention`、`constraint`、`qa`、`owner` |
 | 可信度 | `confirmed`、`single_source`；新增时必须显式指定，不设默认值 |
+| 运行哪些命令前要看（`commands`） | 命令的列表，可以为空；最多 20 条，每条最多 200 个字符，连续的空白合成一个空格，重复的只留一条，不能有 `;`、`|` 和 `&` |
 | 状态 | `active`、`superseded` |
 | 失效原因、取代条目 | 标记失效时填 |
 | 来源列表 | 写入时由控制面自动记录确定的来源，见「怎么用」里 Agent 命令的说明 |
 | 创建和修改 | 时间与操作者：所有者、话题 Agent、自动化任务运行 Agent、后台会话的 Agent（显示为「后台调用「<标题>」」）、批量导入 |
+
+`commands` 这一列也是后加的：打开没有它的旧数据库时补上，原有的条目都没有命令；修改记录里在它之前留下的快照，读出来时命令为空。
 
 删除时的处理：
 
@@ -154,10 +203,13 @@ Agent 用 `norn knowledge` 命令查阅和写入；所有者在管理台的「�
 | `POST /api/knowledge/bases/remove` | 删除知识库 |
 | `GET /api/knowledge/entries` | 列出条目，可按知识库、类型、状态、关键词筛选，按最近改动排序 |
 | `GET /api/knowledge/entries/read` | 读一条条目 |
-| `POST /api/knowledge/entries/save` | 新建或修改条目 |
+| `POST /api/knowledge/entries/save` | 新建或修改条目；`commands` 是「运行哪些命令前要看」的列表，修改时不传就保持原值 |
 | `POST /api/knowledge/entries/supersede` | 标记条目失效 |
 | `POST /api/knowledge/entries/remove` | 删除条目 |
 | `GET /api/knowledge/revisions` | 修改记录 |
+| `GET /api/knowledge/stops` | 命令被拦下的记录，新的在前，可用 `entryId` 只看一个条目，`limit` 最多 200、默认 50：`stops` 里每条是 `entryId`、`title`、`session`、`actor` 和 `at` |
+
+读条目、列条目和修改记录的回答里，每条条目都带 `commands`。管理台的页面还没有显示和编辑它的地方，在管理台里改别的字段不会动它。
 
 ### 批量导入
 
@@ -166,13 +218,14 @@ Agent 用 `norn knowledge` 命令查阅和写入；所有者在管理台的「�
 - `externalKey` 在所有知识库里全局唯一。同一个键换了知识库时，条目移到新库，不留重复。
 - 自上次导入以后被 Agent 或所有者改过、或标记过失效的条目会跳过，返回里标明原因。
 - 没改过的条目原地更新，来源合并去重。
-- 省略 `status` 时，保留条目原有的状态。
+- 省略 `status` 或 `commands` 时，保留条目原有的状态或命令。
 - `supersededBy` 会校验目标存在，并且不指向自己。
 - 使默认加载的知识库超过上限的那一条跳过（`action` 是 `skipped`，`reason` 是上限的拒绝），没能新建的那一条没有 `id`。
 
 ## 实现
 
 - `knowledge/knowledge.ts`：存储和搜索，`KnowledgeStore` 提供 `listEntries` 等操作，数据在 `state/tasks.db`；默认加载的上限 `knowledgePreloadLimit` 和给启动说明的 `launchBases` 也在这里。
+- `knowledge/before-command.ts`：命令执行之前的判断，和交给 Agent 的文字；`knowledge/command-stops.ts` 是拦下的记录。哪些知识库算「看得到」由 `AgentKnowledge.reach` 决定，和 `norn knowledge` 的每个操作是同一处。机器这一侧见 [机器和客户端](machines.md) 的「Agent 执行命令之前」。
 - `knowledge/api-knowledge.ts`：上面的 HTTP 接口。
 - `knowledge/command.ts`：命令，`bin/norn.ts` 把 `norn knowledge` 分发到它的 `main`。命令经本机客户端的 Unix socket（`/knowledge/<op>`）转给控制面的 `knowledge` 方法，所以只在有客户端的机器上、话题、自动化任务运行或后台会话里可用；只有 `preload` 经管理台的接口（`machines/client.ts` 的 `consoleApi`，和 `norn skill` 的管理操作共用）。
 - 数据不放进 `state.json`，放在 `state/tasks.db`。

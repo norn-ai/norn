@@ -70,6 +70,8 @@ export type KnowledgeEntry = {
   body: string;
   kind: KnowledgeKind;
   confidence: KnowledgeConfidence;
+  // The commands before which an agent must have read the entry (see commandsOf), none for most entries.
+  commands: string[];
   status: KnowledgeStatus;
   supersededBy: string | null;
   supersededReason: string | null;
@@ -94,6 +96,7 @@ export type KnowledgeEntrySnapshot = {
   body: string;
   kind: KnowledgeKind;
   confidence: KnowledgeConfidence;
+  commands: string[];
   status: KnowledgeStatus;
   supersededBy: string | null;
   supersededReason: string | null;
@@ -131,6 +134,7 @@ export type AddEntryInput = {
   body?: unknown;
   kind?: unknown;
   confidence?: unknown;
+  commands?: unknown;
   sources?: unknown;
   externalKey?: unknown;
   note?: unknown;
@@ -143,6 +147,7 @@ export type UpdateEntryInput = {
   body?: unknown;
   kind?: unknown;
   confidence?: unknown;
+  commands?: unknown;
   status?: unknown;
   supersededBy?: unknown;
   supersededReason?: unknown;
@@ -164,6 +169,7 @@ export type ImportEntryInput = {
   body?: unknown;
   kind?: unknown;
   confidence?: unknown;
+  commands?: unknown;
   status?: unknown;
   supersededBy?: unknown;
   supersededReason?: unknown;
@@ -186,7 +192,7 @@ export type ImportResult = {
 };
 
 // An entry of an import once importEntries checked it: has* tell whether the import gave the field at all, since an import that leaves it out
-// keeps what an entry it updates has.
+// keeps what an entry it updates has; so does one without commands or status.
 type ImportItem = {
   base: string;
   externalKey: string;
@@ -195,6 +201,7 @@ type ImportItem = {
   body: string;
   kind: KnowledgeKind;
   confidence: KnowledgeConfidence;
+  commands: string[] | undefined;
   status: KnowledgeStatus | undefined;
   hasSupersededBy: boolean;
   supersededBy: string | null;
@@ -213,6 +220,8 @@ const reasonLimit = 500;
 const noteLimit = 500;
 const externalKeyLimit = 200;
 const sourceLimit = 100;
+const commandsLimit = 20;
+const commandLimit = 200;
 const maxListLimit = 200;
 
 type Row = Record<string, any>;
@@ -234,6 +243,7 @@ create table if not exists knowledge_entries(
   body text not null,
   kind text not null,
   confidence text not null,
+  commands text not null default '[]',
   status text not null,
   superseded_by text,
   superseded_reason text,
@@ -284,6 +294,25 @@ function optionalKey(v: unknown): string | null {
   const s = v.trim();
   if (s.length > externalKeyLimit) throw Error(`外部键过长（最多 ${externalKeyLimit} 个字符）`);
   return s;
+}
+
+// The commands of an entry that a write gives as v. Each is a few words that stand next to each other in a shell command, such as deployctl
+// release, and is kept single-spaced, as the words are compared. A character that ends a command is refused, since no single command has
+// one inside it: whoever writes two commands in one line would otherwise wait for a match that never comes.
+function commandsOf(v: unknown): string[] {
+  if (!Array.isArray(v)) throw Error('运行前要看的命令必须是列表');
+  const commands = v.map((command) => {
+    if (typeof command !== 'string') throw Error('运行前要看的命令必须是文字');
+    const words = command.trim().split(/\s+/).join(' ');
+    if (!words) throw Error('运行前要看的命令不能为空');
+    if (words.length > commandLimit) throw Error(`运行前要看的命令过长（最多 ${commandLimit} 个字符）`);
+    if (/[;|&]/.test(words))
+      throw Error(`运行前要看的命令「${words}」里不能有 ;、| 和 &：每条命令分开写，只写命令里连续出现的几个词`);
+    return words;
+  });
+  const each = [...new Set(commands)];
+  if (each.length > commandsLimit) throw Error(`运行前要看的命令过多（最多 ${commandsLimit} 条）`);
+  return each;
 }
 
 function normalizeSource(v: unknown): KnowledgeSource {
@@ -359,6 +388,7 @@ function snapshotOf(e: KnowledgeEntry): KnowledgeEntrySnapshot {
     body: e.body,
     kind: e.kind,
     confidence: e.confidence,
+    commands: e.commands,
     status: e.status,
     supersededBy: e.supersededBy,
     supersededReason: e.supersededReason,
@@ -376,6 +406,7 @@ function entryOf(r: Row): KnowledgeEntry {
     body: r.body,
     kind: r.kind,
     confidence: r.confidence,
+    commands: JSON.parse(r.commands),
     status: r.status,
     supersededBy: r.superseded_by,
     supersededReason: r.superseded_reason,
@@ -393,6 +424,10 @@ function summaryOf(e: KnowledgeEntry): KnowledgeEntrySummary {
   return { ...rest, bodyLength: body.length };
 }
 
+// A snapshot as the history keeps it. One that a release before commands recorded has none.
+const recordedSnapshot = (data: string | null): KnowledgeEntrySnapshot | null =>
+  data ? { commands: [], ...JSON.parse(data) } : null;
+
 function revisionOf(r: Row): KnowledgeRevision {
   return {
     id: Number(r.id),
@@ -402,8 +437,8 @@ function revisionOf(r: Row): KnowledgeRevision {
     at: r.at,
     actor: JSON.parse(r.actor),
     note: r.note,
-    before: r.before_data ? JSON.parse(r.before_data) : null,
-    after: r.after_data ? JSON.parse(r.after_data) : null,
+    before: recordedSnapshot(r.before_data),
+    after: recordedSnapshot(r.after_data),
   };
 }
 
@@ -428,7 +463,8 @@ function baseOf(r: Row): KnowledgeBaseSummary {
   };
 }
 
-function clampLimit(v: unknown, fallback: number): number {
+// The most rows that a request for v of them gets: v up to maxListLimit, or fallback when it names none.
+export function clampLimit(v: unknown, fallback: number): number {
   if (v == null || v === '') return fallback;
   const n = typeof v === 'number' ? v : Number(v);
   if (!Number.isInteger(n) || n < 1) throw Error('数量限制无效');
@@ -450,11 +486,15 @@ export class KnowledgeStore {
     this.#db = openDatabase(dbPath);
     this.#now = now;
     this.#db.exec(schema);
-    // A database of a release before preload has no column for it, and its bases all load on demand.
-    const columns = this.#all('pragma table_info(knowledge_bases)').map((c) => c.name);
-    if (!columns.includes('preload')) {
-      this.#db.exec('alter table knowledge_bases add column preload integer not null default 0');
-    }
+    // A database of a release before preload has no column for it, and its bases all load on demand; the entries of one before commands
+    // have none.
+    this.#addColumn('knowledge_bases', 'preload', 'integer not null default 0');
+    this.#addColumn('knowledge_entries', 'commands', "text not null default '[]'");
+  }
+
+  #addColumn(table: string, column: string, type: string) {
+    const columns = this.#all(`pragma table_info(${table})`).map((c) => c.name);
+    if (!columns.includes(column)) this.#db.exec(`alter table ${table} add column ${column} ${type}`);
   }
 
   close() {
@@ -740,6 +780,7 @@ export class KnowledgeStore {
       throw Error(`可信度无效，应为 ${knowledgeConfidences.join('、')}`);
     }
     const confidence = input.confidence;
+    const commands = input.commands === undefined ? [] : commandsOf(input.commands);
     const sources = normalizeSources(input.sources);
     const externalKey = optionalKey(input.externalKey);
     const note = optionalLine(input.note, noteLimit, '修改说明') || null;
@@ -753,6 +794,7 @@ export class KnowledgeStore {
       body,
       kind: input.kind,
       confidence,
+      commands,
       status: 'active',
       supersededBy: null,
       supersededReason: null,
@@ -770,9 +812,9 @@ export class KnowledgeStore {
       }
       this.#run(
         `insert into knowledge_entries(
-          id,base,title,summary,body,kind,confidence,status,superseded_by,superseded_reason,
+          id,base,title,summary,body,kind,confidence,commands,status,superseded_by,superseded_reason,
           sources,external_key,created_at,created_by,updated_at,updated_by
-        ) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         entry.id,
         entry.base,
         entry.title,
@@ -780,6 +822,7 @@ export class KnowledgeStore {
         entry.body,
         entry.kind,
         entry.confidence,
+        JSON.stringify(entry.commands),
         entry.status,
         entry.supersededBy,
         entry.supersededReason,
@@ -817,6 +860,8 @@ export class KnowledgeStore {
       }
       confidence = input.confidence;
     }
+
+    const commands = input.commands === undefined ? existing.commands : commandsOf(input.commands);
 
     let status = existing.status;
     if (input.status !== undefined) {
@@ -865,6 +910,7 @@ export class KnowledgeStore {
       body,
       kind,
       confidence,
+      commands,
       status,
       supersededBy,
       supersededReason,
@@ -879,7 +925,7 @@ export class KnowledgeStore {
     this.#tx(() => {
       this.#run(
         `update knowledge_entries
-         set base=?, title=?, summary=?, body=?, kind=?, confidence=?, status=?,
+         set base=?, title=?, summary=?, body=?, kind=?, confidence=?, commands=?, status=?,
              superseded_by=?, superseded_reason=?, sources=?, updated_at=?, updated_by=?
          where id=?`,
         updated.base,
@@ -888,6 +934,7 @@ export class KnowledgeStore {
         updated.body,
         updated.kind,
         updated.confidence,
+        JSON.stringify(updated.commands),
         updated.status,
         updated.supersededBy,
         updated.supersededReason,
@@ -953,6 +1000,27 @@ export class KnowledgeStore {
       const note = referencing.length ? `删除前曾取代条目：${referencing.join('、')}` : null;
       this.#recordRevision(existing.id, existing.base, 'delete', now, actor, note, snapshotOf(existing), null);
     });
+  }
+
+  // The commands of the active entries, each as its words with the ID of its entry: what the machines watch for (see before-command.ts).
+  watchedCommands(): { id: string; words: string[] }[] {
+    return this.#all(
+      `select id, commands from knowledge_entries where status = 'active' and commands <> '[]' order by created_at, rowid`,
+    ).flatMap((r) =>
+      (JSON.parse(r.commands) as string[]).map((command) => ({ id: String(r.id), words: command.split(' ') })),
+    );
+  }
+
+  // Those of the entries ids that are active, have commands and are in one of bases.
+  commandEntries(ids: string[], bases: string[]): KnowledgeEntry[] {
+    const marks = (list: string[]) => list.map(() => '?').join(',');
+    return this.#all(
+      `select * from knowledge_entries
+       where status = 'active' and commands <> '[]' and id in (${marks(ids)}) and base in (${marks(bases)})
+       order by created_at, rowid`,
+      ...ids,
+      ...bases,
+    ).map(entryOf);
   }
 
   // Lists entries for the console, filtered by optional base, kind, status and substring query, ordered by most recently modified
@@ -1092,6 +1160,7 @@ export class KnowledgeStore {
       if (!oneOf(knowledgeConfidences, confidence)) {
         throw Error(`第 ${index + 1} 条的可信度无效，应为 ${knowledgeConfidences.join('、')}`);
       }
+      const commands = raw.commands === undefined ? undefined : commandsOf(raw.commands);
       const hasStatus = raw.status != null && raw.status !== '';
       let status: KnowledgeStatus | undefined;
       if (hasStatus) {
@@ -1119,6 +1188,7 @@ export class KnowledgeStore {
         body,
         kind: raw.kind,
         confidence,
+        commands,
         status,
         hasSupersededBy,
         supersededBy,
@@ -1171,6 +1241,7 @@ export class KnowledgeStore {
         body: item.body,
         kind: item.kind,
         confidence: item.confidence,
+        commands: item.commands ?? [],
         status,
         supersededBy,
         supersededReason,
@@ -1183,9 +1254,9 @@ export class KnowledgeStore {
       };
       this.#run(
         `insert into knowledge_entries(
-          id,base,title,summary,body,kind,confidence,status,superseded_by,superseded_reason,
+          id,base,title,summary,body,kind,confidence,commands,status,superseded_by,superseded_reason,
           sources,external_key,created_at,created_by,updated_at,updated_by
-        ) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        ) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         entry.id,
         entry.base,
         entry.title,
@@ -1193,6 +1264,7 @@ export class KnowledgeStore {
         entry.body,
         entry.kind,
         entry.confidence,
+        JSON.stringify(entry.commands),
         entry.status,
         entry.supersededBy,
         entry.supersededReason,
@@ -1239,6 +1311,7 @@ export class KnowledgeStore {
       body: item.body,
       kind: item.kind,
       confidence: item.confidence,
+      commands: item.commands ?? existing.commands,
       status: nextStatus,
       supersededBy: nextSupersededBy,
       supersededReason: nextSupersededReason,
@@ -1253,7 +1326,7 @@ export class KnowledgeStore {
 
     this.#run(
       `update knowledge_entries
-       set base=?, title=?, summary=?, body=?, kind=?, confidence=?, status=?,
+       set base=?, title=?, summary=?, body=?, kind=?, confidence=?, commands=?, status=?,
            superseded_by=?, superseded_reason=?, sources=?, updated_at=?, updated_by=?
        where id=?`,
       updated.base,
@@ -1262,6 +1335,7 @@ export class KnowledgeStore {
       updated.body,
       updated.kind,
       updated.confidence,
+      JSON.stringify(updated.commands),
       updated.status,
       updated.supersededBy,
       updated.supersededReason,

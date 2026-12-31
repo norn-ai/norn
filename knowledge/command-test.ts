@@ -26,7 +26,8 @@ function capture() {
   };
 }
 
-async function cliFixture() {
+// answered makes what the control plane says of an answer.
+async function cliFixture({ answered = (answer: unknown) => answer } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-kb-cli-'));
   const sock = path.join(dir, 'client.sock');
   const store = new Store(dir);
@@ -114,7 +115,7 @@ async function cliFixture() {
   const peer: Peer<ControlApi> = {
     call: (async (method: string, params: import('../machines/link.ts').CommandEnvelope) => {
       assert.equal(method, 'knowledge');
-      return commands.run(machine, 'knowledge', params.op, params.body, params.caller);
+      return answered(await commands.run(machine, 'knowledge', params.op, params.body, params.caller));
     }) as Peer<ControlApi>['call'],
   };
 
@@ -576,4 +577,67 @@ test('norn knowledge --help names what to do when a write is refused for the lim
     '合计最多',
   ])
     assert.ok(usage.includes(fact), fact);
+});
+
+test('add and update write the commands before which an entry must be read, and read, search, list and --json show them', async () => {
+  const f = await cliFixture();
+  const norn = async (...args: string[]) => {
+    const h = capture();
+    const code = await main([...args, '--agent', 'pane-1'], { env: f.env, stdout: h.stdout, stderr: h.stderr });
+    return { code, out: h.out(), err: h.err() };
+  };
+  const about = ['--base', '研发库', '--title', '发布顺序', '--summary', '一次发完', '--body', '用合并发布。'];
+  const add = (...commands: string[]) =>
+    norn('add', ...about, '--kind', 'convention', '--confidence', 'confirmed', '--json', ...commands);
+  try {
+    const added = await add('--command', 'deployctl release', '--command=deployctl rollback');
+    assert.equal(added.code, 0, added.err);
+    const { id, commands } = JSON.parse(added.out).entry;
+    assert.deepEqual(commands, ['deployctl release', 'deployctl rollback']);
+
+    for (const shown of [await norn('read', id), await norn('search', '发布顺序'), await norn('list')]) {
+      assert.match(shown.out, /deployctl release/);
+      assert.match(shown.out, /deployctl rollback/);
+    }
+    assert.deepEqual(JSON.parse((await norn('list', '--json')).out).entries[0].commands, commands);
+
+    // An update that names commands gives all of them; one that does not leaves them.
+    assert.equal((await norn('update', id, '--summary', '一次发完所有机房')).code, 0);
+    assert.deepEqual(JSON.parse((await norn('read', id, '--json')).out).entry.commands, commands);
+    assert.equal((await norn('update', id, '--command', 'deployctl ship')).code, 0);
+    assert.deepEqual(JSON.parse((await norn('read', id, '--json')).out).entry.commands, ['deployctl ship']);
+    assert.equal((await norn('update', id, '--no-command')).code, 0);
+    assert.deepEqual(JSON.parse((await norn('read', id, '--json')).out).entry.commands, []);
+    const history = JSON.parse((await norn('history', id, '--json')).out).revisions;
+    assert.deepEqual(history[0].before.commands, ['deployctl ship']);
+
+    const both = await norn('update', id, '--no-command', '--command', 'deployctl ship');
+    assert.equal(both.code, 2);
+    assert.match(both.err, /--no-command/);
+    const joined = await add('--command', 'deployctl login && deployctl release');
+    assert.equal(joined.code, 1);
+    assert.match(joined.err, /每条命令分开写/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('entries of a control plane that does not know commands yet are shown as entries without any', async () => {
+  const f = await cliFixture({
+    answered: (answer) => JSON.parse(JSON.stringify(answer, (key, value) => (key === 'commands' ? undefined : value))),
+  });
+  const { id } = f.ks.addEntry(
+    { base: '研发库', title: '发布顺序', summary: '一次发完', body: '。', kind: 'fact', confidence: 'confirmed' },
+    { kind: 'owner' },
+  );
+  try {
+    for (const args of [['read', id], ['search', '发布顺序'], ['list']]) {
+      const h = capture();
+      const code = await main([...args, '--agent', 'pane-1'], { env: f.env, stdout: h.stdout, stderr: h.stderr });
+      assert.deepEqual([code, h.err()], [0, ''], args[0]);
+      assert.match(h.out(), /发布顺序/);
+    }
+  } finally {
+    await f.close();
+  }
 });

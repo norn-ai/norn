@@ -5,6 +5,7 @@ import type { RuntimeRequest, RuntimeResult } from './runtime-update.ts';
 // is the answer to a request of this side. It uses only addEventListener, send and readyState, which Node's WebSocket on the client and
 // the ws package on the control plane both have, and imports only types: the client runs without node_modules.
 
+import type { WatchedCommand } from './command-watch.ts';
 import type { Kind, WorkMode } from './contracts.ts';
 import type { OwnerApi, Timed } from './owner-channel.ts';
 import type { Release } from '../releases/release.ts';
@@ -122,6 +123,10 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // which brings both. An older control plane answers the command with unknown_method.
 // Still 24: done takes the convention by which an agent decides for the owner, in the same goals envelope. Older CLIs lack --convention and
 // do not say so of a todo that was decided like that.
+// Still 24: a client asks what commands the control plane watches (commandWatch) and, before an agent runs one that matches, whether the
+// agent has something to read first (checkCommand), and then for what that is (stopCommand). A client from before sends none of them and
+// gives its agents no hook, so their commands run as before. An older control plane answers commandWatch with unknown_method, which the client
+// takes for watching nothing, so it never sends the others.
 export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
@@ -359,7 +364,19 @@ export type ControlApi = {
   goals: { params: CommandEnvelope; result: unknown };
   settings: { params: CommandEnvelope; result: unknown };
   knowledge: { params: CommandEnvelope; result: unknown };
+  // The commands that the control plane watches (see command-watch.ts), or null while it watches none.
+  commandWatch: { params: {}; result: { watched: WatchedCommand[] | null } };
+  // An agent of the machine is about to run a command that matches the watched ones with the IDs entries, in the conversation context: stops
+  // says whether it has something to read instead of running it. Nothing is recorded, since the client may have let the command run before
+  // the answer comes.
+  checkCommand: { params: MatchedCommand; result: { stops: boolean } };
+  // The client stops the command that checkCommand answered with stops to the same params: reason is what the agent reads instead of running
+  // it, and counts as read from then on. It is null when there is nothing left to read, as after another command that the agent ran at the
+  // same time, and then the command runs.
+  stopCommand: { params: MatchedCommand; result: { reason: string | null } };
 };
+// What the control plane gets of a command of an agent that matches (see command-watch.ts), and never the command itself.
+type MatchedCommand = { caller: Identity; entries: string[]; context: string };
 // The other side of a link (see link).
 export type Peer<Theirs extends Api> = {
   call<K extends keyof Theirs & string>(

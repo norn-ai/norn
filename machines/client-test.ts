@@ -661,6 +661,9 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
   };
   const client = [
       'machines/client.ts',
+      'machines/agent-hooks.ts',
+      'machines/command-watch.ts',
+      'runtimes/herdr/command-hook.ts',
       'runtimes/herdr/launch.ts',
       'runtimes/herdr/durable-runtime.ts',
       'runtimes/herdr/runtime-store.ts',
@@ -1011,7 +1014,7 @@ test('socket rejects missing or failed locators and never trusts a supplied call
       if (env.HERDR_PANE_ID === 'shell') return { reason: 'shell' };
       return { process: 'real' };
     },
-    40,
+    { resolveMs: 40 },
   );
   t.after(() => {
     server.close();
