@@ -1,6 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { Settings } from '../settings/settings.ts';
@@ -80,23 +81,43 @@ function fixture(t: TestContext) {
       store.stage({ type: 'topic.opened', topicId, at: 1 });
       store.save();
     },
-    async read(name = 'echo') {
-      const reply = await host.command({ name, argv: ['--help'], caller: null });
+    async read(name = 'echo', argv = ['--help']) {
+      const reply = await host.command({ name, argv, caller: null });
       if (reply.exitCode) throw Error(reply.text);
       return reply.result as any;
     },
   };
 }
+// Exit the host without running stop hooks or closing SQLite. The plugin's effect and the recovered
+// command result are the only evidence of what made it through the interruption.
+function interrupted(dir: string, before: 'transfer' | 'finish') {
+  const program = `
+    import {Settings} from './settings/settings.ts';
+    import {Store} from './server/storage.ts';
+    import {Plugins} from './server/plugins.ts';
+    import {join} from 'node:path';
+    const store=new Store(process.argv[1]);
+    const settings=new Settings(join(store.dir,'tasks.db'),{own:[],log(){}});
+    const host=new Plugins({store,settings,actions:()=>({}),disable:async()=>{},alert(){}});
+    await host.start();
+    host.journal[process.argv[2]]=()=>process.exit(42);
+    store.stage({type:'topic.opened',topicId:'child',at:1});
+    store.save();
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', program, dir, before], {
+    cwd: new URL('../', import.meta.url),
+    timeout: 15000,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 42, result.stderr);
+}
+
 test('restart after the state rename recovers the outstanding event exactly once in the journal', async (t) => {
   const f = fixture(t);
   await f.open();
   await f.host.install(pack('echo', echo));
-  const cut = t.mock.method(f.host.journal, 'transfer', () => {
-    throw Error('cut');
-  });
-  assert.throws(() => f.publish('child'), /cut/);
-  cut.mock.restore();
   await f.host.stop();
+  interrupted(f.dir, 'transfer');
   await f.open();
   assert.deepEqual(
     (await f.read()).seen.map((e: any) => e.topicId),
@@ -110,32 +131,33 @@ test('restart after handling but before acknowledgement replays the same cursor'
   const f = fixture(t);
   await f.open();
   const file = path.join(f.dir, 'seen');
-  await f.host.install(
-    pack(
-      'echo',
-      `import fs from 'node:fs';
-    ${echo.replace(
-      'seen.push(e)',
-      `seen.push(e); if(!fs.existsSync(${JSON.stringify(file)})){
-      fs.writeFileSync(${JSON.stringify(file)},String(e.cursor)); await new Promise(()=>{});
-    }`,
-    )}`,
-    ),
+  const handler = echo.replace(
+    'seen.push(e)',
+    `seen.push(e);fs.appendFileSync(${JSON.stringify(file)},JSON.stringify(e)+'\\n')`,
   );
-  f.publish('a');
-  await until(() => fs.existsSync(file), 'external effect');
+  await f.host.install(pack('echo', `import fs from 'node:fs';${handler}`));
   await f.host.stop();
+  interrupted(f.dir, 'finish');
+  const first = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(first.topicId, 'child');
   await f.open();
-  assert.equal((await f.read()).seen[0].cursor, Number(fs.readFileSync(file)));
+  assert.deepEqual((await f.read()).seen, [first]);
+  const attempts = fs
+    .readFileSync(file, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(attempts, [first, first]);
 });
 test('first command sees topic.opened and repeated flags in original order', async (t) => {
   const f = fixture(t);
   await f.open();
   await f.host.install(pack('echo', echo));
   f.publish('child');
-  const { seen, argv } = await f.read();
+  const flags = ['--x', '', '--x', 'one two'];
+  const { seen, argv } = await f.read('echo', flags);
   assert.equal(seen[0].topicId, 'child');
-  assert.deepEqual(argv, ['--help']);
+  assert.deepEqual(argv, flags);
 });
 for (const [name, fail] of [
   ['crash', 'process.exit(1)'],
@@ -149,7 +171,8 @@ for (const [name, fail] of [
     await f.host.install(
       pack(
         'bad',
-        `import fs from 'node:fs';${echo.replace('seen.push(e)', `if(e.topicId==='bad'){fs.appendFileSync(${file},'x');${fail}} else seen.push(e)`)}`,
+        `import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';${echo.replace('seen.push(e)', `if(e.topicId==='bad'){fs.appendFileSync(${file},'x');${fail}} else seen.push(e)`)}`,
       ),
     );
     await f.host.install(pack('echo', echo));
