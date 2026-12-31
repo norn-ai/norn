@@ -25,7 +25,7 @@ export type News = { first: number; last: number; asked?: number };
 export type Work = 'none' | 'owner' | 'active';
 
 const leadInterval = 10 * minute;
-const residentInterval = 30 * minute;
+const residentInterval = 5 * minute;
 // Pace.interval before the first wake and after progress. A lead waits twice as long already after its first wake, a resident once more as
 // long as it always does at least.
 export const firstInterval = { lead: leadInterval, resident: residentInterval / 2 };
@@ -47,9 +47,8 @@ export function leadWake(
 
 // The wake of a resident that is due now, with its interval (see Pace), or nothing. A new question to the owner does not wait for the
 // interval. An agent that asks other sessions to go on can cause such questions itself, though, so once the wait is longer than an hour they
-// wait an eighth of it as well, which is at most as long as other changes always wait. So does what a turn that failed has to tell again.
+// wait an eighth of it as well. A failed turn also delays the next question or overview by an eighth of the wait.
 export function residentWake(pace: Pace, { news, progress }: { news?: News; progress: boolean }, now: number) {
-  if (atNight(now)) return;
   const anew = progress || !pace.woken;
   const wait = anew ? residentInterval : Math.min(pace.interval * 2, longest);
   const interval = anew ? firstInterval.resident : wait;
@@ -68,8 +67,8 @@ export function residentWake(pace: Pace, { news, progress }: { news?: News; prog
   return { interval, overview: false };
 }
 
-// From 22:00 to 09:00, local time of the control plane, nobody wants the messages that a wake may bring.
-function atNight(now: number) {
+// Night changes what the resident should tell the owner, not when it hears of changes.
+export function atNight(now: number) {
   const hours = new Date(now).getHours();
   return hours < 9 || hours >= 22;
 }
@@ -77,5 +76,5 @@ function atNight(now: number) {
 // Once a day from 10:00 on. A day on which the resident could not take it until the night has none.
 function overviewDue(last: number, now: number) {
   const today = new Date(now).setHours(10, 0, 0, 0);
-  return now >= today && last < today;
+  return now >= today && last < today && !atNight(now);
 }

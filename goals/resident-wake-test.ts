@@ -49,16 +49,16 @@ test('a new question to the owner reaches the resident once, two minutes after t
   assert.equal(g.wakes().length, 1);
 });
 
-test('other changes gather for half an hour, counted from the last time', async (t) => {
+test('other changes gather for five minutes, counted from the last time', async (t) => {
   const g = await residentGoals(t);
   const goal = g.goal('发布新版');
   await g.tick(3);
   assert.equal(g.wakes().length, 1);
   await g.endTurn();
   g.change(goal, '第一步');
-  await g.tick(20);
+  await g.tick(2);
   g.change(goal, '第二步');
-  await g.tick(9);
+  await g.tick(2);
   assert.equal(g.wakes().length, 1);
   await g.tick(1);
   assert.equal(g.wakes().length, 2);
@@ -84,7 +84,7 @@ test('questions that are answered while others come do not put off the other cha
   await g.tick(3);
   await g.endTurn();
   // Something changes every minute, there is always a new question, and none stays open for longer than four minutes.
-  for (let minute = 0; minute <= 40; minute++) {
+  for (let minute = 0; minute < 15; minute++) {
     const [oldest, ...others] = g.db.read(goal).todos.filter((todo) => !todo.done);
     if (minute % 3 === 0) g.ask(goal, '问题' + minute);
     else if (minute % 3 === 1 && others.length) g.db.finish({ owner: true }, goal, oldest.id, '可以');
@@ -94,21 +94,56 @@ test('questions that are answered while others come do not put off the other cha
   assert.equal(g.wakes().length, 2);
 });
 
-test('at night nothing reaches the resident; in the morning one input has all that gathered', async (t) => {
+test('night wakes keep work moving and ask for silence until morning, from 22:00 up to 09:00', async (t) => {
   const g = await residentGoals(t);
   const goal = g.goal('发布新版');
-  g.f.clock.now = localTime(7, 21, 59);
+  g.f.clock.now = localTime(7, 21, 58);
   g.ask(goal, '要不要回滚');
-  await g.tickAt(7, 22, 1);
-  await g.tickAt(7, 23);
-  g.change(goal, '先停了流量');
-  // The context of the resident is renewed at 04:00, which nothing of this waits for.
+  await g.tick(2);
+  assert.equal(g.wakes().length, 1);
+  assert.ok(g.wakes()[0].includes('要不要回滚'));
+  await g.endTurn();
+  g.db.finish({ owner: true }, goal, g.db.read(goal).todos[0].id, '可以');
+  await g.tick(4);
+  assert.equal(g.wakes().length, 1);
+  await g.tick(1);
+  assert.ok(g.wakes()[1].includes('回答 可以'));
+  await g.endTurn();
   await g.newDay(8);
+  g.change(goal, '回滚完成');
   await g.tickAt(8, 8, 59);
-  assert.deepEqual(g.wakes(), []);
+  assert.equal(g.wakes().length, 3);
+  for (const text of g.wakes()) {
+    assert.match(text.split('\n\n').at(-1)!, /夜里.*推进.*早上.*总览.*\[\[NORN_SILENT\]\].*线上故障/);
+    assert.doesNotMatch(text, /每天的任务总览/);
+  }
+  await g.endTurn();
+  g.ask(goal, '需要复盘吗');
+  await g.tick(2);
+  assert.equal(g.wakes().length, 4);
+  assert.doesNotMatch(g.wakes()[3], /夜里|回滚完成|回答 可以/);
+});
+
+test('an overview still waiting at 22:00 expires while changes go through that night', async (t) => {
+  const g = await residentGoals(t, { on: false });
+  const goal = g.goal('发布新版');
+  g.f.deps.online = () => false;
+  g.settings.set('resident-goals', 'on', '所有者');
+  await g.tickAt(7, 21, 58);
+  g.change(goal, '冒烟测试过了');
+  g.f.deps.online = () => true;
+  await g.tickAt(7, 22);
+  assert.equal(g.wakes().length, 1);
+  assert.match(g.wakes()[0], /冒烟测试过了/);
+  assert.doesNotMatch(g.wakes()[0], /每天的任务总览/);
+  await g.endTurn();
+  await g.tickAt(7, 23);
+  await g.newDay(8);
   await g.tickAt(8, 9);
   assert.equal(g.wakes().length, 1);
-  assert.ok(g.wakes()[0].includes('要不要回滚') && g.wakes()[0].includes('先停了流量'));
+  await g.tickAt(8, 10);
+  assert.match(g.wakes()[1], /每天的任务总览/);
+  assert.doesNotMatch(g.wakes()[1], /冒烟测试过了|夜里/);
 });
 
 test('at ten every day the resident reads every open goal, also those that a session leads, the longest wait first', async (t) => {
@@ -322,26 +357,27 @@ test('without progress the pauses grow, also between new questions, until the ow
   await g.tick(3);
   await g.endTurn();
   // Something keeps changing, as when the resident and the session that it asks answer each other.
-  const pauses: number[] = [];
-  let waited = 0;
-  for (let i = 0; i < 200 && pauses.length < 4; i++) {
-    g.change(goal, '再试一次' + i);
-    await g.tick(5);
-    waited += 5;
-    if (g.wakes().length < pauses.length + 2) continue;
+  for (const pause of [5, 10, 20, 40, 80, 160, 240, 240]) {
+    const count = g.wakes().length;
+    g.change(goal, '再试一次' + count);
+    await g.tick(pause - 1);
+    assert.equal(g.wakes().length, count);
+    await g.tick(1);
+    assert.equal(g.wakes().length, count + 1);
     await g.endTurn();
-    pauses.push(waited);
-    waited = 0;
   }
-  assert.deepEqual(pauses, [30, 60, 120, 240]);
   const count = g.wakes().length;
   g.ask(goal, '问题甲');
-  await g.tick(3);
+  await g.tick(29);
   assert.equal(g.wakes().length, count);
-  g.db.finish({ owner: true }, goal, g.db.read(goal).todos[0].id, '可以');
-  g.ask(goal, '问题乙');
-  await g.tick(30);
+  await g.tick(1);
   assert.equal(g.wakes().length, count + 1);
+  await g.endTurn();
+  g.db.finish({ owner: true }, goal, g.db.read(goal).todos[0].id, '可以');
+  await g.tick(4);
+  assert.equal(g.wakes().length, count + 1);
+  await g.tick(1);
+  assert.equal(g.wakes().length, count + 2);
   assert.ok(g.wakes().at(-1)!.includes('可以'));
 });
 
@@ -431,18 +467,84 @@ test('the setting is off unless the owner turns it on, and then goals without a 
   assert.deepEqual(g.wakes(), []);
 });
 
-test('turning the setting on starts from then on: what happened before is in the next overview', async (t) => {
+test('turning the setting on after ten gives the overview once, without replaying old changes', async (t) => {
   const g = await residentGoals(t, { on: false });
   const goal = g.goal('发布新版');
   g.ask(goal, '旧问题');
   await g.tick(60);
   g.settings.set('resident-goals', 'on', '所有者');
-  for (const wait of [1, 60, 240]) await g.tick(wait);
-  assert.deepEqual(g.wakes(), []);
+  await g.tick();
+  assert.equal(g.wakes().length, 1);
+  assert.match(g.wakes()[0], /每天的任务总览/);
+  assert.match(g.wakes()[0], /旧问题/);
+  assert.doesNotMatch(g.wakes()[0], /新增待办|建立任务/);
+  await g.endTurn();
+  await g.restart();
+  await g.tick(5);
+  assert.equal(g.wakes().length, 1);
+  await g.tickAt(7, 9, 59);
+  await g.tickAt(7, 10);
+  assert.equal(g.wakes().length, 1);
+});
+
+test('a new resident reads the backlog even if the setting was already on', async (t) => {
+  const g = await residentGoals(t, { talked: false, binding: {} });
+  g.ask(g.goal('发布新版'), '旧问题');
+  await g.tick(60);
+  changeBinding(g.f.b, { resident: residentSetting }, g.f.store.data);
+  await g.tick();
+  await g.endTurn('好');
+  await g.tick();
+  assert.equal(g.wakes().length, 1);
+  assert.match(g.wakes()[0], /每天的任务总览/);
+  assert.match(g.wakes()[0], /旧问题/);
+  assert.doesNotMatch(g.wakes()[0], /新增待办/);
+});
+
+test('a failed change at the same clock time as an earlier overview retries only the change', async (t) => {
+  const g = await residentGoals(t, { on: false });
+  const goal = g.goal('发布新版');
+  g.settings.set('resident-goals', 'on', '所有者');
+  await g.tickAt(7, 11);
+  await g.endTurn();
+  await g.tickAt(7, 10, 55);
+  g.change(goal, '已发布');
+  await g.tick(5);
+  await g.failTurn();
+  await g.tick(10);
+  assert.equal(g.wakes().length, 3);
+  assert.match(g.wakes()[2], /已发布/);
+  assert.doesNotMatch(g.wakes()[2], /每天的任务总览/);
+});
+
+test('an overview that fails after the clock goes back is retried once after ten', async (t) => {
+  const g = await residentGoals(t, { on: false });
+  g.goal('发布新版');
+  g.settings.set('resident-goals', 'on', '所有者');
+  await g.tickAt(7, 11);
+  assert.equal(g.wakes().length, 1);
+  await g.tickAt(7, 9, 59);
+  await g.failTurn();
+  await g.tickAt(7, 10);
+  assert.equal(g.wakes().length, 2);
+  assert.match(g.wakes()[1], /每天的任务总览/);
+  await g.endTurn();
+  await g.tickAt(7, 11);
+  assert.equal(g.wakes().length, 2);
+});
+
+test('turning the setting on before ten waits until ten for the first overview', async (t) => {
+  const g = await residentGoals(t, { on: false });
+  g.ask(g.goal('发布新版'), '旧问题');
   await g.newDay(8);
+  g.settings.set('resident-goals', 'on', '所有者');
+  await g.tickAt(8, 9, 59);
+  assert.deepEqual(g.wakes(), []);
   await g.tickAt(8, 10);
   assert.equal(g.wakes().length, 1);
-  assert.ok(g.wakes()[0].includes('旧问题'));
+  assert.match(g.wakes()[0], /每天的任务总览/);
+  assert.match(g.wakes()[0], /旧问题/);
+  assert.doesNotMatch(g.wakes()[0], /新增待办/);
 });
 
 test('turning the setting off takes back what the agent does not have yet, wakes nobody any more, and leaves the leads as they are', async (t) => {
@@ -476,7 +578,9 @@ test('turning the setting off takes back what the agent does not have yet, wakes
   // What happened meanwhile is no news when the owner turns it on again.
   g.settings.set('resident-goals', 'on', '所有者');
   for (const wait of [0, 3, 60]) await g.tick(wait);
-  assert.equal(g.wakes().length, refused);
+  assert.equal(g.wakes().length, refused + 1);
+  assert.match(g.wakes().at(-1)!, /每天的任务总览/);
+  assert.doesNotMatch(g.wakes().at(-1)!, /已经发布|部署脚本写好了/);
   assert.equal(g.db.read(led).leadTopicId, lead);
 });
 

@@ -5,8 +5,8 @@ import { residentSetting } from '../testing/fixtures.ts';
 import { colleague, residentGoals } from '../testing/resident-goals.ts';
 
 // Changes, turns, days, failures, restarts and changes of who is responsible, in an order that a seed picks. Whatever the order, the resident
-// is told every change of its goals once in a turn that got through, never one of its own, nothing at night, one overview a day at most, and
-// nothing while it works. While it is free and the owner answers, no change waits longer than the half hour between two wakes and the ten
+// is told every change of its goals once in a turn that got through, never one of its own, at most one daytime overview a day, and
+// nothing while it works. While it is free and the owner answers, no change waits longer than the five minutes between two wakes and the ten
 // minutes that a wake waits for the quiet, even when the changes never stop.
 
 // Mulberry32: a run repeats with its seed.
@@ -22,7 +22,7 @@ function randomOf(seed: number) {
 type Mark = { goal: string; own: boolean; told: boolean; at: number };
 
 for (const seed of [1, 2, 3, 4, 5, 6]) {
-  test('every change is told once and nothing at night, seed ' + seed, async (t) => {
+  test('every change is told once and only daytime wakes give overviews, seed ' + seed, async (t) => {
     const g = await residentGoals(t);
     const { f } = g;
     const random = randomOf(seed);
@@ -92,12 +92,14 @@ for (const seed of [1, 2, 3, 4, 5, 6]) {
       assert.equal(wakes.length, seen + 1);
       assert.ok(!busy && !current, 'the resident was free');
       const hour = new Date(f.clock.now).getHours();
-      assert.ok(hour >= 9 && hour < 22, 'told at ' + hour);
       const text = wakes[seen++];
+      const overview = text.startsWith('[Bridge] 每天的任务总览');
+      if (overview) assert.ok(hour >= 10 && hour < 22, 'overview at ' + hour);
+      assert.equal(text.includes('夜里'), hour < 9 || hour >= 22);
       assert.ok(!text.includes('条变化没有列出'), 'the model makes few enough changes for one input');
       current = {
         marks: marksOf(text),
-        overview: text.includes('总览'),
+        overview,
         day: new Date(f.clock.now).toDateString(),
         agent: g.agent(),
       };
@@ -277,7 +279,8 @@ for (const seed of [1, 2, 3, 4, 5, 6]) {
       steps.push('never quiet');
       const later = new Date(f.clock.now);
       later.setDate(later.getDate() + 1);
-      later.setHours(10, 30, 0, 0);
+      // Exercise the same bound in the daytime and at night, away from the daily context handoff.
+      later.setHours(seed % 2 ? 10 : 22, 30, 0, 0);
       await pass((later.getTime() - f.clock.now) / 60000);
       await endTurn();
       // Every question here is answered before it is due for long, and another one is open by then.
@@ -296,7 +299,7 @@ for (const seed of [1, 2, 3, 4, 5, 6]) {
       for (let i = 0; i < 160; i++) {
         await pass(1.5);
         await endTurn();
-        const late = [...marks].filter(([, x]) => !x.told && !x.own && f.clock.now - x.at > 42 * 60000);
+        const late = [...marks].filter(([, x]) => !x.told && !x.own && f.clock.now - x.at > 17 * 60000);
         assert.deepEqual(late, [], 'told in time');
         if (open.length > 1 && f.clock.now - open[0].at > 5 * 60000) settle();
         else if (open.length < 2) put();
