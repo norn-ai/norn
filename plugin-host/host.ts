@@ -134,7 +134,15 @@ export function pluginHost(deps: Dependencies) {
     commands.around = async (identity, kind, op, body, run) => {
       if (!identity.session || !identity.labels || kind === 'hooks' || (kind !== 'plugins' && !plugins.active()))
         return run();
-      const context = await caller({ session: identity.session, labels: identity.labels });
+      let context: PluginCaller;
+      try {
+        context = await caller({ session: identity.session, labels: identity.labels });
+      } catch (e) {
+        // An annotation is optional for built-ins. A package command itself must never run with guessed authority.
+        store.log('插件', '无法确定命令调用方，' + e.message, 'error');
+        if (kind === 'plugins') throw Error('无法确定插件命令的调用方');
+        return run();
+      }
       const answer = await openedBy.run(context, run);
       const external = kind === 'plugins';
       if (external && (!isRecord(answer) || answer.exitCode !== 0)) return answer;

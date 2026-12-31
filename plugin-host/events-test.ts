@@ -1,3 +1,4 @@
+import { Commands } from '../capabilities/commands.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -84,4 +85,52 @@ test('the first command in a new topic sees its opener, then messages, delivered
   assert.deepEqual((await f.sessions.get(f.t.session!)).queued, []);
   assert.equal(await host.plugins.note({ when: 'command', caller, name, op: 'show', result: {} }), undefined);
   await assert.rejects(read());
+});
+
+test('caller lookup failure skips annotations but preserves built-in commands and refusals', async (t) => {
+  const f = await askFixture();
+  const settings = new Settings(path.join(f.store.dir, 'tasks.db'), { own: [], log() {} });
+  const host = pluginHost({
+    store: f.store,
+    topics: f.topics,
+    asks: f.asks,
+    sessions: f.sessions,
+    settings,
+    schedules: { inDirectChat: () => false },
+    api: async () => ({ status: 200, body: {} }),
+    alert: assert.fail,
+  });
+  t.after(async () => {
+    await host.plugins.stop();
+    settings.close();
+    f.close();
+  });
+  host.plugins.start();
+  const commands = new Commands({ sessions: f.sessions });
+  host.register(commands);
+  const session = f.t.session!;
+  const state = await f.sessions.get(session);
+  t.mock.method(f.sessions, 'caller', () => ({ session, labels: state.spec.labels! }));
+  t.mock.method(host.plugins, 'active', () => true);
+  t.mock.method(f.topics, 'turnSender', async () => {
+    throw Error('lookup');
+  });
+  const notes = t.mock.method(host.plugins, 'note', async () => 'extra');
+  let called = 0;
+  for (const name of ['tasks', 'messages']) {
+    commands.register(name, 'use', { needs: 'session', words: 'norn', run: () => ++called });
+    assert.equal(await commands.run(f.m, name, 'use', {}, { process: 'a1' }), called);
+  }
+  commands.register('tasks', 'deny', {
+    needs: 'session',
+    words: 'norn',
+    run: () => {
+      throw Error('denied');
+    },
+  });
+  await assert.rejects(commands.run(f.m, 'tasks', 'deny', {}, { process: 'a1' }), /denied/);
+  await assert.rejects(commands.run(f.m, 'plugins', 'run', { name: 'sample', argv: [] }, { process: 'a1' }));
+  assert.equal(called, 2);
+  assert.equal(notes.mock.callCount(), 0);
+  assert.ok(f.store.data.logs.some((l) => l.kind === '插件' && l.level === 'error'));
 });
