@@ -24,6 +24,8 @@ const host = link<Handlers, Actions>(channel(process), {
   command: (command) => plugin.command!(command),
   http: (request) => plugin.http!(request),
   note: (input) => plugin.note!(input),
+  // An outstanding handler can be slow while the event loop still answers requests.
+  ping: () => {},
   async stop() {
     await plugin.stop?.();
   },

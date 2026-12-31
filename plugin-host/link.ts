@@ -25,5 +25,6 @@ type Methods<T> = {
 export type Actions = Methods<PluginActions>;
 export type Handlers = Methods<Omit<Plugin, 'stop'>> & {
   start: { params: { entry: string; dataDir: string }; result: (keyof Plugin)[] };
+  ping: { params: {}; result: void };
   stop: { params: {}; result: void };
 };

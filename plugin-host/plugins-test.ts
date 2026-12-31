@@ -181,7 +181,8 @@ ${echo.replace('seen.push(e)', `if(e.topicId==='bad'){fs.appendFileSync(${file},
     f.publish('bad');
     f.publish('good');
     assert.equal((await f.read()).seen.length, 2);
-    await until(() => f.alerts.length > 0, 'owner notified', 15000);
+    await until(() => f.host.list().some((p) => p.lastSkipped), 'event skipped', 15000);
+    assert.ok(f.alerts.length);
     assert.equal(fs.readFileSync(JSON.parse(file), 'utf8'), 'xxxxx');
     await until(() => f.host.list().find((p) => p.manifest.name === 'bad')?.running, 'restart');
     assert.equal((await f.read('bad')).seen.at(-1).topicId, 'good');
@@ -437,3 +438,72 @@ for (const operation of ['disable', 'replace', 'stop']) {
     assert.equal(f.alerts.length, 0);
   });
 }
+for (const method of ['note', 'command', 'http'] as const) {
+  test('a late ' + method + ' result does not restart a responsive process', async (t) => {
+    const f = fixture(t, { requestMs: 100 });
+    await f.open();
+    const code = `export default async()=>{
+    const hang=()=>new Promise(()=>{});
+    return {
+      async command({argv}){if(argv.includes('block'))return hang();return {exitCode:0,text:'ok',result:process.pid}},
+      note:hang, http:hang
+    };
+  }`;
+    await f.host.install(pack('echo', code, { events: [], http: [{ prefix: 'items', auth: 'bearer' }] }));
+    const pid = await f.read();
+    if (method === 'command') await assert.rejects(f.read('echo', ['block']), { timedOut: true });
+    if (method === 'http') assert.equal((await f.host.http({ path: '/api/items', method: 'GET' })).status, 504);
+    if (method === 'note')
+      assert.equal(
+        await f.host.note({ when: 'turn', session: 's', topicId: 't', text: 'hi', openedByOwner: true }),
+        undefined,
+      );
+    assert.equal(await f.read(), pid);
+  });
+}
+
+test('an unresponsive idle process is detected without an event', async (t) => {
+  const f = fixture(t, { heartbeatMs: 80 });
+  await f.open();
+  const code = `import fs from 'node:fs';
+ export default async ({dataDir})=>{
+   const file=dataDir+'/ran';
+   if(!fs.existsSync(file)){
+     fs.writeFileSync(file,'');
+     setImmediate(()=>{for(;;){}});
+   }
+   return {async command(){return {exitCode:0,text:'ok',result:'alive'}}};
+ }`;
+  await f.host.install(pack('echo', code, { events: [] }));
+  await until(() => f.alerts.length && f.host.list()[0].running, 'replacement after missed heartbeat', 3000);
+  assert.equal(await f.read(), 'alive');
+});
+
+test('one owner alert covers an exit streak and stable service resets it', async (t) => {
+  let now = 0;
+  const f = fixture(t, { now: () => now });
+  await f.open();
+  await f.host.install(
+    pack('echo', echo.replace('return {exitCode:0', "if(argv.includes('exit'))process.exit(0);return {exitCode:0")),
+  );
+  for (const count of [1, 1, 2]) {
+    if (count === 2) now += 120000;
+    await assert.rejects(f.read('echo', ['exit']));
+    await until(() => f.host.list()[0].running, 'restarted');
+    assert.equal(f.alerts.length, count);
+    assert.ok(f.host.list()[0].lastError);
+  }
+});
+
+test('stdout and stderr reach the control-plane log with the package name', async (t) => {
+  const f = fixture(t);
+  await f.open();
+  await f.host.install(pack('echo', "console.log('out-mark');console.error('err-mark');" + echo));
+  for (const marker of ['out-mark', 'err-mark']) {
+    await until(
+      () => f.store.data.logs.some((l) => l.message.includes(marker) && l.message.includes('echo')),
+      'named output',
+      1500,
+    );
+  }
+});

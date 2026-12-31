@@ -26,6 +26,9 @@ type Options = {
   disable: (name: string) => Promise<void>;
   alert: (message: string) => void;
   eventMs?: number;
+  requestMs?: number;
+  heartbeatMs?: number;
+  now?: () => number;
   retryWait?: (ms: number, signal: AbortSignal) => Promise<void>;
 };
 type Installed = {
@@ -204,6 +207,8 @@ export class Plugins {
     const active = () => {
       if (!p.enabled || p.process !== child || this.#stopped || this.#installed.get(name) !== p) throw unavailable();
     };
+    const now = this.#deps.now ?? Date.now;
+    let runningSince: number | undefined;
     let starting = true;
     const child = new PluginProcess(
       {
@@ -222,17 +227,25 @@ export class Plugins {
           return actions.withdraw(request);
         },
       },
-      () => {
+      (reason) => {
         fs.rmSync(code, { recursive: true, force: true });
         if (p.process !== child) return;
         p.process = undefined;
+        if (!p.enabled || this.#stopped || this.#changing.has(name)) return;
+        // Do not reset on successful calls. A process can serve a few requests on each pass through a crash loop.
+        if (runningSince !== undefined && now() - runningSince >= 60000) p.failures = 0;
+        if (!p.failures) this.#report(name, reason);
+        else this.journal.error(name, reason);
         this.#schedule(p);
       },
+      (line, level) => this.#deps.store.log('插件', name + '：' + line, level),
+      this.#deps.heartbeatMs,
     );
     this.#starting.set(name, child);
     try {
       await child.start(p.manifest, path.join(code, p.manifest.entry), dataDir);
       if (this.#stopped || !p.enabled || !child.child.connected) throw unavailable();
+      runningSince = now();
       starting = false;
       p.process = child;
     } catch (e) {
@@ -359,7 +372,6 @@ export class Plugins {
       let failure: string | undefined;
       try {
         await child.call('event', event, this.#deps.eventMs ?? 30000);
-        p.failures = 0;
       } catch (e) {
         failure = brief(e) || '处理失败';
       }
@@ -386,11 +398,12 @@ export class Plugins {
 
   // Capture the high water mark once. Later events must not starve a request on a busy installation.
   async #ready(name: string, accepts: (manifest: PluginManifest) => boolean) {
-    const end = performance.now() + 30000;
+    const timeout = this.#deps.requestMs ?? 30000;
+    const end = performance.now() + timeout;
     const through = this.journal.through(name);
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(Object.assign(Error('等待插件超时'), { timedOut: true })), 30000);
+      timer = setTimeout(() => reject(Object.assign(Error('等待插件超时'), { timedOut: true })), timeout);
     });
     try {
       if (this.#stopped || this.#installed.get(name)?.enabled === false) throw unavailable();
