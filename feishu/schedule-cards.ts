@@ -1,6 +1,6 @@
-import { plain, grey, decidedBy, clip } from './request-cards.ts';
+import { plain, grey, click, buttonRow, decidedBy, clip } from './request-cards.ts';
 import { changedTag, fieldRows, headed, isShort, shownTextLength, textPanel } from './card-layout.ts';
-import type { ButtonValue, Decider } from './request-cards.ts';
+import type { Decider } from './request-cards.ts';
 import type { Field } from './card-layout.ts';
 import type { Mode, TriggerKind } from '../schedules/contracts.ts';
 // Feishu cards (JSON 2.0) about schedules: the card that asks a person to confirm a schedule that the agent of a topic submitted, or a change
@@ -220,11 +220,6 @@ const header = (v: View, result: Result) => ({
   template: templates[result],
 });
 
-const button = (content: string, type: string, value: ButtonValue) => ({
-  tag: 'column',
-  width: 'auto',
-  elements: [{ tag: 'button', text: { tag: 'plain_text', content }, type, behaviors: [{ type: 'callback', value }] }],
-});
 // The card that asks to confirm schedule v of proposal id, valid until expires (a wall time). Its buttons carry the proposal's id, which
 // is new for every card: the channel drops a click that repeats the card, person and button value of an earlier one.
 export function pendingCard(v: View, id: string, expires: string) {
@@ -236,14 +231,10 @@ export function pendingCard(v: View, id: string, expires: string) {
     ),
     ...about(v),
     grey(`到 ${expires} 前有效，过期没有确认就不会生效`),
-    {
-      tag: 'column_set',
-      horizontal_spacing: '8px',
-      columns: [
-        button('确认', 'primary', { schedule: 'confirm', proposal: id }),
-        button('取消', 'default', { schedule: 'cancel', proposal: id }),
-      ],
-    },
+    buttonRow([
+      click('确认', 'primary', { schedule: 'confirm', proposal: id }),
+      click('取消', 'default', { schedule: 'cancel', proposal: id }),
+    ]),
   ]);
 }
 // The card once settled as outcome.

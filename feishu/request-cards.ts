@@ -75,22 +75,35 @@ export const select = (name: string, placeholder: string, options: object[], ini
   options,
   ...(initial != null ? { initial_option: initial } : {}),
 });
-// A form whose button submits what its elements hold together with the button's callback value.
-export const submitForm = (name: string, elements: object[], label: string, value: ButtonValue) => ({
-  tag: 'form',
-  name,
-  elements: [
-    ...elements,
-    {
-      tag: 'button',
-      text: { tag: 'plain_text', content: label },
-      type: 'primary',
-      form_action_type: 'submit',
-      name: 'submit',
-      behaviors: [{ type: 'callback', value }],
-    },
-  ],
+// A button that sends value to Bridge when it is clicked.
+export const click = (content: string, type: string, value: ButtonValue) => ({
+  tag: 'button',
+  text: { tag: 'plain_text', content },
+  type,
+  behaviors: [{ type: 'callback', value }],
 });
+// Buttons side by side, each as wide as its text.
+export const buttonRow = (buttons: object[]) => ({
+  tag: 'column_set',
+  horizontal_spacing: '8px',
+  columns: buttons.map((button) => ({ tag: 'column', width: 'auto', elements: [button] })),
+});
+// A form whose button submits what its elements hold together with the button's callback value. The buttons beside it, when there are any,
+// stand in the same row.
+export const submitForm = (
+  name: string,
+  elements: object[],
+  label: string,
+  value: ButtonValue,
+  beside: object[] = [],
+) => {
+  const submit = { ...click(label, 'primary', value), form_action_type: 'submit', name: 'submit' };
+  return {
+    tag: 'form',
+    name,
+    elements: [...elements, beside.length ? buttonRow([submit, ...beside]) : submit],
+  };
+};
 const describe = (r: AgentRequest) => [r.description, r.inputPreview].flatMap((x) => (x ? [plain(x)] : []));
 // What a submitted form holds for question i: the 其他 text, which takes precedence, and the indexes of the chosen options.
 function choice(form: Form | undefined, i: number) {
@@ -162,23 +175,8 @@ export function pending(r: WaitingRequest, render: number, form?: Form) {
         { ...value, questions: r.questions?.length ?? 0 },
       ),
     ]);
-  const buttons = offered(r).map((d) => ({
-    tag: 'column',
-    width: 'auto',
-    elements: [
-      {
-        tag: 'button',
-        text: { tag: 'plain_text', content: looks[d].label },
-        type: looks[d].type,
-        behaviors: [{ type: 'callback', value: { ...value, decision: d } }],
-      },
-    ],
-  }));
-  return card(title(r), template, [
-    ...note,
-    ...describe(r),
-    { tag: 'column_set', horizontal_spacing: '8px', columns: buttons },
-  ]);
+  const buttons = offered(r).map((d) => click(looks[d].label, looks[d].type, { ...value, decision: d }));
+  return card(title(r), template, [...note, ...describe(r), buttonRow(buttons)]);
 }
 // The answer a click gives request r: a decision, with the message that tells the agent that the person refused in Feishu for deny; or
 // the answers, a list of strings per question text. Null for a decision the request does not offer, a question left unanswered, or a request

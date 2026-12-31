@@ -198,7 +198,7 @@ test('a reply that goes into the thread of its source says so after the quoted s
   );
 });
 
-test('an editing draft is a form with a multiline text input prefilled verbatim and submit and cancel callbacks', () => {
+test('an editing draft is a form with a multiline text input prefilled verbatim and submit and cancel in one row', () => {
   const title = '回复 孙七',
     about = '发到你和 孙七 的私聊，以你的身份发送';
   const card = draftCard(privateDraft, 'editing', { topic: '整理周报', render: 9, now }) as ReturnType<
@@ -213,27 +213,35 @@ test('an editing draft is a form with a multiline text input prefilled verbatim 
   const form = card.body.elements[3];
   assert.equal(form.tag, 'form');
   assert.equal(form.name, 'draft');
-  assert.equal(form.elements.length, 3);
+  assert.equal(form.elements.length, 2);
   assert.deepEqual(form.elements[0], {
     tag: 'input',
     name: 'text',
     input_type: 'multiline_text',
+    rows: 3,
+    auto_resize: true,
+    max_rows: 12,
     width: 'fill',
     default_value: textOf(privateDraft),
   });
-  assert.deepEqual(form.elements[1], {
+  const submit = {
     tag: 'button',
     text: { tag: 'plain_text', content: '发送' },
     type: 'primary',
     form_action_type: 'submit',
     name: 'submit',
     behaviors: [{ type: 'callback', value: { draft: 'send', deliveryId: privateDraft.id, render: 9 } }],
-  });
-  assert.deepEqual(form.elements[2], {
+  };
+  const cancel = {
     tag: 'button',
     text: { tag: 'plain_text', content: '取消' },
     type: 'default',
     behaviors: [{ type: 'callback', value: { draft: 'cancel', deliveryId: privateDraft.id, render: 9 } }],
+  };
+  assert.deepEqual(form.elements[1], {
+    tag: 'column_set',
+    horizontal_spacing: '8px',
+    columns: [submit, cancel].map((button) => ({ tag: 'column', width: 'auto', elements: [button] })),
   });
 });
 

@@ -1,4 +1,4 @@
-import { plain, grey, submitForm, clip } from './request-cards.ts';
+import { plain, grey, click, buttonRow, submitForm, clip } from './request-cards.ts';
 import { untitled } from './message-cards.ts';
 import type { ButtonValue } from './request-cards.ts';
 import type { Mention, OwnerChat } from '../capabilities/owner-channel.ts';
@@ -21,19 +21,6 @@ const quote = (content: string) => ({
   tag: 'column_set',
   background_style: 'grey',
   columns: [{ tag: 'column', width: 'weighted', weight: 1, elements: [plain(content)] }],
-});
-// A button that reports its action and this drawing's render number.
-const click = (content: string, type: string, value: ButtonValue) => ({
-  tag: 'button',
-  text: { tag: 'plain_text', content },
-  type,
-  behaviors: [{ type: 'callback', value }],
-});
-// An action in the row under a pending draft.
-const column = (content: string, type: string, value: ButtonValue) => ({
-  tag: 'column',
-  width: 'auto',
-  elements: [click(content, type, value)],
 });
 // Where a message that the owner sends goes: a chat, the message it replies to when it quotes one (the id the owner channel gave it), and thread, true
 // when that message is inside a thread, where the reply goes too. channel is the name of the owner channel whose ids these are, and those of the
@@ -315,11 +302,22 @@ export function draftCard(
   if (view === 'editing') {
     const form = submitForm(
       'draft',
-      [{ tag: 'input', name: 'text', input_type: 'multiline_text', width: 'fill', default_value: text }],
+      [
+        {
+          tag: 'input',
+          name: 'text',
+          input_type: 'multiline_text',
+          rows: 3,
+          auto_resize: true,
+          max_rows: 12,
+          width: 'fill',
+          default_value: text,
+        },
+      ],
       '发送',
       send,
+      [click('取消', 'default', { draft: 'cancel', deliveryId, render })],
     );
-    form.elements.push(click('取消', 'default', { draft: 'cancel', deliveryId, render }));
     return untitled(title, [heading(title), topicLine, grey(about), ...other, ...failed, ...carried(body), form], {
       update_multi: true,
     });
@@ -338,11 +336,7 @@ export function draftCard(
     ];
     if (body.docAccess) record.push(plain(opened(body.docAccess, receipt)));
     if (view === 'direct')
-      record.push({
-        tag: 'column_set',
-        horizontal_spacing: '8px',
-        columns: [column('这条该先问我', 'default', { draft: 'correct', deliveryId, render })],
-      });
+      record.push(buttonRow([click('这条该先问我', 'default', { draft: 'correct', deliveryId, render })]));
     else record.push(plain('已记下：这条该先问你'));
     return untitled(title, record, { update_multi: true });
   }
@@ -362,15 +356,13 @@ export function draftCard(
     ...carried(body),
   ];
   if (view === 'pending')
-    elements.push({
-      tag: 'column_set',
-      horizontal_spacing: '8px',
-      columns: [
-        column('发送', 'primary', send),
-        ...(editable ? [column('修改', 'default', { ...send, draft: 'edit' })] : []),
-        column('不发', 'default', { draft: 'drop', deliveryId, render }),
-      ],
-    });
+    elements.push(
+      buttonRow([
+        click('发送', 'primary', send),
+        ...(editable ? [click('修改', 'default', { ...send, draft: 'edit' })] : []),
+        click('不发', 'default', { draft: 'drop', deliveryId, render }),
+      ]),
+    );
   if (view === 'sent') {
     const receipt = d.receipt as Receipt;
     elements.push(plain(`${onWeb ? '已在网页上' : '已'}发送给 ${to.chatName} · ${wallTime(receipt.at, now)}`));
