@@ -281,7 +281,8 @@ test('a check and a wake read the todos of a goal once each, however many of the
   const noon = new Date(2026, 11, 7, 12).getTime() / minute;
   const target = { kind: 'resident' as const, id: 'chat:b', goals: [f.id], own: ['R'], led: [] };
   f.at(noon);
-  assert.deepEqual(f.store.wakesDue([target]), []);
+  assert.deepEqual(f.store.wakesDue([target]), [target]);
+  f.store.ackWake(f.store.prepareWake(target)!.id);
   for (let i = 0; i < 5; i++) f.add('问题' + i, { kind: 'owner' });
   f.at(noon + 3);
   const calls = t.mock.method(DatabaseSync.prototype, 'prepare');
@@ -841,12 +842,16 @@ test('the records of the release before the residents go on, and it can read and
       store.ackWake(input.id);
       return [target.id, input.text];
     });
-  // 12:00 to 13:00 of a day, away from the night and the overview.
+  // The first overview includes both goals but none of their old changes.
   const noon = new Date(2026, 11, 7, 12).getTime() / minute;
   time = noon;
-  assert.deepEqual(wakes(), []);
+  const initial = wakes();
+  assert.equal(initial.length, 1);
+  assert.equal(initial[0][0], 'chat:b');
+  for (const part of ['每天的任务总览', led, other]) assert.ok(initial[0][1].includes(part));
+  assert.doesNotMatch(initial[0][1], /升级前/);
   for (const id of [led, other]) store.edit(b, id, { head: '升级后' });
-  time = noon + 3;
+  time = noon + 5;
   const first = wakes();
   assert.deepEqual(
     first.map(([id]) => id),

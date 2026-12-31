@@ -172,12 +172,11 @@ export class WakeRecords {
     if (!added.length) return;
     this.#commit(() => {
       const leaveOut = this.#db.prepare(`update goal_changes set toldIn='' where ${untold}`);
-      const add = this.#db.prepare(
-        'insert into goal_wake_targets(target,at,interval,through,overviewAt) values(?,?,?,?,?)',
-      );
+      // Leave overviewAt unset so a new resident can read today's overview even if it is already past ten.
+      const add = this.#db.prepare('insert into goal_wake_targets(target,at,interval,through) values(?,?,?,?)');
       for (const { kind, id, goals } of added) {
         leaveOut.run(JSON.stringify(goals));
-        add.run(id, now, firstInterval[kind], this.#last(), now);
+        add.run(id, now, firstInterval[kind], this.#last());
       }
     });
   }
@@ -226,7 +225,7 @@ export class WakeRecords {
   }
 
   // Nothing here writes unless the clock was set back: a time that lies ahead counts as now, since it would hold the wakes back until the
-  // clock caught up with it.
+  // clock caught up with it. Keep the date of the overview even across ten, or the resident would get the same day twice.
   #facts(target: WakeTarget, now: number, todosOf: TodosOf): Facts | undefined {
     const row = this.#db.prepare('select * from goal_wake_targets where target=?').get(target.id);
     if (!row) return;
@@ -235,7 +234,7 @@ export class WakeRecords {
     const news = this.#db
       .prepare(`select min(at) as first, max(at) as last from goal_changes where ${untold} and ${foreign}`)
       .get(goals, own)!;
-    if (Math.max(Number(row.at), Number(row.overviewAt), Number(news.last)) > now) {
+    if (Math.max(Number(row.at), Number(news.last)) > now) {
       this.#turnBack(target.id, goals, now);
       return this.#facts(target, now, todosOf);
     }
@@ -267,9 +266,7 @@ export class WakeRecords {
   #turnBack(target: string, goals: string, now: number) {
     this.#commit(() => {
       this.#db.prepare(`update goal_changes set at=? where ${untold} and at>?`).run(now, goals, now);
-      this.#db
-        .prepare('update goal_wake_targets set at=min(at,?), overviewAt=min(overviewAt,?) where target=?')
-        .run(now, now, target);
+      this.#db.prepare('update goal_wake_targets set at=min(at,?) where target=?').run(now, target);
     });
   }
   // The questions to the owner among what nobody was told of, the oldest first, without those that are answered by now.
@@ -296,7 +293,8 @@ export class WakeRecords {
     }
     const wake = residentWake(pace, { news, progress }, now);
     if (!wake) return;
-    if (target.goals.length || target.led.length) return { ...wake, reminders: 0 };
+    // A resident's only reminder is its daily overview. Remember it even if a clock rollback later changes at.
+    if (target.goals.length || target.led.length) return { ...wake, reminders: Number(wake.overview) };
     // A day without an open goal has its overview, which nobody has to read.
     this.#db.prepare('update goal_wake_targets set overviewAt=? where target=?').run(now, target.id);
   }
@@ -433,7 +431,7 @@ export class WakeRecords {
       const again = this.#db
         .prepare(
           `update goal_wake_targets set failed=1, input=null, reminders=max(0,reminders-1),
-            overviewAt=case when overviewAt=at then 0 else overviewAt end where input=?`,
+            overviewAt=case when target like '${residentPrefix}%' and reminders>0 then 0 else overviewAt end where input=?`,
         )
         .run(input).changes;
       return Boolean(restored || again);

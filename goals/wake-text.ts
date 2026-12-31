@@ -2,6 +2,7 @@ import { oneLine } from '../capabilities/one-line.ts';
 import { silentReply } from '../sessions/silent-reply.ts';
 import type { Change, Todo } from './store.ts';
 import { decidedText, whoText } from './values.ts';
+import { atNight } from './wake-times.ts';
 
 export function describe(change: Change) {
   const { kind, item, after } = change;
@@ -142,5 +143,10 @@ export function residentPrompt(
       '先用 norn goal --id <任务 ID> 核对任务和各话题，再按你的说明推进。',
       silence,
     ].join('\n'),
+    ...(atNight(now)
+      ? [
+          `现在是夜里，能推进的照常推进。要告诉所有者的事留到早上的总览再说，最终回复只写 ${silentReply}。只有遇到不能等到早上的急事才立即通知所有者，比如线上故障。`,
+        ]
+      : []),
   ].join('\n\n');
 }
