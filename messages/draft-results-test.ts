@@ -139,8 +139,8 @@ test('the record of a draft that the judgment sent from a group topic goes to th
     f.close();
   }
 });
-// Messages as the composition root makes them with the judgment on, over the topics of fixture f.
-function judgingMessages(f: TopicFixture) {
+// Messages as the composition root makes them, over the topics of fixture f.
+function messagesFor(f: TopicFixture) {
   return new Messages(f.store.messages, {
     tasks: f.tasks,
     topics: f.topics,
@@ -150,7 +150,6 @@ function judgingMessages(f: TopicFixture) {
     channelOps: ownerChannel(loose<Call>(async () => ({}))),
     send: async () => 'om_unused',
     judgments: noJudgments,
-    judge: { timeoutMs: 60000 },
     updateCard: f.deps.updateCard,
     outbox: new Outbox(path.join(f.store.dir, 'outbox')),
     agentPrefix: () => false,
@@ -197,7 +196,7 @@ test('draft results reach both a normal topic and a resident session without dig
     const [topic, ref] = await freeTopic(work, '起草一条回复');
     work.replies.length = 0;
     work.api.length = 0;
-    await judgingMessages(work).tell(topic.id, deliveryOf('del-work-1'), 'confirmed');
+    await messagesFor(work).tell(topic.id, deliveryOf('del-work-1'), 'confirmed');
     await work.commit();
     const prompt = promptsTo(work, ref).at(-1)!;
     assert.equal(prompt, told('所有者确认后发出了'));
@@ -212,10 +211,10 @@ test('draft results reach both a normal topic and a resident session without dig
   const resident = residentFixture();
   try {
     const [session, ref] = await freeTopic(resident, '起草一条回复');
-    await judgingMessages(resident).tell(session.id, deliveryOf('del-resident-1'), 'judge');
+    await messagesFor(resident).tell(session.id, deliveryOf('del-resident-1'), 'edited');
     await resident.commit();
     const prompt = promptsTo(resident, ref).at(-1)!;
-    assert.equal(prompt, told('助手判断后直接发出了'));
+    assert.equal(prompt, told('所有者改过后发出了'));
     assert.ok(!prompt.includes('以下是助手整理的飞书消息摘要'));
   } finally {
     resident.close();
@@ -228,7 +227,7 @@ test('draft results still reach an open topic after its task ended, dedupe after
     const taskId = work.topics.task(topic);
     work.tasks.end(taskId, 'achieved', '已完成');
     assert.equal(work.tasks.get(taskId).state, 'achieved');
-    const messages = judgingMessages(work);
+    const messages = messagesFor(work);
     const delivery = deliveryOf('del-ended-1');
     await messages.tell(topic.id, delivery, 'confirmed');
     await work.commit();
@@ -252,7 +251,7 @@ test('a topic whose session closed is not started again for a draft result', asy
   const work = residentFixture({});
   try {
     const [topic] = await freeTopic(work, '起草一条回复');
-    const messages = judgingMessages(work);
+    const messages = messagesFor(work);
     await work.sessions.close(topic.session!);
     await work.settle();
     assert.equal(topic.state, 'closed');
@@ -272,7 +271,7 @@ test('draft results and other things for a busy agent each reach it at once, in 
   const work = residentFixture({});
   try {
     const [topic, ref] = await freeTopic(work, '跟进需求');
-    const messages = judgingMessages(work);
+    const messages = messagesFor(work);
     await startTurn(work, ref);
     const before = promptsTo(work, ref).length;
     // A draft result, two digests and another draft result come while the agent works, then twelve more draft results, more than the

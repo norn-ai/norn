@@ -1668,7 +1668,7 @@ const judge = (f: ReturnType<typeof fixture>, d: Delivery, over: Record<string, 
   f.api.judge({ id: d.id, send: true, reason, dryRun: false, ...over });
 const sendCalls = (f: ReturnType<typeof fixture>) => f.calls.filter((c) => c.method === 'ownerSend');
 
-test('with the judgment off, a draft gets its card at once, nothing is held and no outcome notice is made', async (t) => {
+test('with the judgment off, a draft gets its card at once, the agent gets the outcome', async (t) => {
   const f = fixture();
   t.after(f.close);
   f.store.data.bindings.push(binding('dm', 'p2p'));
@@ -1681,7 +1681,10 @@ test('with the judgment off, a draft gets its card at once, nothing is held and 
   f.messages.click(app, clickSend(f, d, undefined, 'om_dm_1'));
   await f.flush();
   assert.equal(current(f, d).state, 'delivered');
-  assert.deepEqual(f.held, []);
+  assert.deepEqual(
+    f.held.map((h) => h.text),
+    ['[Bridge] 你起草发到「产品讨论」的消息：所有者确认后发出了'],
+  );
   assert.deepEqual(f.api.judging(), { drafts: [] });
   assert.equal((await judge(f, d)).status, 409);
 });
@@ -1996,56 +1999,38 @@ test('when the direct send fails, the owner gets the pending card with the failu
   const [entry] = f.api.history().drafts;
   assert.equal(entry.decidedBy, 'owner');
 });
-test('the agent is told how each decided draft ended, but not about its own withdrawal', async (t) => {
-  const f = fixture({ judge: true });
+test('each owner decision reaches the drafting agent once, including a failed send, and withdrawal stays silent', async (t) => {
+  const f = fixture();
   t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const direct = await draftOfSend(f),
-    confirmed = await draftOfSend(f),
+  const confirmed = await draftOfSend(f),
     edited = await draftOfSend(f),
     dropped = await draftOfSend(f),
-    withdrawn = await draftOfSend(f);
-  await judge(f, direct);
-  for (const d of [confirmed, edited, dropped, withdrawn]) await judge(f, d, { send: false });
+    withdrawn = await draftOfSend(f),
+    failed = await draftOfSend(f);
   f.messages.click(app, clickSend(f, confirmed, undefined, 'om_dm_1'));
   f.messages.click(app, clickSend(f, edited, '改过的正文', 'om_dm_2'));
   f.messages.click(app, click(dropped, 'drop', undefined, 'om_dm_3'));
   await invoke(f, 'withdraw', { pane: 'pane', draftId: withdrawn.id });
   await f.flush();
-  const to = '「产品讨论」';
-  // The drop is decided at once and the sends take a moment, so what matters is which notices there are.
-  assert.deepEqual(
-    f.held.map((h) => h.text).sort(),
-    [
-      `[Bridge] 你起草发到${to}的消息：助手判断后直接发出了`,
-      `[Bridge] 你起草发到${to}的消息：所有者确认后发出了`,
-      `[Bridge] 你起草发到${to}的消息：所有者改过后发出了`,
-      `[Bridge] 你起草发到${to}的消息：所有者没有发`,
-    ].sort(),
-  );
-  assert.deepEqual(new Set(f.held.map((h) => h.topic)), new Set(['t']));
-  // Each outcome is an input of its own, under an id that says how the draft ended and which one it was.
-  assert.equal(new Set(f.held.map((h) => h.key)).size, 4);
-  assert.deepEqual(f.held.map((h) => h.key.split(':')[0]).sort(), [
-    'draft-confirmed',
-    'draft-dropped',
-    'draft-edited',
-    'draft-judge',
-  ]);
-  assert.ok(f.held.every((h) => /^draft-[a-z]+:.+/.test(h.key)));
-});
-test('a failed send is told to the agent with its reason', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  const d = await draftOfSend(f);
-  await judge(f, d, { send: false });
   f.respond(() => {
     throw Error('boom');
   });
-  f.messages.click(app, clickSend(f, d, undefined, 'om_dm_1'));
+  f.messages.click(app, clickSend(f, failed, undefined, 'om_dm_5'));
   await f.flush();
-  assert.equal(f.held.length, 1);
-  assert.equal(f.held[0].text, '[Bridge] 你起草发到「产品讨论」的消息：发送失败：boom，等所有者处理');
+  const result = (draft: Delivery, outcome: string, text: string) => ({
+    topic: f.topic.id,
+    key: `draft-${outcome}:${draft.id}`,
+    text: `[Bridge] 你起草发到「产品讨论」的消息：${text}`,
+  });
+  assert.deepEqual(
+    f.held.sort((a, b) => a.key.localeCompare(b.key)),
+    [
+      result(confirmed, 'confirmed', '所有者确认后发出了'),
+      result(dropped, 'dropped', '所有者没有发'),
+      result(edited, 'edited', '所有者改过后发出了'),
+      result(failed, 'failed', '发送失败：boom，等所有者处理'),
+    ],
+  );
 });
 
 // ---- the history of drafts
