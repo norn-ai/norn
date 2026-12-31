@@ -359,9 +359,9 @@ export class Plugins {
     return this.journal.subscriptions.size > 0;
   }
   commands() {
-    return this.list()
-      .filter((p) => p.enabled)
-      .flatMap((p) => p.manifest.commands ?? []);
+    return [...this.#installed.values()].flatMap(({ manifest, enabled }) =>
+      (manifest.commands ?? []).map((name) => ({ name, enabled })),
+    );
   }
   async command(request: PluginCommand): Promise<CommandAnswer> {
     const p = [...this.#installed.values()].find((p) => p.manifest.commands?.includes(request.name));

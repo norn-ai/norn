@@ -82,7 +82,7 @@ function restartClientService() {
 // Only the locator is interpreted here. The package sees the original argv, including all global flags.
 type PluginAnswer = { exitCode: 0 | 1 | 2; text: string; result?: unknown; note?: string };
 const pluginRequest = sender<{
-  list: { request: {}; answer: string[] };
+  list: { request: {}; answer: { name: string; enabled: boolean }[] };
   help: { request: { name: string; argv: string[] }; answer: PluginAnswer };
   run: { request: { name: string; argv: string[] }; answer: PluginAnswer };
 }>('plugins');
@@ -127,8 +127,8 @@ export async function main(argv: string[], given: Partial<Deps> = {}) {
         deps.out.write(
           '\n插件命令\n' +
             names
-              .sort()
-              .map((name) => '  norn ' + name + ' --help\n')
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .map(({ name, enabled }) => '  norn ' + name + (enabled ? ' --help' : '（已停用）') + '\n')
               .join(''),
         );
     } catch {

@@ -162,6 +162,7 @@ test('one connected machine discovers a new command and setting by replacing onl
     body: { method: 'POST', path: '/api/samples/items?q=test', body: { custom: 1 } },
   });
   assert.equal((await api('settings/set', { key: 'plugin-sample', value: 'off' })).status, 200);
+  assert.match((await cli('--help')).out, /echo-two.*已停用/);
   assert.equal((await api('samples')).status, 503);
   assert.equal((await cli('echo-one', ...args)).status, 1);
   assert.equal((await api('plugins/remove', { name: 'sample' })).status, 200);
