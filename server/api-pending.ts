@@ -33,6 +33,7 @@ import type { RequestRef } from '../sessions/requests.ts';
 // configuration that its agent runs on and as, chat is the chat of its topic, and since is when it began to wait, in ms.
 type Item = {
   id: string;
+  topicId?: string;
   node: GraphNodeKey;
   root: GraphNodeKey;
   title: string;
@@ -68,7 +69,7 @@ type Deps = {
   messages: Pick<Messages, 'decide'>;
   requestCards: Pick<RequestCards, 'decide'>;
   agentSchedules: Pick<AgentSchedules, 'decide'>;
-  asks: Pick<Asks, 'decide' | 'find'>;
+  asks: Pick<Asks, 'decide' | 'find' | 'originTopic'>;
 };
 type Answer = { status: number; body: { ok: true } | { error: string } };
 
@@ -173,7 +174,9 @@ export class ApiPending {
     const holder = 'askers' in topic ? topic : visibleTopics(this.#store.data).find((t) => t.id === topic.id);
     const chat = 'askers' in topic ? undefined : this.#deps.chats.of(topic)?.name;
     const node: GraphNodeKey = 'askers' in topic ? `ask:${topic.id}` : `topic:${topic.id}`;
+    const topicId = 'askers' in topic ? this.#deps.asks.originTopic(topic)?.id : topic.id;
     const item = (id: string): Item => ({
+      ...(topicId && { topicId }),
       id,
       node,
       root: roots?.get(node) ?? node,

@@ -1,3 +1,4 @@
+import { activityPage, topicPlaces } from './api-activity.ts';
 import { privateOutput, repliesPrivately } from '../tasks/upstream.ts';
 import { GoalMonitor } from '../goals/monitor.ts';
 import { ApiGoals } from './api-goals.ts';
@@ -887,6 +888,29 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (!authorized(req)) return json(res, 401, { error: '请先登录' });
+    if (['/api/bindings', '/api/topics/places', '/api/topics/activity'].includes(p)) {
+      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
+      if (req.method !== 'GET') return json(res, 404, { error: '接口不存在' });
+      if (p === '/api/bindings') {
+        const bindings = store.data.bindings.map(({ id, name, appId, chatId, chatType, enabled, resident }) => ({
+          id,
+          name,
+          appId,
+          chatId,
+          chatType,
+          enabled,
+          resident: Boolean(resident),
+        }));
+        return json(res, 200, { bindings });
+      }
+      return json(
+        res,
+        200,
+        p === '/api/topics/activity'
+          ? activityPage(topicViews, url.searchParams)
+          : topicPlaces(topicViews, feishuLinks, store.data.topics, url.searchParams.getAll('topicId')),
+      );
+    }
     // What a trusted caller reads of the live topics and hands to their agents (see ApiDigests), with the access key only: the console never needs it,
     // and the context names the owner's chats and holds what others wrote in them.
     if (p === '/api/topics/context' || p === '/api/topics/digest') {

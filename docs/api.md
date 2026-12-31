@@ -198,6 +198,16 @@
 
 停用的绑定不列，停用的应用的聊天也不列：机器人没有连上飞书，消息发过去没有人接。
 
+## 批量读取聊天和话题
+
+以下三个接口只接受访问密钥。它们只读本地记录，不请求机器或飞书。轮询时无需读取整份 `/api/state`。
+
+| 接口 | 回答 |
+| --- | --- |
+| `GET /api/bindings` | `{bindings}` 按绑定顺序列出全部聊天，包含停用的绑定。每项有 `id, name, appId, chatId, chatType, enabled, resident`。这里的 `appId` 是控制面应用 ID。`enabled` 是绑定开关，`resident` 表示是否配置常驻 Agent。 |
+| `GET /api/topics/places?topicId=one&topicId=two` | `{topics}` 按请求顺序列出话题，略过找不到或正在移除的。每项包含任务接口的缓存位置、链接、最后一条消息等公开字段，另有 `bindingId, createdAt, state, session?`。至少一个非空 ID。 |
+| `GET /api/topics/activity?since=0&limit=20&offset=0` | `{topics, nextOffset?}` 按最近活动时间降序列出 `lastAt` 大于 `since`（毫秒）的记录，同一时间按话题 ID 排序。每项有 `topicId, title, bindingId, lastAt, messages`。最近六条消息按时间正序，字段为 `role, text, at`。每页默认 20 条，最多 50 条。 |
+
 ## 经接口开话题
 
 `POST /api/topics/open`（实现是 `topics/api-topics.ts` 的 `ApiTopics`）让受信任的调用方在一个聊天里开话题。例如一个助手服务判断所有者加入的新群是一个由所有者来做的需求、所有者点了「交给 Agent」之后，在这个群里开始工作。它和其他 `/api/*` 一样要求登录或访问密钥，程序调用时带 `Authorization: Bearer <访问密钥>`。
@@ -557,6 +567,8 @@ type Place = {
 两个接口都只接受访问密钥（`Authorization: Bearer <访问密钥>`），管理台的登录会话得到 401「这个接口只接受访问密钥」：处理会以所有者的身份发消息，也会让 Agent 继续执行操作。
 
 ### `GET /api/pending`
+
+能确定来源话题时每项都带 `topicId`。后台会话沿提问和交办关系追溯最初的话题。它可能与关系图的根不同。
 
 回答 `{items, missing?}`，新的在前，没有 `since` 的排在最后。不截断条数，文字给全文。`missing` 是没有读全的几类，例如 `["待发消息"]`，都读全时没有这一项（见下面）。每条都有：
 

@@ -116,7 +116,7 @@ async function pendingFixture() {
     messages,
     requestCards: { decide: (...args) => f.topics.requestCards.decide(...args) },
     agentSchedules,
-    asks: { find: (id) => f.asks.find(id), decide: (...args) => f.asks.decide(...args) },
+    asks: f.asks,
   });
   const commands = commandsOf(f, [messages, agentSchedules]);
   let roots = 0;
@@ -258,6 +258,7 @@ test('GET /api/pending lists everything that waits on the owner, the newest firs
   // What the agent of the topic asked in the background and in another chat is in its tree.
   const root = `topic:${f.t.id}`;
   const inGroup = {
+    topicId: f.t.id,
     node: root,
     root,
     title: f.t.title,
@@ -266,6 +267,7 @@ test('GET /api/pending lists everything that waits on the owner, the newest firs
     chat: '个人助手',
   };
   const inBackground = {
+    topicId: f.t.id,
     node: `ask:${ask.id}`,
     root,
     title: '评审 MR',
@@ -318,6 +320,7 @@ test('GET /api/pending lists everything that waits on the owner, the newest firs
     { ...inBackground, kind: 'permission', ...offered },
     {
       node: `topic:${review.id}`,
+      topicId: review.id,
       root,
       title: review.title,
       machine: 'machine-b',
