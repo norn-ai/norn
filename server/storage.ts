@@ -72,6 +72,11 @@ export class Store extends JsonStore<State> {
     super(dir, load);
   }
   #journal?: PluginJournal;
+  #retry?: NodeJS.Timeout;
+  #waiting?: PromiseWithResolvers<void>;
+  get pendingTransfer() {
+    return this.#waiting?.promise;
+  }
 
   connect(journal: PluginJournal) {
     this.#journal = journal;
@@ -89,10 +94,21 @@ export class Store extends JsonStore<State> {
     this.#flush();
   }
 
-  #flush() {
-    if (!this.#journal || !this.data.pluginEvents.length) return;
-    this.#journal.transfer(this.data.pluginEvents);
-    this.data.pluginEvents = [];
+  #flush(saved = this.data.pluginEvents.length) {
+    if (!this.#journal || !saved) return;
+    clearTimeout(this.#retry);
+    // A later save supersedes this attempt. Between saves only the prefix covered by the last
+    // successful rename may leave the outbox. The next host can replay it if we stop here.
+    if (this.#journal.db.isOpen) {
+      if (!this.#journal.transfer(this.data.pluginEvents.slice(0, saved))) {
+        this.#waiting ??= Promise.withResolvers<void>();
+        this.#retry = setTimeout(() => this.#flush(saved), 100).unref();
+        return;
+      }
+      this.data.pluginEvents.splice(0, saved);
+    }
+    this.#waiting?.resolve();
+    this.#waiting = undefined;
   }
   // Only ordinary topics and background asks follow their chosen configuration. Residents use configure themselves.
   restartSettings = ({ session, labels }: SessionCaller, machine: string, kind: StartSpec['kind']) => {

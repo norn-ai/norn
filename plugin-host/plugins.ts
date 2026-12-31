@@ -408,13 +408,16 @@ export class Plugins {
   async #ready(name: string, accepts: (manifest: PluginManifest) => boolean) {
     const timeout = this.#deps.requestMs ?? 30000;
     const end = performance.now() + timeout;
-    const through = this.journal.through(name);
+    const pending = this.#deps.store.pendingTransfer;
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(Object.assign(Error('等待插件超时'), { timedOut: true })), timeout);
     });
     try {
       if (this.#stopped || this.#installed.get(name)?.enabled === false) throw unavailable();
+      if (pending) await Promise.race([pending, expired]);
+      if (this.#stopped) throw unavailable();
+      const through = this.journal.through(name);
       const opening = this.#changes.get(name);
       if (opening) await Promise.race([opening, expired]);
       const p = this.#installed.get(name);

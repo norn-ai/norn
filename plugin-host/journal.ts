@@ -44,12 +44,24 @@ export class PluginJournal {
 
   // Only the newest atomic state snapshot can replay. Remember its last ID even after all readers have advanced.
   transfer(batch: Transfer[]) {
-    this.transaction(() => {
-      const last = this.db.prepare('select lastId from plugin_transfer where slot=1').get()?.lastId;
-      const start = batch.findIndex((x) => x.id === last) + 1;
-      for (const { event } of batch.slice(start)) this.append(this.db, event);
-      this.db.prepare('insert or replace into plugin_transfer values(1,?)').run(batch.at(-1)!.id);
-    });
+    // A caller can still own a write transaction on another connection. Synchronous waiting would
+    // prevent that caller from ever releasing it. Restore the connection's timeout for other operations.
+    const { timeout } = this.db.prepare('pragma busy_timeout').get()!;
+    this.db.exec('pragma busy_timeout=0');
+    try {
+      this.transaction(() => {
+        const last = this.db.prepare('select lastId from plugin_transfer where slot=1').get()?.lastId;
+        const start = batch.findIndex((x) => x.id === last) + 1;
+        for (const { event } of batch.slice(start)) this.append(this.db, event);
+        this.db.prepare('insert or replace into plugin_transfer values(1,?)').run(batch.at(-1)!.id);
+      });
+      return true;
+    } catch (e) {
+      if (e.errcode === 5 || e.errcode === 6) return false;
+      throw e;
+    } finally {
+      this.db.exec('pragma busy_timeout=' + Number(timeout));
+    }
   }
 
   // Persist the original message until routing completes. Keep only the key once published, so a later

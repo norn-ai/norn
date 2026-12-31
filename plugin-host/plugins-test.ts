@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -506,4 +507,30 @@ test('stdout and stderr reach the control-plane log with the package name', asyn
       1500,
     );
   }
+});
+
+test('a locked writer cannot stall state saves or let a command overtake committed events', async (t) => {
+  const f = fixture(t);
+  await f.open();
+  await f.host.install(pack('echo', echo));
+  const writer = new DatabaseSync(path.join(f.dir, 'tasks.db'));
+  try {
+    writer.exec('begin immediate');
+    const start = performance.now();
+    f.publish('first');
+    f.publish('second');
+    assert.ok(performance.now() - start < 800);
+  } finally {
+    writer.close();
+  }
+  f.store.stage({ type: 'topic.opened', topicId: 'unsaved', at: 2 });
+  assert.deepEqual(
+    (await f.read()).seen.map((e: any) => e.topicId),
+    ['first', 'second'],
+  );
+  f.store.save();
+  assert.deepEqual(
+    (await f.read()).seen.map((e: any) => e.topicId),
+    ['first', 'second', 'unsaved'],
+  );
 });
