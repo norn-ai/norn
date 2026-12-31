@@ -5,8 +5,8 @@ import type { Asks } from '../asks/asks.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { SessionCaller } from '../sessions/session-types.ts';
 import { repliesPrivately } from '../tasks/upstream.ts';
-import type { PluginInput, SendResult, Plugin } from './plugin-api.ts';
-import { inputPrefix, type PluginJournal } from './plugin-journal.ts';
+import type { PluginInput, SendResult, Plugin } from './api.ts';
+import { inputPrefix, type PluginJournal } from './journal.ts';
 
 type Dependencies = { topics: Topics; asks: Asks; sessions: Sessions };
 type Refusal = Extract<SendResult, { code: string }>;

@@ -1,10 +1,10 @@
 import { fork } from 'node:child_process';
 import { link } from '../machines/link.ts';
-import type { Plugin, PluginActions, PluginManifest } from './plugin-api.ts';
-import { channel, type Actions, type Handlers } from './plugin-link.ts';
+import type { Plugin, PluginActions, PluginManifest } from './api.ts';
+import { channel, type Actions, type Handlers } from './link.ts';
 
 export class PluginProcess {
-  readonly child = fork(new URL('./plugin-runner.ts', import.meta.url), [], {
+  readonly child = fork(new URL('./runner.ts', import.meta.url), [], {
     execArgv: [],
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
   });

@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import type { Plugin, PluginActions } from './plugin-api.ts';
+import type { Plugin, PluginActions } from './api.ts';
 
 // The same request and error frames as the machine link travel over the private parent-child IPC channel.
 export function channel(endpoint: ChildProcess | NodeJS.Process) {

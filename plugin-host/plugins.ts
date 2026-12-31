@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { enqueue, publicText } from '../store/core.ts';
 import type { Settings } from '../settings/settings.ts';
-import type { Store } from './storage.ts';
+import type { Store } from '../server/storage.ts';
 import type {
   PluginActions,
   PluginManifest,
@@ -13,10 +13,10 @@ import type {
   PluginRequest,
   PluginResponse,
   PluginNote,
-} from './plugin-api.ts';
-import { PluginJournal } from './plugin-journal.ts';
-import { PluginProcess } from './plugin-process.ts';
-import { checkPackage, extract, registration, matches } from './plugin-package.ts';
+} from './api.ts';
+import { PluginJournal } from './journal.ts';
+import { PluginProcess } from './process.ts';
+import { checkPackage, extract, registration, matches } from './package.ts';
 
 type Options = {
   store: Store;

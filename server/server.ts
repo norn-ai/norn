@@ -1,6 +1,6 @@
 import { notice } from '../feishu/message-cards.ts';
-import { pluginHost } from './plugin-host.ts';
-import type { PluginRequest, PluginResponse } from './plugin-api.ts';
+import { pluginHost } from '../plugin-host/host.ts';
+import type { PluginRequest, PluginResponse } from '../plugin-host/api.ts';
 import { activityPage, topicPlaces } from './api-activity.ts';
 import { privateOutput, repliesPrivately } from '../tasks/upstream.ts';
 import { GoalMonitor } from '../goals/monitor.ts';

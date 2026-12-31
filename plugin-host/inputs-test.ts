@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { askFixture } from '../testing/fixtures.ts';
-import { PluginJournal } from './plugin-journal.ts';
-import { PluginInputs } from './plugin-inputs.ts';
+import { PluginJournal } from './journal.ts';
+import { PluginInputs } from './inputs.ts';
 
 async function setup(t: test.TestContext) {
   const f = await askFixture();

@@ -1,4 +1,4 @@
-import type { Fact, PluginJournal, Transfer } from './plugin-journal.ts';
+import type { Fact, PluginJournal, Transfer } from '../plugin-host/journal.ts';
 import { randomUUID } from 'node:crypto';
 import { renameKnowledgeBase } from '../capabilities/projects.ts';
 import { JsonStore } from '../store/core.ts';

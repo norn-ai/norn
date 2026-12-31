@@ -4,7 +4,7 @@ import path from 'node:path';
 import { askFixture } from '../testing/fixtures.ts';
 import { topicHolder } from '../tasks/task-refs.ts';
 import { Settings } from '../settings/settings.ts';
-import { pluginHost } from './plugin-host.ts';
+import { pluginHost } from './host.ts';
 
 test('the first command in a new topic sees its opener, then messages, delivered links and closure in order', async (t) => {
   const f = await askFixture(undefined, true);

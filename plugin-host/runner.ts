@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { link } from '../machines/link.ts';
-import { channel, type Actions, type Handlers } from './plugin-link.ts';
-import type { Plugin, PluginEntry } from './plugin-api.ts';
+import { channel, type Actions, type Handlers } from './link.ts';
+import type { Plugin, PluginEntry } from './api.ts';
 
 // No plugin module is imported by the parent. Losing the parent must also stop plugin timers.
 process.on('disconnect', () => process.exit(0));

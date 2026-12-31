@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isRecord } from '../store/core.ts';
 import { definitionsIn } from '../settings/definitions.ts';
-import type { PluginManifest, PluginPackage } from './plugin-api.ts';
+import type { PluginManifest, PluginPackage } from './api.ts';
 
 const events = new Set([
   'topic.opened',

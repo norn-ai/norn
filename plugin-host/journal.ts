@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/sqlite.ts';
-import type { PluginEvent } from './plugin-api.ts';
+import type { PluginEvent } from './api.ts';
 
 type WithoutCursor<E> = E extends PluginEvent ? Omit<E, 'cursor'> : never;
 export type Fact = WithoutCursor<PluginEvent>;

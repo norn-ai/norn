@@ -5,10 +5,10 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { Settings } from '../settings/settings.ts';
-import { Store } from './storage.ts';
+import { Store } from '../server/storage.ts';
 import { Plugins } from './plugins.ts';
 import { until, removeDir } from '../testing/fixtures.ts';
-import type { PluginManifest, PluginActions } from './plugin-api.ts';
+import type { PluginManifest, PluginActions } from './api.ts';
 
 function pack(name: string, code: string, fields: Partial<PluginManifest> = {}) {
   const manifest: PluginManifest = {
@@ -94,7 +94,7 @@ function interrupted(dir: string, before: 'transfer' | 'finish') {
   const program = `
     import {Settings} from './settings/settings.ts';
     import {Store} from './server/storage.ts';
-    import {Plugins} from './server/plugins.ts';
+    import {Plugins} from './plugin-host/plugins.ts';
     import {join} from 'node:path';
     const store=new Store(process.argv[1]);
     const settings=new Settings(join(store.dir,'tasks.db'),{own:[],log(){}});
@@ -253,4 +253,15 @@ test('unsupported interfaces and conflicting names cannot displace a working pac
     await assert.rejects(f.host.install(other));
   assert.deepEqual(f.host.read('echo'), first);
   assert.deepEqual((await f.read()).seen, []);
+});
+
+test('every top-level API route of the server is reserved against plugin registration', async (t) => {
+  const f = fixture(t);
+  await f.open();
+  const source = fs.readFileSync(new URL('../server/server.ts', import.meta.url), 'utf8');
+  const prefixes = new Set([...source.matchAll(/['"`]\/api\/([a-z0-9-]+)/g)].map((match) => match[1]));
+  assert.ok(prefixes.has('plugins') && prefixes.has('topics'));
+  for (const prefix of prefixes) {
+    await assert.rejects(f.host.install(pack('sample', echo, { http: [{ prefix, auth: 'bearer' }] })), prefix);
+  }
 });

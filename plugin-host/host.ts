@@ -7,9 +7,9 @@ import type { Person } from '../feishu/contracts.ts';
 import type { Definition } from '../settings/definitions.ts';
 import type { SessionCaller, FinalReply, TurnError } from '../sessions/session-types.ts';
 import type { Schedules } from '../schedules/schedules.ts';
-import type { PluginActions, PluginCaller, PluginEvent, PluginManifest } from './plugin-api.ts';
+import type { PluginActions, PluginCaller, PluginEvent, PluginManifest } from './api.ts';
 import { Plugins } from './plugins.ts';
-import { PluginInputs } from './plugin-inputs.ts';
+import { PluginInputs } from './inputs.ts';
 
 // Assignability alone tolerates renaming an optional field such as sender.name. Check the keys as
 // well for records passed through intact. The constructed fields are checked where the facts are built.
