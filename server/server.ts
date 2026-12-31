@@ -1343,7 +1343,10 @@ const runTicking = setInterval(() => {
   void topics.tick();
   void goalMonitor.tick();
 }, 10000);
-const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
+const sweeping = setInterval(() => {
+    plugins.journal.pruneMessages(Date.now());
+    return topics.lifecycle.sweep();
+  }, 24 * 3600000),
   firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
 for (const a of store.data.apps)
   if (a.enabled)

@@ -299,3 +299,29 @@ test('a receipt includes the bot sender resolved while routing', async (t) => {
   assert.equal(response.exitCode, 0);
   assert.deepEqual((response.result as any[])[0].sender, { id: 'other', owner: false, bot: true });
 });
+
+test('retention forgets only published receipts older than a week, never pending routing', async (t) => {
+  const { host } = await messageFeed(t);
+  const journal = host.plugins.journal;
+  const event = {
+    type: 'message.received' as const,
+    appId: 'a',
+    chatId: 'c',
+    messageId: 'first',
+    content: 'answer',
+    at: 1,
+  };
+  const pending = { ...event, messageId: 'pending' };
+  const recent = { ...event, messageId: 'recent' };
+  assert.equal(journal.receive(journal.db, event), true);
+  journal.publish(event);
+  assert.equal(journal.receive(journal.db, pending), true);
+  const next = Date.now() + 8 * 86400000;
+  assert.equal(journal.receive(journal.db, { ...recent, at: next }), true);
+  journal.publish({ ...recent, at: next }, undefined, next);
+  journal.pruneMessages(next);
+  assert.equal(journal.receive(journal.db, event), true);
+  assert.equal(journal.receive(journal.db, pending), false);
+  assert.equal(journal.receive(journal.db, recent), false);
+  assert.ok(journal.pendingMessages().some((row) => row.messageId === 'pending'));
+});
