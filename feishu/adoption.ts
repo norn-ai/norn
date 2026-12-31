@@ -108,6 +108,8 @@ export function picker(groups: Group[], render: number, notice?: string) {
     ...groups.filter((g) => g.failed).map((g) => plain(g.machine.name + ' · 连接失败')),
   ]);
 }
+export const expiredPickerNotice = `选择已过期，请重新发送 ${slash.adopt}`;
+export const expiredPicker = () => card('接管 Agent', 'grey', [plain(expiredPickerNotice)]);
 // The picker once the person openId adopted agent x of machine, called name: nothing is left to choose.
 export const adoptedPicker = (machine: Machine, x: Offered, name: string, openId: string) =>
   card('接管 Agent', 'green', [plain(summary(machine, x, name)), by('已接管', openId)]);

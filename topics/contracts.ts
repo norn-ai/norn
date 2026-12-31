@@ -102,7 +102,8 @@ export type Topic = {
   session?: string;
   conversation?: string;
   machineId?: string;
-  adopted?: { picker?: string; kind?: string; released?: true };
+  // Once closed for expiry, keep only the card id until Feishu accepts the update.
+  adopted?: { picker?: string; expiredPicker?: string; kind?: string; released?: true };
   held?: { tellAt?: number; told?: number };
   takeover?: Takeover;
   unread?: UnreadMessage[];

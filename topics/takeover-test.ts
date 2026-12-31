@@ -156,7 +156,10 @@ for (const restored of restores) {
         f.choose(root, 'w2:p7');
       });
       Object.assign(f.deps, { reply, updateCard });
+      // The selection belongs to the session that already opened, even if its picker would have expired during the stop.
+      if (when === 'once the agent is taken over, before the topic has it') f.later(60 * 60 * 1000);
       await f.restartAsks();
+      assert.doesNotMatch(JSON.stringify(f.updated), /过期/);
       // Nothing was taken over yet, so the owner chooses again.
       if (when === 'before the agent is taken over') {
         assertNotTaken(f, old);

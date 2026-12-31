@@ -3,6 +3,8 @@ import { uuid } from '../store/core.ts';
 import {
   picker,
   adoptedPicker,
+  expiredPicker,
+  expiredPickerNotice,
   restoredPicker,
   intro,
   nameOf,
@@ -33,6 +35,7 @@ import type { Choice, Candidate, Offered, Group } from '../feishu/adoption.ts';
 import type { Inbound } from './inbound.ts';
 import type { Topics } from './topics.ts';
 
+const pickerLifetime = 60 * 60 * 1000;
 const unchosen = '请选择要接管的 Agent';
 const replaced = '所选的 Agent 已退出或已被替换，请重新选择';
 const repliesMissing = '接管之前的部分回复可能没有补上';
@@ -111,9 +114,40 @@ export class Adoption {
     for (const t of this.#left()) void this.#topics.track(this.#resume(t));
   }
 
-  // The topics with a takeover on record, also those of a binding that was removed, whose agent is to be let go.
+  // Both startup and ticks finish interrupted takeovers and expire abandoned pickers.
   #left() {
-    return this.#store.data.topics.filter((t) => t.takeover);
+    const now = this.#topics.now();
+    return this.#store.data.topics.filter((t) => t.takeover || t.adopted?.expiredPicker || this.#expired(t, now));
+  }
+
+  #expired(t: Topic, now: number) {
+    return t.state === 'choosing' && now - t.createdAt >= pickerLifetime;
+  }
+
+  // A takeover can be on another topic when the choice restores a conversation. Its picker still belongs to that takeover.
+  #inUse(t: Topic) {
+    return Boolean(t.takeover) || this.#store.data.topics.some((x) => x.takeover?.picker?.topic === t.id);
+  }
+
+  // In the same queue as the click. Close before contacting Feishu, which can still be offline at startup.
+  async #expire(t: Topic) {
+    if (t.going) return;
+    if (this.#expired(t, this.#topics.now()) && !this.#inUse(t)) {
+      this.#topics.update(t, {
+        state: 'closed',
+        endedAt: this.#topics.now(),
+        adopted: { expiredPicker: t.adopted?.picker },
+      });
+    }
+    const id = t.adopted?.expiredPicker;
+    if (!id) return;
+    try {
+      await this.#deps.updateCard(this.#deps.app(t.appId), id, expiredPicker());
+    } catch (e) {
+      if (passesLater(e)) return;
+      this.#store.log('话题接管', `${agentNameOf(t)}：接管卡片未能更新，${brief(e)}`, 'error');
+    }
+    this.#topics.update(t, { adopted: {} });
   }
 
   // Goes on with the takeover of topic t in its queue, behind the one that may be under way there. Never rejects: what fails is tried again.
@@ -121,7 +155,10 @@ export class Adoption {
     if (this.#resuming.has(t.id)) return;
     this.#resuming.add(t.id);
     try {
-      await this.#topics.queue(t, () => this.#goOn(t));
+      await this.#topics.queue(t, async () => {
+        await this.#goOn(t);
+        await this.#expire(t);
+      });
     } catch (e) {
       this.#store.log('话题接管', `${agentNameOf(t)}：接管没有做完，${brief(e)}，稍后再试`, 'error');
     } finally {
@@ -520,7 +557,11 @@ export class Adoption {
     if (!t) return toast('info', `这张卡片已失效，请重新发送 ${slash.adopt}`);
     if (t.state !== 'choosing') return toast('info', '这个话题已接管 Agent，不能再选择');
     const key = t.id + ' adopt';
-    if (this.answering.has(key)) return toast('info', '正在接管，请稍候');
+    if (this.answering.has(key) || this.#inUse(t)) return toast('info', '正在接管，请稍候');
+    if (this.#expired(t, this.#topics.now())) {
+      void this.#topics.track(this.#resume(t));
+      return toast('info', expiredPickerNotice);
+    }
     const v = chosen(evt.action.formValue);
     this.answering.set(
       key,
