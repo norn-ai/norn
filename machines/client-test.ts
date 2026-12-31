@@ -715,8 +715,6 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'schedules/cron.ts',
       'schedules/names.ts',
       'skill-platform/skill-command.ts',
-      'goals/command.ts',
-      'goals/values.ts',
       'settings/command.ts',
       'settings/definitions.ts',
       'knowledge/command.ts',
@@ -984,7 +982,7 @@ test('without BRIDGE_CLIENT_SOCKET the client and norn schedule find the socket 
     await until(
       () =>
         second.log.includes(
-          `bridge-client: 没能打开 norn schedule、norn skill、norn message、norn task、norn goal、norn setting、norn call 和 norn knowledge 用的 socket ${long}：`,
+          `bridge-client: 没能打开 norn schedule、norn skill、norn message、norn task、norn setting、norn call 和 norn knowledge 用的 socket ${long}：`,
         ),
       'the second client logs why it has no socket',
     );

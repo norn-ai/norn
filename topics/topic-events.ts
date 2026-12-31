@@ -85,7 +85,7 @@ export class TopicEvents {
         return this.#stuck(t, event);
       case 'turn.ended': {
         topics.inputsTaken(t, event.inputs);
-        const outcome = topics.turnEnded(t, event);
+        topics.turnEnded(t, event);
         await this.#replies.ended(t, event);
         // A COT whose message this turn did not take stays open for the turn that takes it, so that the message gets no second one.
         const waiting = topics.cotInput(t);
@@ -97,38 +97,36 @@ export class TopicEvents {
         if (!event.error && event.reason === 'completed' && !event.interrupted && t.pluginErrorNotices) {
           topics.update(t, { pluginErrorNotices: undefined });
         }
-        if (automatic && event.error) {
-          const { category, message } = event.error;
-          const key = createHash('sha256')
-            .update(JSON.stringify([category, message]))
-            .digest('hex');
+        const pluginError =
+          event.error && event.inputs.some((id) => id.startsWith('plugin:'))
+            ? createHash('sha256')
+                .update(JSON.stringify([event.error.category, event.error.message]))
+                .digest('hex')
+            : undefined;
+        const remember = () => {
           const earlier = t.pluginErrorNotices ?? [];
-          if (!earlier.includes(key)) {
+          if (pluginError && !earlier.includes(pluginError))
+            topics.update(t, { pluginErrorNotices: [...earlier, pluginError] });
+        };
+        if (automatic && event.error && pluginError) {
+          const { category, message } = event.error;
+          if (!t.pluginErrorNotices?.includes(pluginError)) {
             const reason = topics.chats.of(t)?.chatType === 'p2p' ? message : errorCategory(category);
             if (await topics.notify(t, `这一轮未完成，原因是${reason}。`)) {
-              topics.update(t, { pluginErrorNotices: [...earlier, key] });
+              remember();
             }
           }
         }
-        // A person who joined this turn still needs an answer. Count it as
-        // the retry notice too, so the next automatic attempt stays quiet.
-        if (outcome?.retrying && event.error && (message || t.lastRetryError !== event.error.id)) {
-          const reason =
-            topics.chats.of(t)?.chatType === 'p2p' ? event.error.message : errorCategory(event.error.category);
-          const sent = await topics.notify(t, `自动跟进未完成，稍后会重试。原因是${reason}。`);
-          if (sent) topics.update(t, { lastRetryError: event.error.id });
-        }
         if (this.#store.residents.has(t.id))
           await topics.residentSessions.turnEnded(t, event.inputs, event.unconfirmed);
-        else if (outcome?.retrying) return;
         else if (message && event.unconfirmed) await topics.notify(t, 'Agent 已结束本轮处理，无法确认是否完成。');
         else if (message && event.reason === 'cancelled') {
           if (!event.interrupted) await topics.notify(t, '这一轮已取消。');
         } else if (message && !event.replied && !reported && !event.interrupted && !topics.draftsWaiting(t, message)) {
           // A handoff or another input may already be continuing the work when the thread reads this event.
           const state = await this.#sessionOf(event.session);
-          if (state?.status === 'idle' && !state.queued.length)
-            await topics.notify(
+          if (state?.status === 'idle' && !state.queued.length) {
+            const sent = await topics.notify(
               t,
               event.error
                 ? topics.chats.of(t)?.chatType === 'p2p'
@@ -136,6 +134,8 @@ export class TopicEvents {
                   : `这一轮因${errorCategory(event.error.category)}结束，没有回复。可以在话题里重发。`
                 : '这一轮没有最终回复。你可以在话题里追问处理结果。',
             );
+            if (sent) remember();
+          }
         }
         return;
       }

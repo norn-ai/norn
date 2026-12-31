@@ -99,7 +99,7 @@ JS
 
 ## 命令和 HTTP 请求怎样到达插件
 
-`norn --help` 列出已安装插件的命令并标出已停用的命令，控制面不可达时只显示内置命令。机器上的命令入口遇到插件命令时，统一转发名称和原始 `argv`。例如 `norn count-topics --json` 交给 `command` 的是 `name: 'count-topics'` 和 `argv: ['--json']`。空参数、重复选项、空格、顺序和 `--选项=值` 的写法都保留。机器只负责按现有方式定位 Agent，身份单独传递。命令入口和机器客户端都不维护插件名称或子命令清单。引入通用转发时升级一次机器协议，以后加名称、子命令、参数或返回字段都不升版本。
+`norn --help` 列出已安装插件的命令并标出已停用的命令，控制面不可达时只显示内置命令。机器上的命令入口遇到插件命令时，统一转发名称和原始 `argv`。例如 `norn count-topics --json` 交给 `command` 的是 `name: 'count-topics'` 和 `argv: ['--json']`。空参数、重复选项、空格、顺序和 `--选项=值` 的写法都保留。机器按现有方式定位 Agent，支持 `--agent 值` 和 `--agent=值`，身份单独传递。命令入口和机器客户端都不维护插件名称或子命令清单。引入通用转发时升级一次机器协议，以后加名称、子命令、参数或返回字段都不升版本。
 
 插件返回 `{exitCode: 0, text, result}`，普通输出用 `text`，`--json` 用完整的 `result`。插件命令的附注写到标准错误，标准输出仍是完整结果。失败返回 `{exitCode, text}`，拒绝或运行错误用 1，用法错误用 2。只有帮助请求允许没有会话，这时 `caller` 为 `null`。插件应只返回用法，不能把帮助请求视作所有者授权。身份由 norn 判定，不能用参数里的话题 ID 声明自己的权限。
 
@@ -137,7 +137,7 @@ HTTP 前缀的 `auth` 设为 `bearer` 时只接受访问密钥，`authorized` �
 
 ## 交给会话的输入
 
-用 `actions.send` 传 `{id, text}` 和一个目标。指定 `session` 只交给这一个会话，`topicId` 交给话题当前的会话，`bindingId` 使用聊天配置的会话，必要时启动它。关闭的话题不会被重新打开。norn 在接收时检查目标、可见范围和交付条件，和写入收件箱一起完成。插件输入不算所有者发言。
+用 `actions.send` 传 `{id, text}` 和一个目标。指定 `session` 只交给这一个会话，`topicId` 交给话题当前的会话，`bindingId` 使用聊天配置的会话，必要时启动它。关闭的话题不会被重新打开。norn 在接收时检查目标、可见范围和交付条件，和写入收件箱一起完成。插件输入不算所有者发言。只有插件输入的一轮失败时，同一个错误在成功之前只通知一次。有人参与的一轮照常说明，后续自动重试也计入这次通知。
 
 - `onlyWhenIdle: true` 要求机器可达、会话空闲、无交接、审批或其他输入在等。空闲退出后能恢复的会话也算空闲。不满足就立即拒绝，不排队。何时再试由插件决定。
 - `ownerOnly: true` 要求回复只到所有者。norn 追溯所有回复路径，无法确认也拒绝。排队期间权限变化，在交给 Agent 前重新核对，不再符合的撤回。
@@ -156,7 +156,7 @@ HTTP 前缀的 `auth` 设为 `bearer` 时只接受访问密钥，`authorized` �
 
 ## 新增功能时要改哪些文件
 
-以新增 `norn goal` 的提交 `3e6d720` 为例，通用接口可用后，以下七处都无需随这个命令再改。[换版测试](../plugin-host/install-test.ts)保持同一台机器的客户端在线，只换插件包，给清单增加一个命令和一项设置。原客户端能执行新命令并读到修改后的设置。norn 的代码和协议版本保持不变。
+插件增加命令时，以下七处都无需修改。[换版测试](../plugin-host/install-test.ts)保持同一台机器的客户端在线，只换插件包，给清单增加一个命令和一项设置。原客户端能执行新命令并读到修改后的设置。norn 的代码和协议版本保持不变。
 
 | 原来要改的模块 | 已有的通用接口 |
 | --- | --- |
@@ -172,27 +172,9 @@ HTTP 前缀的 `auth` 设为 `bearer` 时只接受访问密钥，`authorized` �
 
 ### 1. 跨话题的任务
 
-目前 `goal` 和 `/api/goals` 仍由内置模块提供。整体迁移后，插件登记命令 `goal` 和只接受访问密钥的 HTTP 前缀 `goals`。沿用 [norn goal](goals.md) 和 [GET /api/goals 及其写接口](api.md#跨话题的任务) 的字段、状态码和路径，包含 `todos/done` 的条件更新和 409。插件自己的库记录任务、待办、负责关系、操作历史和变化。新增待办字段、调整时间或新增命令只改插件。norn 不发布任务变化事件。
+安装这个插件后，用 `norn goal --help` 查看命令，网页经 `/api/goals` 读写。清单登记 `goal`、只接受访问密钥的 `goals` 前缀和跟进选项。插件按调用方判断权限，在自己的数据库保存归属、待办、链接和历史。修改记录的字段、命令和提醒间隔只需更换插件包。
 
-| 现有依赖 | 插件怎样完成原来的工作 |
-| --- | --- |
-| `command.ts` 的 socket、`sender`、`locate` 和输出，`agent-goals.ts` 的 `Commands` | 清单和 `command` 收到原始参数及可信调用方。解析、帮助、权限规则和显示文字都在插件内。 |
-| `topicOf`、`askOf`、`originTopic`、`inDirectChat` | 用 `caller.kind`、`session`、`topicId` 和 `inDirectChat`。后台只能操作来源话题所属的任务，独立运行按实际绑定判断。 |
-| `turnSender`、`actingMember`、`ownerTurn`、`retryOwner` | 用同名调用方事实。指定或取消负责要求本人在单聊话题明确发言且回复私密。待确认时提示稍后重试，写入时在插件事务里核对待办和任务。 |
-| `privateOutput`、`replyFollowers`、`topicOfConsumer` 和后台链查询 | norn 给出 `privateOutput`。插件据此隐藏其他话题待办和单聊信息，交付私密输入还须用 `ownerOnly`。 |
-| `find`、`chats.of`、`residentSessions.holds`、`topicsOf`、`current`、`directBindings`、`hasResident` | 用 `api` 读 `GET /api/bindings` 和 `GET /api/topics/places`，用 `bindingId` 联系两项结果，读取应用、聊天类型、启用状态、创建时间和常驻会话标记。插件按原规则计算归属，区分实际作决定的会话与来源话题。 |
-| `TopicViews.activity`、`recentMessages`、`places` 和 `FeishuLinks.cached` | `GET /api/topics/activity` 返回近期话题和消息，`GET /api/topics/places` 批量取缓存位置、链接和最后一条消息。插件合入任务名称和会话标签。 |
-| `ApiPending.list` 和待确认项的后台追溯 | `GET /api/pending` 保留 `items` 和 `missing`，动作结果为每项补充能确定的来源 `topicId`。插件读取时合并，决定仍走原接口。 |
-| `AgentTasks.hooks.opened`、`endNote` | `topic.opened` 携带开话题的一方，覆盖 `open` 和带聊天的 `ask`。插件按派出方当时的归属继承。`note`（`when: "command"`）在 `task end` 成功时附上可见的未完成项。 |
-| `Topics.onActivity`、`finalReply`、`isSilentReply` | `message.received` 取所有者原话，`turn.ended` 取最终回复及截断标志，完整静默回复不计变化。`topic.closed` 取消负责关系，重开不恢复。 |
-| `TaskRefs.onDelivered`、`holderOf` 和后台来源 | `ref.delivered` 带原链接、送达时间和来源话题，后台链接也能归入正确的话题。 |
-| `ready`、话题队列、`sessionOf`、在线检查、结束报告和待回复检查 | 插件定时核对归属，向负责话题用 `topicId`，向单聊常驻 Agent 用 `bindingId`，都以 `onlyWhenIdle` 和 `ownerOnly` 调用 `send`。 |
-| 会话的收件、回执查询和撤回 | 使用 `send` 返回的收件凭据和 `withdraw`。先在本地记录准备交的 ID，重启后按原 ID 和原文重发，核对接收时间，避免把未送达误算为已送达。 |
-| `failWake` 和 `onActivity` 同步返回的重试标记 | `turn.ended` 和 `input.failed` 驱动恢复变化和安排重试，主动停止不重试。一轮输入全部来自插件时，norn 在成功之前对相同错误只提示一次。有人参与时仍按原规则说明。 |
-| `store.ts`、`values.ts`、`wakes.ts` 的 SQLite、UUID、参数校验，`wake-text.ts`、`waiting-note.ts` 的单行格式和静默标记 | 在 `dataDir` 用 Node.js 的 SQLite 和 UUID，插件自己校验并编写文字，遵守现有的 `[[NORN_SILENT]]` 约定。`wake-times.ts` 只用本地数据。 |
-| 控制面接线、周期调用、设置和日志 | `PluginEntry` 启动插件自己的定时器，`stop` 清理。自动开关控制整个插件。若要保留单独暂停常驻 Agent 跟进的能力，由清单声明独立选项，经 `GET /api/settings` 读取。插件记录诊断，故障由宿主报告。 |
-
-整体迁移时先停止旧写入，从数据库副本导入任务记录到插件目录，核对条数和内容，再安装插件。保留旧表供回滚，不导入旧的提醒节奏。迁移期间命令和网页暂不可用。首次启用的时段和总览由插件决定。插件的命令说明随插件交付，部署时并入使用说明。
+插件用 `topic.opened` 继承派出方的归属，用 `topic.closed` 取消负责关系。它从 `message.received`、`ref.delivered` 和 `turn.ended` 收集活动，按需用 `api` 读位置、近期消息和待确认项。它在本地决定何时用 `send` 交付私密输入，凭 `turn.ended` 和 `input.failed` 确认结果，停用跟进时用 `withdraw` 撤回排队的输入。成功运行 `norn task end` 后，`note` 提示尚未完成的事项。
 
 ### 2. 一轮开始时附上待办
 

@@ -7,6 +7,8 @@ import { channel, type Actions, type Handlers } from './link.ts';
 export class PluginProcess {
   readonly child = fork(new URL('./runner.ts', import.meta.url), [], {
     execArgv: [],
+    // The link already serializes each frame as JSON. Send the string without a second round of escaping.
+    serialization: 'advanced',
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   readonly closed = new Promise<void>((resolve) => this.child.once('close', () => resolve()));

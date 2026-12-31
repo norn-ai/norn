@@ -534,3 +534,15 @@ test('a locked writer cannot stall state saves or let a command overtake committ
     ['first', 'second', 'unsaved'],
   );
 });
+
+test('a large JSON response keeps nested strings and Unicode intact across both IPC directions', async (t) => {
+  const f = fixture(t);
+  await f.open();
+  await f.host.install(pack('echo', echo, { http: [{ prefix: 'example', auth: 'bearer' }] }));
+  const request = {
+    method: 'POST',
+    path: '/api/example',
+    body: { items: Array.from({ length: 500 }, (_, id) => ({ id, text: '示例\n"引用" 📝'.repeat(25) })) },
+  };
+  assert.deepEqual(await f.host.http(request), { status: 201, body: request });
+});

@@ -150,6 +150,7 @@ test('one connected machine discovers a new command and setting by replacing onl
   assert.match((await cli('--help')).out, /echo-two/);
   const args = ['--agent', 'w1:p1', '--label=a b', '', '--again', '--again', '--json'];
   const result = await cli('echo-two', ...args);
+  assert.equal((await cli('echo-two', '--agent=w1:p1')).status, 0);
   assert.equal(result.status, 0, result.err);
   assert.match(result.err, /after echo-two/);
   assert.partialDeepStrictEqual(JSON.parse(result.out), {

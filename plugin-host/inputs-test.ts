@@ -149,3 +149,24 @@ test('an invalid withdrawal never cancels queued work', async (t) => {
   await assert.rejects(inputs.withdraw('sample', undefined as never));
   assert.deepEqual(await inputs.withdraw('sample', { inputs: ['one'] }), ['one']);
 });
+
+test('a mixed turn reports the error once and counts it for following automatic retries', async (t) => {
+  const { f, inputs, request } = await setup(t);
+  f.store.data.bindings[0].chatType = 'p2p';
+  const log = f.rt.log(f.m.id);
+  for (const id of ['first', 'again']) {
+    await inputs.send('sample', { ...request, id });
+    await f.settle();
+    if (id === 'first') {
+      await f.topics.sendMessage(f.deps.app('a'), f.store.data.bindings[0], f.t, {
+        messageId: 'person',
+        content: '继续',
+        sender: { id: 'owner', owner: true },
+      });
+      await f.settle();
+    }
+    log.endTurn('a1', log.turnInput('a1'), undefined, { error: { message: 'quota', category: 'quota' } });
+    await f.commit();
+    assert.equal(f.replies.length, 1);
+  }
+});

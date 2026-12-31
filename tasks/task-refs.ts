@@ -32,7 +32,6 @@ type Store = View<ReturnType<typeof taskRefsState>>;
 // The records of the links. Each change is saved, apart from forgetTopic, which the composition root saves with the removal of the topic.
 export class TaskRefs {
   onDelivering?: (ref: TaskRef & { deliveredAt: number }) => void;
-  onDelivered?: (ref: TaskRef) => void;
   #store: Store;
 
   constructor(store: Store) {
@@ -86,7 +85,6 @@ export class TaskRefs {
       this.onDelivering?.({ ...ref, deliveredAt: at });
     }
     this.#store.save();
-    for (const ref of refs) this.onDelivered?.(ref);
   }
 
   // Removes every link of the holders in gone, which no longer hold anything, such as background asks that ended.
