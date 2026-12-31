@@ -436,9 +436,10 @@ async function setPreload(name: string, on: boolean, env: NodeJS.ProcessEnv) {
     : `已把知识库「${name}」设为按需读取：之后启动的 Agent 会话不再在说明里带上它的条目，需要时用 norn knowledge search 查阅。`;
 }
 
-// The commands before which entry e must be read, as a line with prefix, and no line for an entry that has none.
-const commandLines = (e: Pick<KnowledgeEntry, 'commands'>, prefix = '') =>
-  e.commands.length ? [`${prefix}运行这些命令前要看：${e.commands.join('、')}`] : [];
+// The commands before which entry e must be read, as a line with prefix, and no line for an entry that has none. A control plane that is not
+// updated yet leaves them out of its answers.
+const commandLines = (e: Partial<Pick<KnowledgeEntry, 'commands'>>, prefix = '') =>
+  e.commands?.length ? [`${prefix}运行这些命令前要看：${e.commands.join('、')}`] : [];
 
 function formatEntryBrief(e: KnowledgeEntrySummary) {
   const status = e.status === 'superseded' ? ' · 已失效' : '';

@@ -1048,10 +1048,10 @@ Claude 配置了「只允许执行的命令」时，再加 `--tools Bash,Skill,R
 | --- | --- |
 | Claude | `--settings` 指向的设置文件里加 PreToolUse（工具 `Bash` 和 `Monitor`，后者在后台运行 shell 命令）和 SessionStart（只在压缩对话之后，`compact`）两个 hook。各处设置里的 hook 会合在一起运行。配置限制了命令时，限制命令的 hook 和它并列，任何一个拒绝都算拒绝。 |
 | Codex | 加两个 `-c`：`hooks.PreToolUse=[…]`（`Bash`）和 `hooks.SessionStart=[…]`（`compact`）。命令行里的 hook 和 `~/.codex/hooks.json`、`config.toml`、项目 `.codex/` 里的并列，不会替换它们（在 codex 0.180.0 上用它自己的 hook 清单核对过）。 |
-| Antigravity | 在工作目录写一个插件 `.agents/plugins/norn-before-command/`（`plugin.json` 和 `hooks.json`），并把路径加进仓库的 `info/exclude`。Antigravity 自己发现工作目录里的插件；用插件是为了不碰仓库自己的 `.agents/hooks.json`。先运行 `agy --version`，低于 1.5.30、5 秒内没有回答或者读不出版本时不写：更早的版本把没有意见的 hook 当成拒绝。下一次不带 hook 的启动会删掉这个插件。 |
+| Antigravity | 在工作目录写一个插件 `.agents/plugins/norn-before-command/`（`plugin.json` 和 `hooks.json`），并把路径加进仓库的 `info/exclude`。Antigravity 自己发现工作目录里的插件；用插件是为了不碰仓库自己的 `.agents/hooks.json`。先运行 `agy --version`，低于 1.5.30、5 秒内没有回答或者读不出版本时不写：更早的版本把没有意见的 hook 当成拒绝。下一次不带 hook 的启动会删掉这两个文件，插件目录和 `plugins` 目录空了才一起删；目录里没有这两个文件时什么都不动。 |
 
 - hook 的程序是 `runtimes/herdr/before-command.sh`，启动时安装到 `~/.local/share/herdr-bridge/hooks/`。它把事件用 `curl` 发给本机客户端的 socket，把回答原样交给 Agent，没有回答就什么都不说（对 Antigravity 是空对象 `{}`）。
-- 它和限制命令的 hook 相反，出任何错都放行：不管发生什么都以 0 退出，不输出错误，自己最多等 5 秒，Agent 给它的时限是 10 秒。程序被删掉时，启动参数里的 `|| true` 让它同样算没有意见。安装不了时，Agent 不带 hook 照常启动。
+- 它和限制命令的 hook 相反，出任何错都放行：不管发生什么都以 0 退出，不输出错误，自己最多等 5 秒，Agent 给它的时限是 10 秒。程序被删掉时，hook 命令末尾的 `|| true`（Antigravity 是 `|| echo '{}'`）让它同样算没有意见。安装不了，或者 Claude 带着它的设置文件写不进去时，Agent 不带它照常启动；限制命令的 hook 仍然带着，它写不进去时启动照样失败。
 - 共用的工作目录里，使用者自己打开的 Antigravity 也会读到这个插件。它不在 Herdr 里时 hook 直接结束；在 Herdr 里但不属于任何会话时，控制面不认识它，一样放行。
 
 #### 项目说明和多仓库说明

@@ -7,7 +7,8 @@ import type { KnowledgeEntry, KnowledgeStore } from './knowledge.ts';
 // Hands an agent the entries that it has to read before it runs a command. An entry names such commands (see commandsOf in knowledge.ts).
 // The clients of the machines watch for them (see machines/command-watch.ts): they take the list of watched(), match it where the
 // agent runs, and ask here only once a command matches, with the IDs of the entries and never with the command. The answer is what the agent
-// reads instead of running the command, or nothing, and then the command runs.
+// reads instead of running the command, or nothing, and then the command runs. Only a second request, that the agent gets this answer, counts
+// the entries as read: a client that waited too long for the answer has let the command run.
 //
 // An agent that has read an entry is not stopped for it again for repeatMs, so that running the command once more is all it takes. It
 // counts as not having read it once the entry changed or the agent works in another context, a new conversation or one that was
@@ -39,32 +40,41 @@ export class BeforeCommand {
     return this.#deps.isOn() ? this.#deps.knowledge.watchedCommands() : null;
   }
 
-  // Registers the question of a machine whose agent is about to run a command that matches. No norn command asks it: the client of the
-  // machine does, for the agent (see ControlApi.beforeCommand).
+  // Registers the two requests of a machine whose agent is about to run a command that matches. No norn command sends them: the client of the
+  // machine does, for the agent (see ControlApi.beforeCommand and commandStopped).
   register(commands: Commands) {
     commands.register('hooks', 'before', {
       needs: 'session',
       words: '运行命令前的检查',
-      run: async (caller, body) => ({ stop: await this.#stop(caller, body) }),
+      run: async (caller, body) => {
+        const entries = await this.#unread(caller, body);
+        return { stop: entries.length ? stopText(entries) : null };
+      },
+    });
+    commands.register('hooks', 'stopped', {
+      needs: 'session',
+      words: '运行命令前的检查',
+      run: async (caller, body) => ({ recorded: (await this.#unread(caller, body, { given: true })).length > 0 }),
     });
   }
 
-  async #stop(caller: CallerOf<'session'>, body: Record<string, unknown>): Promise<string | null> {
+  // The entries among those of body that the agent of caller has to read and has not. Once it is given them, they count as read from now on,
+  // and of two requests at the same time only the first finds them.
+  async #unread(caller: CallerOf<'session'>, body: Record<string, unknown>, { given = false } = {}) {
     const { knowledge, agents, stops, isOn, now } = this.#deps;
-    if (!isOn()) return null;
+    if (!isOn()) return [];
     if (!Array.isArray(body.entries) || body.entries.length > 200) throw Error('条目列表无效');
     const reader = { session: caller.session, context: text(body.context, 300) };
     const { actor, bases } = await agents.reach(caller);
     const at = now();
-    const unread = knowledge
+    const entries = knowledge
       .commandEntries(
         body.entries.map(String),
         bases.map((b) => b.name),
       )
       .filter((entry) => !stops.has(entry, reader, at - repeatMs));
-    if (!unread.length) return null;
-    for (const entry of unread) stops.add(entry, reader, actor, at);
-    return stopText(unread);
+    if (given) for (const entry of entries) stops.add(entry, reader, actor, at);
+    return entries;
   }
 
   // The stops for the console, newest first; entryId and limit of params narrow them.

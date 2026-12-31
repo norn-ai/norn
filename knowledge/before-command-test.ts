@@ -19,6 +19,7 @@ import type { Machine } from '../machines/contracts.ts';
 const owner: KnowledgeActor = { kind: 'owner' };
 const machine: Machine = { id: 'm1', name: 'worker-a', enabled: true };
 const hour = 3600_000;
+type Agent = { process?: string; context?: string };
 
 // The agents p1 and p2 of two topics in a project that mounts 发布 and 排障 but not 别的团队; clock.now is the time.
 function fixture(t: test.TestContext) {
@@ -71,6 +72,12 @@ function fixture(t: test.TestContext) {
     return { before, commands };
   };
   let now = wired();
+  const request = (op: string, entries: string[], { process = 'p1', context = 'conversation-1' }: Agent = {}) =>
+    now.commands.run(machine, 'hooks', op, { entries, context }, { process }) as Promise<any>;
+  const before = async (entries: string[], agent?: Agent): Promise<string | null> =>
+    (await request('before', entries, agent)).stop;
+  const stopped = async (entries: string[], agent?: Agent): Promise<boolean> =>
+    (await request('stopped', entries, agent)).recorded;
   t.after(() => {
     stops.close();
     ks.close();
@@ -81,10 +88,13 @@ function fixture(t: test.TestContext) {
     clock,
     setting,
     watched: () => now.before.watched(),
-    // What the agent in process reads instead of running a command that matches entries, null when the command runs.
-    ask: async (entries: string[], { process = 'p1', context = 'conversation-1' } = {}) => {
-      const answer = await now.commands.run(machine, 'hooks', 'before', { entries, context }, { process });
-      return (answer as { stop: string | null }).stop;
+    before,
+    stopped,
+    // What the agent in process reads instead of running a command that matches entries, null when the command runs: the two requests of
+    // the client in a row (see CommandWatch.answer).
+    ask: async (entries: string[], agent?: Agent) => {
+      const stop = await before(entries, agent);
+      return stop !== null && (await stopped(entries, agent)) ? stop : null;
     },
     // Bridge starts anew on the same database.
     restart: () => {
@@ -123,6 +133,33 @@ test('a matching command is stopped with the title, the ID and the body of the e
   assert.match(stop!, /改好再运行/);
   assert.match(stop!, /原样再运行一次/);
   assert.equal(await f.ask([id]), null);
+});
+
+test('an entry counts as read only once the machine says that the agent got it: asking alone records nothing and stops the next command too', async (t) => {
+  const f = fixture(t);
+  const { id } = f.add('合并发布');
+  assert.ok(await f.before([id]));
+  assert.ok(await f.before([id]));
+  assert.deepEqual(f.recorded(), []);
+
+  // Of two commands that an agent runs at once, both asked about before either was stopped, only the first is.
+  assert.deepEqual(await Promise.all([f.stopped([id]), f.stopped([id])]), [true, false]);
+  assert.equal(f.recorded().length, 1);
+  assert.equal(await f.before([id]), null);
+});
+
+test('an agent is not given an entry any more that went, or once the setting is off, between the two requests of its machine', async (t) => {
+  const f = fixture(t);
+  const { id } = f.add('合并发布');
+  assert.ok(await f.before([id]));
+  f.setting.on = false;
+  assert.equal(await f.stopped([id]), false);
+  f.setting.on = true;
+  f.ks.supersedeEntry(id, { reason: '不对了' }, owner);
+  assert.equal(await f.stopped([id]), false);
+  const theirs = f.add('别人的约定', { base: '别的团队' });
+  assert.equal(await f.stopped([theirs.id]), false);
+  assert.deepEqual(f.recorded(), []);
 });
 
 test('a command that matches several entries shows all of them at once, and later only one that the agent has not seen', async (t) => {

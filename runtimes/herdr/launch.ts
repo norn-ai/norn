@@ -272,16 +272,23 @@ export async function launchArgs(
         },
       ]
     : [];
-  const reporting = hook ? claudeHooks(hook) : undefined;
-  const hooks = { ...reporting, PreToolUse: [...guards, ...(reporting?.PreToolUse ?? [])] };
   const settings = {
     ...(model && { availableModels: [model] }),
     ...(commands.length && { permissions: { allow: commands.map((c) => `Bash(${c} *)`) } }),
-    ...(hooks.PreToolUse.length && { hooks }),
+    ...(guards.length && { hooks: { PreToolUse: guards } }),
   };
-  const settingsArgument = hooks.PreToolUse.length
-    ? await writeContentAddressed('settings', 'json', JSON.stringify(settings) + '\n')
-    : JSON.stringify(settings);
+  const writeSettings = (body: object) => writeContentAddressed('settings', 'json', JSON.stringify(body) + '\n');
+  const reporting = hook ? claudeHooks(hook) : undefined;
+  // Settings that cannot be written with the hook that reports the commands are taken without it, as when the hook cannot be installed. The
+  // hook that limits the commands is in both, and the start fails when it cannot be written.
+  const reportingSettings =
+    reporting &&
+    (await writeSettings({
+      ...settings,
+      hooks: { ...reporting, PreToolUse: [...guards, ...reporting.PreToolUse] },
+    }).catch(() => undefined));
+  const settingsArgument =
+    reportingSettings ?? (guards.length ? await writeSettings(settings) : model && JSON.stringify(settings));
   // Turning off the system-prompt snapshot ensures an edited prompt file reaches a resumed Claude session instead of replaying the
   // first start. Every Claude resume also passes it even when no prompt is set now, so clearing a project's prompt stops a resumed
   // session from replaying the old prompt that was recorded when it started; a new start without a prompt stays unchanged.
@@ -294,7 +301,7 @@ export async function launchArgs(
       permissionMode ?? 'default',
       ...(model ? ['--model', model] : []),
       ...(commands.length ? ['--tools', 'Bash,Skill,Read', '--strict-mcp-config'] : []),
-      ...(Object.keys(settings).length ? ['--settings', settingsArgument] : []),
+      ...(settingsArgument ? ['--settings', settingsArgument] : []),
       ...(promptFile ? ['--append-system-prompt-file', promptFile] : []),
       ...(promptFile || resumed ? ['--system-prompt-snapshot', 'off'] : []),
       ...(resumed ? ['--resume', session] : []),

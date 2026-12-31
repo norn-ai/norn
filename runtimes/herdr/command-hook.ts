@@ -20,9 +20,10 @@ const source = fileURLToPath(new URL('./before-command.sh', import.meta.url));
 const program = '.local/share/herdr-bridge/hooks/before-command.sh';
 
 // Installs the program of the hook where agents can run it, replacing what is there only when it differs, and resolves to the command that
-// runs it for an agent of kind. The command says nothing and succeeds when the program is gone. It finds the program from the home directory
-// of the agent, as the program finds the socket of the client, which keeps the command short: Codex takes it in its arguments, twice, and
-// the terminal that Herdr types those into keeps only so much of a line (see syncCodexPrompt in launch.ts), on macOS 1024 bytes (MAX_CANON).
+// runs it for an agent of kind. When the program is gone, the command succeeds and prints what the program does with nothing to say: an
+// empty object for Antigravity, nothing for the others. It finds the program from the home directory of the agent, as the program finds the
+// socket of the client, which keeps the command short: Codex takes it in its arguments, twice, and the terminal that Herdr types those into
+// keeps only so much of a line (see syncCodexPrompt in launch.ts), on macOS 1024 bytes (MAX_CANON).
 export async function installCommandHook(kind: Kind) {
   const body = await fs.promises.readFile(source);
   const file = path.join(os.homedir(), program);
@@ -30,7 +31,7 @@ export async function installCommandHook(kind: Kind) {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     replaceFile(file, body);
   }
-  return `sh ~/${program} ${kind} 2>/dev/null || true`;
+  return `sh ~/${program} ${kind} 2>/dev/null || ${kind === 'agy' ? "echo '{}'" : 'true'}`;
 }
 
 const running = (command: string) => [{ type: 'command', command, timeout }];
@@ -56,23 +57,34 @@ const pluginName = 'norn-before-command';
 // The first version of Antigravity that goes on with a command when a hook has nothing against it; one from before refuses the command.
 const minimumVersion = [1, 5, 30];
 
+// The files of the plugin, with command as its hook.
+const pluginFiles = (command: string) => ({
+  'plugin.json': { name: pluginName, description: 'Bridge: what to read before a shell command runs' },
+  'hooks.json': { [pluginName]: { PreToolUse: [{ matcher: 'run_command', hooks: running(command) }] } },
+});
+
 // Puts the hook with command into the plugin of directory real, or takes the plugin away without one.
 export async function syncAgyHook(git: Git, real: string, command: string | undefined, timeoutMs?: number) {
   const plugins = path.join(real, '.agents', 'plugins');
   const plugin = path.join(plugins, pluginName);
   if (command === undefined) {
-    if (!fs.existsSync(plugin)) return;
-    await fs.promises.rm(plugin, { recursive: true, force: true });
-    // The directory goes as well when it held nothing else, as when Bridge made it.
-    await fs.promises.rmdir(plugins).catch(() => {});
+    // Only the files of Bridge go, whatever else someone keeps there.
+    const removals = Object.keys(pluginFiles('')).map((name) =>
+      fs.promises.unlink(path.join(plugin, name)).then(
+        () => true,
+        () => false,
+      ),
+    );
+    // The directories go with the files when they hold nothing else, as when Bridge made them; rmdir refuses one that does.
+    if ((await Promise.all(removals)).includes(true))
+      await fs.promises
+        .rmdir(plugin)
+        .then(() => fs.promises.rmdir(plugins))
+        .catch(() => {});
     return;
   }
-  const files = {
-    'plugin.json': { name: pluginName, description: 'Bridge: what to read before a shell command runs' },
-    'hooks.json': { [pluginName]: { PreToolUse: [{ matcher: 'run_command', hooks: running(command) }] } },
-  };
   await fs.promises.mkdir(plugin, { recursive: true });
-  for (const [name, content] of Object.entries(files)) {
+  for (const [name, content] of Object.entries(pluginFiles(command))) {
     const file = path.join(plugin, name);
     const body = JSON.stringify(content, null, 2) + '\n';
     if ((await fs.promises.readFile(file, 'utf8').catch(() => null)) !== body) replaceFile(file, body);

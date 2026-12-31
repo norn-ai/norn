@@ -122,8 +122,9 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // its machine comes from the same release and lacks norn setting too. It connects as before and follows the running release from the hello,
 // which brings both. An older control plane answers the command with unknown_method.
 // Still 24: a client asks what commands the control plane watches (commandWatch) and, before an agent runs one that matches, what the agent
-// has to read first (beforeCommand). A client from before asks neither and gives its agents no hook, so their commands run as before.
-// An older control plane answers both with unknown_method, which the client takes for watching nothing.
+// has to read first (beforeCommand), and says when the agent gets it (commandStopped). A client from before sends none of them and gives
+// its agents no hook, so their commands run as before. An older control plane answers commandWatch with unknown_method, which the client
+// takes for watching nothing, so it never sends the others.
 export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
@@ -364,12 +365,15 @@ export type ControlApi = {
   // The commands that the control plane watches (see command-watch.ts), or null while it watches none.
   commandWatch: { params: {}; result: { watched: WatchedCommand[] | null } };
   // An agent of the machine is about to run a command that matches the watched ones with the IDs entries, in the conversation context: stop
-  // is what it reads instead of running it, or null when the command runs. The command itself is not among the params.
-  beforeCommand: {
-    params: { caller: Identity; entries: string[]; context: string };
-    result: { stop: string | null };
-  };
+  // is what it has to read instead of running it, or null when the command runs. Nothing is recorded, since the client may have let the
+  // command run before the answer comes.
+  beforeCommand: { params: MatchedCommand; result: { stop: string | null } };
+  // The client is about to give the agent the stop that beforeCommand answered to the same params, which counts as read from then on. Without
+  // recorded, there is nothing left to read, as after another command that the agent ran at the same time, and the command runs.
+  commandStopped: { params: MatchedCommand; result: { recorded: boolean } };
 };
+// What the control plane gets of a command of an agent that matches (see command-watch.ts), and never the command itself.
+type MatchedCommand = { caller: Identity; entries: string[]; context: string };
 // The other side of a link (see link).
 export type Peer<Theirs extends Api> = {
   call<K extends keyof Theirs & string>(

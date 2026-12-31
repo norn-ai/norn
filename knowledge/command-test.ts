@@ -26,7 +26,8 @@ function capture() {
   };
 }
 
-async function cliFixture() {
+// answered makes what the control plane says of an answer.
+async function cliFixture({ answered = (answer: unknown) => answer } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'norn-kb-cli-'));
   const sock = path.join(dir, 'client.sock');
   const store = new Store(dir);
@@ -114,7 +115,7 @@ async function cliFixture() {
   const peer: Peer<ControlApi> = {
     call: (async (method: string, params: import('../machines/link.ts').CommandEnvelope) => {
       assert.equal(method, 'knowledge');
-      return commands.run(machine, 'knowledge', params.op, params.body, params.caller);
+      return answered(await commands.run(machine, 'knowledge', params.op, params.body, params.caller));
     }) as Peer<ControlApi>['call'],
   };
 
@@ -616,6 +617,26 @@ test('add and update write the commands before which an entry must be read, and 
     const joined = await add('--command', 'deployctl login && deployctl release');
     assert.equal(joined.code, 1);
     assert.match(joined.err, /每条命令分开写/);
+  } finally {
+    await f.close();
+  }
+});
+
+test('entries of a control plane that does not know commands yet are shown as entries without any', async () => {
+  const f = await cliFixture({
+    answered: (answer) => JSON.parse(JSON.stringify(answer, (key, value) => (key === 'commands' ? undefined : value))),
+  });
+  const { id } = f.ks.addEntry(
+    { base: '研发库', title: '发布顺序', summary: '一次发完', body: '。', kind: 'fact', confidence: 'confirmed' },
+    { kind: 'owner' },
+  );
+  try {
+    for (const args of [['read', id], ['search', '发布顺序'], ['list']]) {
+      const h = capture();
+      const code = await main([...args, '--agent', 'pane-1'], { env: f.env, stdout: h.stdout, stderr: h.stderr });
+      assert.deepEqual([code, h.err()], [0, ''], args[0]);
+      assert.match(h.out(), /发布顺序/);
+    }
   } finally {
     await f.close();
   }

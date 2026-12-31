@@ -95,7 +95,9 @@ async function client(t: test.TestContext) {
   const f = { socket, stop: '先看「合并发布」："一次" 发完\n不要逐个机房', found: [] as NodeJS.ProcessEnv[] };
   const peer = {
     call: async (method: string) =>
-      method === 'commandWatch' ? { watched: [{ id: 'e1', words: ['deployctl', 'release'] }] } : { stop: f.stop },
+      method === 'commandWatch'
+        ? { watched: [{ id: 'e1', words: ['deployctl', 'release'] }] }
+        : { stop: f.stop, recorded: true },
   } as unknown as Peer<ControlApi>;
   const watch = new CommandWatch({ peer: () => peer });
   await watch.refresh();
@@ -185,8 +187,7 @@ test('the hook lets every command run without a word when it cannot reach the cl
       assert.deepEqual(await runHook(kind, input, env), passed, kind + JSON.stringify(env));
     const command = await hookOf(kind);
     fs.rmSync(path.join(home, '.local/share/herdr-bridge/hooks/before-command.sh'));
-    const { code, out, err } = await runHook(kind, input, { BRIDGE_CLIENT_SOCKET: f.socket }, command);
-    assert.deepEqual([code, out, err], [0, '', '']);
+    assert.deepEqual(await runHook(kind, input, { BRIDGE_CLIENT_SOCKET: f.socket }, command), passed, kind);
   }
 });
 

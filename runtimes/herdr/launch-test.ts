@@ -954,6 +954,23 @@ test('Antigravity gets the hook as a plugin of its working directory, which git 
   assert.deepEqual([fs.existsSync(theirs), fs.existsSync(agyPlugin(tree))], [true, false]);
 });
 
+test('taking the plugin of Bridge away leaves every other file in its directory, and a directory that holds none of the plugin as it is', async () => {
+  fakeAgy('1.6.7\n');
+  const d = dir('hook-agy-foreign');
+  const plugin = agyPlugin(d);
+  // Whatever is there when Bridge has no plugin to take away stays, empty directories too.
+  fs.mkdirSync(plugin, { recursive: true });
+  await launch({ kind: 'agy', dir: d });
+  assert.deepEqual(fs.readdirSync(path.dirname(plugin)), [path.basename(plugin)]);
+
+  await launch({ kind: 'agy', dir: d, commandHook: true });
+  fs.mkdirSync(path.join(plugin, 'skills'));
+  fs.writeFileSync(path.join(plugin, 'skills', 'notes.md'), '自己的');
+  await launch({ kind: 'agy', dir: d });
+  assert.deepEqual(fs.readdirSync(plugin), ['skills']);
+  assert.equal(fs.readFileSync(path.join(plugin, 'skills', 'notes.md'), 'utf8'), '自己的');
+});
+
 test('an Antigravity whose version refuses commands that a hook has nothing against, or whose version is unknown, starts without the hook', async () => {
   for (const [name, version, status] of [
     ['old', '1.5.29\n', 0],
@@ -989,6 +1006,32 @@ test('an agent starts without the hook when it cannot be installed', async () =>
     assert.ok(!(await launch({ kind: 'codex', dir: d, commandHook: true })).some((a) => a.includes('hooks.')));
   } finally {
     fs.rmSync(hooks);
+  }
+});
+
+test('a Claude starts without the hook when its settings cannot be written, and one that is limited to some commands starts only with the hook that limits it', async () => {
+  const d = dir('hook-no-settings');
+  const files = path.join(home, '.local/share/herdr-bridge/settings');
+  const limited: Launch = { kind: 'claude', dir: d, allowedCommands: ['helper'] };
+  const withoutHook = await launch(limited);
+  const { base } = path.parse(withoutHook[withoutHook.indexOf('--settings') + 1]);
+  const whole = await launch({ ...limited, commandHook: true });
+  const wholeFile = whole[whole.indexOf('--settings') + 1];
+  fs.rmSync(files, { recursive: true });
+  try {
+    // Only the file with both hooks cannot be written.
+    fs.mkdirSync(wholeFile, { recursive: true });
+    assert.deepEqual(await launch({ ...limited, commandHook: true }), withoutHook);
+    assert.ok(fs.existsSync(path.join(files, base)));
+
+    fs.rmSync(files, { recursive: true });
+    fs.writeFileSync(files, 'a file where the settings would go');
+    const plain: Launch = { kind: 'claude', dir: d, model: 'sonnet' };
+    assert.deepEqual(await launch({ ...plain, commandHook: true }), await launch(plain));
+    await assert.rejects(launch({ ...limited, commandHook: true }));
+    await assert.rejects(launch(limited));
+  } finally {
+    fs.rmSync(files, { recursive: true });
   }
 });
 
