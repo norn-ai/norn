@@ -83,8 +83,6 @@ export type Topic = {
   messageIds: string[];
   // Session inputs from people still expecting a reply in the thread, including those joined to a running turn.
   awaitingReply?: string[];
-  // The session reuses this ID for consecutive identical upstream errors.
-  lastRetryError?: string;
   // Different failures can alternate before recovery. Keep fingerprints so diagnostics stay out of topic records.
   pluginErrorNotices?: string[];
   // Direct commands are submitted verbatim. Remember their message IDs until

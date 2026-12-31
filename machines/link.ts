@@ -100,14 +100,9 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // Older clients omit it and continue to follow norn. Older control planes ignore the flag.
 // Still 23: runtimeUpdateEnabled in hello reports local opt-in separately from support for status queries.
 // Older clients do not opt in. Older control planes ignore it and still ask the client to probe.
-// 24: clients forward norn goal as goals. A client of 23 rejects /goals/<op> on its socket, so it is refused
-// with 4002 and follows the running release via HTTP.
+// 24: a new command envelope required clients of 23 to update over HTTP after refusal with 4002.
 // Still 24: turn.ended can include the upstream error when there is no final reply. Older clients omit it
 // and older control planes ignore it. Both settle the same inputs as before.
-// Still 24: lead and unlead use the existing goals envelope. Older clients forward
-// any operation name. Their CLI lacks these commands and omits the new place details.
-// Still 24: session names use the same envelope, with a label operation and an optional label on join. Older CLIs
-// lack both and omit the names that places now carry.
 // Still 24: ownerChat and ownerMessage can include openChatId and topicGroup of the chat, and root and own of a message. They can carry
 // officialIds, which asks for those that the channel has to look up. An owner channel or a client from before ignores it and omits them.
 // Drafts to that chat or thread then go out through the channel as before, and the card of a reply to the owner's own message says that it
@@ -121,13 +116,11 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // Still 24: clients forward norn setting as settings. A client from before rejects /settings/<op> on its socket, but the norn command of
 // its machine comes from the same release and lacks norn setting too. It connects as before and follows the running release from the hello,
 // which brings both. An older control plane answers the command with unknown_method.
-// Still 24: done takes the convention by which an agent decides for the owner, in the same goals envelope. Older CLIs lack --convention and
-// do not say so of a todo that was decided like that.
 // Still 24: a client asks what commands the control plane watches (commandWatch) and, before an agent runs one that matches, whether the
 // agent has something to read first (checkCommand), and then for what that is (stopCommand). A client from before sends none of them and
 // gives its agents no hook, so their commands run as before. An older control plane answers commandWatch with unknown_method, which the client
 // takes for watching nothing, so it never sends the others.
-// 25: the plugins envelope carries arbitrary command names and argv. A client of 24 cannot forward it
+// 25: individual external command envelopes are removed. The plugins envelope carries arbitrary command names and argv. A client of 24 cannot forward it
 // and is refused with 4002. It can still follow the running release over HTTP. Additional package commands
 // and settings do not change this protocol.
 export const protocol = 25;
@@ -365,7 +358,6 @@ export type ControlApi = {
   tasks: { params: CommandEnvelope; result: unknown };
   services: { params: CommandEnvelope; result: unknown };
   plugins: { params: CommandEnvelope; result: unknown };
-  goals: { params: CommandEnvelope; result: unknown };
   settings: { params: CommandEnvelope; result: unknown };
   knowledge: { params: CommandEnvelope; result: unknown };
   // The commands that the control plane watches (see command-watch.ts), or null while it watches none.

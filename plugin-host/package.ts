@@ -8,22 +8,12 @@ const events = new Set([
   'topic.opened',
   'topic.closed',
   'message.received',
+  'message.recorded',
   'ref.delivered',
   'turn.ended',
   'input.failed',
 ]);
-const builtin = new Set([
-  'update',
-  'client',
-  'goal',
-  'task',
-  'message',
-  'schedule',
-  'skill',
-  'knowledge',
-  'call',
-  'setting',
-]);
+const builtin = new Set(['update', 'client', 'task', 'message', 'schedule', 'skill', 'knowledge', 'call', 'setting']);
 const reserved = new Set([
   'agent-configs',
   'apps',
@@ -31,7 +21,6 @@ const reserved = new Set([
   'bindings',
   'chats',
   'client',
-  'goals',
   'graph',
   'knowledge',
   'login',

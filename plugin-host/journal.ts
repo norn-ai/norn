@@ -28,6 +28,16 @@ export class PluginJournal {
       create table if not exists plugin_transfer(slot integer primary key, lastId text);
       create table if not exists plugin_skips(name text, cursor integer, error text, at integer);
     `);
+    // Existing keys have no timestamp. Give them a full retention window from this upgrade.
+    if (!this.db.prepare("select 1 from pragma_table_info('plugin_messages') where name='publishedAt'").get()) {
+      this.db.exec('alter table plugin_messages add column publishedAt integer');
+      this.db.prepare('update plugin_messages set publishedAt=? where body is null').run(Date.now());
+    }
+    this.db.exec('create index if not exists plugin_published on plugin_messages(publishedAt) where body is null');
+    this.pruneMessages(Date.now());
+  }
+  pruneMessages(now: number) {
+    this.db.prepare('delete from plugin_messages where body is null and publishedAt < ?').run(now - 7 * 86400000);
   }
 
   transaction<T>(run: () => T) {
@@ -70,8 +80,13 @@ export class PluginJournal {
     if (!Array.from(this.subscriptions.values()).some((types) => types.has(event.type))) return false;
     // A task can record a posted message before the same app sees its echo. Both paths claim the same key.
     const added = db
-      .prepare('insert or ignore into plugin_messages values(?,?,?)')
-      .run(event.appId, event.messageId, event.topicId ? null : JSON.stringify(event)).changes;
+      .prepare('insert or ignore into plugin_messages values(?,?,?,?)')
+      .run(
+        event.appId,
+        event.messageId,
+        event.topicId ? null : JSON.stringify(event),
+        event.topicId ? Date.now() : null,
+      ).changes;
     if (added && event.topicId) this.append(db, event);
     return !!added;
   }
@@ -81,11 +96,13 @@ export class PluginJournal {
       .all()
       .map((row) => JSON.parse(String(row.body)));
   }
-  publish(event: Receipt, topicId?: string) {
+  publish(event: Receipt, topicId?: string, now = Date.now()) {
     this.transaction(() => {
       const updated = this.db
-        .prepare('update plugin_messages set body=null where appId=? and messageId=? and body is not null')
-        .run(event.appId, event.messageId);
+        .prepare(
+          'update plugin_messages set body=null,publishedAt=? where appId=? and messageId=? and body is not null',
+        )
+        .run(now, event.appId, event.messageId);
       if (updated.changes) this.append(this.db, { ...event, topicId });
     });
   }

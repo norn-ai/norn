@@ -121,7 +121,6 @@ const commandKinds = [
   'skills',
   'messages',
   'tasks',
-  'goals',
   'plugins',
   'settings',
   'services',
@@ -474,7 +473,7 @@ const usage = `用法：
 
 每台运行 Agent 的机器上的 Bridge 客户端，一台机器一份，通常由该机器上的 systemd 用户服务启动。不带参数时，它读配置文件，
 连上控制面，并把自己登记为这台机器现在的客户端；运行期间按控制面的要求在这台机器上做事，并把 norn schedule、
-norn skill、norn message、norn task、norn goal、norn setting、norn call 和 norn knowledge 的请求转给控制面。
+norn skill、norn message、norn task、norn setting、norn call 和 norn knowledge 的请求转给控制面。
 
 同一台机器上，用同一份配置再启动一份客户端，会替换掉正在运行的那一份：被替换的那一份收到控制面的断开，退出且不再重连，
 这台机器会离线到替换它的那一份连上为止。在确认没有正在运行的客户端需要保留之前，不要在这台机器上再启动一份。
@@ -598,7 +597,7 @@ export async function main(argv: string[], env = process.env) {
     { answerHook: (...event) => commandWatch.answer(...event) },
   ).catch((e) =>
     log(
-      `没能打开 norn schedule、norn skill、norn message、norn task、norn goal、norn setting、norn call 和 norn knowledge 用的 socket ${socket}：${e.message}`,
+      `没能打开 norn schedule、norn skill、norn message、norn task、norn setting、norn call 和 norn knowledge 用的 socket ${socket}：${e.message}`,
     ),
   );
   peer = run(

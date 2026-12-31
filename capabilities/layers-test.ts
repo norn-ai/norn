@@ -9,7 +9,6 @@ import { parsers } from 'prettier/plugins/typescript';
 // releases compose them at entry. Every layer needs store primitives, so store sits at the bottom and may only
 // import itself and external dependencies. Even a runtime import would couple all its callers to a domain.
 const commands = new Set([
-  'goals/command.ts',
   'settings/command.ts',
   'knowledge/command.ts',
   'tasks/task-command.ts',
@@ -30,7 +29,7 @@ const layers = [
   ],
   ['sessions'],
   ['capabilities'],
-  ['topics', 'feishu', 'asks', 'schedules', 'messages', 'tasks', 'goals', 'knowledge', 'skill-platform', 'settings'],
+  ['topics', 'feishu', 'asks', 'schedules', 'messages', 'tasks', 'knowledge', 'skill-platform', 'settings'],
   [
     ...commands,
     'server',
@@ -221,7 +220,6 @@ test('storage, type imports, re-exports, side effects and dynamic imports obey t
 
 test('only registered machine commands may use local command interfaces', async () => {
   for (const file of [
-    'goals/command.ts',
     'settings/command.ts',
     'knowledge/command.ts',
     'tasks/task-command.ts',

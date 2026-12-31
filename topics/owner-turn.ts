@@ -4,7 +4,7 @@ import type { Caller } from '../capabilities/commands.ts';
 import type { Topic } from './contracts.ts';
 import type { Topics } from './topics.ts';
 
-// The one rule for what only the owner may have an agent do, such as making its topic lead a goal or changing a setting: the agent of a
+// The one rule for what only the owner may have an agent do, such as changing a setting: the agent of a
 // topic in the owner's direct chat, whose replies reach nobody else, in a turn that the owner themselves asked for. A background session,
 // a run of an automation task and a topic of a group are no such place, whoever is behind them.
 

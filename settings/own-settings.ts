@@ -28,15 +28,6 @@ export const ownSettings = [
     default: 'on',
   },
   {
-    // Read by GoalMonitor.
-    key: 'resident-goals',
-    name: '常驻 Agent 推进任务',
-    about:
-      '打开后，所有者单聊里的常驻 Agent 推进没有指定负责会话的任务。有新问题等所有者时优先叫醒，其他变化至少间隔 5 分钟，没有进展时逐次延长。每天 10:00 给它一次总览，10:00 到 22:00 之间首次启用时立即给。22:00 到次日 9:00 照常叫醒，提醒它只在有急事时通知所有者。关闭后不再叫醒它，指定了负责会话的任务照常。',
-    values: onOff,
-    default: 'off',
-  },
-  {
     // Read by BeforeCommand in knowledge/before-command.ts.
     key: 'knowledge-before-command',
     name: '运行命令前先看知识条目',

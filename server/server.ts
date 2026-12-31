@@ -3,11 +3,6 @@ import { pluginHost } from '../plugin-host/host.ts';
 import type { PluginRequest, PluginResponse } from '../plugin-host/api.ts';
 import { activityPage, topicPlaces } from './api-activity.ts';
 import { privateOutput, repliesPrivately } from '../tasks/upstream.ts';
-import { GoalMonitor } from '../goals/monitor.ts';
-import { ApiGoals } from './api-goals.ts';
-import { GoalStore, TodoChanged } from '../goals/store.ts';
-import { AgentGoals } from '../goals/agent-goals.ts';
-import { waitingNote } from '../goals/waiting-note.ts';
 import { RuntimeUpdates } from '../releases/runtime-updates.ts';
 import { runtimeReleases } from '../runtimes/index.ts';
 import { skillFiles } from '../capabilities/machine-files.ts';
@@ -388,7 +383,6 @@ const topics = new Topics(store.topics, {
     waiting: () => waiting.view(),
     findScheduleMessage: (bindingId, messageIds) => schedules.findSentMessage(bindingId, messageIds),
     appOfSession: (session) => schedules.appOf(session.labels) ?? asks.appOf(session),
-    turnNote: (topicId, said) => waitingNote(goalStore, topicId, said),
     topicLink: async (t) => (await feishuLinks.threadUrls([t])).get(t.id),
   }),
   chatBindings = new ChatBindings(store.feishu, {
@@ -514,22 +508,7 @@ const agentSchedules = new AgentSchedules(store.schedules, {
 const logWaits = (line: string) => store.log('等所有者处理的事', line, 'error');
 const ownerWaits = new OwnerWaits({ topicViews, asks, messages, agentSchedules, log: logWaits });
 const waiting = new Waiting({ waits: ownerWaits, topics, runs: schedules, apiRuns, asks });
-const goalStore = new GoalStore(
-  path.join(dir, 'tasks.db'),
-  Date.now,
-  (message) => store.log('任务', message, 'error'),
-  (session, input) => sessions.inputAcceptedAt(session, input),
-);
-const goalMonitor = new GoalMonitor(goalStore, {
-  topics,
-  asks,
-  refs: store.taskRefs,
-  residents: () => settings.isOn('resident-goals'),
-  log: (message) => store.log('负责会话', message, 'error'),
-});
-const agentGoals = new AgentGoals(goalStore, { topics, views: topicViews, asks, runs: schedules });
 const agentTasks = new AgentTasks(store.tasks, {
-  hooks: agentGoals,
   topics,
   adoption: topics.adoption,
   views: topicViews,
@@ -553,7 +532,6 @@ const apiPending = new ApiPending(store, {
   agentSchedules,
   asks,
 });
-const apiGoals = new ApiGoals(goalStore, { views: topicViews, links: feishuLinks, pending: apiPending, asks });
 async function state(): Promise<ConsoleState> {
   return {
     host: os.hostname(),
@@ -710,7 +688,6 @@ for (const module of [
   skills,
   agentKnowledge,
   beforeCommand,
-  agentGoals,
   new AgentSettings(settings, { topics, asks, runs: schedules }),
   serviceCalls,
 ])
@@ -753,7 +730,6 @@ const clients = new Clients(store.machines, {
     tasks: command('tasks'),
     services: command('services'),
     knowledge: command('knowledge'),
-    goals: command('goals'),
     plugins: command('plugins'),
     settings: command('settings'),
     commandWatch: (m) => ({ watched: m.enabled ? beforeCommand.watched() : null }),
@@ -878,10 +854,7 @@ const server = http.createServer(async (req, res) => {
     // check of cross-site requests and the login: a sender is no browser, and has neither an Origin of this site nor a session of the
     // console.
     if (p.startsWith(hookPrefix)) return await answerHook(req, res, p);
-    if (
-      (p === '/api/pending' || p === '/api/pending/decide' || p === '/api/goals' || p.startsWith('/api/goals/')) &&
-      !bearer(req)
-    )
+    if ((p === '/api/pending' || p === '/api/pending/decide' || plugins.route(p)?.auth === 'bearer') && !bearer(req))
       return json(res, 401, { error: '这个接口只接受访问密钥' });
     if (
       !['GET', 'HEAD'].includes(req.method!) &&
@@ -925,7 +898,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 function apiError(e: Error): PluginResponse {
-  return { status: e instanceof TodoChanged ? 409 : 400, body: { error: publicText(e.message).slice(0, 1200) } };
+  return { status: 400, body: { error: publicText(e.message).slice(0, 1200) } };
 }
 
 // Both transports share the same JSON routes and limits. Login, binary downloads and machine tokens
@@ -983,11 +956,8 @@ async function dispatch(
       ...(!['GET', 'HEAD'].includes(method) && { body: await read() }),
     });
   }
-  if (p === '/api/pending' || p === '/api/pending/decide' || p === '/api/goals' || p.startsWith('/api/goals/')) {
+  if (p === '/api/pending' || p === '/api/pending/decide') {
     if (!withKey) return reply(401, { error: '这个接口只接受访问密钥' });
-    if (p === '/api/goals' && method === 'GET') return reply(200, await apiGoals.list());
-    if (method === 'POST' && /^\/api\/goals\/(save|todos\/done|state|move|merge)$/.test(p))
-      return reply(200, await apiGoals.change(p.slice('/api/goals/'.length), await read()));
     if (p === '/api/pending' && method === 'GET') return reply(200, await apiPending.list());
     if (p === '/api/pending/decide' && method === 'POST') {
       const { status, body: answer } = await apiPending.decide(await read());
@@ -1341,9 +1311,11 @@ const runTicking = setInterval(() => {
   void apiRuns.tick();
   void asks.tick();
   void topics.tick();
-  void goalMonitor.tick();
 }, 10000);
-const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
+const sweeping = setInterval(() => {
+    plugins.journal.pruneMessages(Date.now());
+    return topics.lifecycle.sweep();
+  }, 24 * 3600000),
   firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);
 for (const a of store.data.apps)
   if (a.enabled)

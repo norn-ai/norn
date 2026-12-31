@@ -67,6 +67,14 @@ export type PluginEvent = { cursor: number; at: number } & (
       source?: 'agent' | 'bridge' | 'schedule';
     }
   | {
+      /** A topic input was recorded once, possibly later than routing or after a restart. */
+      type: 'message.recorded';
+      topicId: string;
+      messageId: string;
+      role: 'owner' | 'member' | 'agent' | 'bridge' | 'schedule';
+    }
+  | {
+      /** A background holder attributes the link to the original topic. */
       type: 'ref.delivered';
       topicId?: string;
       ref: {
@@ -82,6 +90,8 @@ export type PluginEvent = { cursor: number; at: number } & (
   | {
       type: 'turn.ended';
       session: string;
+      /** The kind belongs to the actual session. An ask can carry its original topic's ID. */
+      kind: PluginCaller['kind'];
       topicId?: string;
       inputs: string[];
       reason: 'completed' | 'cancelled' | 'unconfirmed';
@@ -93,6 +103,8 @@ export type PluginEvent = { cursor: number; at: number } & (
   | {
       type: 'input.failed';
       session: string;
+      /** The kind belongs to the actual session. An ask can carry its original topic's ID. */
+      kind: PluginCaller['kind'];
       topicId?: string;
       inputs: string[];
       reason: 'kind_unsupported' | 'exited' | 'closed' | 'start_failed' | 'not_delivered' | 'withdrawn';

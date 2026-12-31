@@ -226,7 +226,7 @@ Herdr 模块保留安装程序副本。Linux 用 `systemd-run --user` 启动独�
 
 #### 本机命令的 socket
 
-客户端还在本机打开一个 Unix socket（`~/.local/state/herdr-bridge/client.sock`，环境变量 `BRIDGE_CLIENT_SOCKET` 可以另外指定路径），接收这台机器上 `norn schedule`、`norn skill`、`norn message`、`norn task`、`norn goal`、`norn setting`、`norn call` 和 `norn knowledge` 的请求，经客户端连接转给 Bridge：命令不直接连 Bridge，只连本机的客户端。
+客户端还在本机打开一个 Unix socket（`~/.local/state/herdr-bridge/client.sock`，环境变量 `BRIDGE_CLIENT_SOCKET` 可以另外指定路径），接收这台机器上 `norn schedule`、`norn skill`、`norn message`、`norn task`、`norn setting`、`norn call` 和 `norn knowledge` 的请求，经客户端连接转给 Bridge：命令不直接连 Bridge，只连本机的客户端。
 
 socket 的创建：所在目录不存在时以权限 0700 创建，socket 本身权限 0600；客户端启动时先删除之前的客户端留下的文件；打不开时（例如路径超过 socket 路径的长度上限）只在日志里记一行，客户端照常连接 Bridge，只是这台机器上这些命令用不了。
 

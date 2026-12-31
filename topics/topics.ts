@@ -33,7 +33,7 @@ import { TopicEvents, failedLine } from './topic-events.ts';
 import { OutageNotices } from './outage-notices.ts';
 import { sessionOf } from './topic-detail.ts';
 import { taskWords } from './opened-topics.ts';
-import { recordedInput, readInput, type Message, type Inbound, type TopicFields } from './inbound.ts';
+import { type InputRole, recordedInput, readInput, type Message, type Inbound, type TopicFields } from './inbound.ts';
 import type { Store } from './storage.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { MachineAgents } from '../capabilities/machine-agents.ts';
@@ -233,10 +233,6 @@ export type TopicsDeps = Pick<
   // The app whose owners hear of the work of a session that no topic holds, by its labels and id: a run of a schedule, or an ask (see
   // OutageNotices); none for one whose work is nobody's in Feishu.
   appOfSession?: (session: { session: string; labels: Record<string, string> }) => string | undefined;
-  // What the agent of a topic is told besides the input that starts a turn, such as the todos of the owner that the topic is asked about;
-  // nothing when there is nothing to tell. said is the message of the owner when the input is one. What it returns goes to the agent alone
-  // (see note of SessionInput), and never into a turn for a member of the group.
-  turnNote?: (topicId: string, said?: string) => string | undefined;
   // The link that opens the thread of topic t in Feishu, or nothing when Feishu does not say where it is.
   topicLink: (t: Topic) => Promise<string | undefined>;
   now?: () => number;
@@ -245,29 +241,13 @@ export type TopicsDeps = Pick<
   wait?: (ms: number) => Promise<void>;
 };
 
-type TopicActivity =
-  | { kind: 'closed' }
-  | { kind: 'owner'; at: number; key: string }
-  | { kind: 'turn'; event: Extract<SessionEvent, { type: 'turn.ended' }> }
-  // Inputs that the agent will not answer (see FailureReason).
-  | { kind: 'failed'; inputs: string[] };
-
 // The topics of the bindings. The deps are kept as they are given, so that a test may replace one of them on the object it gave.
 export class Topics {
   // Stage facts before saving the record. A replayed message never reaches the insertion callback.
   onOpening?: (topic: Topic, source?: Message['source']) => void;
   onClosing?: (topic: Topic) => void;
-  onMessageRecorded?: (db: DatabaseSync, topic: Topic, msg: Message, at: number) => void;
+  onMessageRecorded?: (db: DatabaseSync, topic: Topic, msg: Message, at: number, role?: InputRole) => void;
   inputNote?: (topic: Topic, session: string, text: string, sender?: Message['sender']) => Promise<string | undefined>;
-
-  onActivity?: (topicId: string, event: TopicActivity) => void | { retrying: true };
-  #notifyActivity(t: Topic, event: TopicActivity) {
-    try {
-      return this.onActivity?.(t.id, event);
-    } catch (e) {
-      this.store.log('话题通知', t.id + ' ' + brief(e), 'error');
-    }
-  }
 
   readonly store: Store;
   readonly deps: TopicsDeps;
@@ -717,18 +697,14 @@ export class Topics {
     return true;
   }
 
-  // What the agent of open topic t is told besides input (see turnNote of TopicsDeps), which is message msg when it came as one: nothing
-  // unless input starts a turn that is for the owner, and nothing beside a command, which the agent takes only on its own.
+  // An annotation goes only to the agent starting the turn, never beside a slash command.
   async #noteFor(t: Topic, input: SessionInput, msg?: Message) {
-    if ((!this.deps.turnNote && !this.inputNote) || input.text.startsWith('/')) return undefined;
+    if (!this.inputNote || input.text.startsWith('/')) return undefined;
     const state = await this.sessionOf(t);
     if (!state || state.turn || state.status === 'working' || state.current.length || state.queued.length)
       return undefined;
     try {
-      const own =
-        this.openedByOwner(t) && msg?.sender?.owner !== false ? this.deps.turnNote?.(t.id, msg?.content) : undefined;
-      const note = await this.inputNote?.(t, state.session, msg?.content ?? input.text, msg?.sender);
-      return [own, note].filter(Boolean).join('\n') || undefined;
+      return await this.inputNote(t, state.session, msg?.content ?? input.text, msg?.sender);
     } catch (e) {
       // The input matters more than what goes with it.
       this.store.log('消息投递', `${agentNameOf(t)}：没有附上要告诉 Agent 的内容，${brief(e)}`, 'error');
@@ -1055,7 +1031,6 @@ export class Topics {
   // back to carry with their digest mark, under a new id, since the session has the old one: the session gets them at the next turn of its agent,
   // and a new session once it opens (see giveCarried). The messages that an adopted topic gave a session that closed wait again too.
   inputsFailed(t: Topic, inputs: string[], reason: FailureReason) {
-    this.#notifyActivity(t, { kind: 'failed', inputs });
     const unreached = reason === 'start_failed' || reason === 'closed';
     const back = unreached ? (t.handed ?? []).filter((x) => inputs.includes(x.id)) : [];
     this.#uncarry(t, inputs);
@@ -1506,8 +1481,7 @@ export class Topics {
   // for a turn that went on with an earlier one, whom that one was for, the latest member who talked when the topic has not recorded it. Only
   // a topic where a member talked records its turns, and only those that the runtime names.
   turnEnded(t: Topic, event: Extract<SessionEvent, { type: 'turn.ended' }>) {
-    const outcome = this.#notifyActivity(t, { kind: 'turn', event });
-    if (!t.memberMessages?.length || event.turnId === undefined) return outcome;
+    if (!t.memberMessages?.length || event.turnId === undefined) return;
     let member = this.#memberAmong(t, event.inputs);
     if (!member && event.continuesTurnId !== undefined) {
       const earlier = t.turns?.find((x) => x.id === event.continuesTurnId);
@@ -1519,7 +1493,6 @@ export class Topics {
       -20,
     );
     this.store.save();
-    return outcome;
   }
 
   // A message of a kind that Bridge cannot forward gets a notice in its thread, which opens no topic. Never rejects.
@@ -1562,10 +1535,9 @@ export class Topics {
       if (this.deps.tasks.state(task) !== 'open') this.deps.tasks.reopen(task, 'the owner wrote again');
       this.store.links.takeReport(t.id);
       const body = recordedInput(t.id, msg);
-      const input = this.deps.tasks.addInput(task, body, 'feishu:' + msg.messageId, (db, at) =>
-        this.onMessageRecorded?.(db, t, msg, at),
+      this.deps.tasks.addInput(task, body, 'feishu:' + msg.messageId, (db, at) =>
+        this.onMessageRecorded?.(db, t, msg, at, body.source?.role),
       );
-      if (body.source?.role === 'owner') this.#notifyActivity(t, { kind: 'owner', at: input.at, key: msg.messageId });
     } catch (e) {
       this.store.log('话题任务', `${agentNameOf(t)}：未能记录消息，${brief(e)}`, 'error');
     }
@@ -1599,7 +1571,6 @@ export class Topics {
     Object.assign(t, fields);
     if (closes) this.onClosing?.(t);
     this.store.save();
-    if (fields.state === 'closed' || fields.going) this.#notifyActivity(t, { kind: 'closed' });
   }
 
   // Posts text as a notice where the messages of topic t go (see post), and resolves to the id of the message, or to nothing when it did
