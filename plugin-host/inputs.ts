@@ -5,13 +5,20 @@ import type { Asks } from '../asks/asks.ts';
 import type { Sessions } from '../sessions/sessions.ts';
 import type { SessionCaller } from '../sessions/session-types.ts';
 import { repliesPrivately } from '../tasks/upstream.ts';
-import type { PluginInput, SendResult, Plugin } from './api.ts';
+import type { PluginCaller, PluginInput, SendResult, Plugin } from './api.ts';
 import { inputPrefix, type PluginJournal } from './journal.ts';
 
 type Dependencies = { topics: Topics; asks: Asks; sessions: Sessions };
 type Refusal = Extract<SendResult, { code: string }>;
 const refused = (code: Refusal['code'], error: string): Refusal => ({ code, error });
 const valid = (id: unknown) => typeof id === 'string' && !!id.trim() && !id.includes('\0');
+
+// A holder can disappear before the last input fails. Its session labels still identify the producer.
+export function sessionKind({ topics, asks }: Dependencies, caller: SessionCaller): PluginCaller['kind'] {
+  if (asks.holds(caller)) return 'ask';
+  if (topics.holds(caller)) return 'topic';
+  return caller.labels.plugin === 'schedule' ? 'schedule' : 'run';
+}
 
 export class PluginInputs {
   #deps: Dependencies;
@@ -33,7 +40,13 @@ export class PluginInputs {
       const { inputs } = event;
       for (const id of inputs)
         if (id.startsWith('plugin:')) db.prepare('update plugin_inputs set pending=0 where id=?').run(id);
-      const common = { session: caller.session, topicId: this.#origin(caller), inputs, at };
+      const common = {
+        session: caller.session,
+        kind: sessionKind(deps, caller),
+        topicId: this.#origin(caller),
+        inputs,
+        at,
+      };
       if (event.type === 'failed') journal.append(db, { ...common, type: 'input.failed', reason: event.reason });
       else
         journal.append(db, {
@@ -50,7 +63,9 @@ export class PluginInputs {
   #origin(caller: SessionCaller) {
     const { topics, asks } = this.#deps;
     const ask = asks.askOf(caller);
-    return ask ? asks.originTopic(ask)?.id : topics.topicOf(caller)?.id;
+    if (ask) return asks.originTopic(ask)?.id;
+    const topic = topics.topicOf(caller);
+    return topic?.session === caller.session ? topic.id : undefined;
   }
 
   async send(name: string, input: PluginInput): Promise<SendResult> {

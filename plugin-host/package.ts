@@ -8,6 +8,7 @@ const events = new Set([
   'topic.opened',
   'topic.closed',
   'message.received',
+  'message.recorded',
   'ref.delivered',
   'turn.ended',
   'input.failed',

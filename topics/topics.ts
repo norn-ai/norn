@@ -33,7 +33,7 @@ import { TopicEvents, failedLine } from './topic-events.ts';
 import { OutageNotices } from './outage-notices.ts';
 import { sessionOf } from './topic-detail.ts';
 import { taskWords } from './opened-topics.ts';
-import { recordedInput, readInput, type Message, type Inbound, type TopicFields } from './inbound.ts';
+import { type InputRole, recordedInput, readInput, type Message, type Inbound, type TopicFields } from './inbound.ts';
 import type { Store } from './storage.ts';
 import type { MachineFiles } from '../capabilities/machine-files.ts';
 import type { MachineAgents } from '../capabilities/machine-agents.ts';
@@ -246,7 +246,7 @@ export class Topics {
   // Stage facts before saving the record. A replayed message never reaches the insertion callback.
   onOpening?: (topic: Topic, source?: Message['source']) => void;
   onClosing?: (topic: Topic) => void;
-  onMessageRecorded?: (db: DatabaseSync, topic: Topic, msg: Message, at: number) => void;
+  onMessageRecorded?: (db: DatabaseSync, topic: Topic, msg: Message, at: number, role?: InputRole) => void;
   inputNote?: (topic: Topic, session: string, text: string, sender?: Message['sender']) => Promise<string | undefined>;
 
   readonly store: Store;
@@ -1536,7 +1536,7 @@ export class Topics {
       this.store.links.takeReport(t.id);
       const body = recordedInput(t.id, msg);
       this.deps.tasks.addInput(task, body, 'feishu:' + msg.messageId, (db, at) =>
-        this.onMessageRecorded?.(db, t, msg, at),
+        this.onMessageRecorded?.(db, t, msg, at, body.source?.role),
       );
     } catch (e) {
       this.store.log('话题任务', `${agentNameOf(t)}：未能记录消息，${brief(e)}`, 'error');

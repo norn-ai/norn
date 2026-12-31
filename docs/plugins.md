@@ -119,9 +119,12 @@ HTTP 前缀的 `auth` 设为 `bearer` 时只接受访问密钥，`authorized` �
 | `topic.opened` | 新建话题记录时。由会话命令开出时带调用方信息。 |
 | `topic.closed` | 话题转为关闭状态时。 |
 | `message.received` | 已绑定聊天里应用收到的每条消息，包括 norn 不处理的消息。按应用和消息 ID 去重。已发布的去重键至少保留七天，启动和每日清理时跳过仍待路由的消息。只有归入话题时才有 `topicId`。同时提供聊天、正文、可用的发送人和引用关系。内部生成的输入在记入任务时带上 `source`。 |
-| `ref.delivered` | 链接的持有方收到外部事件时。 |
+| `message.recorded` | 消息首次记为话题输入时，带 `topicId`、`messageId` 和记录的 `role`（`owner`、`member`、`agent`、`bridge` 或 `schedule`）。等待会话启动的消息可能稍后才记入，直接执行的控制命令不会记入。 |
+| `ref.delivered` | 链接的持有方收到外部事件时。后台会话持有的链接用最初来源话题的 `topicId`。 |
 | `turn.ended` | 一轮结束时，包含结果、错误和可用的最终回复。 |
 | `input.failed` | 输入未能交给 Agent 处理时，含原因。 |
+
+`turn.ended` 和 `input.failed` 的 `session`、`kind` 与 `PluginCaller` 一致，标明实际会话及其类型。话题当前会话（`topic`）带本话题的 `topicId`，后台会话（`ask`）能追溯到来源时带最初的话题 ID。定时任务运行（`schedule`）和接口运行（`run`）没有话题 ID。
 
 **事件按提交顺序处理。** 从首次启用开始，`tasks.db` 为每个插件保留独立的读取位置。`cursor` 是稳定的事件编号，允许有间隔。`at` 是发生时间，单位为毫秒。插件把这个编号与自己的改动一起提交。处理函数成功返回后 norn 才推进位置，控制面在两次提交之间退出时会重交同一编号。订阅了整类事件又是输入提交方时也只记一个事件。
 
@@ -174,7 +177,7 @@ HTTP 前缀的 `auth` 设为 `bearer` 时只接受访问密钥，`authorized` �
 
 安装这个插件后，用 `norn goal --help` 查看命令，网页经 `/api/goals` 读写。清单登记 `goal`、只接受访问密钥的 `goals` 前缀和跟进选项。插件按调用方判断权限，在自己的数据库保存归属、待办、链接和历史。修改记录的字段、命令和提醒间隔只需更换插件包。
 
-插件用 `topic.opened` 继承派出方的归属，用 `topic.closed` 取消负责关系。它从 `message.received`、`ref.delivered` 和 `turn.ended` 收集活动，按需用 `api` 读位置、近期消息和待确认项。它在本地决定何时用 `send` 交付私密输入，凭 `turn.ended` 和 `input.failed` 确认结果，停用跟进时用 `withdraw` 撤回排队的输入。成功运行 `norn task end` 后，`note` 提示尚未完成的事项。
+插件用 `topic.opened` 继承派出方的归属，用 `topic.closed` 取消负责关系。它从 `message.recorded` 收集所有者输入，从 `ref.delivered` 收集链接动态，只把 `kind` 为 `topic` 的非静默 `turn.ended` 算作话题进展，按需用 `api` 读位置、近期消息和待确认项。它在本地决定何时用 `send` 交付私密输入，凭 `turn.ended` 和 `input.failed` 确认结果，停用跟进时用 `withdraw` 撤回排队的输入。成功运行 `norn task end` 后，`note` 提示尚未完成的事项。
 
 ### 2. 一轮开始时附上待办
 

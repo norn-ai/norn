@@ -56,7 +56,7 @@ export type Inbound = Message &
 // Keep provenance with the input, beyond the topic's short history of message IDs: role is who wrote its text, and sentBy is which person
 // sent it, if a person did. The two differ for a message that only mentions the bot, whose text Bridge wrote: what is said in it is not a
 // statement of its sender, and the turn that takes it is for its sender all the same.
-type InputRole = 'owner' | 'member' | 'agent' | 'bridge' | 'schedule';
+export type InputRole = 'owner' | 'member' | 'agent' | 'bridge' | 'schedule';
 function roleOf(msg: Message): InputRole | undefined {
   if (msg.source) return msg.source;
   if (msg.fromAsker) return 'agent';

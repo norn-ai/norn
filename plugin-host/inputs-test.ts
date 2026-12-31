@@ -57,6 +57,7 @@ test('concurrent send and replay after restart share one receipt and one deliver
   assert.deepEqual(f.prompts('a1'), [request.text]);
   assert.partialDeepStrictEqual(g.journal.next('sample'), {
     type: 'turn.ended',
+    kind: 'topic',
     inputs: ['one'],
     finalReply: { text: '完成' },
   });
@@ -93,6 +94,7 @@ for (const why of ['visibility change', 'disable', 'withdraw']) {
     assert.deepEqual(f.prompts('a1'), []);
     assert.partialDeepStrictEqual(journal.next('sample'), {
       type: 'input.failed',
+      kind: 'topic',
       reason: 'withdrawn',
       inputs: ['one'],
     });
@@ -169,4 +171,36 @@ test('a mixed turn reports the error once and counts it for following automatic 
     await f.commit();
     assert.equal(f.replies.length, 1);
   }
+});
+
+test('input outcomes identify the session kind even after its holder disappears', async (t) => {
+  const { f, journal } = await setup(t);
+  journal.subscriptions.set('sample', new Set(['input.failed']));
+  for (const kind of ['topic', 'ask', 'schedule', 'run']) {
+    const labels: Record<string, string> = { plugin: kind };
+    if (kind === 'topic') labels.topic = 'gone';
+    f.sessions.onOutcome!(journal.db, { session: 'gone', labels }, 1, {
+      type: 'failed',
+      inputs: ['unknown'],
+      reason: 'closed',
+    });
+    const event = journal.next('sample')!;
+    assert.partialDeepStrictEqual(event, { type: 'input.failed', session: 'gone', kind });
+    journal.finish('sample', event.cursor);
+  }
+});
+
+test('a replaced session cannot attribute a late turn to the current topic', async (t) => {
+  const { f, journal } = await setup(t);
+  journal.subscriptions.set('sample', new Set(['turn.ended']));
+  f.sessions.onOutcome!(journal.db, { session: 'old', labels: { plugin: 'topic', topic: f.t.id } }, 1, {
+    type: 'turn.ended',
+    inputs: [],
+    replied: true,
+    interrupted: false,
+    reason: 'completed',
+  });
+  const event = journal.next('sample')!;
+  assert.partialDeepStrictEqual(event, { type: 'turn.ended', kind: 'topic', session: 'old' });
+  assert.equal(event.topicId, undefined);
 });

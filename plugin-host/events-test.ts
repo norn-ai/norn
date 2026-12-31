@@ -137,7 +137,7 @@ test('caller lookup failure skips annotations but preserves built-in commands an
   assert.ok(f.store.data.logs.some((l) => l.kind === '插件' && l.level === 'error'));
 });
 
-async function messageFeed(t: test.TestContext) {
+async function messageFeed(t: test.TestContext, events = ['message.received']) {
   const f = await askFixture(undefined, true);
   const file = path.join(f.store.dir, 'tasks.db');
   const settings = new Settings(file, { own: [], log() {} });
@@ -160,7 +160,7 @@ async function messageFeed(t: test.TestContext) {
   });
   host.plugins.start();
   const name = 'feed';
-  const manifest = { apiVersion: 1, name, entry: 'index.mjs', events: ['message.received'], commands: [name] };
+  const manifest = { apiVersion: 1, name, entry: 'index.mjs', events, commands: [name] };
   const code = `export default async()=>{const result=[];return {
    async event(event){result.push(event)},
    async command(){return {exitCode:0,text:'ok',result}}
@@ -324,4 +324,30 @@ test('retention forgets only published receipts older than a week, never pending
   assert.equal(journal.receive(journal.db, pending), false);
   assert.equal(journal.receive(journal.db, recent), false);
   assert.ok(journal.pendingMessages().some((row) => row.messageId === 'pending'));
+});
+
+test('only messages recorded as topic inputs carry an activity role, once per input', async (t) => {
+  const { f, name, host, platforms } = await messageFeed(t, ['message.recorded']);
+  for (const [messageId, content] of [
+    ['stop', '/stop'],
+    ['text', '继续'],
+    ['text', '继续'],
+  ]) {
+    await platforms.receive(allowed, {
+      ...inbound,
+      chatId: f.t.chatId,
+      rootId: f.t.rootId,
+      messageId,
+      content,
+      mentionedBot: true,
+    });
+    await f.settle();
+  }
+  const response = await host.plugins.command({ name, caller: null, argv: ['--help'] });
+  assert.equal(response.exitCode, 0);
+  const events = response.result;
+  assert.partialDeepStrictEqual(events, [
+    { type: 'message.recorded', topicId: f.t.id, messageId: 'text', role: 'owner' },
+  ]);
+  assert.equal((events as unknown[]).length, 1);
 });

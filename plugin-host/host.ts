@@ -11,7 +11,7 @@ import type { SessionCaller, FinalReply, TurnError } from '../sessions/session-t
 import type { Schedules } from '../schedules/schedules.ts';
 import type { PluginActions, PluginCaller, PluginEvent, PluginManifest } from './api.ts';
 import { Plugins } from './plugins.ts';
-import { PluginInputs } from './inputs.ts';
+import { PluginInputs, sessionKind } from './inputs.ts';
 
 // Assignability alone tolerates renaming an optional field such as sender.name. Check the keys as
 // well for records passed through intact. The constructed fields are checked where the facts are built.
@@ -99,7 +99,9 @@ export function pluginHost(deps: Dependencies) {
     t,
     { messageId, rootId, replyToMessageId, threadId, content, sender, source },
     at,
+    role,
   ) => {
+    if (role) plugins.journal.append(db, { type: 'message.recorded', at, topicId: t.id, messageId, role });
     // Internally generated inputs have no platform receipt. Human messages must pass the binding check above.
     if (!source || sender) return;
     plugins.journal.receive(db, {
@@ -132,7 +134,7 @@ export function pluginHost(deps: Dependencies) {
     const inDirectChat = topic ? topics.chats.of(topic)?.chatType === 'p2p' : schedules.inDirectChat(identity);
     return {
       session: identity.session,
-      kind: ask ? 'ask' : topic ? 'topic' : identity.labels.plugin === 'schedule' ? 'schedule' : 'run',
+      kind: sessionKind(deps, identity),
       ...(topic && { topicId: topic.id }),
       turnSender,
       actingMember,
