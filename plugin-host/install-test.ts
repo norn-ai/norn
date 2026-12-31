@@ -139,6 +139,9 @@ test('one connected machine discovers a new command and setting by replacing onl
   };
   await until(async () => (await api('state')).body.machines[0].state === 'connected', 'machine is connected');
   assert.match((await cli('--help')).out, /echo-one/);
+  const unknown = await cli('no-such-command', '--agent', 'w1:p1');
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.err, /no-such-command/);
   assert.equal((await cli('echo-one', '--help')).out.trim(), 'echo-one');
   const version = protocol;
   assert.equal((await api('plugins/import', pack(true))).status, 200);

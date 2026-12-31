@@ -450,7 +450,7 @@ export class Plugins {
   async command(request: PluginCommand): Promise<CommandAnswer> {
     const accepts = (m: PluginManifest) => !!m.commands?.includes(request.name);
     const p = this.#routes().find(accepts);
-    if (!p) throw Error('未知命令：' + request.name);
+    if (!p) return { exitCode: 2, text: '未知命令：' + request.name + '，用法见 norn --help' };
     const { child, ms } = await this.#ready(p.name, accepts);
     const answer = await child.call('command', request, ms);
     if (!answer || ![0, 1, 2].includes(answer.exitCode) || typeof answer.text !== 'string')

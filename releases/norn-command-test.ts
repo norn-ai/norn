@@ -16,6 +16,8 @@ async function norn(argv: string[], deps: Partial<Deps>) {
     err = '',
     clock = 0;
   const status = await main(argv, {
+    // Without this a test run would reach the client that this machine really runs, since an unknown command is passed on to it.
+    env: { BRIDGE_CLIENT_SOCKET: '/nonexistent/client.sock' },
     out: { write: (s: string) => (out += s) },
     err: { write: (s: string) => (err += s) },
     sleep: async (ms) => {
