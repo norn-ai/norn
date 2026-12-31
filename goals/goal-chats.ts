@@ -7,27 +7,30 @@ import { residentId, type WakeTarget } from './wakes.ts';
 
 type OpenGoal = { id: string; led: boolean; topicIds: string[] };
 
-// The direct chat where the owner of topic is reached: that of the topic, or for a topic of a group the direct chat of the same app, when it
-// has only one. No app stands in for another (see owner-chat.ts).
+// The enabled direct chat where the owner of topic is reached: that of the topic, or for a topic of a group the direct chat of the same app,
+// when it has only one.
 function directChatOf(topic: Topic, bindings: readonly Binding[]) {
   const own = bindings.find((b) => b.id === topic.bindingId);
-  if (own?.chatType === 'p2p') return own;
+  if (own?.chatType === 'p2p') return own.enabled ? own : undefined;
   const direct = directBindings(bindings, topic.appId);
   return direct.length === 1 ? direct[0] : undefined;
 }
 
 // The direct chats with a resident agent, each with the open goals that are its owner's. A goal belongs to the chat of its earliest topic whose
-// chat has a resident. One whose topics are all gone, or that has none, says nothing of whose it is: it belongs to the resident when there is
-// only one. A goal of a chat without a resident belongs to nobody here.
+// chat has a resident. When no topic leads to a chat, since the goal has none, they are gone, or their apps have no direct chat, it is the
+// goal of the only owner there is: it belongs to the only direct chat of the whole control plane, and to nobody when there are several. A
+// goal of a chat without a resident belongs to nobody here, since another chat may be that of another owner.
 export function residentTargets(topics: Topics, goals: OpenGoal[]): { binding: Binding; target: WakeTarget }[] {
   const { bindings } = topics.store.data;
   const residents = bindings.filter(hasResident);
   if (!residents.length) return [];
+  const all = directBindings(bindings);
+  const only = all.length === 1 ? all[0] : undefined;
   const byId = topics.byId();
   const chatOf = ({ topicIds }: OpenGoal) => {
     const known = topicIds.flatMap((id) => byId.get(id) ?? []).sort((a, b) => a.createdAt - b.createdAt);
-    if (!known.length) return residents.length === 1 ? residents[0] : undefined;
-    return known.map((topic) => directChatOf(topic, bindings)).find(hasResident);
+    const chats = known.flatMap((topic) => directChatOf(topic, bindings) ?? []);
+    return chats.length ? chats.find(hasResident) : only;
   };
   const byChat = Map.groupBy(goals, chatOf);
   return residents.map((binding) => {

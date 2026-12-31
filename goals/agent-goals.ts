@@ -51,6 +51,8 @@ type Access = {
   topicId?: string;
   member: boolean;
   pendingOwner: boolean;
+  // Who runs the command itself: a background session acts for its originating topic, but decides on its own.
+  decider: 'resident' | 'agent';
   organize: boolean;
   privateOutput: boolean;
   local: string[];
@@ -130,7 +132,8 @@ export class AgentGoals {
     const member = sender === 'member' || (sender !== 'owner' && Boolean(topic && (await topics.actingMember(topic))));
     const privateOutput = topic ? this.#privateOutput(topic) : this.#deps.runs.inDirectChat(caller);
     // Background sessions share their originating topic, but cannot organize other goals.
-    const organize = privateOutput && !member && (!topic || Boolean(this.#deps.topics.topicOf(caller)));
+    const own = topics.topicOf(caller);
+    const organize = privateOutput && !member && (!topic || Boolean(own));
     if (!organize && (!topic || restricted.includes(op)))
       throw Error('只有所有者单聊里的话题、常驻 Agent 和该单聊的自动化任务运行能整理任务');
     return {
@@ -138,6 +141,7 @@ export class AgentGoals {
       topicId: topic?.id,
       member,
       pendingOwner: sender === 'pending',
+      decider: own && topics.residentSessions.holds(own) ? 'resident' : 'agent',
       privateOutput,
       organize,
       local: topic ? this.#store.ids(topic.id) : [],
@@ -262,11 +266,6 @@ export class AgentGoals {
       return '所有者已经结束了任务，保留所有者设定的结果。';
   }
 
-  #decider(topicId: string | undefined) {
-    const topic = topicId && this.#deps.topics.find(topicId);
-    return topic && this.#deps.topics.residentSessions.holds(topic) ? 'resident' : 'agent';
-  }
-
   #apply(access: Access, id: string, op: Operation, b: Body): string | void {
     const { actor, member, privateOutput, topicId } = access;
     const store = this.#store;
@@ -289,7 +288,7 @@ export class AgentGoals {
           pendingOwner: access.pendingOwner,
           visibleTopic: privateOutput ? undefined : topicId,
           ...(b.convention !== undefined && {
-            decided: { by: this.#decider(topicId), convention: conventionOf(b.convention) },
+            decided: { by: access.decider, convention: conventionOf(b.convention) },
           }),
         });
       case 'end':
