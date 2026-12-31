@@ -697,6 +697,7 @@ const host = pluginHost({
   },
 });
 const { plugins } = host;
+platforms.onReceived = host.received;
 const commands = new Commands({ sessions });
 host.register(commands);
 for (const module of [

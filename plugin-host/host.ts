@@ -1,3 +1,5 @@
+import type { Platforms } from '../feishu/platform.ts';
+import { senderOf } from '../topics/access.ts';
 import { isRecord } from '../store/core.ts';
 import type { Commands } from '../capabilities/commands.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -72,12 +74,30 @@ export function pluginHost(deps: Dependencies) {
       caller: source === 'agent' ? openedBy.getStore() : undefined,
     });
   topics.onClosing = (t) => store.stage({ type: 'topic.closed', at: t.endedAt ?? topics.now(), topicId: t.id });
+  const received: NonNullable<Platforms['onReceived']> = (db, app, msg, at) => {
+    const { chatId, messageId, rootId, replyToMessageId, threadId, content } = msg;
+    const event = {
+      type: 'message.received' as const,
+      at,
+      appId: app.id,
+      chatId,
+      messageId,
+      rootId,
+      replyToMessageId,
+      threadId,
+      content,
+      sender: senderOf(app, msg),
+    };
+    if (plugins.journal.receive(db, event)) return () => plugins.publishMessage(event);
+  };
   topics.onMessageRecorded = (
     db,
     t,
     { messageId, rootId, replyToMessageId, threadId, content, sender, source },
     at,
   ) => {
+    // Internally generated inputs have no platform receipt. Human messages must pass the binding check above.
+    if (!source || sender) return;
     plugins.journal.append(db, {
       type: 'message.received',
       at,
@@ -156,5 +176,5 @@ export function pluginHost(deps: Dependencies) {
       return { nornCommandNote: note, value: answer };
     };
   }
-  return { plugins, caller, openedBy, register };
+  return { plugins, received, caller, openedBy, register };
 }

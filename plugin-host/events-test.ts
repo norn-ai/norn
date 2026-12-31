@@ -1,8 +1,10 @@
+import { Platforms } from '../feishu/platform.ts';
+import { ReceivedMessages } from '../feishu/received-messages.ts';
 import { Commands } from '../capabilities/commands.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { askFixture } from '../testing/fixtures.ts';
+import { allowed, inbound, askFixture } from '../testing/fixtures.ts';
 import { topicHolder } from '../tasks/task-refs.ts';
 import { Settings } from '../settings/settings.ts';
 import { pluginHost } from './host.ts';
@@ -63,7 +65,7 @@ test('the first command in a new topic sees its opener, then messages, delivered
   };
   assert.partialDeepStrictEqual((await read())[0], { type: 'topic.opened', topicId: child.id, caller });
   assert.ok(f.prompts('a2').some((x) => x.includes('private annotation')));
-  const msg = { messageId: 'msg', content: '回答', sender: { id: 'member', owner: false }, replyToMessageId: 'first' };
+  const msg = { messageId: 'msg', content: '回答', source: 'agent' as const, replyToMessageId: 'first' };
   f.topics.record(child, msg);
   f.topics.record(child, msg);
   const url = 'https://example.org/item';
@@ -133,4 +135,131 @@ test('caller lookup failure skips annotations but preserves built-in commands an
   assert.equal(called, 2);
   assert.equal(notes.mock.callCount(), 0);
   assert.ok(f.store.data.logs.some((l) => l.kind === '插件' && l.level === 'error'));
+});
+
+async function messageFeed(t: test.TestContext) {
+  const f = await askFixture(undefined, true);
+  const file = path.join(f.store.dir, 'tasks.db');
+  const settings = new Settings(file, { own: [], log() {} });
+  const open = () =>
+    pluginHost({
+      store: f.store,
+      topics: f.topics,
+      asks: f.asks,
+      sessions: f.sessions,
+      settings,
+      schedules: { inDirectChat: () => false },
+      api: async () => ({ status: 200, body: {} }),
+      alert: assert.fail,
+    });
+  let host = open();
+  t.after(async () => {
+    await host.plugins.stop();
+    settings.close();
+    f.close();
+  });
+  host.plugins.start();
+  const name = 'feed';
+  const manifest = { apiVersion: 1, name, entry: 'index.mjs', events: ['message.received'], commands: [name] };
+  const code = `export default async()=>{const result=[];return {
+   async event(event){result.push(event)},
+   async command(){return {exitCode:0,text:'ok',result}}
+ }}`;
+  await host.plugins.install({
+    name,
+    files: {
+      'plugin.json': Buffer.from(JSON.stringify(manifest)).toString('base64'),
+      'index.mjs': Buffer.from(code).toString('base64'),
+    },
+  });
+  return {
+    f,
+    file,
+    name,
+    get host() {
+      return host;
+    },
+    async restart() {
+      await host.plugins.stop();
+      host = open();
+      host.plugins.start();
+    },
+  };
+}
+
+test('bound chat receipts include unmentioned messages once per app and omit unbound chats', async (t) => {
+  const { f, file, name, host } = await messageFeed(t);
+  const platforms = new Platforms(f.store.feishu, {
+    received: new ReceivedMessages(file),
+    onMessage: (...args) => f.topics.handle(...args),
+    onUnbound: () => {},
+    onCardAction: () => ({}),
+  });
+  platforms.onReceived = host.received;
+  const binding = f.store.data.bindings[0];
+  binding.requireMention = true;
+  const unmentioned = {
+    ...inbound,
+    chatId: binding.chatId,
+    messageId: 'answer',
+    senderId: 'member',
+    content: '已核对',
+    mentionedBot: false,
+  };
+  await platforms.receive(allowed, unmentioned);
+  await platforms.receive(allowed, unmentioned);
+  await platforms.receive(allowed, { ...unmentioned, chatId: 'outside', messageId: 'outside' });
+  await platforms.receive({ ...allowed, id: 'a2' }, { ...unmentioned, chatId: 'oc_abroad' });
+  await platforms.receive(allowed, {
+    ...inbound,
+    chatId: binding.chatId,
+    rootId: f.t.rootId,
+    messageId: 'routed',
+    mentionedBot: true,
+  });
+  await f.settle();
+  const response = await host.plugins.command({ name, caller: null, argv: ['--help'] });
+  assert.equal(response.exitCode, 0);
+  const events = response.result as any[];
+  assert.deepEqual(
+    events.map((e) => [e.appId, e.messageId, e.topicId]),
+    [
+      ['a', 'answer', undefined],
+      ['a2', 'answer', undefined],
+      ['a', 'routed', f.t.id],
+    ],
+  );
+  assert.equal(Object.hasOwn(events[0], 'topicId'), false);
+  assert.partialDeepStrictEqual(events[0], {
+    content: '已核对',
+    sender: { id: 'member', owner: false },
+    chatId: binding.chatId,
+  });
+});
+
+test('a failed receipt transaction leaves the message eligible for redelivery', () => {
+  const receipts = new ReceivedMessages(':memory:');
+  assert.throws(() =>
+    receipts.add('app', 'message', 1, () => {
+      throw Error('interrupted');
+    }),
+  );
+  assert.equal(receipts.add('app', 'message', 2), true);
+});
+
+test('a committed receipt survives a restart before routing completes', async (t) => {
+  const feed = await messageFeed(t);
+  const { file, name } = feed;
+  const receipts = new ReceivedMessages(file);
+  receipts.add(allowed.id, inbound.messageId, 1, (db) => {
+    feed.host.received(db, allowed, inbound, 1);
+  });
+  await feed.restart();
+  assert.equal(receipts.add(allowed.id, inbound.messageId, 2), false);
+  const response = await feed.host.plugins.command({ name, caller: null, argv: ['--help'] });
+  assert.equal(response.exitCode, 0);
+  assert.deepEqual(
+    (response.result as { messageId: string }[]).map((e) => e.messageId),
+    [inbound.messageId],
+  );
 });

@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -561,6 +562,8 @@ export class Platforms {
   readonly permissions: Permissions;
   readonly ownerLogins: OwnerLogins;
   declare store: Store;
+  // Record the original bound message before any routing filters. Finish after the router has assigned a topic.
+  onReceived?: (db: DatabaseSync, app: App, msg: NormalizedMessage, at: number) => void | (() => void);
   declare onMessage: Deps['onMessage'];
   declare onUnbound: Deps['onUnbound'];
   declare onCardAction: Deps['onCardAction'];
@@ -1120,9 +1123,30 @@ export class Platforms {
   // is stored before anything is done with the message.
   receive(a: App, msg: NormalizedMessage) {
     if (!a.enabled) return;
-    if (msg.messageId && !this.received.add(a.id, msg.messageId)) return;
-    if (routable(msg)) return this.receiveFromPerson(a, msg);
-    if (isBotMessage(msg) && msg.messageId) return this.receiveFromBot(a, msg);
+    const at = Date.now();
+    let finish: (() => void) | undefined;
+    if (
+      msg.messageId &&
+      !this.received.add(a.id, msg.messageId, at, (db) => {
+        if (this.onReceived && this.store.data.bindings.some((b) => b.appId === a.id && b.chatId === msg.chatId))
+          finish = this.onReceived(db, a, msg, at) || undefined;
+      })
+    )
+      return;
+    try {
+      if (routable(msg)) return this.receiveFromPerson(a, msg);
+      if (isBotMessage(msg) && msg.messageId) {
+        const lookup = this.receiveFromBot(a, msg);
+        if (lookup && finish) {
+          const done = finish;
+          finish = undefined;
+          return lookup.finally(done);
+        }
+        return lookup;
+      }
+    } finally {
+      finish?.();
+    }
   }
   // A message of an owner goes to the chat's binding, or asks for one; a message of anyone else only to a binding that is open to the members
   // of its group (see toTopics), or triggers an app's automatic binding where members may open topics, which is checked before falling

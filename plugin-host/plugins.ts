@@ -15,7 +15,7 @@ import type {
   PluginResponse,
   PluginNote,
 } from './api.ts';
-import { PluginJournal } from './journal.ts';
+import { PluginJournal, type Fact } from './journal.ts';
 import { PluginProcess } from './process.ts';
 import { checkPackage, extract, registration, matches } from './package.ts';
 
@@ -103,6 +103,13 @@ export class Plugins {
     return [...this.#installed.values()].map((p) => p.manifest).filter((m) => m.name !== name);
   }
 
+  publishMessage(event: Extract<Fact, { type: 'message.received' }>) {
+    const topic = this.#deps.store.data.topics.find(
+      (t) => t.appId === event.appId && t.messageIds.includes(event.messageId),
+    );
+    this.journal.publish(event, topic?.id);
+  }
+
   // Finish registration and replay before serving requests. Opening a package can take much longer,
   // so only requests for that package wait for its process.
   start() {
@@ -118,6 +125,7 @@ export class Plugins {
       }
     }
     this.#deps.store.connect(this.journal);
+    for (const event of this.journal.pendingMessages()) this.publishMessage(event);
     for (const name of this.#invalid) this.#disable(name);
     for (const [name, p] of this.#installed) {
       if (p.enabled) void enqueue(this.#changes, name, () => this.#run(p));

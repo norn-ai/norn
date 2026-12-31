@@ -4,6 +4,7 @@ import type { PluginEvent } from './api.ts';
 
 type WithoutCursor<E> = E extends PluginEvent ? Omit<E, 'cursor'> : never;
 export type Fact = WithoutCursor<PluginEvent>;
+type Receipt = Extract<Fact, { type: 'message.received' }>;
 export type Transfer = { id: string; event: Fact };
 
 export function inputPrefix(name: string) {
@@ -22,6 +23,8 @@ export class PluginJournal {
       create table if not exists plugin_deliveries(name text, cursor integer, failures integer default 0, primary key(name,cursor));
       create index if not exists plugin_by_cursor on plugin_deliveries(cursor);
       create table if not exists plugin_positions(name text primary key, cursor integer default 0, error text, skipped integer, skippedError text);
+      create table if not exists plugin_messages(appId text,messageId text,body text,primary key(appId,messageId));
+      create index if not exists plugin_unrouted on plugin_messages(appId,messageId) where body is not null;
       create table if not exists plugin_transfer(slot integer primary key, lastId text);
       create table if not exists plugin_skips(name text, cursor integer, error text, at integer);
     `);
@@ -46,6 +49,29 @@ export class PluginJournal {
       const start = batch.findIndex((x) => x.id === last) + 1;
       for (const { event } of batch.slice(start)) this.append(this.db, event);
       this.db.prepare('insert or replace into plugin_transfer values(1,?)').run(batch.at(-1)!.id);
+    });
+  }
+
+  // Persist the original message until routing completes. Keep only the key once published, so a later
+  // push of the same message cannot produce another event even after the platform retry window.
+  receive(db: DatabaseSync, event: Receipt) {
+    if (!Array.from(this.subscriptions.values()).some((types) => types.has(event.type))) return false;
+    return !!db
+      .prepare('insert or ignore into plugin_messages values(?,?,?)')
+      .run(event.appId, event.messageId, JSON.stringify(event)).changes;
+  }
+  pendingMessages(): Receipt[] {
+    return this.db
+      .prepare('select body from plugin_messages where body is not null order by rowid')
+      .all()
+      .map((row) => JSON.parse(String(row.body)));
+  }
+  publish(event: Receipt, topicId?: string) {
+    this.transaction(() => {
+      const updated = this.db
+        .prepare('update plugin_messages set body=null where appId=? and messageId=? and body is not null')
+        .run(event.appId, event.messageId);
+      if (updated.changes) this.append(this.db, { ...event, topicId });
     });
   }
 

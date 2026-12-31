@@ -53,10 +53,11 @@ export type PluginEvent = { cursor: number; at: number } & (
   | { type: 'topic.opened'; topicId: string; caller?: PluginCaller }
   | { type: 'topic.closed'; topicId: string }
   | {
+      /** Each message received in a bound chat is keyed by appId and messageId. Only routed messages have a topicId. */
       type: 'message.received';
       appId: string;
       chatId: string;
-      topicId: string;
+      topicId?: string;
       messageId: string;
       rootId?: string;
       replyToMessageId?: string;

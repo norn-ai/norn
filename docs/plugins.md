@@ -118,7 +118,7 @@ HTTP 前缀的 `auth` 设为 `bearer` 时只接受访问密钥，`authorized` �
 | --- | --- |
 | `topic.opened` | 新建话题记录时。由会话命令开出时带调用方信息。 |
 | `topic.closed` | 话题转为关闭状态时。 |
-| `message.received` | 消息首次记入话题的任务时。包含应用、聊天、话题、消息和正文，有发送人或引用关系时一并提供。 |
+| `message.received` | 已绑定聊天里应用收到的每条消息，包括 norn 不处理的消息。按应用和消息 ID 去重。只有归入话题时才有 `topicId`。同时提供聊天、正文、可用的发送人和引用关系。内部生成的输入在记入任务时带上 `source`。 |
 | `ref.delivered` | 链接的持有方收到外部事件时。 |
 | `turn.ended` | 一轮结束时，包含结果、错误和可用的最终回复。 |
 | `input.failed` | 输入未能交给 Agent 处理时，含原因。 |
@@ -204,7 +204,7 @@ HTTP 前缀的 `auth` 设为 `bearer` 时只接受访问密钥，`authorized` �
 
 ### 4. 同事在群里答复后送回会话
 
-插件通过自己的命令把等待答复的 `caller.session`、应用、群和原消息 ID 保存到本地。收到 `message.received` 后核对发送人、`chatId`、`replyToMessageId` 或线程归属，把答复作为引文，用消息和目标组成稳定 ID，调用 `send`。只能给所有者看的内容加 `ownerOnly`。通过 `turn.ended` 或 `input.failed` 核对结果。无需拦截点。只能处理 norn 实际能收到的消息，其他来源可经插件自己的 HTTP 接口接收。
+插件通过自己的命令把等待答复的 `caller.session`、应用、群和原消息 ID 保存到本地。收到 `message.received` 后核对发送人、`chatId`、`replyToMessageId` 或线程归属，把答复作为引文，用消息和目标组成稳定 ID，调用 `send`。只能给所有者看的内容加 `ownerOnly`。通过 `turn.ended` 或 `input.failed` 核对结果。无需拦截点。能否收到群里没有 @ 机器人的消息取决于应用的权限。群主消息流里没有 `topicId` 的答复也可以按群和引用关系匹配。其他来源可经插件自己的 HTTP 接口接收。
 
 ### 5. 给新消息选择话题
 
