@@ -1,13 +1,28 @@
 import { isRecord } from '../store/core.ts';
 import type { Commands } from '../capabilities/commands.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { holderOf } from '../tasks/task-refs.ts';
+import { holderOf, type TaskRef } from '../tasks/task-refs.ts';
 import { repliesPrivately } from '../tasks/upstream.ts';
-import type { SessionCaller } from '../sessions/session-types.ts';
+import type { Person } from '../feishu/contracts.ts';
+import type { Definition } from '../settings/definitions.ts';
+import type { SessionCaller, FinalReply, TurnError } from '../sessions/session-types.ts';
 import type { Schedules } from '../schedules/schedules.ts';
-import type { PluginActions, PluginCaller } from './plugin-api.ts';
+import type { PluginActions, PluginCaller, PluginEvent, PluginManifest } from './plugin-api.ts';
 import { Plugins } from './plugins.ts';
 import { PluginInputs } from './plugin-inputs.ts';
+
+// Assignability alone tolerates renaming an optional field such as sender.name. Check the keys as
+// well for records passed through intact. The constructed fields are checked where the facts are built.
+type MissingFields<Public, Internal extends Public> = Exclude<keyof Public, keyof Internal>;
+type NoMissingFields<Keys extends never> = Keys;
+type EventOf<K extends PluginEvent['type']> = Extract<PluginEvent, { type: K }>;
+type PassedThroughFields = NoMissingFields<
+  | MissingFields<NonNullable<EventOf<'message.received'>['sender']>, Person>
+  | MissingFields<NonNullable<EventOf<'turn.ended'>['finalReply']>, FinalReply>
+  | MissingFields<NonNullable<EventOf<'turn.ended'>['error']>, TurnError>
+  | MissingFields<EventOf<'ref.delivered'>['ref'], TaskRef & { deliveredAt: number }>
+  | MissingFields<NonNullable<PluginManifest['settings']>[number], Definition>
+>;
 
 type Dependencies = ConstructorParameters<typeof PluginInputs>[0] &
   Pick<ConstructorParameters<typeof Plugins>[0], 'settings' | 'store' | 'alert'> & {
