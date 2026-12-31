@@ -188,3 +188,46 @@ test('disabling removes notes, commands and HTTP service without deleting the pa
   assert.equal((await f.host.http({ method: 'GET', path: '/api/example' })).status, 503);
   assert.deepEqual(f.host.read('echo'), original);
 });
+
+test('an entry can read the local API before registering its handlers', async (t) => {
+  const f = fixture(t);
+  await f.open();
+  const code = echo.replace(
+    'async () => {',
+    `async ({actions})=>{
+    const response=await actions.api({method:'GET',path:'/api/settings'});
+    if(response.status!==200)throw Error('no settings');`,
+  );
+  assert.equal((await f.host.install(pack('echo', code))).running, true);
+});
+
+test('an upgrade while disabled stays stopped and falls back on first activation', async (t) => {
+  const f = fixture(t);
+  await f.open();
+  const first = pack('echo', echo);
+  await f.host.install(first);
+  f.settings.set('plugin-echo', 'off', 'test');
+  const changed = await f.host.install(pack('echo', "throw Error('broken')"));
+  assert.equal(changed.running, false);
+  f.settings.set('plugin-echo', 'on', 'test');
+  await until(() => f.alerts.length > 0, 'upgrade reported');
+  assert.deepEqual(f.host.read('echo'), first);
+  assert.deepEqual((await f.read()).seen, []);
+});
+
+test('unsupported interfaces and conflicting names cannot displace a working package', async (t) => {
+  const f = fixture(t);
+  await f.open();
+  const first = pack('echo', echo, { http: [{ prefix: 'items', auth: 'authorized' }] });
+  await f.host.install(first);
+  for (const other of [
+    pack('echo', echo, { apiVersion: 2 as 1 }),
+    pack('other', echo, { commands: ['task'] }),
+    pack('other', echo, { commands: ['echo'] }),
+    pack('other', echo, { http: [{ prefix: 'items/new', auth: 'bearer' }] }),
+    pack('other', echo, { http: [{ prefix: 'topics', auth: 'authorized' }] }),
+  ])
+    await assert.rejects(f.host.install(other));
+  assert.deepEqual(f.host.read('echo'), first);
+  assert.deepEqual((await f.read()).seen, []);
+});

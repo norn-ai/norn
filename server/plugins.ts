@@ -84,7 +84,6 @@ export class Plugins {
     p.enabled = settings[0].value === 'on';
     this.#installed.set(manifest.name, p);
     this.#subscribe(p);
-    return p;
   }
 
   async start() {
@@ -113,6 +112,33 @@ export class Plugins {
       void enqueue(this.#changes, p.manifest.name, () => this.#run(p));
     }, delay);
   }
+  // A replacement installed while disabled has never been started. On first activation (also after
+  // a control-plane restart) keep its predecessor available until a runner has actually accepted it.
+  async #rollback(p: Installed) {
+    const name = p.manifest.name;
+    const saved = this.journal.db.prepare('select previous from plugin_packages where name=?').get(name);
+    if (!saved?.previous) return false;
+    const pkg: PluginPackage = JSON.parse(String(saved.previous));
+    const manifest = checkPackage(
+      pkg,
+      this.list()
+        .map((x) => x.manifest)
+        .filter((m) => m.name !== name),
+    );
+    const restored: Installed = { manifest, enabled: true, failures: 0 };
+    try {
+      await this.#launch(restored, pkg);
+      if (!p.enabled) throw unavailable();
+      this.#register(restored);
+      this.journal.db.prepare('update plugin_packages set current=previous,previous=null where name=?').run(name);
+      this.#drain(restored);
+      return true;
+    } catch (e) {
+      await this.#stop(restored);
+      throw e;
+    }
+  }
+
   async #run(p: Installed) {
     if (this.#stopped || !p.enabled || p.process || this.#installed.get(p.manifest.name) !== p) return;
     try {
@@ -120,7 +146,19 @@ export class Plugins {
       this.#drain(p);
     } catch (e) {
       if (!this.#stopped && p.enabled) {
-        if (!p.failures) this.#report(p.manifest.name, brief(e));
+        if (!p.failures) {
+          let message = brief(e);
+          try {
+            if (await this.#rollback(p)) {
+              this.#report(p.manifest.name, '启动失败，已退回上一版。' + message);
+              return;
+            }
+          } catch (previousError) {
+            message += '。上一版也未能启动，' + brief(previousError);
+          }
+          if (this.#stopped || !p.enabled) return;
+          this.#report(p.manifest.name, message);
+        }
         this.#schedule(p);
       }
     }
@@ -136,10 +174,12 @@ export class Plugins {
     const active = () => {
       if (!p.enabled || p.process !== child || this.#stopped || this.#installed.get(name) !== p) throw unavailable();
     };
+    let starting = true;
     const child = new PluginProcess(
       {
         api: (request) => {
-          active();
+          // A package can read its configuration while opening its own data directory.
+          if (!starting || request.method !== 'GET' || !p.enabled || this.#stopped) active();
           return actions.api(request);
         },
         send: (input) => {
@@ -162,6 +202,7 @@ export class Plugins {
     try {
       await child.start(p.manifest, path.join(code, p.manifest.entry), dataDir);
       if (this.#stopped || !p.enabled || !child.child.connected) throw unavailable();
+      starting = false;
       p.process = child;
     } catch (e) {
       await child.stop();
