@@ -4,18 +4,24 @@ import type { Topics } from '../topics/topics.ts';
 import type { Topic } from '../topics/contracts.ts';
 import type { Asks } from '../asks/asks.ts';
 import { privateOutput } from '../tasks/upstream.ts';
+import { residentTargets } from './goal-chats.ts';
 import type { GoalStore } from './store.ts';
+import { residentId, type WakeTarget } from './wakes.ts';
 
 type Deps = {
   topics: Topics;
   asks: Pick<Asks, 'find' | 'askOf' | 'originTopic'>;
   refs: TaskRefs;
+  // Whether the residents of the direct chats are responsible for the goals without a lead now.
+  residents: () => boolean;
   log: (message: string) => void;
 };
+// target is woken in its topic; the one of a resident that has none yet is started for it.
+type Candidate = { target: WakeTarget; topic: () => Topic | undefined };
 
-// Hooks collect facts even while a lead is busy. Only the periodic check can
-// deliver a digest. It shares the topic queue with closures and human messages.
-export class LeadMonitor {
+// Wakes whoever is responsible for goals: the leads, and the residents for the goals without one. The hooks collect facts even while a
+// session is busy. Only the periodic check can deliver a wake. It shares the topic queue with closures and human messages.
+export class GoalMonitor {
   #db: GoalStore;
   #deps: Deps;
   #running = false;
@@ -25,8 +31,12 @@ export class LeadMonitor {
     deps.topics.onActivity = (topicId, activity) => {
       if (activity.kind === 'closed') return db.retire(topicId);
       if (activity.kind === 'owner') return db.activity(topicId, activity);
+      if (activity.kind === 'failed') {
+        this.#failed(activity.inputs);
+        return;
+      }
       const { event } = activity;
-      if (db.watchedByOthers(topicId)) {
+      if (db.watched(topicId)) {
         const reply = deps.topics.sessions.finalReply(event);
         if (reply && isSilentReply(reply)) return;
         db.activity(topicId, {
@@ -36,13 +46,14 @@ export class LeadMonitor {
           text: reply?.text.slice(0, 300),
         });
       }
-      if (!event.error) return;
-      // More than one goal can wake the same session in one turn.
-      let retrying = false;
-      for (const input of event.inputs) if (input.startsWith('goal:') && db.failWake(input)) retrying = true;
-      if (retrying) return { retrying: true };
+      if (event.error && this.#failed(event.inputs)) return { retrying: true };
     };
     deps.refs.onDelivered = (ref) => this.#delivered(ref);
+  }
+
+  // Whether a wake was among inputs, whose turn did not get through. More than one goal can wake the same session in one turn.
+  #failed(inputs: string[]) {
+    return inputs.filter((input) => input.startsWith('goal:') && this.#db.failWake(input)).length > 0;
   }
 
   #delivered(ref: TaskRef) {
@@ -66,9 +77,14 @@ export class LeadMonitor {
     if (this.#running) return;
     this.#running = true;
     try {
-      const leads = this.#db.leads();
-      const due = this.#db.wakesDue(leads);
-      await Promise.all(leads.map(({ id, topicId }) => this.#visit(id, topicId, due.has(id))));
+      if (!this.#deps.residents()) await this.#endResidents();
+      for (const { topicId } of this.#db.leads()) {
+        const topic = this.#deps.topics.find(topicId);
+        if (!topic || topic.state === 'closed') this.#db.retire(topicId);
+      }
+      const candidates = this.#candidates();
+      const due = new Set(this.#db.wakesDue(candidates.map(({ target }) => target)));
+      await Promise.all(candidates.filter(({ target }) => due.has(target)).map((candidate) => this.#visit(candidate)));
     } catch (e) {
       this.#deps.log(String(e));
     } finally {
@@ -76,18 +92,59 @@ export class LeadMonitor {
     }
   }
 
-  async #visit(id: string, topicId: string, due: boolean) {
-    try {
+  #candidates(): Candidate[] {
+    const { topics, residents } = this.#deps;
+    const leads = this.#db.leadTargets().map((target) => ({ target, topic: () => topics.find(target.own[0]) }));
+    if (!residents()) return leads;
+    return [
+      ...leads,
+      ...residentTargets(topics, this.#db.open()).map(({ binding, target }) => ({
+        target,
+        topic: () => topics.residentSessions.ready(binding),
+      })),
+    ];
+  }
+
+  // The setting was turned off: what a session has of the last wake and its agent does not have yet is taken back.
+  async #endResidents() {
+    for (const { target, input } of this.#db.endResidents()) {
       const { topics } = this.#deps;
-      const topic = topics.find(topicId);
-      if (!topic || topic.state === 'closed') return this.#db.retire(topicId);
-      if (topic.state === 'open' && due) await topics.queue(topic, () => this.#check(id, topic));
-    } catch (e) {
-      this.#deps.log(id + ' ' + String(e));
+      const binding = topics.store.data.bindings.find((b) => residentId(b.id) === target);
+      const topic = binding && topics.residentSessions.current(binding);
+      if (topic) await topics.queue(topic, () => topics.withdraw(topic, [input]));
     }
   }
 
-  async #check(id: string, topic: Topic) {
+  async #visit({ target, topic: topicOf }: Candidate) {
+    try {
+      const topic = topicOf();
+      if (topic?.state === 'open') await this.#deps.topics.queue(topic, () => this.#wake(target.id, topic));
+    } catch (e) {
+      this.#deps.log(target.id + ' ' + String(e));
+    }
+  }
+
+  // In the queue of topic. Who is responsible for what may have changed while this waited, so it is looked up again.
+  async #wake(id: string, topic: Topic) {
+    const { topics } = this.#deps;
+    const session = await this.#freeSession(topic);
+    const target = this.#candidates().find((x) => x.target.id === id)?.target;
+    if (!session || !target?.own.includes(topic.id)) return;
+    const title = (key: string) => {
+      const other = topics.find(key);
+      return other ? other.title + '（' + key + '）' : key;
+    };
+    const input = this.#db.prepareWake(target, title, session);
+    if (!input) return;
+    // Already inside the topic queue, with a live session. Avoid a second
+    // durable copy in the topic carry that could outlive this assignment.
+    await topics.sessions.send(session, input);
+    this.#db.ackWake(input.id);
+  }
+
+  // The session of topic when it can take a wake now: nothing is under way or waits in it, which a handoff of its context does too, its agent
+  // can be reached, and nobody but the owner reads what it replies.
+  async #freeSession(topic: Topic) {
     const { topics } = this.#deps;
     const session = await topics.sessionOf(topic);
     if (!session || (session.status !== 'idle' && session.status !== 'suspended')) return;
@@ -96,21 +153,15 @@ export class LeadMonitor {
       return;
     if (topics.store.links.ended(topic.id, topics.tasks)) return;
     const { agent } = session.spec;
-    const kind = 'start' in agent ? agent.start.kind : undefined;
-    if (!topics.deps.online(topics.machineOf(topic), kind)) return;
-    const input = this.#db.prepareWake(
-      id,
-      topic.id,
-      (key) => {
-        const other = topics.find(key);
-        return other ? other.title + '（' + key + '）' : key;
-      },
-      session.session,
-    );
-    if (!input) return;
-    // Already inside the topic queue, with a live session. Avoid a second
-    // durable copy in the topic carry that could outlive this assignment.
-    await topics.sessions.send(session.session, input);
-    this.#db.ackWake(id, input.id);
+    if (this.#reachable(topic, 'start' in agent ? agent.start.kind : undefined)) return session.session;
+  }
+  // A machine that the owner disabled is no error here: the wake waits as for one that is offline.
+  #reachable(topic: Topic, kind: string | undefined) {
+    const { topics } = this.#deps;
+    try {
+      return topics.deps.online(topics.machineOf(topic), kind);
+    } catch {
+      return false;
+    }
   }
 }

@@ -11,6 +11,11 @@ const a = { session: 'sa', topicId: 'A' },
   b = { session: 'sb', topicId: 'B' },
   owner = { owner: true } as const;
 const minute = 60000;
+// The input of the wake of topic as the lead of goal id, when it is due.
+function prepare(store: GoalStore, id: string, topic: string, title?: (key: string) => string, session?: string) {
+  const target = store.leadTargets().find((x) => x.id === id && x.own[0] === topic);
+  return target && store.prepareWake(target, title, session);
+}
 function fixture(path = ':memory:') {
   let time = 0;
   const now = () => time * minute;
@@ -25,8 +30,8 @@ function fixture(path = ':memory:') {
   const lead = () => store.assign(a, id, 'A');
   const wake = (n: number) => {
     at(n);
-    const msg = store.prepareWake(id, 'A');
-    if (msg) store.ackWake(id, msg.id);
+    const msg = prepare(store, id, 'A');
+    if (msg) store.ackWake(msg.id);
     return msg?.text;
   };
   return {
@@ -171,12 +176,12 @@ test('rowid checkpoint and stable delivery survive restart before and after deli
   f.change();
   f.restart();
   f.at(2);
-  const first = f.store.prepareWake(f.id, 'A')!;
+  const first = prepare(f.store, f.id, 'A')!;
   assert.ok(first.id);
   f.restart();
-  assert.deepEqual(f.store.prepareWake(f.id, 'A'), first);
+  assert.deepEqual(prepare(f.store, f.id, 'A'), first);
   f.store.edit({ session: 'unknown' }, f.id, { head: '同一毫秒的修改' });
-  f.store.ackWake(f.id, first.id);
+  f.store.ackWake(first.id);
   f.restart();
   assert.equal(f.wake(21), undefined);
   assert.ok(f.wake(22)?.includes('同一毫秒的修改'));
@@ -254,7 +259,7 @@ test('unrelated writes and an already checked change require no JSON, goal read 
   assert.ok(f.wake(2)?.includes('进度0'));
 });
 
-test('the wake query searches the goal and the cursor together using the change index', (t) => {
+test('checking for a wake never reads through all recorded changes', (t) => {
   const { f, db } = database(t);
   f.lead();
   f.change();
@@ -267,12 +272,7 @@ test('the wake query searches the goal and the cursor together using the change 
   assert.ok(queries.length > 0);
   for (const sql of queries) {
     const plan = db.prepare('explain query plan ' + sql).all(...Array(sql.split('?').length - 1).fill(0));
-    assert.ok(
-      plan.some((row) =>
-        /SEARCH goal_changes USING .*goal_changes_by_(goal|progress) .*goalId=\? AND id>\?/.test(String(row.detail)),
-      ),
-      JSON.stringify(plan),
-    );
+    assert.ok(!plan.some((row) => String(row.detail).includes('SCAN goal_changes')), sql);
   }
 });
 
@@ -290,7 +290,7 @@ test('a digest escapes every quoted line and counts omitted whole changes and to
     });
   }
   f.at(2);
-  const text = f.store.prepareWake(f.id, 'A', () => '标题' + injection)!.text;
+  const text = prepare(f.store, f.id, 'A', () => '标题' + injection)!.text;
   assert.ok(!/[\r\u2028\u0085]|\n\[Bridge\]/.test(text));
   assert.ok(text.indexOf('不是所有者') > 0 && text.indexOf('不是所有者') < text.indexOf('标题'));
   for (const [start, end] of [
@@ -342,7 +342,7 @@ test('a backlog only resolves titles for the latest digest entries, never for th
   for (let i = 0; i < 300; i++) f.store.activity('B', { kind: 'turn', at: 0, key: String(i), text: '回复' + i });
   f.at(2);
   let calls = 0;
-  const digest = f.store.prepareWake(f.id, 'A', () => {
+  const digest = prepare(f.store, f.id, 'A', () => {
     calls++;
     return '标题';
   })!;
@@ -367,7 +367,6 @@ test('upgrade indexes only missing history and refreshes outstanding work once',
   legacy(db, f.id, 'todo', todo.id, todo);
   f.at(1);
   f.restart();
-  assert.equal(db.prepare('select work from goal_watches where goalId=?').get(f.id)!.work, 'active');
   assert.equal(f.wake(2), undefined);
   const text = f.wake(3);
   assert.ok(text?.includes('旧版修改') && text.includes('继续检查'));
@@ -387,7 +386,7 @@ for (const when of ['open', 'wake']) {
       f.lead();
       f.change();
       f.at(2);
-      assert.ok(f.store.prepareWake(f.id, 'A'));
+      assert.ok(prepare(f.store, f.id, 'A'));
       const other = f.store.create(b, { name: '其他', goal: '验收' }, 'B');
       if (invalid === 'removed')
         db.prepare("update goal_places set membership='owner_removed' where goalId=? and topicId='A'").run(f.id);
@@ -395,9 +394,9 @@ for (const when of ['open', 'wake']) {
       if (invalid === 'merged') db.prepare('update goals set merged=? where id=?').run(other, f.id);
       const n = f.store.history().length;
       if (when === 'open') f.restart();
-      else assert.equal(f.store.prepareWake(f.id, 'A'), undefined);
+      else assert.equal(prepare(f.store, f.id, 'A'), undefined);
       assert.equal(db.prepare('select leadTopicId from goals where id=?').get(f.id)!.leadTopicId, null);
-      assert.equal(db.prepare('select 1 from goal_watches where goalId=?').get(f.id), undefined);
+      assert.equal(db.prepare('select 1 from goal_wake_drafts where target=?').get(f.id), undefined);
       assert.equal(f.store.history().length, n + 1);
       assert.ok(
         f.store
@@ -462,7 +461,7 @@ for (const change of [
     const target = f.store.create(b, { name: '目标', goal: '合并' }, 'B');
     f.change();
     f.at(2);
-    assert.ok(f.store.prepareWake(f.id, 'A'));
+    assert.ok(prepare(f.store, f.id, 'A'));
     const targetLed = change.startsWith('merge') && change !== 'merge after return';
     if (targetLed) f.store.assign(b, target, 'B');
     if (change === 'remove and restore' || change === 'merge after return') {
@@ -496,7 +495,7 @@ for (const change of [
     const n = f.store.history().length;
     f.restart();
     assert.deepEqual(f.store.leads(), []);
-    for (const table of ['goal_watches', 'goal_wake_attempts', 'goal_removed_leads'])
+    for (const table of ['goal_wake_drafts', 'goal_removed_leads'])
       assert.equal(db.prepare('select 1 from ' + table).get(), undefined);
     const repairs = f.store
       .history()
@@ -507,11 +506,11 @@ for (const change of [
     f.restart();
     assert.equal(f.wake(60), undefined);
     const id = f.store.resolve(f.id);
-    assert.equal(f.store.prepareWake(id, 'B'), undefined);
+    assert.equal(prepare(f.store, id, 'B'), undefined);
     f.lead();
     f.change();
     f.at(62);
-    assert.ok(f.store.prepareWake(id, 'A')?.text.includes('进度60'));
+    assert.ok(prepare(f.store, id, 'A')?.text.includes('进度60'));
   });
 }
 test('ending a goal releases its lead even if new work reopens it immediately', () => {
@@ -529,16 +528,16 @@ test('six hours offline rebuilds one unsent digest and starts backoff at deliver
   f.lead();
   f.change();
   f.at(2);
-  const draft = f.store.prepareWake(f.id, 'A')!;
+  const draft = prepare(f.store, f.id, 'A')!;
   f.at(360);
   f.store.edit(b, f.id, { name: '新名称', head: '新进展' });
   f.restart();
   assert.equal(f.wake(361), undefined);
   f.at(362);
-  const sent = f.store.prepareWake(f.id, 'A')!;
+  const sent = prepare(f.store, f.id, 'A')!;
   assert.equal(sent.id, draft.id);
   assert.ok(sent.text.includes('新名称') && sent.text.includes('新进展'));
-  f.store.ackWake(f.id, sent.id);
+  f.store.ackWake(sent.id);
   f.restart();
   assert.equal(f.wake(362 + 1 / 6), undefined);
   f.change();
@@ -551,9 +550,9 @@ test('a late acknowledgement starts the interval at acceptance, not preparation'
   f.lead();
   f.change();
   f.at(2);
-  const draft = f.store.prepareWake(f.id, 'A')!;
+  const draft = prepare(f.store, f.id, 'A')!;
   f.at(300);
-  f.store.ackWake(f.id, draft.id);
+  f.store.ackWake(draft.id);
   f.change();
   f.restart();
   assert.equal(f.wake(319), undefined);
@@ -565,12 +564,12 @@ test('a pending digest transferred by merge uses only the current name and ID', 
   f.lead();
   f.change();
   f.at(2);
-  const old = f.store.prepareWake(f.id, 'A')!;
+  const old = prepare(f.store, f.id, 'A')!;
   const target = f.store.create(b, { name: '新的任务', goal: '合并' }, 'B');
   f.store.merge(owner, f.id, target);
   f.restart();
   f.at(4);
-  const next = f.store.prepareWake(target, 'A')!;
+  const next = prepare(f.store, target, 'A')!;
   assert.ok(next.text.startsWith('[Bridge] 任务「新的任务」'));
   assert.ok(next.text.includes('norn goal --id ' + target));
   assert.notEqual(next.text, old.text);
@@ -603,9 +602,9 @@ for (const mode of ['replace', 'release', 'merge source', 'merge target', 'end a
     f.restart();
     const topic = f.store.read(goal).leadTopicId!;
     f.at(11);
-    assert.equal(f.store.prepareWake(goal, topic), undefined);
+    assert.equal(prepare(f.store, goal, topic), undefined);
     f.at(12);
-    assert.ok(f.store.prepareWake(goal, topic));
+    assert.ok(prepare(f.store, goal, topic));
   });
 }
 
@@ -614,7 +613,7 @@ test('restart recognizes an accepted input before acknowledgement and keeps subs
   f.lead();
   f.change();
   f.at(2);
-  const input = f.store.prepareWake(f.id, 'A', undefined, 'session')!;
+  const input = prepare(f.store, f.id, 'A', undefined, 'session')!;
   f.at(70);
   f.change();
   const store = new GoalStore(db.location()!, f.now, undefined, (session, key) => {
@@ -623,9 +622,9 @@ test('restart recognizes an accepted input before acknowledgement and keeps subs
     return 68 * minute;
   });
   f.at(71);
-  assert.equal(store.prepareWake(f.id, 'A'), undefined);
+  assert.equal(prepare(store, f.id, 'A'), undefined);
   f.at(88);
-  const next = store.prepareWake(f.id, 'A')!;
+  const next = prepare(store, f.id, 'A')!;
   assert.notEqual(next.id, input.id);
   assert.ok(next.text.includes('进度70') && !next.text.includes('进度0'));
 });
@@ -638,7 +637,7 @@ for (const action of ['replace', 'merge']) {
     store.assign(a, f.id, 'A');
     store.edit(b, f.id, { head: '进度' });
     f.at(2);
-    assert.ok(store.prepareWake(f.id, 'A', undefined, 'session'));
+    assert.ok(prepare(store, f.id, 'A', undefined, 'session'));
     receipt = f.now();
     f.at(3);
     let goal = f.id;
@@ -650,9 +649,9 @@ for (const action of ['replace', 'merge']) {
     }
     store.edit(owner, goal, { head: '检查结果' });
     f.at(11);
-    assert.equal(store.prepareWake(goal, 'B'), undefined);
+    assert.equal(prepare(store, goal, 'B'), undefined);
     f.at(12);
-    assert.ok(store.prepareWake(goal, 'B'));
+    assert.ok(prepare(store, goal, 'B'));
   });
 }
 test('an unavailable delivery record suppresses a retry until the next change', (t) => {
@@ -660,15 +659,15 @@ test('an unavailable delivery record suppresses a retry until the next change', 
   f.lead();
   f.change();
   f.at(2);
-  const draft = f.store.prepareWake(f.id, 'A', undefined, 'gone')!;
+  const draft = prepare(f.store, f.id, 'A', undefined, 'gone')!;
   f.at(300);
   const s = new GoalStore(db.location()!, f.now, undefined, () => undefined);
-  assert.equal(s.prepareWake(f.id, 'A'), undefined);
+  assert.equal(prepare(s, f.id, 'A'), undefined);
   s.edit(b, f.id, { head: '重新检查' });
   f.at(319);
-  assert.equal(s.prepareWake(f.id, 'A'), undefined);
+  assert.equal(prepare(s, f.id, 'A'), undefined);
   f.at(320);
-  assert.notEqual(s.prepareWake(f.id, 'A')!.id, draft.id);
+  assert.notEqual(prepare(s, f.id, 'A')!.id, draft.id);
 });
 
 for (const mode of ['move back', 'save']) {
@@ -728,24 +727,24 @@ test('a wake failure after restart restores only its digest and cannot roll back
   f.lead();
   f.change();
   f.at(2);
-  const first = f.store.prepareWake(f.id, 'A')!;
-  f.store.ackWake(f.id, first.id);
+  const first = prepare(f.store, f.id, 'A')!;
+  f.store.ackWake(first.id);
   f.restart();
   f.at(3);
   f.change();
-  f.store.wakesDue(f.store.leads());
+  f.store.wakesDue(f.store.leadTargets());
   assert.ok(f.store.failWake(first.id));
   f.restart();
   f.at(21);
-  assert.equal(f.store.prepareWake(f.id, 'A'), undefined);
+  assert.equal(prepare(f.store, f.id, 'A'), undefined);
   f.at(22);
-  const next = f.store.prepareWake(f.id, 'A')!;
+  const next = prepare(f.store, f.id, 'A')!;
   assert.ok(next.text.includes('进度0') && next.text.includes('进度3'));
-  f.store.ackWake(f.id, next.id);
+  f.store.ackWake(next.id);
   f.store.assign(b, f.id, 'B');
   assert.equal(f.store.failWake(next.id), false);
   f.at(150);
-  assert.equal(f.store.prepareWake(f.id, 'B'), undefined);
+  assert.equal(prepare(f.store, f.id, 'B'), undefined);
 });
 
 test('naming sessions neither wakes the lead nor counts as a change after a restart', (t) => {
@@ -762,4 +761,90 @@ test('naming sessions neither wakes the lead nor counts as a change after a rest
   assert.equal(f.wake(600), undefined);
   f.change();
   assert.ok(f.wake(603));
+});
+
+// What the release before the residents (e280b98) runs at every start, besides the tables of the goals, which did not change.
+const cursorSchema = `
+  create index if not exists goals_with_lead on goals(leadTopicId) where leadTopicId is not null;
+  create table if not exists goal_changes(
+    id integer primary key autoincrement, goalId text not null, topicId text,
+    at integer not null, kind text not null, eventKey text, text text,
+    historyId integer, actor text, completed text,
+    unique(goalId,topicId,kind,eventKey));
+  create index if not exists goal_changes_by_goal on goal_changes(goalId,id,topicId,kind,at);
+  create index if not exists goal_changes_by_progress on goal_changes(goalId,id,completed)
+    where kind in ('owner','ownerEdit','link') or completed is not null;
+  create index if not exists goal_changes_by_history on goal_changes(historyId);
+  create table if not exists goal_watches(
+    goalId text primary key, at integer not null, interval integer not null,
+    cursor integer not null, checked integer not null, work text not null,
+    changedAt integer, progress integer not null default 0, reminders integer not null default 0);
+  create table if not exists goal_wake_attempts(
+    goalId text primary key, input text not null, session text, position integer not null,
+    interval integer not null, reminders integer not null, todos text not null);
+  create table if not exists goal_wake_turns(
+    goalId text primary key, input text unique not null, cursor integer not null, changedAt integer);
+  create table if not exists goal_wake_receipts(
+    goalId text primary key, at integer not null, interval integer not null, previous text not null)`;
+// A change of the head of goal id as that release records it.
+function editUnderCursors(db: DatabaseSync, id: string, head: string, at: number) {
+  const changes = [{ goalId: id, kind: 'edit', item: 'head', before: '', after: head }];
+  db.prepare('update goals set head=?,updatedAt=? where id=?').run(head, at, id);
+  const { lastInsertRowid } = db
+    .prepare('insert into goal_history values(?,?,?)')
+    .run(at, '{"session":"sb"}', JSON.stringify(changes));
+  db.prepare(
+    `insert into goal_changes(goalId,topicId,at,kind,text,historyId,actor,completed) values(?,?,?,?,?,?,?,?)`,
+  ).run(id, 'B', at, 'edit', '更新现状 ' + head, lastInsertRowid, '会话 sb', null);
+}
+
+test('the records of the release before the residents go on, and it can read and write them after a rollback', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'wake-upgrade-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'tasks.db');
+  let time = 0;
+  const open = () => new GoalStore(path, () => time * minute);
+  // The records as that release left them: its tables, a goal with a lead and one without, and a change of each.
+  const made = open();
+  const led = made.create(a, { name: '有负责会话', goal: '完成' }, 'A');
+  made.assign(a, led, 'A');
+  const other = made.create(a, { name: '没有负责会话', goal: '完成' }, 'A');
+  const db = new DatabaseSync(path);
+  t.after(() => db.close());
+  db.exec(`drop table goal_changes; drop table goal_wake_targets; drop table goal_wake_drafts; ${cursorSchema};
+    insert into goal_watches(goalId,at,interval,cursor,checked,work) values('${led}',0,600000,0,0,'none')`);
+  editUnderCursors(db, led, '升级前', 0);
+  editUnderCursors(db, other, '升级前', 0);
+
+  time = 1;
+  let store = open();
+  const chat = () => ({ kind: 'resident' as const, id: 'chat:b', goals: [other], own: ['R'], led: [led] });
+  const wakes = () =>
+    store.wakesDue([...store.leadTargets(), chat()]).map((target) => {
+      const input = store.prepareWake(target)!;
+      store.ackWake(input.id);
+      return [target.id, input.text];
+    });
+  // 12:00 to 13:00 of a day, away from the night and the overview.
+  const noon = new Date(2026, 11, 7, 12).getTime() / minute;
+  time = noon;
+  assert.deepEqual(wakes(), []);
+  for (const id of [led, other]) store.edit(b, id, { head: '升级后' });
+  time = noon + 3;
+  const first = wakes();
+  assert.deepEqual(
+    first.map(([id]) => id),
+    [led, 'chat:b'],
+  );
+  for (const [, text] of first) assert.ok(text.includes('升级后') && !text.includes('升级前'), text);
+
+  // The control plane goes back to that release for a while, and then on again.
+  db.exec(cursorSchema);
+  assert.deepEqual(db.prepare('select * from goal_watches').all(), []);
+  for (const id of [led, other]) editUnderCursors(db, id, '回滚期间', (noon + 10) * minute);
+  time = noon + 60;
+  store = open();
+  const second = wakes();
+  assert.equal(second.length, 2);
+  for (const [, text] of second) assert.ok(text.includes('回滚期间') && !text.includes('升级后'), text);
 });

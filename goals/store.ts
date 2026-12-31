@@ -1,4 +1,4 @@
-import { WakeRecords, type Activity, type AcceptedAt } from './wakes.ts';
+import { WakeRecords, type Activity, type AcceptedAt, type WakeTarget } from './wakes.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { openDatabase } from '../store/sqlite.ts';
 import { retryOwner } from '../topics/owner-turn.ts';
@@ -123,9 +123,10 @@ export class GoalStore {
   #recover() {
     // Include merged sources here. Old versions leave their assignments intact.
     const db = this.#db;
+    this.#wakes.recover(this.#now());
     const assigned = db.prepare('select id from goals where leadTopicId is not null').all();
     if (!assigned.length) return;
-    this.#wakes.recover(this.#now());
+    this.#wakes.begin(this.#leadTargets(), this.#now());
     const last = Number(db.prepare('select max(rowid) as n from goal_history').get()!.n);
     const seen = Math.max(
       Number(db.prepare('select max(historyId) as n from goal_changes').get()!.n),
@@ -151,7 +152,6 @@ export class GoalStore {
       db.prepare('insert or replace into goal_history_cursor values(1,?)').run(last);
       this.#clearInvalid(w);
     });
-    this.#wakes.due(this.leads(), this.#now());
   }
 
   #invalidLeads(id?: string) {
@@ -557,7 +557,7 @@ export class GoalStore {
     const before = this.#lead(id);
     if (before === topic) return false;
     if (topic) this.#forgetRemovedLead(id);
-    if (before) this.#wakes.recover(w.at, id);
+    this.#wakes.recover(w.at);
     this.#db.prepare('update goals set leadTopicId=? where id=?').run(topic, id);
     if (!topic) this.#wakes.stop(id);
     w.changes.push({ goalId: id, kind: 'lead', item: id, before, after: topic });
@@ -585,40 +585,65 @@ export class GoalStore {
       for (const { id, topicId } of this.leads()) if (topicId === topic) this.#setLead(w, id, null);
     });
   }
-  watchedByOthers(topic: string) {
-    return Boolean(
+  #leadTargets(): WakeTarget[] {
+    return this.leads().map(({ id, topicId }) => ({ kind: 'lead', id, goals: [id], own: [topicId], led: [] }));
+  }
+  // The leads that can be woken, once those that may not lead any more, as after a rollback, are cleared.
+  leadTargets() {
+    this.#checkLeads();
+    return this.#leadTargets();
+  }
+  // The open goals with what tells whose they are (see residentTargets).
+  open() {
+    const places = Map.groupBy(
       this.#db
         .prepare(
-          `select 1 from goal_places join goals on goalId=id
-      where topicId=? and membership!='owner_removed' and leadTopicId!=? and state='open' limit 1`,
+          `select goalId,topicId from goal_places join goals on goalId=id
+          where membership!='owner_removed' and merged is null and state='open'`,
         )
-        .get(topic, topic),
+        .all(),
+      (row) => String(row.goalId),
     );
+    return this.#db
+      .prepare("select id,leadTopicId from goals where merged is null and state='open'")
+      .all()
+      .map((row) => ({
+        id: String(row.id),
+        led: row.leadTopicId !== null,
+        topicIds: (places.get(String(row.id)) ?? []).map((place) => String(place.topicId)),
+      }));
+  }
+
+  watched(topicId: string) {
+    return this.#wakes.watched(topicId);
   }
   activity(topicId: string, event: Activity) {
     this.#wakes.record(topicId, event);
   }
-  prepareWake(id: string, topic: string, title = (key: string) => key, session?: string) {
-    this.#checkLeads(id);
-    this.#wakes.recover(this.#now(), id);
-    return this.#wakes.prepare(id, topic, this.#now(), title, session);
-  }
-  wakesDue(leads: { id: string; topicId: string }[]) {
-    this.#checkLeads();
+  // Those of targets that are to be woken now.
+  wakesDue(targets: WakeTarget[]) {
     this.#wakes.recover(this.#now());
-    return this.#wakes.due(leads, this.#now());
+    this.#wakes.begin(targets, this.#now());
+    return this.#wakes.due(targets, this.#now());
   }
-  ackWake(id: string, input: string) {
-    this.#wakes.acknowledge(id, input, this.#now());
+  prepareWake(target: WakeTarget, title = (topicId: string) => topicId, session?: string) {
+    this.#wakes.recover(this.#now());
+    return this.#wakes.prepare(target, this.#now(), title, session);
+  }
+  ackWake(input: string) {
+    this.#wakes.acknowledge(input, this.#now());
   }
   failWake(input: string) {
     // The session can report the outcome before an acknowledgement was saved.
     this.#wakes.recover(this.#now());
     return this.#wakes.fail(input);
   }
+  endResidents() {
+    this.#wakes.recover(this.#now());
+    return this.#wakes.endResidents();
+  }
   #mergeLead(w: Write, id: string, target: string) {
-    this.#wakes.recover(w.at, id);
-    this.#wakes.recover(w.at, target);
+    this.#wakes.recover(w.at);
     const source = this.#lead(id);
     if (source && !this.#lead(target) && this.ids(source).includes(target)) this.#setLead(w, target, source);
     if (!this.#lead(target)) this.#wakes.stop(id);

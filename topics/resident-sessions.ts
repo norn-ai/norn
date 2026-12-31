@@ -119,20 +119,20 @@ export class ResidentSessions {
     if (t) return this.#store.residents.has(t.id);
     if (!msg.rootId) return msg.content.trim() !== slash.adopt;
     const replied = [msg.replyToMessageId, msg.rootId].filter((id): id is string => Boolean(id));
-    return this.#residentsOf(b.id).some((x) =>
+    return this.topicsOf(b).some((x) =>
       [...this.#store.residents.get(x.id)!.posted, ...x.messageIds].some((id) => replied.includes(id)),
     );
   }
 
-  // The resident topics of binding bindingId, the oldest first: the current one last, and those that ended before it, as when the chat
-  // turned its resident off.
-  #residentsOf(bindingId: string) {
-    return visibleTopics(this.#store.data).filter((t) => t.bindingId === bindingId && this.#store.residents.has(t.id));
+  // The resident topics of binding b, the oldest first: the current one last, and those that ended before it, as when the chat turned its
+  // resident off.
+  topicsOf(b: Binding) {
+    return visibleTopics(this.#store.data).filter((t) => t.bindingId === b.id && this.#store.residents.has(t.id));
   }
 
   // The current resident topic of binding b: the latest that did not end.
   current(b: Binding) {
-    return this.#residentsOf(b.id)
+    return this.topicsOf(b)
       .filter((t) => t.state !== 'closed')
       .at(-1);
   }
@@ -196,6 +196,20 @@ export class ResidentSessions {
       this.#ensureStarted(b, t);
       return true;
     });
+  }
+
+  // The open topic of the resident of binding b, for something that can wait until there is one. Without one the resident starts, unless its
+  // configuration cannot run now, as while its machine is away: nobody asked for anything, so the chat hears nothing of that.
+  ready(b: Binding): Topic | undefined {
+    if (!hasResident(b)) return;
+    const current = this.current(b);
+    if (current?.state === 'open') return current;
+    try {
+      fixedConfig(this.#store.data, this.#deps.online, b.resident!.agentConfigId, false);
+    } catch {
+      return;
+    }
+    this.#ensureStarted(b, this.#topicOf(b));
   }
 
   // At the start of the topics: starts again the residents that were starting, and brings the open ones in line with their sessions (see

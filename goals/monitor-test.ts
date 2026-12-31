@@ -4,7 +4,7 @@ import { askFixture, refOf } from '../testing/fixtures.ts';
 import { readoptFixture } from '../testing/readopt.ts';
 import { topicHolder } from '../tasks/task-refs.ts';
 import { GoalStore } from './store.ts';
-import { LeadMonitor } from './monitor.ts';
+import { GoalMonitor } from './monitor.ts';
 
 async function setup(t: test.TestContext) {
   const f = await askFixture();
@@ -14,10 +14,11 @@ async function setup(t: test.TestContext) {
   const db = new GoalStore(':memory:', now, undefined, (session, input) => f.sessions.inputAcceptedAt(session, input));
   const a = { session: 'A', topicId: f.t.id };
   const id = db.create(a, { name: '交付', goal: '完成' }, f.t.id);
-  const monitor = new LeadMonitor(db, {
+  const monitor = new GoalMonitor(db, {
     topics: f.topics,
     asks: f.asks,
     refs: f.store.taskRefs,
+    residents: () => false,
     log: (message) => assert.fail(message),
   });
   db.assign(a, id, f.t.id);
@@ -359,10 +360,11 @@ test('an adopted topic whose agent is adopted again still belongs to its goal; i
   );
   const agent = { session: 'A', topicId: topic.id };
   const id = db.create(agent, { name: '交付', goal: '完成' }, topic.id);
-  const monitor = new LeadMonitor(db, {
+  const monitor = new GoalMonitor(db, {
     topics: f.topics,
     asks: f.asks,
     refs: f.store.taskRefs,
+    residents: () => false,
     log: (message) => assert.fail(message),
   });
   db.assign(agent, id, topic.id);
