@@ -34,6 +34,7 @@ const layers = [
   [
     ...commands,
     'server',
+    'plugin-host',
     'bin',
     'releases/norn-command.ts',
     'releases/updates.ts',
@@ -368,4 +369,11 @@ test('package imports require subpath resolution in this layer check before use'
     false,
     'Resolve package.json imports in the layer check before adding subpath aliases',
   );
+});
+
+test('the external plugin API and host belong to the entry layer', () => {
+  for (const file of ['plugin-host/api.ts', 'plugin-host/plugins.ts']) {
+    assert.ok(checked.has(file), file);
+    assert.equal(layerOf(file), layerOf('server/server.ts'));
+  }
 });

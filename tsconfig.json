@@ -23,6 +23,7 @@
   "include": [
     "bin/*.ts",
     "server/**/*.ts",
+    "plugin-host/**/*.ts",
     "store/**/*.ts",
     "feishu/**/*.ts",
     "topics/**/*.ts",

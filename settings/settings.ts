@@ -52,6 +52,9 @@ export class Settings<K extends string> {
     return this.#declared().map((declared) => this.#read(declared));
   }
 
+  // Switches must also take effect when changed by a command, without waiting for a polling interval.
+  onChange?: (setting: Setting) => void;
+
   // Changes setting key to value, for by, who is named to the owner. previous is the value until now. What is no change leaves everything as
   // it is, also that nobody changed the setting. Throws, with what there is to choose from, for a setting or a value that does not exist.
   set(key: unknown, value: unknown, by: string): { setting: Setting; previous: string } {
@@ -71,6 +74,7 @@ export class Settings<K extends string> {
       .run(declared.source, declared.key, chosen, this.#now(), by);
     const setting = this.#read(declared);
     this.#logChange(before, setting, by);
+    this.onChange?.(setting);
     return { setting, previous: before.value };
   }
 

@@ -65,6 +65,9 @@ create table if not exists cursors(name text primary key,seq integer not null);`
 // The database of the task core.
 export class TaskStore {
   #db: DatabaseSync;
+  get database() {
+    return this.#db;
+  }
   constructor(path: string) {
     this.#db = openDatabase(path);
     this.#db.exec(schema);

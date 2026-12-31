@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -561,6 +562,8 @@ export class Platforms {
   readonly permissions: Permissions;
   readonly ownerLogins: OwnerLogins;
   declare store: Store;
+  // Record the original bound message before any routing filters. Finish after the router has assigned a topic.
+  onReceived?: (db: DatabaseSync, app: App, msg: NormalizedMessage, at: number) => void | ((senderId?: string) => void);
   declare onMessage: Deps['onMessage'];
   declare onUnbound: Deps['onUnbound'];
   declare onCardAction: Deps['onCardAction'];
@@ -1120,9 +1123,22 @@ export class Platforms {
   // is stored before anything is done with the message.
   receive(a: App, msg: NormalizedMessage) {
     if (!a.enabled) return;
-    if (msg.messageId && !this.received.add(a.id, msg.messageId)) return;
-    if (routable(msg)) return this.receiveFromPerson(a, msg);
-    if (isBotMessage(msg) && msg.messageId) return this.receiveFromBot(a, msg);
+    const at = Date.now();
+    let finish: ((senderId?: string) => void) | undefined;
+    if (
+      msg.messageId &&
+      !this.received.add(a.id, msg.messageId, at, (db) => {
+        if (this.onReceived && this.store.data.bindings.some((b) => b.appId === a.id && b.chatId === msg.chatId))
+          finish = this.onReceived(db, a, msg, at) || undefined;
+      })
+    )
+      return;
+    if (isBotMessage(msg) && msg.messageId) return this.receiveFromBot(a, msg, finish);
+    try {
+      if (routable(msg)) return this.receiveFromPerson(a, msg);
+    } finally {
+      finish?.();
+    }
   }
   // A message of an owner goes to the chat's binding, or asks for one; a message of anyone else only to a binding that is open to the members
   // of its group (see toTopics), or triggers an app's automatic binding where members may open topics, which is checked before falling
@@ -1163,17 +1179,24 @@ export class Platforms {
   // groups; other chats ignore it. Its sender comes from the event (see botSenderId), else from the message API, since Feishu's events
   // for bots sometimes carry no sender id. The read of the message API is returned, not fired and forgotten, so that a caller that
   // awaits receive (such as a test) sees where the message went.
-  receiveFromBot(a: App, msg: NormalizedMessage) {
+  receiveFromBot(a: App, msg: NormalizedMessage, finish?: (senderId?: string) => void) {
     const b = this.store.data.bindings.find((x) => x.appId === a.id && x.chatId === msg.chatId);
-    if (!b || !b.enabled || b.chatType !== 'group') return;
     const known = botSenderId(msg);
-    if (known) return this.dispatchFromBot(a, b, msg, known);
+    if (!b || !b.enabled || b.chatType !== 'group') return finish?.(known);
+    const dispatch = (senderId: string) => {
+      try {
+        this.dispatchFromBot(a, b, msg, senderId);
+      } finally {
+        finish?.(senderId);
+      }
+    };
+    if (known) return dispatch(known);
     return this.getMessage(a, msg.messageId)
       .then(
         (item) => item?.sender?.id ?? '',
         () => '',
       )
-      .then((senderId) => this.dispatchFromBot(a, b, msg, senderId));
+      .then(dispatch);
   }
   // A message of another bot in group binding b, sent by senderId, which is empty when Bridge could not tell who sent it. The bot's own
   // messages are dropped. Every other one, whatever its kind, cards too, goes to the automations that wait for messages of bots (see

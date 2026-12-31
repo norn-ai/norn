@@ -30,11 +30,20 @@ export class ReceivedMessages {
   }
   // Records that app appId took message messageId at now, and says whether this is the first time within retryWindowMs. Records older
   // than that are dropped on the way.
-  add(appId: string, messageId: string, now = Date.now()) {
-    this.#db.prepare('delete from feishu_received_messages where received_at <= ?').run(now - retryWindowMs);
-    const added = this.#db
-      .prepare('insert or ignore into feishu_received_messages(app_id,message_id,received_at) values(?,?,?)')
-      .run(appId, messageId, now);
-    return added.changes === 1;
+  add(appId: string, messageId: string, now = Date.now(), recorded?: (db: DatabaseSync) => void) {
+    // The handoff must commit with the receipt. Otherwise a crash could suppress the only retry.
+    this.#db.exec('begin immediate');
+    try {
+      this.#db.prepare('delete from feishu_received_messages where received_at <= ?').run(now - retryWindowMs);
+      const added = this.#db
+        .prepare('insert or ignore into feishu_received_messages(app_id,message_id,received_at) values(?,?,?)')
+        .run(appId, messageId, now);
+      if (added.changes) recorded?.(this.#db);
+      this.#db.exec('commit');
+      return added.changes === 1;
+    } catch (e) {
+      this.#db.exec('rollback');
+      throw e;
+    }
   }
 }

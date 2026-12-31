@@ -54,7 +54,8 @@ test('current collections and unrelated topic fields survive startup and saving'
     skills: [],
     logs: [],
     notices: [],
-    // The links that tasks hold, and the secrets of the event schedules: collections of their own, which a save keeps.
+    // A migration can save state before the plugin host connects. The outstanding transfer must survive it.
+    pluginEvents: [{ id: 'transfer', event: { type: 'topic.closed', topicId: 't', at: 1 } }],
     taskRefs: [{ holder: 'topic:t', url: 'https://code.example/mr/1', key: 'code.example/mr/1', at: 1 }],
     scheduleSecrets: [{ scheduleId: 's', hash: 'f'.repeat(64), issued: 1 }],
     defaultAgentConfigId: 'c',

@@ -1,6 +1,6 @@
 # HTTP 接口
 
-这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，读写跨话题任务的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，读和改设置的接口，网页客户端读会话关系图、自动化任务详情和聊天列表的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
+这份文档列出控制面给脚本和外部程序用的 HTTP 接口：管理项目、Agent 配置、绑定、自动化任务、外部插件和 skill 的接口，经接口开话题和配置群的接口，助手服务转交飞书消息的接口，给常驻 Agent 留通知的接口，读写跨话题任务的接口，列出和处理等所有者处理的事的接口，让服务起一个 Agent 跑一轮的接口运行，读后台会话和会话事件的接口，读和改设置的接口，网页客户端读会话关系图、自动化任务详情和聊天列表的接口，以及更新到一个发布版的接口。管理台本身也是通过其中一部分接口工作的。
 
 外部系统给「收到外部事件时」触发的自动化任务交事件的接收地址 `POST /hooks/<任务 ID>` 不在 `/api/` 下，只认那个任务自己的密钥，见下面「外部事件的接收地址」。
 
@@ -197,6 +197,16 @@
 | `resident` | 这个私聊里有常驻 Agent 时为 `true`，否则没有这一项。 |
 
 停用的绑定不列，停用的应用的聊天也不列：机器人没有连上飞书，消息发过去没有人接。
+
+## 批量读取聊天和话题
+
+以下三个接口只接受访问密钥。它们只读本地记录，不请求机器或飞书。轮询时无需读取整份 `/api/state`。
+
+| 接口 | 回答 |
+| --- | --- |
+| `GET /api/bindings` | `{bindings}` 按绑定顺序列出全部聊天，包含停用的绑定。每项有 `id, name, appId, chatId, chatType, enabled, resident`。这里的 `appId` 是控制面应用 ID。`enabled` 是绑定开关，`resident` 表示是否配置常驻 Agent。 |
+| `GET /api/topics/places?topicId=one&topicId=two` | `{topics}` 按请求顺序列出话题，略过找不到或正在移除的。每项包含任务接口的缓存位置、链接、最后一条消息等公开字段，另有 `bindingId, createdAt, state, session?`。至少一个非空 ID。 |
+| `GET /api/topics/activity?since=0&limit=20&offset=0` | `{topics, nextOffset?}` 按最近活动时间降序列出 `lastAt` 大于 `since`（毫秒）的记录，同一时间按话题 ID 排序。每项有 `topicId, title, bindingId, lastAt, messages`。最近六条消息按时间正序，字段为 `role, text, at`。每页默认 20 条，最多 50 条。 |
 
 ## 经接口开话题
 
@@ -558,6 +568,8 @@ type Place = {
 
 ### `GET /api/pending`
 
+能确定来源话题时每项都带 `topicId`。后台会话沿提问和交办关系追溯最初的话题。它可能与关系图的根不同。
+
 回答 `{items, missing?}`，新的在前，没有 `since` 的排在最后。不截断条数，文字给全文。`missing` 是没有读全的几类，例如 `["待发消息"]`，都读全时没有这一项（见下面）。每条都有：
 
 | 字段 | 内容 |
@@ -820,6 +832,21 @@ type Place = {
 - 字段不对：`name` 最多 60 个字、`about` 最多 500 个字，都写成一行；取值少于两个、写了两次、带空格或者超过 64 个字符，`label` 超过 40 个字，`default` 不在 `values` 里。
 
 还在、而且取值仍然允许的设置保留改过的值，其他改过的值删掉。
+
+## 插件管理接口
+
+以下四个接口只接受访问密钥。插件在控制面所在机器上以同一系统账号运行，只有可信的代码才能安装。清单和入口示例见[外部插件](plugins.md)。
+
+| 请求 | 请求体和结果 |
+| --- | --- |
+| `GET /api/plugins` | 返回 `{plugins: PluginInfo[]}`。每项含 `manifest`、`enabled`、`running`、`cursor`，有错误时还会有 `lastError` 或 `lastSkipped: {cursor, error}`。 |
+| `GET /api/plugins/read?name=topic-counter` | 返回当前版 `{name, files}`，不含数据目录。 |
+| `POST /api/plugins/import` | 交 `{name, files}`，返回 `PluginInfo`。同名时整包替换。文件名为相对路径，内容为标准 base64，解码后的总量最多 32 MiB。根目录必须有 `plugin.json`。 |
+| `POST /api/plugins/remove` | 交 `{name}`，返回 `{ok: true}`。停止插件并删除安装包、命令、路由和设置登记，保留其数据目录。 |
+
+包、入口、版本、登记或更新无效时返回 400 和 `{error}`。每个插件自动登记总开关，使用 `POST /api/settings/set` 交 `{"key":"plugin-topic-counter","value":"off"}` 可停用示例插件。插件的设置由清单登记，`POST /api/settings/define` 不能覆盖其来源。
+
+插件可以登记 `/api/<前缀>` 及子路径，共用控制面的登录和跨站检查。`bearer` 只接受访问密钥，`authorized` 也接受管理台会话。请求方法、带查询串的路径和 JSON 对象原样交给插件，响应采用插件返回的状态码和 JSON。启动和换版期间等待就绪，停用或启动已失败时返回 503，等待和处理合计超过 30 秒返回 504。登记失败的包在列表中标为 `invalid: true`，`manifest` 只含 `name`，原因见 `lastError`。
 
 ## skill 的管理接口
 

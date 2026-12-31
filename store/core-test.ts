@@ -155,6 +155,7 @@ test('a state file with legacy message queues loads only the collections of the 
       outageNotices: [],
       topicTasks: [],
       taskRefs: [],
+      pluginEvents: [],
       topics: [],
       schedules: [],
       scheduleSecrets: [],

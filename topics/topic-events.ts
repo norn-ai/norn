@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { failureWords, handoffInput, errorCategory } from '../sessions/handoff.ts';
 import { TurnReplies } from './turn-replies.ts';
 import { agentNameOf } from './agent-name.ts';
@@ -92,6 +93,23 @@ export class TopicEvents {
         await this.#dropReactions(t, event.inputs);
         const message = topics.settleReplies(t, event.inputs);
         const reported = await this.#finish(t);
+        const automatic = event.inputs.length > 0 && event.inputs.every((id) => id.startsWith('plugin:'));
+        if (!event.error && event.reason === 'completed' && !event.interrupted && t.pluginErrorNotices) {
+          topics.update(t, { pluginErrorNotices: undefined });
+        }
+        if (automatic && event.error) {
+          const { category, message } = event.error;
+          const key = createHash('sha256')
+            .update(JSON.stringify([category, message]))
+            .digest('hex');
+          const earlier = t.pluginErrorNotices ?? [];
+          if (!earlier.includes(key)) {
+            const reason = topics.chats.of(t)?.chatType === 'p2p' ? message : errorCategory(category);
+            if (await topics.notify(t, `这一轮未完成，原因是${reason}。`)) {
+              topics.update(t, { pluginErrorNotices: [...earlier, key] });
+            }
+          }
+        }
         // A person who joined this turn still needs an answer. Count it as
         // the retry notice too, so the next automatic attempt stays quiet.
         if (outcome?.retrying && event.error && (message || t.lastRetryError !== event.error.id)) {
