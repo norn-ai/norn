@@ -262,10 +262,10 @@ test('a chat without a binding asks for one on any direct message and on any gro
     f.close();
   }
 });
-test('platform channels listen for messages, card clicks, group renames and connection events only, take clicks in their own queue and never retry a send', () => {
+test('platform channels handle messages, card clicks, group renames and connection events, acknowledge entry into a direct chat, take clicks in their own queue and never retry a send', () => {
   let options!: LarkChannelOptions;
   const handlers: Handlers = {},
-    raw: string[] = [],
+    raw: Handlers = {},
     f = platformFixture({
       channelFactory: (o) => {
         options = o;
@@ -273,8 +273,8 @@ test('platform channels listen for messages, card clicks, group renames and conn
           on: (name: string, fn: Handlers[string]) => {
             handlers[name] = fn;
           },
-          onRawEvent: (type: string) => {
-            raw.push(type);
+          onRawEvent: (type: string, fn: Handlers[string]) => {
+            raw[type] = fn;
           },
         });
       },
@@ -289,7 +289,15 @@ test('platform channels listen for messages, card clicks, group renames and conn
       domain: 'feishu',
     } as App);
     assert.deepEqual(Object.keys(handlers).sort(), ['cardAction', 'error', 'message', 'reconnected', 'reconnecting']);
-    assert.deepEqual(raw, ['im.chat.updated_v1']);
+    const entered = 'im.chat.access_event.bot_p2p_chat_entered_v1';
+    assert.deepEqual(Object.keys(raw).sort(), [entered, 'im.chat.updated_v1']);
+    const errors = () => f.store.data.logs.filter((l) => l.level === 'error').length;
+    const before = errors();
+    raw[entered]({ event_type: entered, chat_id: 'oc_1' });
+    assert.deepEqual(f.messages, []);
+    assert.equal(errors(), before);
+    handlers.error(Error('connection lost'));
+    assert.equal(errors(), before + 1);
     assert.deepEqual(options.outbound, { retry: { maxAttempts: 1 } });
     // A click must not wait behind the chat's messages.
     assert.deepEqual(options.safety!.chatQueue, { enabled: true, mergeWhileBusy: false, cardActions: 'separate' });
