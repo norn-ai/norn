@@ -1,13 +1,18 @@
 import { oneLine } from '../capabilities/one-line.ts';
 import { silentReply } from '../sessions/silent-reply.ts';
 import type { Change, Todo } from './store.ts';
+import { decidedText } from './values.ts';
 
 export function describe(change: Change) {
   const { kind, item, after } = change;
   switch (kind) {
     case 'todo': {
       const todo = after as Todo;
-      if (todo.done) return '完成待办 ' + todo.text + (todo.done.answer ? '，回答 ' + todo.done.answer : '');
+      if (todo.done) {
+        const { answer, decided } = todo.done;
+        const done = (change.before as Todo | null)?.done ? '改了待办的回答 ' : '完成待办 ';
+        return done + todo.text + (answer ? '，回答 ' + answer : '') + (decided ? `（${decidedText(decided)}）` : '');
+      }
       return (change.before ? '修改' : '新增') + '待办 ' + todo.text;
     }
     case 'edit':

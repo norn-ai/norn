@@ -713,6 +713,7 @@ test("the client and norn run on Node alone: bin/bridge-client.ts, bin/norn.ts a
       'schedules/names.ts',
       'skill-platform/skill-command.ts',
       'goals/command.ts',
+      'goals/values.ts',
       'settings/command.ts',
       'settings/definitions.ts',
       'knowledge/command.ts',

@@ -12,8 +12,11 @@ export type Todo = NewTodo & {
   id: string;
   askedAt: number;
   pendingId?: string;
-  done?: { at: number; answer?: string };
+  done?: { at: number; answer?: string; decided?: Decided };
 };
+// An agent answered a question to the owner itself, since a convention that the owner agreed to allows it. A done without this is as the
+// owner said, or no question to the owner.
+export type Decided = { by: 'resident' | 'agent'; convention: string };
 type TodoAccess = { member: boolean; pendingOwner?: boolean };
 export class TodoChanged extends Error {}
 export type SavedTodo = NewTodo & { id?: string; askedAt?: number };
@@ -77,9 +80,10 @@ function validTodo(value: unknown, id: string): value is Todo {
   if (url !== undefined && typeof url !== 'string') return false;
   if (topicId !== undefined && typeof topicId !== 'string') return false;
   if (done === undefined) return true;
-  return (
-    isRecord(done) && Number.isSafeInteger(done.at) && (done.answer === undefined || typeof done.answer === 'string')
-  );
+  if (!isRecord(done) || !Number.isSafeInteger(done.at)) return false;
+  const { answer, decided } = done;
+  if (decided !== undefined && (!isRecord(decided) || typeof decided.convention !== 'string')) return false;
+  return answer === undefined || typeof answer === 'string';
 }
 
 const schema = `
@@ -430,18 +434,25 @@ export class GoalStore {
     key: string,
     item: string,
     answer?: string,
-    access: TodoAccess & { visibleTopic?: string; expect?: { text: string; topicId: string } } = { member: false },
+    access: TodoAccess & {
+      visibleTopic?: string;
+      expect?: { text: string; topicId: string };
+      decided?: Decided;
+    } = { member: false },
   ) {
     this.#write(actor, (w) => {
       const id = this.resolve(key);
       const before = this.#todo(id, item, access.visibleTopic);
       if (access.pendingOwner && before.who.kind === 'owner') throw Error(retryOwner);
       if (access.member && before.who.kind === 'owner') throw Error('替群成员做事时不能完成所有者的待办');
-      if (before.done) return;
-      const { expect } = access;
+      const { expect, decided } = access;
+      if (decided && before.who.kind !== 'owner') throw Error('只有所有者的待办才写按哪条约定决定');
+      if (decided && answer === undefined) throw Error('按约定决定时，用 --answer 写清决定了什么');
+      // The first answer stands, but one that an agent gave by a convention gives way to the owner's.
+      if (before.done && (!before.done.decided || decided || answer === undefined)) return;
       if (expect && (before.text !== expect.text || before.topicId !== expect.topicId))
         throw new TodoChanged('待办的问题或提问话题已更改，未标记完成。请刷新后核对，已发出的回答无需重发。');
-      const after = { ...before, done: { at: w.at, answer } };
+      const after = { ...before, done: { at: w.at, answer, ...(decided && { decided }) } };
       this.#updateTodo(w, id, before, after);
     });
   }

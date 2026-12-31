@@ -8,7 +8,7 @@ import { ownerTurn, retryOwner, type Missing } from '../topics/owner-turn.ts';
 import { privateOutput } from '../tasks/upstream.ts';
 import type { Goal, GoalStore } from './store.ts';
 import { line } from '../store/core.ts';
-import { answerOf, goalOf, idOf, labelOf, linkOf, nameOf, todoOf } from './values.ts';
+import { answerOf, conventionOf, goalOf, idOf, labelOf, linkOf, nameOf, todoOf } from './values.ts';
 
 type Deps = {
   topics: Pick<
@@ -262,6 +262,11 @@ export class AgentGoals {
       return '所有者已经结束了任务，保留所有者设定的结果。';
   }
 
+  #decider(topicId: string | undefined) {
+    const topic = topicId && this.#deps.topics.find(topicId);
+    return topic && this.#deps.topics.residentSessions.holds(topic) ? 'resident' : 'agent';
+  }
+
   #apply(access: Access, id: string, op: Operation, b: Body): string | void {
     const { actor, member, privateOutput, topicId } = access;
     const store = this.#store;
@@ -283,6 +288,9 @@ export class AgentGoals {
           member,
           pendingOwner: access.pendingOwner,
           visibleTopic: privateOutput ? undefined : topicId,
+          ...(b.convention !== undefined && {
+            decided: { by: this.#decider(topicId), convention: conventionOf(b.convention) },
+          }),
         });
       case 'end':
         if (access.pendingOwner) throw Error(retryOwner);

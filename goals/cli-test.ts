@@ -61,6 +61,47 @@ test('goal arguments reach the goals socket with repeated options and caller ide
   );
 });
 
+test('a decision by convention names the convention, and the output tells it from an answer of the owner', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'goal-cli-')),
+    socket = join(dir, 'client.sock');
+  const calls: any[] = [];
+  const todo = (id: string, done: object) => ({ id, who: { kind: 'owner' }, text: '先发哪台', askedAt: 0, done });
+  const decided = { by: 'resident', convention: '发布先灰度一台' };
+  const goal = {
+    id: 'g',
+    name: '发布',
+    goal: '交付',
+    head: '',
+    group: 'in_progress',
+    todos: [todo('q1', { at: 1, answer: '先发一台', decided }), todo('q2', { at: 1, answer: '全部一起发' })],
+    links: [],
+    places: [],
+  };
+  const peer = {
+    call: async (_method: string, params: any) => {
+      calls.push([params.op, params.body]);
+      return { goals: [goal] };
+    },
+  } as unknown as Peer<ControlApi>;
+  const client = await serve(socket, () => peer, fakeCaller);
+  t.after(() => {
+    client.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  let output = '';
+  const args = ['done', '--todo', 'q1', '--answer', '先发一台', '--convention', '发布先灰度一台', '--agent', 'a1'];
+  const code = await main(args, {
+    env: { BRIDGE_CLIENT_SOCKET: socket },
+    stdout: { write: (text: string) => void (output += text) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(calls, [['done', { todo: 'q1', answer: '先发一台', convention: '发布先灰度一台' }]]);
+  const [first, second] = output.split('\n').filter((line) => line.includes('先发哪台'));
+  assert.match(first, /先发一台.*常驻 Agent.*发布先灰度一台/);
+  assert.doesNotMatch(second, /约定/);
+});
+
 test('names are passed through, and the output marks sessions that still lack one', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'goal-cli-')),
     socket = join(dir, 'client.sock');
