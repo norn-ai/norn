@@ -119,3 +119,33 @@ test('plugin-only turn errors are announced once until success', async (t) => {
   await run();
   assert.equal(f.replies.length, 2);
 });
+
+test('a different error does not reset earlier plugin notices and a human still gets an answer', async (t) => {
+  const { f, inputs, request } = await setup(t);
+  f.store.data.bindings[0].chatType = 'p2p';
+  const log = f.rt.log(f.m.id);
+  for (const [id, message] of ['First', 'Second', 'First'].entries()) {
+    await inputs.send('sample', { ...request, id: String(id) });
+    await f.settle();
+    log.endTurn('a1', log.turnInput('a1'), undefined, { error: { message, category: 'quota' } });
+    await f.commit();
+  }
+  assert.equal(f.replies.length, 2);
+  await f.topics.sendMessage(f.deps.app('a'), f.store.data.bindings[0], f.t, {
+    messageId: 'person',
+    content: '继续',
+    sender: { id: 'owner', owner: true },
+  });
+  await f.settle();
+  log.endTurn('a1', log.turnInput('a1'), undefined, { error: { message: 'First', category: 'quota' } });
+  await f.commit();
+  assert.equal(f.replies.length, 3);
+});
+
+test('an invalid withdrawal never cancels queued work', async (t) => {
+  const { inputs, request, pause } = await setup(t);
+  pause();
+  await inputs.send('sample', request);
+  await assert.rejects(inputs.withdraw('sample', undefined as never));
+  assert.deepEqual(await inputs.withdraw('sample', { inputs: ['one'] }), ['one']);
+});

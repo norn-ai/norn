@@ -169,11 +169,13 @@ export class PluginInputs {
     return receipt ?? refused('id_conflict', '输入 ID 已被使用');
   }
 
-  async withdraw(name: string, request?: { inputs: string[] }) {
-    if (request !== undefined && (!Array.isArray(request?.inputs) || !request.inputs.every(valid)))
-      throw Error('输入 ID 列表无效');
+  async withdraw(name: string, request: { inputs: string[] }) {
+    if (!Array.isArray(request?.inputs) || !request.inputs.every(valid)) throw Error('输入 ID 列表无效');
+    return this.#withdraw(name, new Set(request.inputs));
+  }
+
+  async #withdraw(name: string, filter?: Set<string>) {
     const prefix = inputPrefix(name);
-    const filter = request && new Set(request.inputs.map((id) => prefix + id));
     const order: string[] = [];
     const groups = new Map<string, string[]>();
     for (const row of this.#journal.db
@@ -181,7 +183,7 @@ export class PluginInputs {
       .all(name)) {
       const id = String(row.id),
         session = String(row.session);
-      if (filter && !filter.has(id)) continue;
+      if (filter && !filter.has(id.slice(prefix.length))) continue;
       order.push(id);
       if (!groups.has(session)) groups.set(session, []);
       groups.get(session)!.push(id);
@@ -196,6 +198,6 @@ export class PluginInputs {
   }
   async disable(name: string) {
     this.#disabled.add(name);
-    await this.withdraw(name);
+    await this.#withdraw(name);
   }
 }

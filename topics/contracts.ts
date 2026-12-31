@@ -85,6 +85,8 @@ export type Topic = {
   awaitingReply?: string[];
   // The session reuses this ID for consecutive identical upstream errors.
   lastRetryError?: string;
+  // Different failures can alternate before recovery. Keep fingerprints so diagnostics stay out of topic records.
+  pluginErrorNotices?: string[];
   // Direct commands are submitted verbatim. Remember their message IDs until
   // settlement so a restart cannot change the explanation shown to the owner.
   residentCommands?: string[];
