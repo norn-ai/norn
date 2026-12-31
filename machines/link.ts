@@ -127,7 +127,10 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // agent has something to read first (checkCommand), and then for what that is (stopCommand). A client from before sends none of them and
 // gives its agents no hook, so their commands run as before. An older control plane answers commandWatch with unknown_method, which the client
 // takes for watching nothing, so it never sends the others.
-export const protocol = 24;
+// 25: the plugins envelope carries arbitrary command names and argv. A client of 24 cannot forward it
+// and is refused with 4002. It can still follow the running release over HTTP. Additional package commands
+// and settings do not change this protocol.
+export const protocol = 25;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
 export const closeCodes = { token: 4001, version: 4002, host: 4003, replaced: 4004, hello: 4005, changed: 4006 };
@@ -361,6 +364,7 @@ export type ControlApi = {
   messages: { params: CommandEnvelope; result: unknown };
   tasks: { params: CommandEnvelope; result: unknown };
   services: { params: CommandEnvelope; result: unknown };
+  plugins: { params: CommandEnvelope; result: unknown };
   goals: { params: CommandEnvelope; result: unknown };
   settings: { params: CommandEnvelope; result: unknown };
   knowledge: { params: CommandEnvelope; result: unknown };

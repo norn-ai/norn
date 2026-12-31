@@ -314,6 +314,9 @@ export class Plugins {
     }
   }
 
+  active() {
+    return this.journal.subscriptions.size > 0;
+  }
   commands() {
     return this.list()
       .filter((p) => p.enabled)

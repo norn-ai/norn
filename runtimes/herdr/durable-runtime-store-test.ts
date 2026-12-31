@@ -14,7 +14,7 @@ import { databasePath } from './runtime-store.ts';
 import { setup, select, input, log, hook, turnEnds } from '../../testing/durable-runtime-fixtures.ts';
 
 test('link 23 loads the durable runtime and removes the polling loop', () => {
-  assert.equal(protocol, 24);
+  assert.equal(protocol, 25);
   const source = (file: string) => fs.readFileSync(path.join(import.meta.dirname, '../..', file), 'utf8');
   assert.doesNotMatch(source('server/server.ts'), /PolledRuntimes|setInterval\(.*refresh/);
   assert.match(source('runtimes/herdr/herdr.ts'), /DurableRuntime.open/);

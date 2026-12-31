@@ -1,3 +1,6 @@
+import { notice } from '../feishu/message-cards.ts';
+import { pluginHost } from './plugin-host.ts';
+import type { PluginRequest, PluginResponse } from './plugin-api.ts';
 import { activityPage, topicPlaces } from './api-activity.ts';
 import { privateOutput, repliesPrivately } from '../tasks/upstream.ts';
 import { GoalMonitor } from '../goals/monitor.ts';
@@ -673,7 +676,29 @@ const beforeCommand = new BeforeCommand({
 });
 // The norn commands that agents run (see capabilities/commands.ts): each module registers its own, and the topics, the runs through the
 // interface and the background asks add their rules for their own sessions to commands that others register.
+const host = pluginHost({
+  store,
+  settings,
+  sessions,
+  topics,
+  asks,
+  schedules,
+  api: localApi,
+  alert(message) {
+    store.log('插件', message, 'error');
+    for (const app of store.data.apps) {
+      if (!app.enabled) continue;
+      for (const chat of store.topics.ownerChats(app)) {
+        void platforms
+          .send(app, chat, { card: notice(message) })
+          .catch((e) => store.log('插件', '通知所有者失败，' + publicText(e.message), 'error'));
+      }
+    }
+  },
+});
+const { plugins } = host;
 const commands = new Commands({ sessions });
+host.register(commands);
 for (const module of [
   agentTasks,
   agentRefs,
@@ -728,6 +753,7 @@ const clients = new Clients(store.machines, {
     services: command('services'),
     knowledge: command('knowledge'),
     goals: command('goals'),
+    plugins: command('plugins'),
     settings: command('settings'),
     commandWatch: (m) => ({ watched: m.enabled ? beforeCommand.watched() : null }),
     checkCommand: async (m, { caller, ...body }) =>
@@ -851,23 +877,13 @@ const server = http.createServer(async (req, res) => {
     // check of cross-site requests and the login: a sender is no browser, and has neither an Origin of this site nor a session of the
     // console.
     if (p.startsWith(hookPrefix)) return await answerHook(req, res, p);
-    // What waits on the owner, for the web page on which they decide it, and their decisions (see ApiPending), with the access key only: a
-    // decision sends messages in the owner's name and lets agents go on. It comes before the check of cross-site requests, so that a request
-    // without the key hears that the key is what it lacks, whatever else it is.
-    if (p === '/api/pending' || p === '/api/pending/decide' || p === '/api/goals' || p.startsWith('/api/goals/')) {
-      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
-      if (p === '/api/goals' && req.method === 'GET') return json(res, 200, await apiGoals.list());
-      if (req.method === 'POST' && /^\/api\/goals\/(save|todos\/done|state|move|merge)$/.test(p))
-        return json(res, 200, await apiGoals.change(p.slice('/api/goals/'.length), await body(req)));
-      if (p === '/api/pending' && req.method === 'GET') return json(res, 200, await apiPending.list());
-      if (p === '/api/pending/decide' && req.method === 'POST') {
-        const { status, body: answer } = await apiPending.decide(await body(req));
-        return json(res, status, answer);
-      }
-      return json(res, 404, { error: '接口不存在' });
-    }
     if (
-      req.method === 'POST' &&
+      (p === '/api/pending' || p === '/api/pending/decide' || p === '/api/goals' || p.startsWith('/api/goals/')) &&
+      !bearer(req)
+    )
+      return json(res, 401, { error: '这个接口只接受访问密钥' });
+    if (
+      !['GET', 'HEAD'].includes(req.method!) &&
       !req.headers.authorization &&
       req.headers.origin !== 'http://' + req.headers.host &&
       req.headers.origin !== 'https://' + req.headers.host
@@ -888,96 +904,6 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (!authorized(req)) return json(res, 401, { error: '请先登录' });
-    if (['/api/bindings', '/api/topics/places', '/api/topics/activity'].includes(p)) {
-      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
-      if (req.method !== 'GET') return json(res, 404, { error: '接口不存在' });
-      if (p === '/api/bindings') {
-        const bindings = store.data.bindings.map(({ id, name, appId, chatId, chatType, enabled, resident }) => ({
-          id,
-          name,
-          appId,
-          chatId,
-          chatType,
-          enabled,
-          resident: Boolean(resident),
-        }));
-        return json(res, 200, { bindings });
-      }
-      return json(
-        res,
-        200,
-        p === '/api/topics/activity'
-          ? activityPage(topicViews, url.searchParams)
-          : topicPlaces(topicViews, feishuLinks, store.data.topics, url.searchParams.getAll('topicId')),
-      );
-    }
-    // What a trusted caller reads of the live topics and hands to their agents (see ApiDigests), with the access key only: the console never needs it,
-    // and the context names the owner's chats and holds what others wrote in them.
-    if (p === '/api/topics/context' || p === '/api/topics/digest') {
-      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
-      if (p === '/api/topics/context' && req.method === 'GET') {
-        const topicId = url.searchParams.get('topicId');
-        if (topicId === null) return json(res, 200, await apiDigests.context());
-        const { status, body: answer } = await apiDigests.topic(topicId);
-        return json(res, status, answer);
-      }
-      if (p === '/api/topics/digest' && req.method === 'POST') {
-        const { status, body: answer } = await apiDigests.answer(await body(req));
-        return json(res, status, answer);
-      }
-      return json(res, 404, { error: '接口不存在' });
-    }
-    // Lets a trusted automation program leave a notice for the resident agent of the owner's direct chat (see ApiResident),
-    // with the access key only: the console never calls it.
-    if (p === '/api/resident/notice') {
-      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
-      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
-      const { status, body: answer } = await apiResident.answer(await body(req));
-      return json(res, status, answer);
-    }
-    // The runs that a service asks for (see ApiRuns), for the access key and the console alike, and never for an agent or a machine: they have
-    // neither, and what a run does is whatever its configuration allows.
-    if (p === '/api/runs' || p.startsWith('/api/runs/')) {
-      const { status, body: answer } = await apiRuns.answer(
-        req.method!,
-        p.slice('/api/runs'.length),
-        url.searchParams,
-        () => body(req, 200000),
-      );
-      return json(res, status, answer);
-    }
-    // The setup of a group that the owner's scripts do without posting in it (see ApiSetup), with the access key only: a schedule made here
-    // skips the owner's confirm card, so only the owner's own key may do it, and the console has no use for it.
-    if (p === '/api/bindings/add' || p === '/api/schedules/add') {
-      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
-      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
-      const request = await body(req);
-      const { status, body: answer } =
-        p === '/api/bindings/add' ? await apiSetup.answerBinding(request) : await apiSetup.answerSchedule(request);
-      return json(res, status, answer);
-    }
-    // A new secret for an event schedule (see ApiSetup.renewSecret), with the access key only: the secret lets a sender in, and only the owner
-    // may hand one out, as with the schedules that POST /api/schedules/add makes.
-    if (p === '/api/schedules/secret') {
-      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
-      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
-      const { status, body: answer } = await apiSetup.answerSecret(await body(req));
-      return json(res, status, answer);
-    }
-    // Batch import of knowledge entries, with the access key only: scripts backfill or sync entries by (base, externalKey).
-    if (p === '/api/knowledge/import') {
-      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
-      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
-      return json(res, 200, apiKnowledge.importEntries(await body(req, knowledgeImportLimit)));
-    }
-    // A program outside norn hands in its own settings (see Settings.define), with the access key only: the console has none to hand in.
-    if (p === '/api/settings/define') {
-      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
-      if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
-      return json(res, 200, { settings: settings.define(await body(req)) });
-    }
-    if (p === '/api/settings' && req.method === 'GET') return json(res, 200, { settings: settings.list() });
-    if (p === '/api/state' && req.method === 'GET') return json(res, 200, await state());
     if (p === '/api/apps/avatar' && req.method === 'GET') {
       const avatar = await platforms.avatar(url.searchParams.get('id'));
       if (!avatar) return json(res, 404, { error: '没有头像' });
@@ -985,230 +911,393 @@ const server = http.createServer(async (req, res) => {
       return res.end(avatar.body);
     }
     // A skill with its files, which the console edits and norn skill exports; the state has only the index of the skills.
-    if (p === '/api/skills/read' && req.method === 'GET')
-      return json(res, 200, skills.read(url.searchParams.get('name')));
-    // Full detail of a single topic for the console: task, location, Feishu link, its sessions, and, once they are gone, the recent
-    // transcript read from its machine.
-    if (p === '/api/topics/detail' && req.method === 'GET') {
-      const { status, body: answer } = await topicDetail.get(url.searchParams.get('id'));
-      return json(res, status, answer);
-    }
-    // The root sessions for the console, and the tree that a session is in.
-    if (p === '/api/graph/roots' && req.method === 'GET') return json(res, 200, await sessionGraph.roots());
-    if (p === '/api/graph/tree' && req.method === 'GET') {
-      const { status, body: answer } = await sessionGraph.tree(url.searchParams.get('node'));
-      return json(res, status, answer);
-    }
-    // The detail of a schedule, with the topics that its runs led to, and the chats in which the owner can hand out work.
-    if (p === '/api/schedules/detail' && req.method === 'GET') {
-      const detail = schedules.consoleDetail(url.searchParams.get('id'));
-      return detail ? json(res, 200, detail) : json(res, 404, { error: '没有这个自动化任务' });
-    }
-    if (p === '/api/chats' && req.method === 'GET') return json(res, 200, { chats: topics.chats.takingWork() });
-    // Full detail of a background ask for the console: what the list shows of it, its session, and, once that is gone, the latest of its
-    // conversation.
-    if (p === '/api/asks/detail' && req.method === 'GET') {
-      const { status, body: answer } = await askDetail(url.searchParams.get('id'));
-      return json(res, status, answer);
-    }
-    // The events of sessions for the console, a page at a time: what a topic or an ask was given and replied.
-    if (p === '/api/sessions/events' && req.method === 'GET') {
-      const { status, body: answer } = await sessionEvents(url.searchParams);
-      return json(res, status, answer);
-    }
-    if (p === '/api/knowledge/bases' && req.method === 'GET') return json(res, 200, apiKnowledge.listBases());
-    if (p === '/api/knowledge/entries' && req.method === 'GET')
-      return json(res, 200, apiKnowledge.listEntries(url.searchParams));
-    if (p === '/api/knowledge/entries/read' && req.method === 'GET')
-      return json(res, 200, apiKnowledge.readEntry(url.searchParams.get('id')));
-    if (p === '/api/knowledge/revisions' && req.method === 'GET')
-      return json(res, 200, apiKnowledge.listRevisions(url.searchParams));
-    if (p === '/api/knowledge/stops' && req.method === 'GET')
-      return json(res, 200, beforeCommand.listStops(url.searchParams));
-    if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
-    const b = await body(req, p.startsWith('/api/skills/') ? requestLimit : undefined);
-    let result: unknown = { ok: true };
-    if (p === '/api/logout') {
+    if (p === '/api/logout' && req.method === 'POST') {
       auth.delete(req.headers.cookie?.match(/(?:^|; )bridge_session=([^;]+)/)?.[1]);
       res.setHeader('Set-Cookie', 'bridge_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
-    } else if (p === '/api/machines/save') {
-      const { machine: m, changed } = saveMachine(store.machines, b);
-      // A client learns its machine's name from its hello, which it says again once dropped; its first list of agents follows. A machine
-      // whose client is not connected, as a new one, is paused like every such machine (see offline), so that what waits on it is told.
-      if (changed) clients.drop(m.id, '机器的名称已修改', closeCodes.changed);
-      else if (!m.enabled || !clients.online(m.id)) offline(m.id);
-      else await refresh(m);
-      result = { id: m.id };
-    } else if (p === '/api/machines/connect') {
-      const m = machine(b.id);
-      setEnabled(store.machines, m, true);
-      void network.flush(m);
-      void skills.align(m);
-      if (clients.online(m.id)) await refresh(m);
-      else offline(m.id);
-      result = runtimeStatus(m);
-    } else if (p === '/api/machines/disconnect') {
-      const m = machine(b.id);
-      setEnabled(store.machines, m, false);
-      offline(m.id);
-      runtimeUpdates.checkMachine();
-    } else if (p === '/api/machines/remove') {
-      checkMachine(store.capabilities.data, b.id);
-      removeMachine(store.machines, machine(b.id), () => {
-        live.delete(b.id);
-        clients.remove(b.id);
-      });
-      runtimeUpdates.checkMachine();
+      return json(res, 200, { ok: true });
     }
-    // The config of the machine's client with a new token, shown once: for the control plane at BRIDGE_URL, else where the browser reached it.
-    else if (p === '/api/machines/token') {
-      result = { config: configText(bridgeUrl || 'http://' + req.headers.host, clients.issue(machine(b.id))) };
-    }
-    // The owner turns something on or off, in the console or with a program that has the access key.
-    else if (p === '/api/settings/set') {
-      const { setting } = settings.set(b.key, b.value, bearer(req) ? '访问密钥' : '管理台');
-      result = { setting };
-    }
-    // An update to the latest release or to that of commit to, which only the owner asks for: the access key or the console, never the
-    // token of a machine or an agent (see updates.ts). It answers once the control plane staged the release; the rest goes on after.
-    else if (p === '/api/update') {
-      if (b.to != null && typeof b.to !== 'string') throw Error('to 应为提交哈希');
-      if (runtimeUpdates.active()) throw Error('正在更新运行时');
-      result = await updates.start(b.to ?? undefined);
-    } else if (p === '/api/runtime-update') {
-      if (updates.busy || updates.status()?.state === 'switching') throw Error('正在更新 norn');
-      result = runtimeUpdates.start(b.runtime, b.to);
-    } else if (p === '/api/apps/registration/start') {
-      result = registrations.start(b);
-    } else if (p === '/api/apps/registration/cancel') {
-      result = registrations.cancel(b.id);
-    } else if (p === '/api/apps/permissions') {
-      result = await platforms.permissions.check(platforms.app(b.id));
-    } else if (p === '/api/apps/permissions/add') {
-      result = platforms.permissions.start(platforms.app(b.id), b.key);
-    } else if (p === '/api/apps/permissions/cancel') {
-      result = platforms.permissions.cancel(b.id);
-    } else if (p === '/api/apps/owner-login/start') {
-      result = platforms.ownerLogins.start(platforms.app(b.id));
-    } else if (p === '/api/apps/owner-login/cancel') {
-      result = platforms.ownerLogins.cancel(b.id);
-    } else if (p === '/api/apps/owner-login/remove') {
-      result = await platforms.ownerLogins.remove(platforms.app(b.id).id);
-    } else if (p === '/api/apps/save') {
-      const a = await platforms.saveApp(b);
-      result = { id: a.id };
-    } else if (p === '/api/apps/test') {
-      result = await platforms.verify(platforms.app(b.id));
-      store.log('凭证验证', platforms.app(b.id).name + ' 验证通过');
-    } else if (p === '/api/apps/toggle') {
-      await platforms.setEnabled(platforms.app(b.id), Boolean(b.enabled));
-    } else if (p === '/api/apps/remove') {
-      await platforms.remove(b.id);
-    } else if (p === '/api/apps/unbound-groups') {
-      platforms.setUnboundGroups(b.id, b.unboundGroups);
-    } else if (p === '/api/projects/save') {
-      const x = saveProject(store.capabilities, b, knowledge.baseNames());
-      result = { id: x.id };
-      // The description is made in the background, from an online machine, and the save does not wait for it.
-      fillDescription(
-        store.capabilities,
-        x,
-        () => store.data.machines.filter((m) => m.enabled && clients.online(m.id)),
-        async (m, repos) => (await ops.describeRepos(m, { repos }, { timeoutMs: 180000 })).readmes,
-        askModel,
-      );
-      // The resident agents that work in the project go on with it as saved (see ResidentSessions.projectSaved).
-      void topics.residentSessions.projectSaved(x.id);
-    } else if (p === '/api/projects/remove') {
-      removeProject(store.capabilities, b.id);
-    } else if (p === '/api/agent-configs/save') {
-      const x = saveAgentConfig(store.capabilities, b);
-      result = { id: x.id };
-      // The resident agents that run as the configuration go on with it as saved (see ResidentSessions.agentConfigSaved).
-      void topics.residentSessions.agentConfigSaved(x.id);
-    } else if (p === '/api/agent-configs/remove') {
-      removeAgentConfig(store.capabilities, b.id);
-    } else if (p === '/api/agent-configs/default') {
-      setDefaultAgentConfig(store.capabilities, b.id);
-    } else if (p === '/api/bindings/save') {
-      const x = binding(b.id);
-      platforms.saveBinding(x, b);
-      void topics.residentSessions.bindingChanged(x);
-      void apiDigests.accessChanged(x);
-    } else if (p === '/api/bindings/remove') {
-      platforms.removeBinding(b.id);
-      void topics.lifecycle.unbind(b.id);
-    } else if (p === '/api/schedules/save') {
-      if (typeof b.id === 'string' && b.id.trim()) {
-        const existing = schedules.get(b.id.trim());
-        if (b.bindingId != null && b.bindingId !== existing.bindingId) throw Error('来源创建后不能修改');
-        if (b.mode != null && b.mode !== existing.mode) throw Error('模式创建后不能修改');
-        const updated = schedules.update(existing.id, b);
-        result = { id: updated.id };
-      } else {
-        // An event schedule gives its secret once, as it is made, and the console has no place to show it: the owner makes one through
-        // POST /api/schedules/add, or confirms the card of one that the agent of the owner's direct chat submitted.
-        if (b.trigger === 'event')
-          throw Error(
-            '管理台不能新建收到外部事件时触发的自动化任务：请用 POST /api/schedules/add，或者在私聊里让 Agent 提交',
-          );
-        const target = binding(b.bindingId);
-        if (!target.enabled) throw Error('会话绑定已停用');
-        if (b.mode != null && b.mode !== 'run') throw Error('控制台只支持新建独立运行模式（run）的自动化任务');
-        const added = schedules.add({
-          bindingId: target.id,
-          mode: 'run',
-          name: b.name,
-          trigger: b.trigger,
-          cron: b.cron,
-          timeZone: b.timeZone,
-          senderIds: b.senderIds,
-          task: b.task,
-          createdBy: { api: true },
-        });
-        result = { id: added.id };
-      }
-    } else if (p === '/api/schedules/pause') {
-      schedules.pause(String(b.id ?? ''));
-    } else if (p === '/api/schedules/resume') {
-      schedules.resume(String(b.id ?? ''));
-    } else if (p === '/api/schedules/remove') {
-      schedules.remove(String(b.id ?? ''));
-    } else if (p === '/api/schedules/run') {
-      // Validation throws synchronously; the run itself proceeds in the background on the schedule's queue.
-      void schedules.triggerNow(String(b.id ?? ''));
-    }
-    // A topic that a trusted caller opens in a chat (see ApiTopics), whose refusals answer with their own status and code for the caller to react to.
-    else if (p === '/api/topics/open') {
-      const { status, body: answer } = await apiTopics.answer(b);
-      return json(res, status, answer);
-    }
-    // Writes to skills come only from the console and the access key, never from an agent: a skill goes into every later topic, and an
-    // agent can be talked into anything by what it reads.
-    else if (p === '/api/skills/save') {
-      skills.save(b.name, b.text, { create: Boolean(b.create) });
-    } else if (p === '/api/skills/import') {
-      skills.put(b.name, b.files);
-    } else if (p === '/api/skills/preload') {
-      skills.flag(b.name, b.preload);
-    } else if (p === '/api/skills/remove') {
-      skills.remove(b.name);
-    } else if (p === '/api/knowledge/bases/save') {
-      result = apiKnowledge.saveBase(b);
-    } else if (p === '/api/knowledge/bases/remove') {
-      result = apiKnowledge.removeBase(b);
-    } else if (p === '/api/knowledge/entries/save') {
-      result = apiKnowledge.saveEntry(b);
-    } else if (p === '/api/knowledge/entries/supersede') {
-      result = apiKnowledge.supersedeEntry(b);
-    } else if (p === '/api/knowledge/entries/remove') {
-      result = apiKnowledge.removeEntry(b);
-    } else return json(res, 404, { error: '接口不存在' });
-    return json(res, 200, result);
+    const result = await dispatch(req.method!, url, bearer(req), (limit) => body(req, limit), req.headers.host);
+    return json(res, result.status, result.body);
   } catch (e) {
-    json(res, e instanceof TodoChanged ? 409 : 400, { error: publicText(e.message).slice(0, 1200) });
+    const result = apiError(e);
+    json(res, result.status, result.body);
   }
 });
+
+function apiError(e: Error): PluginResponse {
+  return { status: e instanceof TodoChanged ? 409 : 400, body: { error: publicText(e.message).slice(0, 1200) } };
+}
+
+// Both transports share the same JSON routes and limits. Login, binary downloads and machine tokens
+// for downloading releases belong to the HTTP transport alone.
+async function localApi({ method, path, body }: PluginRequest): Promise<PluginResponse> {
+  try {
+    if (typeof path !== 'string' || !path.startsWith('/api/') || typeof method !== 'string')
+      throw Error('需要本地 API 路径和方法');
+    const url = new URL(path, 'http://localhost');
+    if (!url.pathname.startsWith('/api/')) throw Error('需要本地 API 路径');
+    return await dispatch(
+      method,
+      url,
+      true,
+      async (limit = 100000) => {
+        if (body === undefined) return {};
+        if (!isRecord(body) || JSON.stringify(body).length > limit) throw Error('请求内容无效或过大');
+        return body;
+      },
+      'localhost',
+    );
+  } catch (e) {
+    return apiError(e);
+  }
+}
+
+async function dispatch(
+  method: string,
+  url: URL,
+  withKey: boolean,
+  read: (limit?: number) => Promise<any>,
+  host?: string,
+): Promise<PluginResponse> {
+  const p = url.pathname;
+  const reply = (status: number, body: unknown) => ({ status, body });
+  if (p === '/api/plugins' || p.startsWith('/api/plugins/')) {
+    if (!withKey) return reply(401, { error: '这个接口只接受访问密钥' });
+    if (method === 'GET' && p === '/api/plugins') return reply(200, { plugins: plugins.list() });
+    if (method === 'GET' && p === '/api/plugins/read')
+      return reply(200, plugins.read(url.searchParams.get('name') ?? ''));
+    if (method === 'POST' && p === '/api/plugins/import')
+      return reply(200, await plugins.install(await read(requestLimit)));
+    if (method === 'POST' && p === '/api/plugins/remove') {
+      await plugins.remove((await read()).name);
+      return reply(200, { ok: true });
+    }
+    return reply(404, { error: '接口不存在' });
+  }
+  const route = plugins.route(p);
+  if (route) {
+    if (route.auth === 'bearer' && !withKey) return reply(401, { error: '这个接口只接受访问密钥' });
+    return plugins.http({
+      method,
+      path: p + url.search,
+      ...(!['GET', 'HEAD'].includes(method) && { body: await read() }),
+    });
+  }
+  if (p === '/api/pending' || p === '/api/pending/decide' || p === '/api/goals' || p.startsWith('/api/goals/')) {
+    if (!withKey) return reply(401, { error: '这个接口只接受访问密钥' });
+    if (p === '/api/goals' && method === 'GET') return reply(200, await apiGoals.list());
+    if (method === 'POST' && /^\/api\/goals\/(save|todos\/done|state|move|merge)$/.test(p))
+      return reply(200, await apiGoals.change(p.slice('/api/goals/'.length), await read()));
+    if (p === '/api/pending' && method === 'GET') return reply(200, await apiPending.list());
+    if (p === '/api/pending/decide' && method === 'POST') {
+      const { status, body: answer } = await apiPending.decide(await read());
+      return reply(status, answer);
+    }
+    return reply(404, { error: '接口不存在' });
+  }
+  if (['/api/bindings', '/api/topics/places', '/api/topics/activity'].includes(p)) {
+    if (!withKey) return reply(401, { error: '这个接口只接受访问密钥' });
+    if (method !== 'GET') return reply(404, { error: '接口不存在' });
+    if (p === '/api/bindings') {
+      const bindings = store.data.bindings.map(({ id, name, appId, chatId, chatType, enabled, resident }) => ({
+        id,
+        name,
+        appId,
+        chatId,
+        chatType,
+        enabled,
+        resident: Boolean(resident),
+      }));
+      return reply(200, { bindings });
+    }
+    return reply(
+      200,
+      p === '/api/topics/activity'
+        ? activityPage(topicViews, url.searchParams)
+        : topicPlaces(topicViews, feishuLinks, store.data.topics, url.searchParams.getAll('topicId')),
+    );
+  }
+  // What a trusted caller reads of the live topics and hands to their agents (see ApiDigests), with the access key only: the console never needs it,
+  // and the context names the owner's chats and holds what others wrote in them.
+  if (p === '/api/topics/context' || p === '/api/topics/digest') {
+    if (!withKey) return reply(401, { error: '这个接口只接受访问密钥' });
+    if (p === '/api/topics/context' && method === 'GET') {
+      const topicId = url.searchParams.get('topicId');
+      if (topicId === null) return reply(200, await apiDigests.context());
+      const { status, body: answer } = await apiDigests.topic(topicId);
+      return reply(status, answer);
+    }
+    if (p === '/api/topics/digest' && method === 'POST') {
+      const { status, body: answer } = await apiDigests.answer(await read());
+      return reply(status, answer);
+    }
+    return reply(404, { error: '接口不存在' });
+  }
+  // Lets a trusted automation program leave a notice for the resident agent of the owner's direct chat (see ApiResident),
+  // with the access key only: the console never calls it.
+  if (p === '/api/resident/notice') {
+    if (!withKey) return reply(401, { error: '这个接口只接受访问密钥' });
+    if (method !== 'POST') return reply(404, { error: '接口不存在' });
+    const { status, body: answer } = await apiResident.answer(await read());
+    return reply(status, answer);
+  }
+  // The runs that a service asks for (see ApiRuns), for the access key and the console alike, and never for an agent or a machine: they have
+  // neither, and what a run does is whatever its configuration allows.
+  if (p === '/api/runs' || p.startsWith('/api/runs/')) {
+    const { status, body: answer } = await apiRuns.answer(method, p.slice('/api/runs'.length), url.searchParams, () =>
+      read(200000),
+    );
+    return reply(status, answer);
+  }
+  // The setup of a group that the owner's scripts do without posting in it (see ApiSetup), with the access key only: a schedule made here
+  // skips the owner's confirm card, so only the owner's own key may do it, and the console has no use for it.
+  if (p === '/api/bindings/add' || p === '/api/schedules/add') {
+    if (!withKey) return reply(401, { error: '这个接口只接受访问密钥' });
+    if (method !== 'POST') return reply(404, { error: '接口不存在' });
+    const request = await read();
+    const { status, body: answer } =
+      p === '/api/bindings/add' ? await apiSetup.answerBinding(request) : await apiSetup.answerSchedule(request);
+    return reply(status, answer);
+  }
+  // A new secret for an event schedule (see ApiSetup.renewSecret), with the access key only: the secret lets a sender in, and only the owner
+  // may hand one out, as with the schedules that POST /api/schedules/add makes.
+  if (p === '/api/schedules/secret') {
+    if (!withKey) return reply(401, { error: '这个接口只接受访问密钥' });
+    if (method !== 'POST') return reply(404, { error: '接口不存在' });
+    const { status, body: answer } = await apiSetup.answerSecret(await read());
+    return reply(status, answer);
+  }
+  // Batch import of knowledge entries, with the access key only: scripts backfill or sync entries by (base, externalKey).
+  if (p === '/api/knowledge/import') {
+    if (!withKey) return reply(401, { error: '这个接口只接受访问密钥' });
+    if (method !== 'POST') return reply(404, { error: '接口不存在' });
+    return reply(200, apiKnowledge.importEntries(await read(knowledgeImportLimit)));
+  }
+  // A program outside norn hands in its own settings (see Settings.define), with the access key only: the console has none to hand in.
+  if (p === '/api/settings/define') {
+    if (!withKey) return reply(401, { error: '这个接口只接受访问密钥' });
+    if (method !== 'POST') return reply(404, { error: '接口不存在' });
+    const definition = await read();
+    if (plugins.owns(definition.source)) throw Error('插件设置由清单声明');
+    return reply(200, { settings: settings.define(definition) });
+  }
+  if (p === '/api/settings' && method === 'GET') return reply(200, { settings: settings.list() });
+  if (p === '/api/state' && method === 'GET') return reply(200, await state());
+  if (p === '/api/skills/read' && method === 'GET') return reply(200, skills.read(url.searchParams.get('name')));
+  // Full detail of a single topic for the console: task, location, Feishu link, its sessions, and, once they are gone, the recent
+  // transcript read from its machine.
+  if (p === '/api/topics/detail' && method === 'GET') {
+    const { status, body: answer } = await topicDetail.get(url.searchParams.get('id'));
+    return reply(status, answer);
+  }
+  // The root sessions for the console, and the tree that a session is in.
+  if (p === '/api/graph/roots' && method === 'GET') return reply(200, await sessionGraph.roots());
+  if (p === '/api/graph/tree' && method === 'GET') {
+    const { status, body: answer } = await sessionGraph.tree(url.searchParams.get('node'));
+    return reply(status, answer);
+  }
+  // The detail of a schedule, with the topics that its runs led to, and the chats in which the owner can hand out work.
+  if (p === '/api/schedules/detail' && method === 'GET') {
+    const detail = schedules.consoleDetail(url.searchParams.get('id'));
+    return detail ? reply(200, detail) : reply(404, { error: '没有这个自动化任务' });
+  }
+  if (p === '/api/chats' && method === 'GET') return reply(200, { chats: topics.chats.takingWork() });
+  // Full detail of a background ask for the console: what the list shows of it, its session, and, once that is gone, the latest of its
+  // conversation.
+  if (p === '/api/asks/detail' && method === 'GET') {
+    const { status, body: answer } = await askDetail(url.searchParams.get('id'));
+    return reply(status, answer);
+  }
+  // The events of sessions for the console, a page at a time: what a topic or an ask was given and replied.
+  if (p === '/api/sessions/events' && method === 'GET') {
+    const { status, body: answer } = await sessionEvents(url.searchParams);
+    return reply(status, answer);
+  }
+  if (p === '/api/knowledge/bases' && method === 'GET') return reply(200, apiKnowledge.listBases());
+  if (p === '/api/knowledge/entries' && method === 'GET') return reply(200, apiKnowledge.listEntries(url.searchParams));
+  if (p === '/api/knowledge/entries/read' && method === 'GET')
+    return reply(200, apiKnowledge.readEntry(url.searchParams.get('id')));
+  if (p === '/api/knowledge/revisions' && method === 'GET')
+    return reply(200, apiKnowledge.listRevisions(url.searchParams));
+  if (p === '/api/knowledge/stops' && method === 'GET') return reply(200, beforeCommand.listStops(url.searchParams));
+  if (method !== 'POST') return reply(404, { error: '接口不存在' });
+  const b = await read(p.startsWith('/api/skills/') ? requestLimit : undefined);
+  let result: unknown = { ok: true };
+  if (p === '/api/machines/save') {
+    const { machine: m, changed } = saveMachine(store.machines, b);
+    // A client learns its machine's name from its hello, which it says again once dropped; its first list of agents follows. A machine
+    // whose client is not connected, as a new one, is paused like every such machine (see offline), so that what waits on it is told.
+    if (changed) clients.drop(m.id, '机器的名称已修改', closeCodes.changed);
+    else if (!m.enabled || !clients.online(m.id)) offline(m.id);
+    else await refresh(m);
+    result = { id: m.id };
+  } else if (p === '/api/machines/connect') {
+    const m = machine(b.id);
+    setEnabled(store.machines, m, true);
+    void network.flush(m);
+    void skills.align(m);
+    if (clients.online(m.id)) await refresh(m);
+    else offline(m.id);
+    result = runtimeStatus(m);
+  } else if (p === '/api/machines/disconnect') {
+    const m = machine(b.id);
+    setEnabled(store.machines, m, false);
+    offline(m.id);
+    runtimeUpdates.checkMachine();
+  } else if (p === '/api/machines/remove') {
+    checkMachine(store.capabilities.data, b.id);
+    removeMachine(store.machines, machine(b.id), () => {
+      live.delete(b.id);
+      clients.remove(b.id);
+    });
+    runtimeUpdates.checkMachine();
+  }
+  // The config of the machine's client with a new token, shown once: for the control plane at BRIDGE_URL, else where the browser reached it.
+  else if (p === '/api/machines/token') {
+    result = { config: configText(bridgeUrl || 'http://' + host, clients.issue(machine(b.id))) };
+  }
+  // The owner turns something on or off, in the console or with a program that has the access key.
+  else if (p === '/api/settings/set') {
+    const { setting } = settings.set(b.key, b.value, withKey ? '访问密钥' : '管理台');
+    result = { setting };
+  }
+  // An update to the latest release or to that of commit to, which only the owner asks for: the access key or the console, never the
+  // token of a machine or an agent (see updates.ts). It answers once the control plane staged the release; the rest goes on after.
+  else if (p === '/api/update') {
+    if (b.to != null && typeof b.to !== 'string') throw Error('to 应为提交哈希');
+    if (runtimeUpdates.active()) throw Error('正在更新运行时');
+    result = await updates.start(b.to ?? undefined);
+  } else if (p === '/api/runtime-update') {
+    if (updates.busy || updates.status()?.state === 'switching') throw Error('正在更新 norn');
+    result = runtimeUpdates.start(b.runtime, b.to);
+  } else if (p === '/api/apps/registration/start') {
+    result = registrations.start(b);
+  } else if (p === '/api/apps/registration/cancel') {
+    result = registrations.cancel(b.id);
+  } else if (p === '/api/apps/permissions') {
+    result = await platforms.permissions.check(platforms.app(b.id));
+  } else if (p === '/api/apps/permissions/add') {
+    result = platforms.permissions.start(platforms.app(b.id), b.key);
+  } else if (p === '/api/apps/permissions/cancel') {
+    result = platforms.permissions.cancel(b.id);
+  } else if (p === '/api/apps/owner-login/start') {
+    result = platforms.ownerLogins.start(platforms.app(b.id));
+  } else if (p === '/api/apps/owner-login/cancel') {
+    result = platforms.ownerLogins.cancel(b.id);
+  } else if (p === '/api/apps/owner-login/remove') {
+    result = await platforms.ownerLogins.remove(platforms.app(b.id).id);
+  } else if (p === '/api/apps/save') {
+    const a = await platforms.saveApp(b);
+    result = { id: a.id };
+  } else if (p === '/api/apps/test') {
+    result = await platforms.verify(platforms.app(b.id));
+    store.log('凭证验证', platforms.app(b.id).name + ' 验证通过');
+  } else if (p === '/api/apps/toggle') {
+    await platforms.setEnabled(platforms.app(b.id), Boolean(b.enabled));
+  } else if (p === '/api/apps/remove') {
+    await platforms.remove(b.id);
+  } else if (p === '/api/apps/unbound-groups') {
+    platforms.setUnboundGroups(b.id, b.unboundGroups);
+  } else if (p === '/api/projects/save') {
+    const x = saveProject(store.capabilities, b, knowledge.baseNames());
+    result = { id: x.id };
+    // The description is made in the background, from an online machine, and the save does not wait for it.
+    fillDescription(
+      store.capabilities,
+      x,
+      () => store.data.machines.filter((m) => m.enabled && clients.online(m.id)),
+      async (m, repos) => (await ops.describeRepos(m, { repos }, { timeoutMs: 180000 })).readmes,
+      askModel,
+    );
+    // The resident agents that work in the project go on with it as saved (see ResidentSessions.projectSaved).
+    void topics.residentSessions.projectSaved(x.id);
+  } else if (p === '/api/projects/remove') {
+    removeProject(store.capabilities, b.id);
+  } else if (p === '/api/agent-configs/save') {
+    const x = saveAgentConfig(store.capabilities, b);
+    result = { id: x.id };
+    // The resident agents that run as the configuration go on with it as saved (see ResidentSessions.agentConfigSaved).
+    void topics.residentSessions.agentConfigSaved(x.id);
+  } else if (p === '/api/agent-configs/remove') {
+    removeAgentConfig(store.capabilities, b.id);
+  } else if (p === '/api/agent-configs/default') {
+    setDefaultAgentConfig(store.capabilities, b.id);
+  } else if (p === '/api/bindings/save') {
+    const x = binding(b.id);
+    platforms.saveBinding(x, b);
+    void topics.residentSessions.bindingChanged(x);
+    void apiDigests.accessChanged(x);
+  } else if (p === '/api/bindings/remove') {
+    platforms.removeBinding(b.id);
+    void topics.lifecycle.unbind(b.id);
+  } else if (p === '/api/schedules/save') {
+    if (typeof b.id === 'string' && b.id.trim()) {
+      const existing = schedules.get(b.id.trim());
+      if (b.bindingId != null && b.bindingId !== existing.bindingId) throw Error('来源创建后不能修改');
+      if (b.mode != null && b.mode !== existing.mode) throw Error('模式创建后不能修改');
+      const updated = schedules.update(existing.id, b);
+      result = { id: updated.id };
+    } else {
+      // An event schedule gives its secret once, as it is made, and the console has no place to show it: the owner makes one through
+      // POST /api/schedules/add, or confirms the card of one that the agent of the owner's direct chat submitted.
+      if (b.trigger === 'event')
+        throw Error(
+          '管理台不能新建收到外部事件时触发的自动化任务：请用 POST /api/schedules/add，或者在私聊里让 Agent 提交',
+        );
+      const target = binding(b.bindingId);
+      if (!target.enabled) throw Error('会话绑定已停用');
+      if (b.mode != null && b.mode !== 'run') throw Error('控制台只支持新建独立运行模式（run）的自动化任务');
+      const added = schedules.add({
+        bindingId: target.id,
+        mode: 'run',
+        name: b.name,
+        trigger: b.trigger,
+        cron: b.cron,
+        timeZone: b.timeZone,
+        senderIds: b.senderIds,
+        task: b.task,
+        createdBy: { api: true },
+      });
+      result = { id: added.id };
+    }
+  } else if (p === '/api/schedules/pause') {
+    schedules.pause(String(b.id ?? ''));
+  } else if (p === '/api/schedules/resume') {
+    schedules.resume(String(b.id ?? ''));
+  } else if (p === '/api/schedules/remove') {
+    schedules.remove(String(b.id ?? ''));
+  } else if (p === '/api/schedules/run') {
+    // Validation throws synchronously; the run itself proceeds in the background on the schedule's queue.
+    void schedules.triggerNow(String(b.id ?? ''));
+  }
+  // A topic that a trusted caller opens in a chat (see ApiTopics), whose refusals answer with their own status and code for the caller to react to.
+  else if (p === '/api/topics/open') {
+    const { status, body: answer } = await apiTopics.answer(b);
+    return reply(status, answer);
+  }
+  // Writes to skills come only from the console and the access key, never from an agent: a skill goes into every later topic, and an
+  // agent can be talked into anything by what it reads.
+  else if (p === '/api/skills/save') {
+    skills.save(b.name, b.text, { create: Boolean(b.create) });
+  } else if (p === '/api/skills/import') {
+    skills.put(b.name, b.files);
+  } else if (p === '/api/skills/preload') {
+    skills.flag(b.name, b.preload);
+  } else if (p === '/api/skills/remove') {
+    skills.remove(b.name);
+  } else if (p === '/api/knowledge/bases/save') {
+    result = apiKnowledge.saveBase(b);
+  } else if (p === '/api/knowledge/bases/remove') {
+    result = apiKnowledge.removeBase(b);
+  } else if (p === '/api/knowledge/entries/save') {
+    result = apiKnowledge.saveEntry(b);
+  } else if (p === '/api/knowledge/entries/supersede') {
+    result = apiKnowledge.supersedeEntry(b);
+  } else if (p === '/api/knowledge/entries/remove') {
+    result = apiKnowledge.removeEntry(b);
+  } else return reply(404, { error: '接口不存在' });
+  return reply(200, result);
+}
 
 // Both update timers can write to the same directory as the log. Report a persistent
 // failure once and keep retrying even when that directory is full.
@@ -1234,6 +1323,7 @@ function updateTimer(ms: number, work: () => void | Promise<void>) {
 // An update that restarted the control plane is ended by the control plane that starts after it, which writes how it ended into
 // update.json (see Updates.status). A switch to this release ends only once the launcher passed its trial, half a minute after the
 // control plane listens, so the update is looked at every 5 s until it no longer switches, also when nobody asks for the state.
+await plugins.start();
 const settling = updateTimer(5000, () => {
   if (updates.status()?.state !== 'switching') clearInterval(settling);
 });
@@ -1300,6 +1390,6 @@ function stop() {
   const closed = new Promise<void>((resolve) => server.close(() => resolve()));
   // Requests that are still open do not hold the exit for long. A renewal of a login that is on its way does, within the limit of
   // OwnerLogins.stop, because its answer cannot be had again.
-  void Promise.all([Promise.race([closed, delay(2000)]), loginsSaved]).then(() => process.exit(0));
+  void Promise.all([Promise.race([closed, delay(2000)]), loginsSaved, plugins.stop()]).then(() => process.exit(0));
 }
 process.on('SIGTERM', stop);

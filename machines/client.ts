@@ -122,6 +122,7 @@ const commandKinds = [
   'messages',
   'tasks',
   'goals',
+  'plugins',
   'settings',
   'services',
   'knowledge',
@@ -195,7 +196,7 @@ export async function serve(
     // The pattern of the path lets only the kinds of command through.
     try {
       let caller;
-      if (method !== 'skills' && method !== 'services') {
+      if (method !== 'skills' && method !== 'services' && !(method === 'plugins' && (op === 'list' || op === 'help'))) {
         if (!resolve) throw Error('本机运行时尚未就绪');
         const header = req.headers['x-norn-locator'];
         if (typeof header !== 'string') throw Error('缺少调用方定位信息');
@@ -274,7 +275,7 @@ function send(socket: string, path: string, body: object, locator?: Locator) {
           'content-type': 'application/json',
           'content-length': Buffer.byteLength(data),
         },
-        timeout: forwardMs + 5000,
+        timeout: path === '/plugins/list' ? 1000 : forwardMs + 5000,
       },
       (res) => {
         let s = '';
@@ -290,6 +291,10 @@ function send(socket: string, path: string, body: object, locator?: Locator) {
             return reject(Error('本机的 Bridge 客户端的回答不是 JSON'));
           }
           if (res.statusCode !== 200) return reject(Error(r.error || '本机的 Bridge 客户端回答 ' + res.statusCode));
+          if (typeof r?.nornCommandNote === 'string' && 'value' in r) {
+            process.stderr.write(r.nornCommandNote + '\n');
+            return resolve(r.value);
+          }
           resolve(r);
         });
       },

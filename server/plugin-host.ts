@@ -1,3 +1,5 @@
+import { isRecord } from '../store/core.ts';
+import type { Commands } from '../capabilities/commands.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { holderOf } from '../tasks/task-refs.ts';
 import { repliesPrivately } from '../tasks/upstream.ts';
@@ -99,5 +101,37 @@ export function pluginHost(deps: Dependencies) {
       privateOutput: topic ? repliesPrivately(deps, identity) : !ask && inDirectChat,
     };
   }
-  return { plugins, caller, openedBy };
+  function register(commands: Commands) {
+    commands.register('plugins', 'list', { needs: 'machine', words: 'norn', run: () => plugins.commands() });
+    for (const op of ['help', 'run']) {
+      commands.register('plugins', op, {
+        needs: op === 'help' ? 'machine' : 'session',
+        words: 'norn',
+        run: (_, { name, argv }) => {
+          if (typeof name !== 'string' || !Array.isArray(argv) || argv.some((arg) => typeof arg !== 'string'))
+            throw Error('命令参数无效');
+          if (op === 'help' && (argv.length !== 1 || !['-h', '--help'].includes(argv[0])))
+            throw Error('此操作只能查询帮助');
+          return plugins.command({ name, argv, caller: op === 'help' ? null : openedBy.getStore()! });
+        },
+      });
+    }
+    commands.around = async (identity, kind, op, body, run) => {
+      if (!identity.session || !identity.labels || kind === 'hooks' || (kind !== 'plugins' && !plugins.active()))
+        return run();
+      const context = await caller({ session: identity.session, labels: identity.labels });
+      const answer = await openedBy.run(context, run);
+      const external = kind === 'plugins';
+      if (external && (!isRecord(answer) || answer.exitCode !== 0)) return answer;
+      const name = external ? String(body.name) : kind.replace(/s$/, '');
+      const result = external && isRecord(answer) ? answer.result : answer;
+      const note = await plugins.note({ when: 'command', caller: context, name, op, result });
+      if (!note) return answer;
+      if (isRecord(answer) && (external || (kind === 'tasks' && op === 'end'))) {
+        return { ...answer, note: [answer.note, note].filter(Boolean).join('\n') };
+      }
+      return { nornCommandNote: note, value: answer };
+    };
+  }
+  return { plugins, caller, openedBy, register };
 }

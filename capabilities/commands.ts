@@ -57,6 +57,15 @@ export function identify(sessions: Resolver, machine: Machine, identity: Identit
   return { machine, process: identity.process, session: found.session, labels: found.labels };
 }
 export class Commands {
+  // Run the command and its result annotation under the same verified identity.
+  around?: (
+    caller: Caller,
+    kind: string,
+    op: string,
+    body: Record<string, unknown>,
+    run: () => unknown,
+  ) => Promise<unknown>;
+
   #sessions: Resolver;
   #commands = new Map<string, Command>();
   #guards: { kind: string; ops?: readonly string[]; check: Guard }[] = [];
@@ -90,7 +99,8 @@ export class Commands {
       const refused = await guard.check(caller);
       if (refused) throw Error(refused);
     }
-    return command.run(caller as CallerOf<Needs>, body);
+    const run = () => command.run(caller as CallerOf<Needs>, body);
+    return this.around ? this.around(caller, kind, op, body, run) : run();
   }
 
   #caller(machine: Machine, { needs, words }: Command, identity?: Identity): Caller {

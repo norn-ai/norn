@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
-import { configPath, readConfig } from '../machines/client.ts';
+import { locate } from '../machines/command-agent.ts';
+import { clientSocket, sender, configPath, readConfig } from '../machines/client.ts';
 import { stateDir } from './state-dir.ts';
 import { ClientRelease, announcedRelease, releaseUrl } from './follow.ts';
 import { currentRelease, failedReleases, forgetFailed, layout, readTrial, startTrial } from './launcher.mts';
@@ -78,6 +79,33 @@ function restartClientService() {
   );
 }
 
+// Only the locator is interpreted here. The package sees the original argv, including all global flags.
+type PluginAnswer = { exitCode: 0 | 1 | 2; text: string; result?: unknown; note?: string };
+const pluginRequest = sender<{
+  list: { request: {}; answer: string[] };
+  help: { request: { name: string; argv: string[] }; answer: PluginAnswer };
+  run: { request: { name: string; argv: string[] }; answer: PluginAnswer };
+}>('plugins');
+
+async function external(deps: Deps, name: string, argv: string[]) {
+  const socket = clientSocket(deps.env);
+  const help = argv.length === 1 && ['-h', '--help'].includes(argv[0]);
+  const index = argv.indexOf('--agent');
+  const ref = index < 0 ? undefined : argv[index + 1];
+  try {
+    const answer = help
+      ? await pluginRequest(socket, 'help', { name, argv })
+      : await pluginRequest(socket, 'run', { name, argv }, await locate(deps.env, ref));
+    const text = !answer.exitCode && argv.includes('--json') ? JSON.stringify(answer.result, null, 2) : answer.text;
+    (answer.exitCode ? deps.err : deps.out).write(text + '\n');
+    if (answer.note) deps.err.write(answer.note + '\n');
+    return answer.exitCode;
+  } catch (e) {
+    deps.err.write(e.message + '\n');
+    return 1;
+  }
+}
+
 // Runs norn with argv and resolves to its exit status.
 export async function main(argv: string[], given: Partial<Deps> = {}) {
   const deps: Deps = {
@@ -93,11 +121,32 @@ export async function main(argv: string[], given: Partial<Deps> = {}) {
   };
   if (argv.length === 1 && (argv[0] === '-h' || argv[0] === '--help')) {
     deps.out.write(usage);
+    try {
+      const names = await pluginRequest(clientSocket(deps.env), 'list', {});
+      if (names.length)
+        deps.out.write(
+          '\n插件命令\n' +
+            names
+              .sort()
+              .map((name) => '  norn ' + name + ' --help\n')
+              .join(''),
+        );
+    } catch {
+      // Built-in help remains available on a machine without a connected client.
+    }
     return 0;
   }
-  if (argv.length >= 1 && argv[0] in deps.commands) return deps.commands[argv[0]](argv.slice(1));
+  if (argv.length >= 1 && Object.hasOwn(deps.commands, argv[0])) return deps.commands[argv[0]](argv.slice(1));
   const command = parse(argv);
   if (!command) {
+    const name = argv[0];
+    if (
+      name &&
+      !['client', 'update'].includes(name) &&
+      /^[a-z0-9][a-z0-9-]*$/.test(name) &&
+      fs.existsSync(clientSocket(deps.env))
+    )
+      return external(deps, name, argv.slice(1));
     deps.err.write(usage);
     return 2;
   }
