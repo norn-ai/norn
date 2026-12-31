@@ -54,6 +54,7 @@ export type KnowledgeOps = {
       body: string;
       kind: string;
       confidence: string;
+      commands?: string[];
       messageIds?: string[];
       note?: string;
     };
@@ -67,6 +68,7 @@ export type KnowledgeOps = {
       body?: string;
       kind?: string;
       confidence?: string;
+      commands?: string[];
       messageIds?: string[];
       note?: string;
     };
@@ -239,14 +241,20 @@ export class AgentKnowledge {
       });
   }
 
+  // Who the caller is and the knowledge bases that it can use, which every request of an agent goes by.
+  async reach(from: Caller) {
+    const caller = await this.#resolveCaller(from);
+    return { ...caller, bases: this.knowledge.basesForProject(caller.project) };
+  }
+
   // Request op of caller, in the knowledge bases of its project. Resolves to what the agent reads, and rejects with what to tell it.
   async call(
     from: Caller,
     op: keyof KnowledgeOps,
     request: Record<string, unknown>,
   ): Promise<KnowledgeOps[keyof KnowledgeOps]['answer']> {
-    const caller = await this.#resolveCaller(from);
-    const accessibleList = this.knowledge.basesForProject(caller.project);
+    const caller = await this.reach(from);
+    const accessibleList = caller.bases;
     const accessibleNames = accessibleList.map((b) => b.name);
     const accessible = new Set(accessibleNames);
 
@@ -313,6 +321,7 @@ export class AgentKnowledge {
             body: request.body,
             kind: request.kind,
             confidence: request.confidence,
+            commands: request.commands,
             sources,
             note: request.note,
           },
@@ -336,6 +345,7 @@ export class AgentKnowledge {
             body: request.body,
             kind: request.kind,
             confidence: request.confidence,
+            commands: request.commands,
             appendSources,
             note: request.note,
           },

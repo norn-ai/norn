@@ -28,8 +28,8 @@ export const usage = `用法：
   norn knowledge search <词>... [--base <名称>] [--kind <类型>] [--include-superseded] [--limit <数>] [--json]
   norn knowledge list [--base <名称>] [--kind <类型>] [--include-superseded] [--limit <数>] [--offset <数>] [--json]
   norn knowledge read <条目 ID> [--json]
-  norn knowledge add --base <名称> --title <标题> --summary <摘要> (--body <正文> | --body-file <路径>) --kind <类型> --confidence <可信度> [--message <消息 ID>]... [--note <说明>] [--json]
-  norn knowledge update <条目 ID> [--title <标题>] [--summary <摘要>] [--body <正文> | --body-file <路径>] [--kind <类型>] [--confidence <可信度>] [--message <消息 ID>]... [--note <说明>] [--json]
+  norn knowledge add --base <名称> --title <标题> --summary <摘要> (--body <正文> | --body-file <路径>) --kind <类型> --confidence <可信度> [--command <命令>]... [--message <消息 ID>]... [--note <说明>] [--json]
+  norn knowledge update <条目 ID> [--title <标题>] [--summary <摘要>] [--body <正文> | --body-file <路径>] [--kind <类型>] [--confidence <可信度>] [--command <命令>]... [--no-command] [--message <消息 ID>]... [--note <说明>] [--json]
   norn knowledge supersede <条目 ID> --reason <原因> [--by <新条目 ID>] [--json]
   norn knowledge history <条目 ID> [--limit <数>] [--json]
   norn knowledge preload <名称> on|off
@@ -72,6 +72,11 @@ export const usage = `用法：
   --body <正文>          add 与 --body-file 二选一，update 选填，最多 50000 个字符，换行会保留。
   --body-file <路径>     从文件读取正文，传 - 表示从标准输入读取，适合长正文，避免命令行参数长度上限；不能与 --body 同时使用。
   --confidence <可信度>  add 必填，update 选填。
+  --command <命令>       add、update 选填，可重复给出多次：运行哪些命令前要先看这一条。所有者打开了设置 knowledge-before-command 时，
+                         Agent 要运行匹配的命令，会先看到这一条的内容。写命令里连续出现的几个词，例如 deployctl release：按空白分词，
+                         这几个词在命令里挨着出现、写法一样才算匹配（deployctl --zone a release 不匹配 deployctl release），不支持
+                         通配符和正则；几条命令分开写。update 给出的是全部命令，会替换掉原来的。
+  --no-command           update 选填，去掉这一条的全部命令；不能与 --command 同时使用。
   --message <消息 ID>    add、update 选填，补充相关的消息 ID，可重复给出多次。
   --note <说明>          add、update 选填，记在修改记录里的简短说明。
   --reason <原因>        supersede 必填，说明为什么失效。
@@ -106,8 +111,30 @@ const operations: Record<Operation, readonly string[]> = {
   search: ['--base', '--kind', '--include-superseded', '--limit'],
   list: ['--base', '--kind', '--include-superseded', '--limit', '--offset'],
   read: [],
-  add: ['--base', '--title', '--summary', '--body', '--body-file', '--kind', '--confidence', '--message', '--note'],
-  update: ['--title', '--summary', '--body', '--body-file', '--kind', '--confidence', '--message', '--note'],
+  add: [
+    '--base',
+    '--title',
+    '--summary',
+    '--body',
+    '--body-file',
+    '--kind',
+    '--confidence',
+    '--command',
+    '--message',
+    '--note',
+  ],
+  update: [
+    '--title',
+    '--summary',
+    '--body',
+    '--body-file',
+    '--kind',
+    '--confidence',
+    '--command',
+    '--no-command',
+    '--message',
+    '--note',
+  ],
   supersede: ['--reason', '--by'],
   history: ['--limit'],
   preload: [],
@@ -123,6 +150,7 @@ const valued = new Set([
   '--body',
   '--body-file',
   '--confidence',
+  '--command',
   '--message',
   '--note',
   '--reason',
@@ -143,6 +171,8 @@ type Parsed = {
   body?: string;
   bodyFile?: string;
   confidence?: string;
+  commands: string[];
+  noCommand: boolean;
   messageIds: string[];
   note?: string;
   reason?: string;
@@ -162,6 +192,8 @@ export function parse(args: string[]): Parsed {
   const out: Parsed = {
     positional: [],
     includeSuperseded: false,
+    commands: [],
+    noCommand: false,
     messageIds: [],
     json: false,
     help: false,
@@ -181,6 +213,11 @@ export function parse(args: string[]): Parsed {
     }
     if (a === '--include-superseded') {
       out.includeSuperseded = true;
+      given.push(a);
+      continue;
+    }
+    if (a === '--no-command') {
+      out.noCommand = true;
       given.push(a);
       continue;
     }
@@ -224,6 +261,9 @@ export function parse(args: string[]): Parsed {
           break;
         case '--confidence':
           out.confidence = val;
+          break;
+        case '--command':
+          out.commands.push(val);
           break;
         case '--message':
           out.messageIds.push(val);
@@ -293,6 +333,7 @@ export function parse(args: string[]): Parsed {
   if (op === 'update' && out.body !== undefined && out.bodyFile !== undefined) {
     throw usageError('--body 和 --body-file 不能同时使用');
   }
+  if (out.noCommand && out.commands.length) throw usageError('--command 和 --no-command 不能同时使用');
   if (op === 'supersede' && !out.reason) throw usageError('supersede 需要 --reason');
   if (
     op === 'update' &&
@@ -302,6 +343,8 @@ export function parse(args: string[]): Parsed {
     out.bodyFile === undefined &&
     out.kind === undefined &&
     out.confidence === undefined &&
+    !out.commands.length &&
+    !out.noCommand &&
     !out.messageIds.length &&
     out.note === undefined
   ) {
@@ -393,11 +436,16 @@ async function setPreload(name: string, on: boolean, env: NodeJS.ProcessEnv) {
     : `已把知识库「${name}」设为按需读取：之后启动的 Agent 会话不再在说明里带上它的条目，需要时用 norn knowledge search 查阅。`;
 }
 
+// The commands before which entry e must be read, as a line with prefix, and no line for an entry that has none.
+const commandLines = (e: Pick<KnowledgeEntry, 'commands'>, prefix = '') =>
+  e.commands.length ? [`${prefix}运行这些命令前要看：${e.commands.join('、')}`] : [];
+
 function formatEntryBrief(e: KnowledgeEntrySummary) {
   const status = e.status === 'superseded' ? ' · 已失效' : '';
   return [
     `[${e.id}] ${e.title}（${e.base} · ${kindLabels[e.kind]} · ${confidenceLabels[e.confidence]}${status}）`,
     `  ${e.summary}`,
+    ...commandLines(e, '  '),
   ].join('\n');
 }
 
@@ -409,6 +457,7 @@ function formatEntryListLine(e: KnowledgeEntrySummary) {
   return [
     `[${e.id}] ${e.title}（${e.base} · ${kindLabels[e.kind]} · ${confidenceLabels[e.confidence]}${status}）`,
     `  ${e.summary}`,
+    ...commandLines(e, '  '),
     `  最近修改：${formatTime(e.updatedAt)} · 正文长度：${e.bodyLength} 字`,
   ].join('\n');
 }
@@ -426,7 +475,7 @@ function formatEntryDetail(e: KnowledgeEntry) {
     if (e.supersededReason) lines.push(`失效原因：${e.supersededReason}`);
     if (e.supersededBy) lines.push(`取代条目：${e.supersededBy}`);
   }
-  lines.push(`摘要：${e.summary}`);
+  lines.push(`摘要：${e.summary}`, ...commandLines(e));
   lines.push(`创建：${formatTime(e.createdAt)} · ${formatActor(e.createdBy)}`);
   lines.push(`修改：${formatTime(e.updatedAt)} · ${formatActor(e.updatedBy)}`);
   if (e.sources.length) {
@@ -553,6 +602,7 @@ export async function main(
             body,
             kind: parsed.kind!,
             confidence: parsed.confidence!,
+            ...(parsed.commands.length && { commands: parsed.commands }),
             ...(parsed.messageIds.length && { messageIds: parsed.messageIds }),
             ...(parsed.note && { note: parsed.note }),
           },
@@ -574,6 +624,7 @@ export async function main(
             ...(body !== undefined && { body }),
             ...(parsed.kind !== undefined && { kind: parsed.kind }),
             ...(parsed.confidence !== undefined && { confidence: parsed.confidence }),
+            ...((parsed.commands.length || parsed.noCommand) && { commands: parsed.commands }),
             ...(parsed.messageIds.length && { messageIds: parsed.messageIds }),
             ...(parsed.note !== undefined && { note: parsed.note }),
           },

@@ -50,6 +50,7 @@ import {
 type Options = Scope & {
   env: NodeJS.ProcessEnv;
   log: (message: string) => void;
+  watchesCommands?: () => Promise<boolean>;
   automatic?: boolean;
   changed?: (error?: string, unavailableMs?: number) => void;
   preview?: (ref: string, seq: number) => Promise<{ text: string; truncated: boolean } | null>;
@@ -1454,6 +1455,7 @@ export class DurableRuntime implements AgentRuntime {
           allowedCommands: target.allowedCommands,
           prompt: target.instructions,
           resume: free ? resume : undefined,
+          commandHook: await this.#options.watchesCommands?.(),
           timeoutMs: 60000,
         }).catch((e) => {
           // A preparation that did not finish in time fails for good as well, so that no retry holds up the queue for as long again.

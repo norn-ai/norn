@@ -5,6 +5,7 @@ import type { RuntimeRequest, RuntimeResult } from './runtime-update.ts';
 // is the answer to a request of this side. It uses only addEventListener, send and readyState, which Node's WebSocket on the client and
 // the ws package on the control plane both have, and imports only types: the client runs without node_modules.
 
+import type { WatchedCommand } from './command-watch.ts';
 import type { Kind, WorkMode } from './contracts.ts';
 import type { OwnerApi, Timed } from './owner-channel.ts';
 import type { Release } from '../releases/release.ts';
@@ -120,6 +121,9 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // Still 24: clients forward norn setting as settings. A client from before rejects /settings/<op> on its socket, but the norn command of
 // its machine comes from the same release and lacks norn setting too. It connects as before and follows the running release from the hello,
 // which brings both. An older control plane answers the command with unknown_method.
+// Still 24: a client asks what commands the control plane watches (commandWatch) and, before an agent runs one that matches, what the agent
+// has to read first (beforeCommand). A client from before asks neither and gives its agents no hook, so their commands run as before.
+// An older control plane answers both with unknown_method, which the client takes for watching nothing.
 export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.
@@ -357,6 +361,14 @@ export type ControlApi = {
   goals: { params: CommandEnvelope; result: unknown };
   settings: { params: CommandEnvelope; result: unknown };
   knowledge: { params: CommandEnvelope; result: unknown };
+  // The commands that the control plane watches (see command-watch.ts), or null while it watches none.
+  commandWatch: { params: {}; result: { watched: WatchedCommand[] | null } };
+  // An agent of the machine is about to run a command that matches the watched ones with the IDs entries, in the conversation context: stop
+  // is what it reads instead of running it, or null when the command runs. The command itself is not among the params.
+  beforeCommand: {
+    params: { caller: Identity; entries: string[]; context: string };
+    result: { stop: string | null };
+  };
 };
 // The other side of a link (see link).
 export type Peer<Theirs extends Api> = {

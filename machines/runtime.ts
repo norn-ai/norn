@@ -23,8 +23,14 @@ export type AgentNetwork = {
 };
 
 // What the client gives every runtime: env, the environment in which it runs programs (the environment of the user's login shell, see
-// loginEnvironment in machine.ts), and log, which writes a line to the client's log.
-export type RuntimeContext = { env: NodeJS.ProcessEnv; log: (line: string) => void };
+// loginEnvironment in machine.ts), and log, which writes a line to the client's log. watchesCommands resolves to whether the client wants
+// to hear of the shell commands of the agents before they run (see command-watch.ts): the runtime asks it whenever it starts an agent, and
+// gives the agent a hook that reports them to the socket of the client when it does. It never rejects. Nothing asks when it is missing.
+export type RuntimeContext = {
+  env: NodeJS.ProcessEnv;
+  log: (line: string) => void;
+  watchesCommands?: () => Promise<boolean>;
+};
 // open gives a runtime changed, which it calls when the head of its events moved, with nothing, or when its agents are out of reach, with
 // what the control plane shows (error) and how long ago it last reached them (unavailableMs); the next call with nothing says that they are
 // back.

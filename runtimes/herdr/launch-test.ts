@@ -61,6 +61,7 @@ type Launch = {
   dir: string;
   resume?: string;
   prompt?: string;
+  commandHook?: boolean;
 };
 const prepare = (p: Launch, c = client) => launchArgs(c, { ...p, timeoutMs: 20000 });
 const launch = async (p: Launch, c = client) => (await prepare(p, c)).args;
@@ -870,4 +871,132 @@ test('a configuration with the most commands, each as long as one may be, still 
     assert.deepEqual(decide(c), { status: 0, decision: 'allow' }, c.slice(0, 20));
   for (const c of [commands[59] + '; ls', 'tool60 ' + commands[0].slice(7), commands[1].slice(0, 100)])
     assert.deepEqual(decide(c), { status: 0, decision: 'deny' }, c.slice(0, 20));
+});
+
+// The hook that reports each shell command before it runs (see command-hook.ts). What it does when it runs is in before-command-test.ts.
+const hookProgram = path.join(home, '.local/share/herdr-bridge/hooks/before-command.sh');
+const reports = (command: string, kind: Kind) => {
+  assert.ok(command.includes(`before-command.sh ${kind}`), command);
+};
+const agyPlugin = (d: string) => path.join(d, '.agents/plugins/norn-before-command');
+
+test('an agent that reports its commands gets the hook through what Bridge starts it with, installed on the machine, on new starts and resumes; without it nothing of the hook is there', async () => {
+  const d = dir('hook-claude');
+  fs.rmSync(hookProgram, { force: true });
+  assert.deepEqual(await launch({ kind: 'claude', dir: d }), ['--permission-mode', 'default']);
+  assert.ok(!(await launch({ kind: 'codex', dir: d })).some((a) => a.includes('hooks.')));
+  assert.equal(fs.existsSync(hookProgram), false);
+
+  const { hooks, availableModels } = settingsOf(
+    await launch({ kind: 'claude', model: 'sonnet', dir: d, commandHook: true }),
+  );
+  assert.deepEqual(availableModels, ['sonnet']);
+  assert.equal(
+    fs.readFileSync(hookProgram, 'utf8'),
+    fs.readFileSync(path.join(import.meta.dirname, 'before-command.sh'), 'utf8'),
+  );
+  const [before] = hooks.PreToolUse;
+  const matches = (matcher: string, name: string) => new RegExp(`^(?:${matcher})$`).test(name);
+  assert.ok(matches(before.matcher, 'Bash') && !matches(before.matcher, 'Read'));
+  reports(before.hooks[0].command, 'claude');
+  assert.equal(hooks.SessionStart[0].matcher, 'compact');
+  reports(hooks.SessionStart[0].hooks[0].command, 'claude');
+
+  const args = await launch({ kind: 'codex', dir: d, commandHook: true });
+  const overrides = args.filter((_, i) => args[i - 1] === '-c' && args[i].startsWith('hooks.'));
+  assert.deepEqual(
+    overrides.map((o) => o.slice(0, o.indexOf('='))),
+    ['hooks.PreToolUse', 'hooks.SessionStart'],
+  );
+  for (const override of overrides) reports(override, 'codex');
+});
+
+test('a Claude that is limited to some commands keeps the hook that limits it next to the one that reports its commands', async () => {
+  const args = await launch({
+    kind: 'claude',
+    allowedCommands: ['helper'],
+    dir: dir('hook-restricted'),
+    commandHook: true,
+  });
+  const commands = settingsOf(args).hooks.PreToolUse.flatMap((x: any) => x.hooks.map((h: any) => h.command));
+  assert.equal(commands.length, 2);
+  assert.ok(commands.some((c: string) => c.includes(guard) && c.endsWith('|| exit 2')));
+  assert.ok(commands.some((c: string) => c.includes('before-command.sh claude')));
+});
+
+test('Antigravity gets the hook as a plugin of its working directory, which git does not show; the hooks of the repository stay, and the plugin goes with the next start without the hook', async () => {
+  const { tree } = repo('hook-agy');
+  fakeAgy('1.6.7\n');
+  const own = path.join(tree, '.agents/hooks.json');
+  fs.mkdirSync(path.dirname(own));
+  fs.writeFileSync(own, '{"own":{}}');
+  git(tree, 'add', '.');
+  git(tree, 'commit', '-q', '-m', 'hooks');
+
+  const args = await launch({ kind: 'agy', dir: tree, commandHook: true });
+  assert.deepEqual(args, await launch({ kind: 'agy', dir: tree, commandHook: true }));
+  const { hooks } = Object.values(readJson(path.join(agyPlugin(tree), 'hooks.json')) as Record<string, any>)[0]
+    .PreToolUse[0];
+  reports(hooks[0].command, 'agy');
+  assert.ok(readJson(path.join(agyPlugin(tree), 'plugin.json')).name);
+  assert.equal(git(tree, 'status', '--porcelain'), '');
+
+  await launch({ kind: 'agy', dir: tree });
+  assert.equal(fs.existsSync(path.join(tree, '.agents/plugins')), false);
+  assert.equal(fs.readFileSync(own, 'utf8'), '{"own":{}}');
+
+  // A plugin of the repository stays when that of Bridge goes.
+  const theirs = path.join(tree, '.agents/plugins/theirs/plugin.json');
+  await launch({ kind: 'agy', dir: tree, commandHook: true });
+  fs.mkdirSync(path.dirname(theirs));
+  fs.writeFileSync(theirs, '{}');
+  await launch({ kind: 'agy', dir: tree });
+  assert.deepEqual([fs.existsSync(theirs), fs.existsSync(agyPlugin(tree))], [true, false]);
+});
+
+test('an Antigravity whose version refuses commands that a hook has nothing against, or whose version is unknown, starts without the hook', async () => {
+  for (const [name, version, status] of [
+    ['old', '1.5.29\n', 0],
+    ['older', '1.4.99\n', 0],
+    ['silent', '', 0],
+    ['failing', '1.6.7\n', 1],
+  ] as const) {
+    fakeAgy(version, status);
+    const d = dir('hook-agy-' + name);
+    await launch({ kind: 'agy', dir: d, commandHook: true });
+    assert.equal(fs.existsSync(agyPlugin(d)), false, name);
+  }
+  for (const version of ['1.5.30', '1.6.0', '2.0.0']) {
+    fakeAgy(version + '\n');
+    const d = dir('hook-agy-' + version);
+    await launch({ kind: 'agy', dir: d, commandHook: true });
+    assert.equal(fs.existsSync(agyPlugin(d)), true, version);
+  }
+});
+
+test('an agent starts without the hook when it cannot be installed', async () => {
+  fakeAgy('1.6.7\n');
+  const d = dir('hook-refused');
+  fs.mkdirSync(path.join(d, '.agents'));
+  fs.writeFileSync(path.join(d, '.agents/plugins'), 'a file where the plugin would go');
+  assert.ok((await launch({ kind: 'agy', dir: d, commandHook: true })).includes('--settings'));
+
+  const hooks = path.dirname(hookProgram);
+  fs.rmSync(hooks, { recursive: true, force: true });
+  fs.writeFileSync(hooks, 'a file where the program would go');
+  try {
+    assert.deepEqual(await launch({ kind: 'claude', dir: d, commandHook: true }), ['--permission-mode', 'default']);
+    assert.ok(!(await launch({ kind: 'codex', dir: d, commandHook: true })).some((a) => a.includes('hooks.')));
+  } finally {
+    fs.rmSync(hooks);
+  }
+});
+
+test('the hook leaves the command line short enough for the terminal that Herdr types it into', async () => {
+  const d = dir('hook-short');
+  for (const kind of ['claude', 'codex'] as const) {
+    const bytes = async (commandHook: boolean) =>
+      Buffer.byteLength((await launch({ kind, model: 'some-model', dir: d, commandHook })).join(' '));
+    assert.ok((await bytes(true)) - (await bytes(false)) < 400, kind);
+  }
 });

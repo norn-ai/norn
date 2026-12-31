@@ -59,6 +59,8 @@ import { Judgments } from '../messages/draft-judgments.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { ApiKnowledge, knowledgeImportLimit } from '../knowledge/api-knowledge.ts';
 import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
+import { BeforeCommand } from '../knowledge/before-command.ts';
+import { CommandStops } from '../knowledge/command-stops.ts';
 import { ApiDrafts } from '../messages/api-drafts.ts';
 import { Outbox } from '../messages/outbox.ts';
 import { Settings } from '../settings/settings.ts';
@@ -282,6 +284,8 @@ const judgments = new Judgments(path.join(dir, 'tasks.db'));
 // Knowledge bases, entries, and revision history, in tables of their own inside tasks.db.
 const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
 const apiKnowledge = new ApiKnowledge(store.knowledge, knowledge);
+// Which commands were stopped so that an agent reads an entry first (see before-command.ts), in a table of tasks.db.
+const commandStops = new CommandStops(path.join(dir, 'tasks.db'));
 // The session layer commits each event and its position together in tasks.db.
 const sessionLog = (line: string, level?: 'info' | 'error') => store.log('Agent 会话', line, level);
 const sessions = new Sessions({
@@ -667,6 +671,13 @@ const command =
 const conversions = new Map<string, Promise<unknown>>();
 const serviceCalls = new ServiceCalls({ offers: () => clients.offers(), call, log: (...args) => store.log(...args) });
 const agentKnowledge = new AgentKnowledge(store.knowledge, knowledge, { topics, runs: schedules, asks });
+const beforeCommand = new BeforeCommand({
+  knowledge,
+  agents: agentKnowledge,
+  stops: commandStops,
+  isOn: () => settings.isOn('knowledge-before-command'),
+  now: Date.now,
+});
 // The norn commands that agents run (see capabilities/commands.ts): each module registers its own, and the topics, the runs through the
 // interface and the background asks add their rules for their own sessions to commands that others register.
 const commands = new Commands({ sessions });
@@ -679,6 +690,7 @@ for (const module of [
   agentSchedules,
   skills,
   agentKnowledge,
+  beforeCommand,
   agentGoals,
   new AgentSettings(settings, { topics, asks, runs: schedules }),
   serviceCalls,
@@ -724,6 +736,9 @@ const clients = new Clients(store.machines, {
     knowledge: command('knowledge'),
     goals: command('goals'),
     settings: command('settings'),
+    commandWatch: (m) => ({ watched: m.enabled ? beforeCommand.watched() : null }),
+    beforeCommand: async (m, { caller, ...body }) =>
+      (await command('hooks')(m, { op: 'before', body, caller })) as { stop: string | null },
     // Their refusals keep their code, which the relay passes on to its runtime, and say nothing secret.
     forward: (m, params) => network.forward(m, params),
     listAgents: (m) => network.listAgents(m),
@@ -1002,6 +1017,8 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, apiKnowledge.readEntry(url.searchParams.get('id')));
     if (p === '/api/knowledge/revisions' && req.method === 'GET')
       return json(res, 200, apiKnowledge.listRevisions(url.searchParams));
+    if (p === '/api/knowledge/stops' && req.method === 'GET')
+      return json(res, 200, beforeCommand.listStops(url.searchParams));
     if (req.method !== 'POST') return json(res, 404, { error: '接口不存在' });
     const b = await body(req, p.startsWith('/api/skills/') ? requestLimit : undefined);
     let result: unknown = { ok: true };

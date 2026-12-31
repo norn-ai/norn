@@ -13,6 +13,7 @@ import {
   shellQuoted,
 } from '../../machines/machine-tools.ts';
 import type { Git } from '../../machines/machine-tools.ts';
+import { agyTakesHook, claudeHooks, codexHookArguments, installCommandHook, syncAgyHook } from './command-hook.ts';
 import type { Kind } from '../../machines/contracts.ts';
 // These integrations can resume a conversation on the local machine.
 const resumableKinds: readonly Kind[] = ['claude', 'codex', 'agy'];
@@ -26,6 +27,8 @@ export type LaunchOptions = Timed<{
   dir: string;
   resume?: string;
   prompt?: string;
+  // Whether the agent gets the hook that reports each of its shell commands before it runs (see command-hook.ts).
+  commandHook?: boolean;
 }>;
 import { agentKinds, permissionModes, isAllowedCommand } from '../../machines/contracts.ts';
 import { hasAgyConversation, hasClaudeSession, hasCodexSession, isSessionUuid } from '../../machines/transcript.ts';
@@ -160,7 +163,7 @@ async function syncCodexPrompt(git: Git, real: string, instructions: string, tim
 }
 export async function launchArgs(
   env: NodeJS.ProcessEnv,
-  { kind, model, permissionMode, allowedCommands, dir: given, resume, prompt, timeoutMs }: LaunchOptions,
+  { kind, model, permissionMode, allowedCommands, dir: given, resume, prompt, commandHook, timeoutMs }: LaunchOptions,
 ) {
   const git = gitRunner(env);
   if (!agentKinds.includes(kind)) throw invalid('kind');
@@ -181,6 +184,9 @@ export async function launchArgs(
     real = await fs.promises.realpath(dir).catch(() => {
       throw invalid(`dir 不存在：${dir}`);
     });
+  // The command of the hook for this agent. An agent without it works as it does while nobody wants to hear of its commands, so a hook that
+  // cannot be installed is left out rather than holding up the start.
+  const hook = commandHook ? await installCommandHook(kind).catch(() => undefined) : undefined;
   if (kind === 'codex') {
     // An approval that Codex asks for while Bridge started it can only be answered from a Feishu card, and Codex gives up on an
     // unanswered one after a few minutes, so it runs unsandboxed and never asks instead: the same choice as Antigravity's
@@ -203,6 +209,7 @@ export async function launchArgs(
       ...(model ? ['-m', model] : []),
       '-c',
       `projects={${JSON.stringify(real)}={trust_level="trusted"}}`,
+      ...(hook ? codexHookArguments(hook) : []),
     ];
     await syncCodexPrompt(git, real, instructions, timeoutMs);
     const resumed = session !== undefined && (await hasCodexSession(env, real, session));
@@ -224,6 +231,8 @@ export async function launchArgs(
   // or gets other repositories.
   if (kind === 'agy') {
     await syncAgyPrompt(git, real, instructions, timeoutMs);
+    const taken = hook !== undefined && (await agyTakesHook(env));
+    await syncAgyHook(git, real, taken ? hook : undefined, timeoutMs).catch(() => {});
     const options = [
       ...(model ? ['--model', model] : []),
       '--settings',
@@ -247,29 +256,30 @@ export async function launchArgs(
   // No --disable-slash-commands: it takes the Skill tool and every skill with it, and the skill is what a restricted agent is started for.
   // The commands go to the hook and to the permission rules through files: herdr types the whole command line into a terminal that keeps
   // at most 4095 bytes of it (see syncCodexPrompt), and a configuration may have 60 commands of 200 characters, which as arguments, twice,
-  // would not fit. The settings of a restricted agent are a file for the same reason; the hook reads its commands from another.
-  const restricted = commands.length
-    ? {
-        permissions: { allow: commands.map((c) => `Bash(${c} *)`) },
-        hooks: {
-          PreToolUse: [
+  // would not fit. Settings with hooks are a file for the same reason; the hook that limits the commands reads them from another.
+  const guards = commands.length
+    ? [
+        {
+          matcher: 'Bash',
+          hooks: [
             {
-              matcher: 'Bash',
-              hooks: [
-                {
-                  type: 'command',
-                  command: await installGuard(
-                    await writeContentAddressed('commands', 'json', JSON.stringify(commands) + '\n'),
-                  ),
-                },
-              ],
+              type: 'command',
+              command: await installGuard(
+                await writeContentAddressed('commands', 'json', JSON.stringify(commands) + '\n'),
+              ),
             },
           ],
         },
-      }
-    : {};
-  const settings = { ...(model && { availableModels: [model] }), ...restricted };
-  const settingsArgument = commands.length
+      ]
+    : [];
+  const reporting = hook ? claudeHooks(hook) : undefined;
+  const hooks = { ...reporting, PreToolUse: [...guards, ...(reporting?.PreToolUse ?? [])] };
+  const settings = {
+    ...(model && { availableModels: [model] }),
+    ...(commands.length && { permissions: { allow: commands.map((c) => `Bash(${c} *)`) } }),
+    ...(hooks.PreToolUse.length && { hooks }),
+  };
+  const settingsArgument = hooks.PreToolUse.length
     ? await writeContentAddressed('settings', 'json', JSON.stringify(settings) + '\n')
     : JSON.stringify(settings);
   // Turning off the system-prompt snapshot ensures an edited prompt file reaches a resumed Claude session instead of replaying the

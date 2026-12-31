@@ -27,5 +27,14 @@ export const ownSettings = [
     values: onOff,
     default: 'on',
   },
+  {
+    // Read by BeforeCommand in knowledge/before-command.ts.
+    key: 'knowledge-before-command',
+    name: '运行命令前先看知识条目',
+    about:
+      '知识条目可以写明运行哪些命令前要看。打开时，Agent 要运行这样的命令，会先被拦下一次并看到条目的内容，照着改好或者确认没问题后再运行就放行；同一个会话里，同一条目 4 小时内只拦一次。只对打开之后启动或者重新启动的 Agent 生效，在终端里自己打开、再交给 Bridge 的不算。关闭后不再拦下任何命令。',
+    values: onOff,
+    default: 'off',
+  },
 ] as const satisfies Definition[];
 export type OwnKey = (typeof ownSettings)[number]['key'];

@@ -3,8 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { link, protocol, closeCodes } from './link.ts';
+import { CommandWatch } from './command-watch.ts';
+import { agentKinds } from './contracts.ts';
+import type { Kind } from './contracts.ts';
 import { methods, loginEnvironment, stripped } from './machine.ts';
-import type { ClientApi, ControlApi, Methods, Peer } from './link.ts';
+import type { ClientApi, ControlApi, Identity, Methods, Peer } from './link.ts';
 import type { OwnerChannel } from './owner-channel.ts';
 import type { Runtime } from './runtime.ts';
 import { parseOwnerChannel, loadOwnerChannel } from './owner-channel-client.ts';
@@ -125,6 +128,25 @@ const commandKinds = [
 ] as const;
 export type CommandKind = (typeof commandKinds)[number];
 const commandPath = new RegExp(`^/(${commandKinds.join('|')})/([a-z]+)$`);
+// The path of a hook of an agent, by the kind of the agent, and the most characters of its event, whose command can carry a whole file.
+const hookPath = new RegExp(`^/hooks/(${agentKinds.join('|')})$`);
+const hookLimit = 8 * 1024 * 1024;
+// The text of req, or null once it is longer than limit.
+async function textOf(req: http.IncomingMessage, limit: number) {
+  let s = '';
+  req.setEncoding('utf8');
+  for await (const b of req) if (s.length <= limit) s += b;
+  return s.length > limit ? null : s;
+}
+// The fields of the environment of an agent by which the runtime finds it (see Runtime.fields), as its hook sends them: a header
+// x-norn-field of the form NAME=value for each. A shell script writes these more easily than the locator of the commands.
+const hookFields = (req: http.IncomingMessage): NodeJS.ProcessEnv =>
+  Object.fromEntries(
+    (req.headersDistinct['x-norn-field'] ?? []).map((field) => {
+      const at = field.indexOf('=');
+      return [field.slice(0, at), field.slice(at + 1)];
+    }),
+  );
 // Takes the requests of the norn commands on socket, which only this user may open, in a directory that it creates 0700: POST /<kind>/<op>
 // with a JSON body, for each kind of command (see commandKinds). While the client is connected (peer() returns the link of its connection,
 // else null), each goes to the control plane as the request <kind> {op, body}, which the control plane answers for the machine of that
@@ -132,27 +154,37 @@ const commandPath = new RegExp(`^/(${commandKinds.join('|')})/([a-z]+)$`);
 // skills that come this way. Answers 200 with the result, 400 with what the control plane
 // refused or when it did not answer within forwardMs, 503 while the client is not connected. A socket already at that path is one that an
 // earlier client left (see run). Resolves to the server once it listens.
+// POST /hooks/<kind> is no request of a command: the hook of an agent of that kind sends its event here (see before-command.sh) and gives
+// the agent what it gets back, as it is. answerHook says what that is (see CommandWatch.answer); with nothing to say, and when anything goes
+// wrong, the answer is 204 without a body, so that the agent goes on.
 export async function serve(
   socket: string,
   peer: () => Peer<ControlApi> | null,
-  resolve?: (locator: Locator) => Promise<import('./link.ts').Identity>,
-  resolveMs = 5000,
+  resolve?: (locator: Locator) => Promise<Identity>,
+  { resolveMs = 5000, answerHook }: { resolveMs?: number; answerHook?: CommandWatch['answer'] } = {},
 ) {
   const answer = (res: http.ServerResponse, code: number, data: unknown) => {
     res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(data));
   };
+  const hook = async (req: http.IncomingMessage, kind: Kind) => {
+    const input = await textOf(req, hookLimit);
+    if (input === null || !answerHook || !resolve) return null;
+    return answerHook(kind, input, () => resolve({ env: hookFields(req), optional: false }));
+  };
   const server = http.createServer(async (req, res) => {
     // A request that a server received has its url.
-    const [, method, op] =
-      (req.method === 'POST' && commandPath.exec(new URL(req.url!, 'http://localhost').pathname)) || [];
+    const pathname = req.method === 'POST' ? new URL(req.url!, 'http://localhost').pathname : '';
+    const [, kind] = hookPath.exec(pathname) ?? [];
+    if (kind) {
+      const said = await hook(req, kind as Kind).catch(() => null);
+      return said === null ? res.writeHead(204).end() : res.end(said);
+    }
+    const [, method, op] = commandPath.exec(pathname) ?? [];
     if (!op) return answer(res, 404, { error: '接口不存在' });
-    const limit = requestLimit(method);
-    let s = '',
-      body;
-    req.setEncoding('utf8');
-    for await (const b of req) if (s.length <= limit) s += b;
-    if (s.length > limit) return answer(res, 400, { error: '请求内容过大' });
+    const s = await textOf(req, requestLimit(method));
+    let body;
+    if (s === null) return answer(res, 400, { error: '请求内容过大' });
     try {
       body = JSON.parse(s || '{}');
     } catch {
@@ -509,9 +541,16 @@ export async function main(argv: string[], env = process.env) {
     log(`没能取得登录 shell 的环境，命令按客户端自己的环境运行：${e.message}`);
     shellEnv = stripped(env);
   }
+  // The connection to the control plane, once run dials it.
+  let peer: ReturnType<typeof run> = () => null;
+  const commandWatch = new CommandWatch({ peer: () => peer() });
   let runtime: Runtime;
   try {
-    runtime = await loadRuntime(config.runtime, { env: shellEnv, log });
+    runtime = await loadRuntime(config.runtime, {
+      env: shellEnv,
+      log,
+      watchesCommands: () => commandWatch.refresh(),
+    });
   } catch (e) {
     log(e.message);
     process.exitCode = 1;
@@ -542,7 +581,6 @@ export async function main(argv: string[], env = process.env) {
     return active;
   };
   // Bind before hello so that a replacement can take commands as soon as it announces the connection.
-  let peer: ReturnType<typeof run> = () => null;
   await serve(
     socket,
     () => peer(),
@@ -552,6 +590,7 @@ export async function main(argv: string[], env = process.env) {
       );
       return local().caller(fields, ref, optional);
     },
+    { answerHook: (...event) => commandWatch.answer(...event) },
   ).catch((e) =>
     log(
       `没能打开 norn schedule、norn skill、norn message、norn task、norn goal、norn setting、norn call 和 norn knowledge 用的 socket ${socket}：${e.message}`,
@@ -594,6 +633,7 @@ export async function main(argv: string[], env = process.env) {
     release,
     ({ machine, generation, create }, center, signal) => {
       runtime.network?.join(machine.name, () => peer());
+      commandWatch.follow(signal);
       let revision = 0;
       let retry: NodeJS.Timeout | undefined;
       let last = '';
