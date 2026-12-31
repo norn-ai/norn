@@ -99,6 +99,7 @@ npm start
 | [messages.md](docs/messages.md) | 以所有者身份发消息：来源、草稿、确认卡片、结果通知 |
 | [automation.md](docs/automation.md) | 自动化任务和 `norn schedule` |
 | [knowledge.md](docs/knowledge.md) | 知识库和 `norn knowledge` |
+| [plugins.md](docs/plugins.md) | 外部插件的编写、安装和升级，事件、动作、命令和 HTTP 接口 |
 | [skills.md](docs/skills.md) | Skill 平台和 `norn skill` |
 | [machines.md](docs/machines.md) | 机器和客户端、跨机器调用 Agent、机器上的服务（`norn call`） |
 | [api.md](docs/api.md) | 给脚本和外部程序用的 HTTP 接口 |

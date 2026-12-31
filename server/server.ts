@@ -910,7 +910,6 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': avatar.type, 'Cache-Control': 'private, max-age=300' });
       return res.end(avatar.body);
     }
-    // A skill with its files, which the console edits and norn skill exports; the state has only the index of the skills.
     if (p === '/api/logout' && req.method === 'POST') {
       auth.delete(req.headers.cookie?.match(/(?:^|; )bridge_session=([^;]+)/)?.[1]);
       res.setHeader('Set-Cookie', 'bridge_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
@@ -1083,6 +1082,7 @@ async function dispatch(
   }
   if (p === '/api/settings' && method === 'GET') return reply(200, { settings: settings.list() });
   if (p === '/api/state' && method === 'GET') return reply(200, await state());
+  // The console state has only the skill index. Read the files separately for editing or export.
   if (p === '/api/skills/read' && method === 'GET') return reply(200, skills.read(url.searchParams.get('name')));
   // Full detail of a single topic for the console: task, location, Feishu link, its sessions, and, once they are gone, the recent
   // transcript read from its machine.
