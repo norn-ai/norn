@@ -27,5 +27,14 @@ export const ownSettings = [
     values: onOff,
     default: 'on',
   },
+  {
+    // Read by GoalMonitor.
+    key: 'resident-goals',
+    name: '常驻 Agent 推进任务',
+    about:
+      '打开时，所有者单聊里的常驻 Agent 负责这个单聊里没有指定负责会话的任务：任务有变化时叫醒它，每天 10:00 给它一次总览，22:00 到 9:00 不叫醒。关闭后不再叫醒它，指定了负责会话的任务照常。',
+    values: onOff,
+    default: 'off',
+  },
 ] as const satisfies Definition[];
 export type OwnKey = (typeof ownSettings)[number]['key'];

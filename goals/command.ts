@@ -2,7 +2,8 @@ import { clientSocket, sender } from '../machines/client.ts';
 import type { Output } from '../machines/client.ts';
 import { locate } from '../machines/command-agent.ts';
 import type { Operation, Result, VisibleGoal } from './agent-goals.ts';
-import type { Who, Todo } from './store.ts';
+import type { Todo } from './store.ts';
+import { decidedText, whoText } from './values.ts';
 
 const send = sender<Record<Operation, { request: object; answer: Result }>>('goals');
 export const usage = `用法：
@@ -10,7 +11,7 @@ export const usage = `用法：
   norn goal new --name <名称> --goal <目标> [--head <现状>]
   norn goal head --text <现状> [--id <任务 ID>]
   norn goal todo --who <owner|agent|姓名> --text <待办> [--option <选项>]... [--url <链接>] [--id <任务 ID>] [--topic <话题 ID>]
-  norn goal done --todo <待办 ID> [--answer <回答>] [--id <任务 ID>]
+  norn goal done --todo <待办 ID> [--answer <回答>] [--convention <约定>] [--id <任务 ID>]
   norn goal link --url <链接> --title <名称> [--id <任务 ID>]
   norn goal label --text <名称> [--id <任务 ID>] [--topic <话题 ID>]
   norn goal end (--achieved | --dropped) --reason <原因> [--id <任务 ID>]
@@ -26,6 +27,9 @@ export const usage = `用法：
         不看上文也能答。每个选项用一次 --option，最多 10 个，每个 100 字以内，写成所有者会说的话。
         --url 可附 http(s) 链接（最多 2048 字）。给已结束的任务加新待办会重新打开它，替群成员做事时不能重新打开。
   done  已回答、已做完或者不用做了，用 --todo 指定待办 ID，--answer 可写回答（最多 2000 字）。
+        所有者没有回答、由你按所有者定下的约定替他决定的，另加 --convention 写明是哪条约定（最多 500 字），
+        --answer 写决定。这样的回答会标明是谁按哪条约定决定的，所有者之后可以改；所有者改了主意时，
+        用 --todo 和 --answer 再写一次。所有者自己的回答写下以后不能再改。
   link  用 --url 和 --title 记一条产出或材料的链接和名称（最多 60 字）。同一链接再写会改名称。
   end   目标达到并且已经交付用 --achieved，放弃用 --dropped，--reason 写结果或原因（最多 500 字）。
         norn task end 只结束本话题的工作。替群成员做事时，不能结束任务、不能完成所有者的待办。
@@ -74,7 +78,7 @@ const flags: Record<Operation, string> = {
   new: 'name! goal! head',
   head: 'text! id',
   todo: 'who! text! option url id topic',
-  done: 'todo! answer id',
+  done: 'todo! answer convention id',
   link: 'title! url! id',
   end: 'achieved dropped reason! id',
   list: 'all',
@@ -126,17 +130,14 @@ function parse(argv: string[]) {
   if (options.length) body.options = options;
   return { op, body, agent };
 }
-function who(w: Who) {
-  if (w.kind === 'person') return w.name;
-  return w.kind === 'owner' ? '所有者' : 'Agent';
-}
 const groups = { waiting_owner: '等所有者', waiting_other: '等别人', in_progress: '在做', done: '已结束' };
 function describeTodo(t: Todo) {
   const status = t.done ? '已完成' : '待办';
   const options = t.options ? '（' + t.options.join(' / ') + '）' : '';
   const link = t.url ? ' ' + t.url : '';
-  const answer = t.done?.answer ? ' 回答：' + t.done.answer : '';
-  return `${status} ${t.id} ${who(t.who)}：${t.text}${options}${link}${answer}`;
+  const by = t.done?.decided ? `（${decidedText(t.done.decided)}）` : '';
+  const answer = t.done?.answer ? ' 回答：' + t.done.answer + by : '';
+  return `${status} ${t.id} ${whoText(t.who)}：${t.text}${options}${link}${answer}`;
 }
 function describePlace(p: VisibleGoal['places'][number]) {
   return `${p.lead ? '负责会话' : '话题'} ${p.topicId} ${p.title}（名称：${p.label ?? '未命名'}）`;

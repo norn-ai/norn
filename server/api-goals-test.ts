@@ -105,9 +105,17 @@ test('goals HTTP requires bearer for every operation, keyed imports, retries, un
   const done = await repeat('/todos/done', { goalId, todoId: first.todos[0].id, answer: '继续' });
   assert.equal(done.group, 'waiting_other');
   assert.equal(done.todos.at(-1).done.answer, '继续');
+  const decided = { by: 'resident' as const, convention: '可以直接继续' };
+  store.add({ session: 's' }, goalId, { who: { kind: 'owner' }, text: '验收吗' });
+  const accept = store.read(goalId).todos.find((todo) => todo.text === '验收吗')!.id;
+  store.finish({ session: 's' }, goalId, accept, '验收', { member: false, decided });
+  const doneOf = (goal: any) => goal.todos.find((todo: any) => todo.id === accept).done;
+  assert.deepEqual(doneOf((await call()).data.goals[0]).decided, decided);
+  const overturned = doneOf(await repeat('/todos/done', { goalId, todoId: accept, answer: '再等等' }));
+  assert.deepEqual([overturned.answer, overturned.decided], ['再等等', undefined]);
   const changed = await repeat('/save', { ...input, head: '已确认' });
   assert.equal(changed.id, goalId);
-  assert.equal(changed.todos.length, 3);
+  assert.equal(changed.todos.length, 4);
   assert.ok(changed.todos.at(-1).done);
   assert.equal(changed.head, '已确认');
   assert.equal((await repeat('/state', { goalId, state: 'done' })).group, 'done');
@@ -125,7 +133,7 @@ test('goals HTTP requires bearer for every operation, keyed imports, retries, un
     todos: [{ id: first.todos[1].id, who: { kind: 'agent' }, text: '验收后发布' }],
   });
   assert.equal(edited.todos[0].text, '验收后发布');
-  assert.equal(edited.todos.length, 3);
+  assert.equal(edited.todos.length, 4);
   assert.equal(edited.head, '待验收');
   const before = store.history().length;
   assert.equal(

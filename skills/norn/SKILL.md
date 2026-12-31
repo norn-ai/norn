@@ -187,6 +187,7 @@ description: 用 norn message 把飞书消息放进话题作为来源，并起�
 - 给了选项就用 `--option` 逐个写，写成他会说的话。例如 `norn goal todo --who owner --text '导出报表的新版本什么时候上线？' --option '今天上线' --option '等周一再上'`。
 - 每条待办写清归谁。你接着做的用 `--who agent`，等别人做的用 `--who <姓名>`。没定归谁就用 `--who owner` 请所有者定谁来做，不许写「未定」。
 - 他回答了就用 `norn goal done --todo <待办 ID> --answer <回答>`。不用他做了也用 `done`，不用写 `--answer`。待办 ID 用 `norn goal` 看。
+- 他没有回答，但他定下的约定里写明可以直接做的，你可以替他决定：`norn goal done --todo <待办 ID> --answer <决定> --convention <是哪条约定>`。没有写明的都等他回答。他之后改了主意，用不带 `--convention` 的 `done` 记下他的回答。
 - 评审过了、上线了、改成等另一个人了，现状有变化就用 `norn goal head --text <现状>` 写一句。
 - `norn task end` 结束这个话题的工作。别的话题还在做时，整个任务还没做完。目标达到了、产出也交付了，才用 `norn goal end --achieved --reason <结果>`。所有者说这个任务不做了，用 `--dropped --reason <原因>`。
 
@@ -199,6 +200,8 @@ description: 用 norn message 把飞书消息放进话题作为来源，并起�
 - 要所有者决定的，先记所有者待办，再在话题里说一次。同一个问题不重复说。
 - 没有所有者同意，不合并、不上线、不对外发消息、不做会写线上数据的验证。
 - 没有要让所有者知道的，最终回复只写 `[[NORN_SILENT]]`。
+
+你是常驻 Agent、收到「你负责的任务有新变化」或「每天的任务总览」时，也按上面几条推进列出的任务，再按你自己的说明决定要不要告诉所有者。标明由别的话题负责的任务不用你推进。
 
 ## 所有者要打开或关掉一个功能时：norn setting
 

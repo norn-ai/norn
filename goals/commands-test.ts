@@ -416,6 +416,48 @@ test('resident organizes but its child does not inherit', async (t) => {
   assert.deepEqual(store.ids(child.topicId), []);
 });
 
+test('a question to the owner that an agent decides by a convention says so, and only the owner decides it for good', async (t) => {
+  const f = residentOpener();
+  t.after(() => f.close());
+  for (const messageId of ['om_1', 'om_2']) {
+    await f.send({ messageId, content: '检查' });
+    await f.settle();
+    if (messageId === 'om_1') f.endTurn('a1', '好');
+    await f.commit();
+    await f.commit();
+  }
+  const store = new GoalStore(':memory:');
+  const hooks = new AgentGoals(store, {
+    topics: f.topics,
+    views: topicViewsOf(f),
+    asks: { askOf: () => undefined, find: () => undefined, originTopic: () => undefined },
+    runs: { inDirectChat: () => false },
+  });
+  const commands = commandsOf(f, [hooks]);
+  const run = async (op: string, body: object) =>
+    ((await commands.run(f.m, 'goals', op, { agent: 'a1', ...body })) as any).goals[0];
+  await run('new', spec);
+  await run('todo', { who: 'owner', text: '先发哪台' });
+  const { id, todos } = await run('todo', { who: 'agent', text: '写说明' });
+  const [question, chore] = todos.map((todo: any) => todo.id);
+  const convention = '发布先灰度一台';
+  await assert.rejects(run('done', { todo: question, convention }), /--answer/);
+  await assert.rejects(run('done', { todo: chore, answer: '写好了', convention }), /所有者的待办/);
+  const doneOf = (goal: any) => {
+    const { at, ...done } = goal.todos.find((todo: any) => todo.id === question).done;
+    return done;
+  };
+  const byResident = { answer: '先发一台', decided: { by: 'resident', convention } };
+  assert.deepEqual(doneOf(await run('done', { todo: question, answer: '先发一台', convention })), byResident);
+  assert.deepEqual(doneOf(await run('done', { todo: question, answer: '发两台', convention })), byResident);
+  assert.deepEqual(doneOf(await run('done', { todo: question })), byResident);
+  // The owner says otherwise, in the direct chat as here or on a page.
+  assert.deepEqual(doneOf(await run('done', { todo: question, answer: '全部一起发' })), { answer: '全部一起发' });
+  await run('done', { todo: question, answer: '先发一台', convention });
+  store.finish({ owner: true }, id, question, '不发了');
+  assert.deepEqual(doneOf(await run('show', { id })), { answer: '全部一起发' });
+});
+
 test('open, chat ask and follow-up inputs identify their agent in both views', async (t) => {
   const { f } = await setup(t);
   f.t.opener = { owner: true, id: 'owner', name: 'owner-name' };

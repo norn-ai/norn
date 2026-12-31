@@ -1,5 +1,5 @@
 import { privateOutput, repliesPrivately } from '../tasks/upstream.ts';
-import { LeadMonitor } from '../goals/monitor.ts';
+import { GoalMonitor } from '../goals/monitor.ts';
 import { ApiGoals } from './api-goals.ts';
 import { GoalStore, TodoChanged } from '../goals/store.ts';
 import { AgentGoals } from '../goals/agent-goals.ts';
@@ -512,10 +512,11 @@ const goalStore = new GoalStore(
   (message) => store.log('任务', message, 'error'),
   (session, input) => sessions.inputAcceptedAt(session, input),
 );
-const leadMonitor = new LeadMonitor(goalStore, {
+const goalMonitor = new GoalMonitor(goalStore, {
   topics,
   asks,
   refs: store.taskRefs,
+  residents: () => settings.isOn('resident-goals'),
   log: (message) => store.log('负责会话', message, 'error'),
 });
 const agentGoals = new AgentGoals(goalStore, { topics, views: topicViews, asks, runs: schedules });
@@ -1206,7 +1207,7 @@ const runTicking = setInterval(() => {
   void apiRuns.tick();
   void asks.tick();
   void topics.tick();
-  void leadMonitor.tick();
+  void goalMonitor.tick();
 }, 10000);
 const sweeping = setInterval(() => topics.lifecycle.sweep(), 24 * 3600000),
   firstSweep = setTimeout(() => topics.lifecycle.sweep(), 5 * 60000);

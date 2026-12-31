@@ -1,4 +1,4 @@
-import { WakeRecords, type Activity, type AcceptedAt } from './wakes.ts';
+import { WakeRecords, type Activity, type AcceptedAt, type WakeTarget } from './wakes.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { openDatabase } from '../store/sqlite.ts';
 import { retryOwner } from '../topics/owner-turn.ts';
@@ -12,8 +12,11 @@ export type Todo = NewTodo & {
   id: string;
   askedAt: number;
   pendingId?: string;
-  done?: { at: number; answer?: string };
+  done?: { at: number; answer?: string; decided?: Decided };
 };
+// An agent answered a question to the owner itself, since a convention that the owner agreed to allows it. A done without this is as the
+// owner said, or no question to the owner.
+export type Decided = { by: 'resident' | 'agent'; convention: string };
 type TodoAccess = { member: boolean; pendingOwner?: boolean };
 export class TodoChanged extends Error {}
 export type SavedTodo = NewTodo & { id?: string; askedAt?: number };
@@ -77,9 +80,10 @@ function validTodo(value: unknown, id: string): value is Todo {
   if (url !== undefined && typeof url !== 'string') return false;
   if (topicId !== undefined && typeof topicId !== 'string') return false;
   if (done === undefined) return true;
-  return (
-    isRecord(done) && Number.isSafeInteger(done.at) && (done.answer === undefined || typeof done.answer === 'string')
-  );
+  if (!isRecord(done) || !Number.isSafeInteger(done.at)) return false;
+  const { answer, decided } = done;
+  if (decided !== undefined && (!isRecord(decided) || typeof decided.convention !== 'string')) return false;
+  return answer === undefined || typeof answer === 'string';
 }
 
 const schema = `
@@ -119,9 +123,10 @@ export class GoalStore {
   #recover() {
     // Include merged sources here. Old versions leave their assignments intact.
     const db = this.#db;
+    this.#wakes.recover(this.#now());
     const assigned = db.prepare('select id from goals where leadTopicId is not null').all();
     if (!assigned.length) return;
-    this.#wakes.recover(this.#now());
+    this.#wakes.begin(this.#leadTargets(), this.#now());
     const last = Number(db.prepare('select max(rowid) as n from goal_history').get()!.n);
     const seen = Math.max(
       Number(db.prepare('select max(historyId) as n from goal_changes').get()!.n),
@@ -147,7 +152,6 @@ export class GoalStore {
       db.prepare('insert or replace into goal_history_cursor values(1,?)').run(last);
       this.#clearInvalid(w);
     });
-    this.#wakes.due(this.leads(), this.#now());
   }
 
   #invalidLeads(id?: string) {
@@ -430,18 +434,25 @@ export class GoalStore {
     key: string,
     item: string,
     answer?: string,
-    access: TodoAccess & { visibleTopic?: string; expect?: { text: string; topicId: string } } = { member: false },
+    access: TodoAccess & {
+      visibleTopic?: string;
+      expect?: { text: string; topicId: string };
+      decided?: Decided;
+    } = { member: false },
   ) {
     this.#write(actor, (w) => {
       const id = this.resolve(key);
       const before = this.#todo(id, item, access.visibleTopic);
       if (access.pendingOwner && before.who.kind === 'owner') throw Error(retryOwner);
       if (access.member && before.who.kind === 'owner') throw Error('替群成员做事时不能完成所有者的待办');
-      if (before.done) return;
-      const { expect } = access;
+      const { expect, decided } = access;
+      if (decided && before.who.kind !== 'owner') throw Error('只有所有者的待办才写按哪条约定决定');
+      if (decided && answer === undefined) throw Error('按约定决定时，用 --answer 写清决定了什么');
+      // The first answer stands, but one that an agent gave by a convention gives way to the owner's.
+      if (before.done && (!before.done.decided || decided || answer === undefined)) return;
       if (expect && (before.text !== expect.text || before.topicId !== expect.topicId))
         throw new TodoChanged('待办的问题或提问话题已更改，未标记完成。请刷新后核对，已发出的回答无需重发。');
-      const after = { ...before, done: { at: w.at, answer } };
+      const after = { ...before, done: { at: w.at, answer, ...(decided && { decided }) } };
       this.#updateTodo(w, id, before, after);
     });
   }
@@ -546,7 +557,7 @@ export class GoalStore {
     const before = this.#lead(id);
     if (before === topic) return false;
     if (topic) this.#forgetRemovedLead(id);
-    if (before) this.#wakes.recover(w.at, id);
+    this.#wakes.recover(w.at);
     this.#db.prepare('update goals set leadTopicId=? where id=?').run(topic, id);
     if (!topic) this.#wakes.stop(id);
     w.changes.push({ goalId: id, kind: 'lead', item: id, before, after: topic });
@@ -574,40 +585,65 @@ export class GoalStore {
       for (const { id, topicId } of this.leads()) if (topicId === topic) this.#setLead(w, id, null);
     });
   }
-  watchedByOthers(topic: string) {
-    return Boolean(
+  #leadTargets(): WakeTarget[] {
+    return this.leads().map(({ id, topicId }) => ({ kind: 'lead', id, goals: [id], own: [topicId], led: [] }));
+  }
+  // The leads that can be woken, once those that may not lead any more, as after a rollback, are cleared.
+  leadTargets() {
+    this.#checkLeads();
+    return this.#leadTargets();
+  }
+  // The open goals with what tells whose they are (see residentTargets).
+  open() {
+    const places = Map.groupBy(
       this.#db
         .prepare(
-          `select 1 from goal_places join goals on goalId=id
-      where topicId=? and membership!='owner_removed' and leadTopicId!=? and state='open' limit 1`,
+          `select goalId,topicId from goal_places join goals on goalId=id
+          where membership!='owner_removed' and merged is null and state='open'`,
         )
-        .get(topic, topic),
+        .all(),
+      (row) => String(row.goalId),
     );
+    return this.#db
+      .prepare("select id,leadTopicId from goals where merged is null and state='open'")
+      .all()
+      .map((row) => ({
+        id: String(row.id),
+        led: row.leadTopicId !== null,
+        topicIds: (places.get(String(row.id)) ?? []).map((place) => String(place.topicId)),
+      }));
+  }
+
+  watched(topicId: string) {
+    return this.#wakes.watched(topicId);
   }
   activity(topicId: string, event: Activity) {
     this.#wakes.record(topicId, event);
   }
-  prepareWake(id: string, topic: string, title = (key: string) => key, session?: string) {
-    this.#checkLeads(id);
-    this.#wakes.recover(this.#now(), id);
-    return this.#wakes.prepare(id, topic, this.#now(), title, session);
-  }
-  wakesDue(leads: { id: string; topicId: string }[]) {
-    this.#checkLeads();
+  // Those of targets that are to be woken now.
+  wakesDue(targets: WakeTarget[]) {
     this.#wakes.recover(this.#now());
-    return this.#wakes.due(leads, this.#now());
+    this.#wakes.begin(targets, this.#now());
+    return this.#wakes.due(targets, this.#now());
   }
-  ackWake(id: string, input: string) {
-    this.#wakes.acknowledge(id, input, this.#now());
+  prepareWake(target: WakeTarget, title = (topicId: string) => topicId, session?: string) {
+    this.#wakes.recover(this.#now());
+    return this.#wakes.prepare(target, this.#now(), title, session);
+  }
+  ackWake(input: string) {
+    this.#wakes.acknowledge(input, this.#now());
   }
   failWake(input: string) {
     // The session can report the outcome before an acknowledgement was saved.
     this.#wakes.recover(this.#now());
     return this.#wakes.fail(input);
   }
+  endResidents() {
+    this.#wakes.recover(this.#now());
+    return this.#wakes.endResidents();
+  }
   #mergeLead(w: Write, id: string, target: string) {
-    this.#wakes.recover(w.at, id);
-    this.#wakes.recover(w.at, target);
+    this.#wakes.recover(w.at);
     const source = this.#lead(id);
     if (source && !this.#lead(target) && this.ids(source).includes(target)) this.#setLead(w, target, source);
     if (!this.#lead(target)) this.#wakes.stop(id);

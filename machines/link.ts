@@ -120,6 +120,8 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // Still 24: clients forward norn setting as settings. A client from before rejects /settings/<op> on its socket, but the norn command of
 // its machine comes from the same release and lacks norn setting too. It connects as before and follows the running release from the hello,
 // which brings both. An older control plane answers the command with unknown_method.
+// Still 24: done takes the convention by which an agent decides for the owner, in the same goals envelope. Older CLIs lack --convention and
+// do not say so of a todo that was decided like that.
 export const protocol = 24;
 
 // Close codes with which the control plane refuses or ends a client connection; a short reason goes with each, and the client logs both.

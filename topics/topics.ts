@@ -247,7 +247,9 @@ export type TopicsDeps = Pick<
 type TopicActivity =
   | { kind: 'closed' }
   | { kind: 'owner'; at: number; key: string }
-  | { kind: 'turn'; event: Extract<SessionEvent, { type: 'turn.ended' }> };
+  | { kind: 'turn'; event: Extract<SessionEvent, { type: 'turn.ended' }> }
+  // Inputs that the agent will not answer (see FailureReason).
+  | { kind: 'failed'; inputs: string[] };
 
 // The topics of the bindings. The deps are kept as they are given, so that a test may replace one of them on the object it gave.
 export class Topics {
@@ -1043,6 +1045,7 @@ export class Topics {
   // back to carry with their digest mark, under a new id, since the session has the old one: the session gets them at the next turn of its agent,
   // and a new session once it opens (see giveCarried). The messages that an adopted topic gave a session that closed wait again too.
   inputsFailed(t: Topic, inputs: string[], reason: FailureReason) {
+    this.#notifyActivity(t, { kind: 'failed', inputs });
     const unreached = reason === 'start_failed' || reason === 'closed';
     const back = unreached ? (t.handed ?? []).filter((x) => inputs.includes(x.id)) : [];
     this.#uncarry(t, inputs);
@@ -1185,6 +1188,11 @@ export class Topics {
   // The topic with id id, while its binding is there.
   find(id: string) {
     return visibleTopics(this.store.data).find((t) => t.id === id);
+  }
+
+  // The topics that find finds, by their ids, for who looks up many at once.
+  byId(): ReadonlyMap<string, Topic> {
+    return new Map(visibleTopics(this.store.data).map((t) => [t.id, t]));
   }
 
   // Runs task in the queue of topic t, after what is queued there, and resolves or rejects like it.
