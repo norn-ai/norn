@@ -9,7 +9,6 @@ import { ownerSink } from '../messages/owner-sink.ts';
 import { OfficialIds } from '../messages/official-ids.ts';
 import { OfficialLookup } from '../messages/official-lookup.ts';
 import { Routes } from '../messages/routes.ts';
-import { Judgments } from '../messages/draft-judgments.ts';
 import { Outbox } from '../messages/outbox.ts';
 import { OwnerLogins } from '../feishu/owner-login.ts';
 import { OwnerMessages } from '../feishu/owner-messages.ts';
@@ -77,17 +76,13 @@ export const login = (a: App, { expired, invalid, as = me }: LoginOptions = {}) 
 });
 export type Options = {
   logins?: ReturnType<typeof login>[];
-  judge?: boolean;
   // The people who may use the apps, each of whom gets a copy of every card.
   owners?: Person[];
 };
 
 // Two topics, one of each app, over a real task core, outbox and login file in a temporary directory. The owner channel and Feishu are fakes
 // that keep what people would see.
-export function fixture(
-  t: Pick<TestContext, 'after'>,
-  { logins = [login(appA)], judge = false, owners = [me, zhao] }: Options = {},
-) {
+export function fixture(t: Pick<TestContext, 'after'>, { logins = [login(appA)], owners = [me, zhao] }: Options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-official-')),
     file = path.join(dir, 'tasks.db');
   let clock = Date.now();
@@ -234,11 +229,8 @@ export function fixture(
       policy: { deliver: () => 'approve', end: () => 'allow' },
       now: () => clock,
     });
-    const judgments = new Judgments(file);
     const messages: Messages = new Messages(store.messages, {
       tasks,
-      judgments,
-      ...(judge && { judge: { timeoutMs: 300000 } }),
       topics: {
         callerId: (caller) => 'topic-' + (caller as { machine?: unknown; labels?: { app: string } }).labels!.app,
         withTask: (id, run) => {
@@ -247,7 +239,6 @@ export function fixture(
         },
         postFor: async () => 'om_card',
         tellDraft: async (_id, { text }) => void told.push(text),
-        actingMember: async () => undefined,
       },
       app,
       owner: () => machine,
@@ -263,13 +254,12 @@ export function fixture(
       routes,
       now: () => clock,
     });
-    return { tasks, judgments, messages, ids, settings, changeLogins };
+    return { tasks, messages, ids, settings, changeLogins };
   };
   let running = open();
   // A database that stays open keeps its file, also once that is deleted.
   const close = async () => {
     await running.tasks.close();
-    running.judgments.close();
     running.ids.close();
     running.settings.close();
   };

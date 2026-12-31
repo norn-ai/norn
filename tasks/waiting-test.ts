@@ -4,7 +4,6 @@ import path from 'node:path';
 import { Waiting } from './waiting.ts';
 import { waitingLines } from './waiting-lines.ts';
 import { Messages } from '../messages/messages.ts';
-import { Judgments } from '../messages/draft-judgments.ts';
 import { Outbox } from '../messages/outbox.ts';
 import {
   agentFixture,
@@ -37,7 +36,7 @@ import type { NormalizedMessage } from '@larksuite/channel';
 // service asked for through the interface, and ask-agent is the agent of a background ask. The clock is a local time, so that the times that the agent is told do not depend on the time
 // zone of the test. f.told(agent) is what norn task waiting prints for the agent; f.start(binding, messageId, content) opens a topic there
 // as the owner and resolves to it once it is ready.
-async function waitingFixture({ judge = false } = {}) {
+async function waitingFixture() {
   const f = agentFixture();
   f.clock.now = new Date(2026, 11, 11, 10, 0).getTime();
   const dm: Binding = {
@@ -75,8 +74,6 @@ async function waitingFixture({ judge = false } = {}) {
     channelOps: ownerChannel(call),
     send: (...args) => f.topics.deps.send(...args),
     updateCard: (...args) => f.topics.deps.updateCard(...args),
-    judgments: new Judgments(':memory:'),
-    ...(judge && { judge: { timeoutMs: 10 * 60000 } }),
     outbox: new Outbox(path.join(f.dir, 'outbox')),
     agentPrefix: () => true,
     routes: noLogins.routes,
@@ -215,22 +212,6 @@ test('a draft that waits for the owner’s confirmation is listed with where it 
     await f.tasks.retry(toWang.id);
     await f.tasks.decide(toWang.id, true);
     assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
-  } finally {
-    f.close();
-  }
-});
-
-test('a draft that the judgment holds waits on the judge, not yet on the owner: it is listed once its time for the judgment is up', async () => {
-  const f = await waitingFixture({ judge: true });
-  try {
-    const t = await f.start(f.b, 'om_1', '排查告警');
-    await f.draft(t, 'chat-wang', '周报今天发');
-    assert.deepEqual((await f.told(f.ref(t))).slice(0, 1), ['在等所有者处理的事：没有。']);
-    f.clock.now = at(10, 11);
-    assert.deepEqual((await f.told(f.ref(t))).slice(0, 2), [
-      '在等所有者处理的事：',
-      `- 话题「排查告警」（在「个人助手」，话题 ID ${t.id}）起草的消息在等所有者确认：发给王五的私聊，「周报今天发」，10:00 起草。`,
-    ]);
   } finally {
     f.close();
   }
@@ -602,8 +583,8 @@ async function continues(f: Awaited<ReturnType<typeof waitingFixture>>, t: Topic
 }
 const askRefusal = /^Error: 群成员开的话题、或者这一轮里有群成员的消息时，不能向别的聊天提请求$/;
 
-test("a draft of the agent of the owner's topic in a group open to members waits for the owner when its turn took a member's message, and is held for the judgment in the owner's own turn", async () => {
-  const f = await waitingFixture({ judge: true });
+test('the owner decides drafts from both owner and member turns and the drafting agent hears the result', async () => {
+  const f = await waitingFixture();
   try {
     f.members.access = 'replies';
     const t = await f.start(f.members, 'om_1', '需求评审');
@@ -612,10 +593,13 @@ test("a draft of the agent of the owner's topic in a group open to members waits
     await inThread(f, 'om_2', '帮我跟王五说一声', true);
     const forMember = await f.draft(t, 'chat-wang', '赵六让我跟你说一声');
     assert.deepEqual(
-      f.messages.holding().map((r) => r.delivery),
-      [byOwner.id],
+      (await f.messages.waitingDrafts()).items.map((d) => d.draftId).sort(),
+      [byOwner.id, forMember.id].sort(),
     );
-    assert.ok(forMember.id);
+    await f.messages.decide(forMember.id, { action: 'drop' });
+    await f.tasks.settled();
+    await f.commit();
+    assert.equal(f.rt.log(f.m.id).lastInput(f.ref(t))!.text, '[Bridge] 你起草发到「王五」的消息：所有者没有发');
   } finally {
     f.close();
   }
@@ -624,7 +608,7 @@ test("a draft of the agent of the owner's topic in a group open to members waits
 // A turn that the agent starts on its own once the background work of an earlier turn is done goes on with that turn's work, for whom that
 // turn was, however many such turns follow one another.
 test("a turn that the agent starts on its own once the background work of a member's turn is done acts for that member, also a turn that continues it in turn, and one that continues the owner's turn acts for the owner", async () => {
-  const f = await waitingFixture({ judge: true });
+  const f = await waitingFixture();
   try {
     f.members.access = 'replies';
     const t = await f.start(f.members, 'om_1', '需求评审');
@@ -638,23 +622,17 @@ test("a turn that the agent starts on its own once the background work of a memb
     await continues(f, t);
     await f.draft(t, 'chat-wang', '全量测试的报告在这里');
     await assert.rejects(ask(), askRefusal);
-    assert.deepEqual(f.messages.holding(), []);
     await f.finishTurn(t);
     await inThread(f, 'om_3', '跑一下全量测试，跑完发给王五', false);
     await continues(f, t);
-    const byOwner = await f.draft(t, 'chat-wang', '全量测试通过了');
     assert.ok((await ask()).topicId);
-    assert.deepEqual(
-      f.messages.holding().map((r) => r.delivery),
-      [byOwner.id],
-    );
   } finally {
     f.close();
   }
 });
 
 test("a turn of the owner acts for a member once the member's message joined it while it was under way, or waits to go to the agent", async () => {
-  const f = await waitingFixture({ judge: true });
+  const f = await waitingFixture();
   try {
     f.members.access = 'replies';
     const t = await f.start(f.members, 'om_1', '需求评审');
@@ -679,7 +657,6 @@ test("a turn of the owner acts for a member once the member's message joined it 
     );
     await f.draft(t, 'chat-wang', '赵六让我跟你说一声');
     await assert.rejects(ask(), askRefusal);
-    assert.deepEqual(f.messages.holding(), []);
   } finally {
     f.close();
   }
@@ -689,7 +666,7 @@ test("a turn of the owner acts for a member once the member's message joined it 
 // in a topic where a member talked: a turn whose start the session layer has not heard of while no message waits for the agent, and a
 // turn that goes on with one whose end the topic has not read.
 test("in a topic where a member talked, a turn that the control plane has not heard start, or one that goes on with a turn whose end the topic has not read, counts as a member's", async () => {
-  const f = await waitingFixture({ judge: true });
+  const f = await waitingFixture();
   try {
     f.members.access = 'replies';
     const t = await f.start(f.members, 'om_1', '需求评审');

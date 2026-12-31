@@ -5,7 +5,7 @@ import type { ApiRun } from './contracts.ts';
 
 // The records of the runs that services ask for through the interface (see ApiRuns). They grow with every run, each holds a reply of up to
 // 16000 characters, and the state file is written whole at every save, so they live in the database of the task core, in a table of their own
-// that only this class reads and writes, like the judgments of drafts (see Judgments). The indexes serve what is asked of them: the list of a
+// that only this class reads and writes. The indexes serve what is asked of them: the list of a
 // configuration newest first, the runs that are not over, those that wait to be released, and the removal of those that ended long ago.
 
 type Row = Record<string, any>;

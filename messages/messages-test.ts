@@ -5,10 +5,8 @@ import strictAssert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Messages, judgeFrom } from './messages.ts';
+import { Messages } from './messages.ts';
 import { ownerSink } from './owner-sink.ts';
-import { Judgments } from './draft-judgments.ts';
-import { ApiDrafts } from './api-drafts.ts';
 import { Outbox } from './outbox.ts';
 import { notice } from '../feishu/message-cards.ts';
 import { Store } from '../server/storage.ts';
@@ -112,8 +110,6 @@ function fixture(
     channel?: string;
     ownerError?: Error;
     prefix?: boolean;
-    judge?: boolean;
-    forMember?: boolean;
   } = {},
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-messages-')),
@@ -147,7 +143,6 @@ function fixture(
     throw Error('未预料的调用：' + method);
   };
   const caller = options.caller ?? (() => topic.id);
-  const acting = { forMember: options.forMember ?? false, asked: 0 };
   const call = fakeCall(async (machine, method, params) => {
     calls.push({ machine, method, params });
     return handler(method, params);
@@ -190,7 +185,6 @@ function fixture(
       now: () => clock,
     });
   let tasks = openTasks();
-  const judgments = new Judgments(path.join(dir, 'tasks.db'));
   // The topic's task is made when something first needs it, as Topics.task does.
   const withTask: Deps['topics']['withTask'] = (id, run) => {
     const t = store.data.topics.find((t) => t.id === id)!;
@@ -202,18 +196,11 @@ function fixture(
   };
   const deps: Deps = {
     tasks,
-    judgments,
-    ...(options.judge && { judge: { timeoutMs: 300000 } }),
     topics: {
       callerId: caller,
       withTask,
       postFor,
       tellDraft,
-      // The agent acts for the member 赵六 while forMember is on, which a test may change between two calls; asked counts the calls.
-      actingMember: async () => {
-        acting.asked += 1;
-        return acting.forMember ? { id: 'ou_member', name: '赵六', owner: false } : undefined;
-      },
     },
     app: () => app,
     owner: ownerOf,
@@ -233,7 +220,6 @@ function fixture(
     m.register(commands);
     return commands;
   };
-  const api = new ApiDrafts(store.messages, { tasks, judgments, messages, now: () => clock });
   // Wait for the observers of the task core and for the asynchronous work that a click deliberately does not make Feishu's callback wait for.
   const flush = async () => {
     for (let i = 0; i < 4; i++) {
@@ -248,9 +234,7 @@ function fixture(
     store,
     topic,
     tasks,
-    judgments,
     messages,
-    acting,
     commands: commandsOf(messages),
     // Bridge stops, also in the middle of a send, and starts again on the same state.
     async restart() {
@@ -260,7 +244,6 @@ function fixture(
       f.commands = commandsOf(f.messages);
       await flush();
     },
-    api,
     deps,
     held,
     advance(ms: number) {
@@ -314,7 +297,7 @@ async function invoke<K extends keyof MessageOps>(
 // A click of one of a delivery's buttons, with the submitted text when the editing form supplies it.
 function click(
   d: Delivery,
-  action: 'send' | 'edit' | 'drop' | 'cancel' | 'correct',
+  action: 'send' | 'edit' | 'drop' | 'cancel',
   text?: string,
   messageId = 'om_card_early',
 ): Click {
@@ -1660,345 +1643,7 @@ test('at start, a waiting card in the thread of an app without a direct chat bin
   assert.deepEqual(f.replies, []);
 });
 
-// ---- the judgment of drafts (see Messages.hold)
-
-const reason = '这类通知所有者一直原样发出';
 const json = (card: object) => JSON.stringify(card);
-const judge = (f: ReturnType<typeof fixture>, d: Delivery, over: Record<string, unknown> = {}) =>
-  f.api.judge({ id: d.id, send: true, reason, dryRun: false, ...over });
-const sendCalls = (f: ReturnType<typeof fixture>) => f.calls.filter((c) => c.method === 'ownerSend');
-
-test('with the judgment off, a draft gets its card at once, the agent gets the outcome', async (t) => {
-  const f = fixture();
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const answer = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  const d = answer.delivery;
-  assert.equal('judging' in answer, false);
-  assert.equal(f.sends.length, 1);
-  assert.deepEqual(f.messages.holding(), []);
-  assert.equal(f.judgments.get(d.id), undefined);
-  f.messages.click(app, clickSend(f, d, undefined, 'om_dm_1'));
-  await f.flush();
-  assert.equal(current(f, d).state, 'delivered');
-  assert.deepEqual(
-    f.held.map((h) => h.text),
-    ['[Bridge] 你起草发到「产品讨论」的消息：所有者确认后发出了'],
-  );
-  assert.deepEqual(f.api.judging(), { drafts: [] });
-  assert.equal((await judge(f, d)).status, 409);
-});
-test('with the judgment on, a draft is held: no card, nothing sent, and the agent is told that the judgment decides', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const answer = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  await f.flush();
-  assert.equal(answer.judging, true);
-  assert.deepEqual([f.sends, f.replies, sendCalls(f)], [[], [], []]);
-  assert.equal(current(f, answer.delivery).state, 'awaiting');
-  assert.equal(f.judgments.get(answer.delivery.id)?.state, 'judging');
-  assert.deepEqual(
-    f.messages.holding().map((r) => r.delivery),
-    [answer.delivery.id],
-  );
-});
-test("a draft of an agent that works for a member (its topic was opened by one, or its turn took one's message) is never held for the judgment: the owner gets the confirm card at once and the agent is not told that a judgment decides", async (t) => {
-  const f = fixture({ judge: true, forMember: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const answer = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  await f.flush();
-  assert.equal('judging' in answer, false);
-  assert.equal(f.sends.length, 1);
-  assert.deepEqual(sendCalls(f), []);
-  assert.equal(current(f, answer.delivery).state, 'awaiting');
-  assert.equal(f.judgments.get(answer.delivery.id), undefined);
-  assert.deepEqual(f.messages.holding(), []);
-  assert.equal((await judge(f, answer.delivery)).status, 409);
-});
-// Whether a draft is held for the judgment is decided once, as the agent drafts it, so that what the agent is told is where the draft goes,
-// even when a member talks to the agent meanwhile, and a record of it that is seen again after a restart goes the same way.
-test('whether a draft is held for the judgment is decided once, as the agent drafts it: the agent is told where it goes even when the turn changes before its card would be posted', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const release = f.holdSends();
-  f.acting.forMember = true;
-  const answering = invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  // The agent acts for the member while it drafts; once its draft is made, the member's turn is over.
-  while (f.acting.asked === 0) await new Promise<void>((resolve) => setImmediate(resolve));
-  f.acting.forMember = false;
-  release();
-  const answer = await answering;
-  await f.flush();
-  assert.equal(f.acting.asked, 1);
-  assert.equal('judging' in answer, false);
-  assert.equal(f.sends.length, 1);
-  assert.equal(f.judgments.get(answer.delivery.id), undefined);
-  assert.deepEqual(f.messages.holding(), []);
-});
-test('a draft whose record is seen again after a restart, before its card was posted, goes where it was decided as the agent drafted it, whatever the turn of the agent is then', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const release = f.holdSends();
-  f.acting.forMember = true;
-  const answering = invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  // The control plane stops while the confirm card is on its way, and starts again in a turn of the owner: the record is read again.
-  while (f.deliveries().length === 0) await new Promise<void>((resolve) => setImmediate(resolve));
-  for (let i = 0; i < 4; i++) await new Promise<void>((resolve) => setImmediate(resolve));
-  f.acting.forMember = false;
-  new Messages(f.store.messages, f.deps);
-  release();
-  const answer = await answering;
-  await f.flush();
-  assert.equal('judging' in answer, false);
-  assert.equal(f.judgments.get(answer.delivery.id), undefined);
-  assert.deepEqual(f.messages.holding(), []);
-});
-test('a draft that is held can still be withdrawn, and then it is no longer judged', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  await invoke(f, 'withdraw', { pane: 'pane', draftId: d.id });
-  assert.equal(current(f, d).state, 'rejected');
-  assert.deepEqual(f.messages.holding(), []);
-  assert.deepEqual(f.api.judging(), { drafts: [] });
-  const answer = await judge(f, d);
-  assert.deepEqual([answer.status, answer.body], [409, { error: 'not_judging' }]);
-  assert.deepEqual([f.sends, f.replies], [[], []]);
-});
-test('a judgment to send goes out as the owner at once and leaves its record card in the owner direct chat of the app, never in the thread of the group topic', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('group', 'group'), binding('dm', 'p2p'));
-  const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  const answer = await judge(f, d);
-  await f.flush();
-  assert.equal(answer.status, 200);
-  assert.equal(current(f, d).state, 'delivered');
-  assert.equal(sendCalls(f).length, 1);
-  assert.deepEqual(f.replies, []);
-  assert.deepEqual(
-    f.sends.map((x) => [x.app.id, x.chatId]),
-    [[app.id, 'oc_dm']],
-  );
-  const record = json(f.sends[0].card);
-  for (const line of ['话题：话题', '正文', '已直接发给 产品讨论', `助手：${reason}`, '这条该先问我'])
-    assert.ok(record.includes(line), line);
-  assert.equal(record.includes('"draft":"send"'), false);
-  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), 'om_dm_1');
-  assert.deepEqual(f.store.messages.cards.ownerChat(f.topic.id), [d.id]);
-  assert.equal(f.judgments.get(d.id)?.state, 'sent');
-});
-test('clicking 这条该先问我 on the record card records a correction, redraws the card without the button, and does not change what was sent', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  await judge(f, d);
-  await f.flush();
-  f.advance(5000);
-  assert.deepEqual(f.messages.click(app, click(d, 'correct', undefined, 'om_dm_1')), toast('已记下'));
-  await f.flush();
-  assert.equal(f.judgments.get(d.id)?.correctedAt, now + 5000);
-  const redrawn = json(f.updates.at(-1)!.card);
-  assert.ok(redrawn.includes('已记下：这条该先问你'));
-  assert.equal(redrawn.includes('这条该先问我'), false);
-  assert.equal(current(f, d).state, 'delivered');
-  f.advance(5000);
-  f.messages.click(app, click(d, 'correct', undefined, 'om_dm_1'));
-  assert.equal(f.judgments.get(d.id)?.correctedAt, now + 5000);
-});
-test('with several owners, each gets the record card, and 这条该先问我 on any copy records the correction once and redraws every copy', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  const owners = app.allowedUsers;
-  app.allowedUsers = ['ou_owner', 'ou_second'];
-  t.after(() => {
-    app.allowedUsers = owners;
-  });
-  const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  await judge(f, d);
-  await f.flush();
-  assert.deepEqual(
-    f.sends.map((x) => x.chatId),
-    ['ou_owner', 'ou_second'],
-  );
-  assert.deepEqual(f.replies, []);
-  f.advance(5000);
-  assert.deepEqual(f.messages.click(app, click(d, 'correct', undefined, 'om_dm_2')), toast('已记下'));
-  await f.flush();
-  assert.equal(f.judgments.get(d.id)?.correctedAt, now + 5000);
-  assert.deepEqual(
-    f.updates.map((u) => [u.messageId, json(u.card).includes('已记下：这条该先问你')]),
-    [
-      ['om_dm_1', true],
-      ['om_dm_2', true],
-    ],
-  );
-  f.advance(5000);
-  f.messages.click(app, click(d, 'correct', undefined, 'om_dm_1'));
-  await f.flush();
-  assert.equal(f.judgments.get(d.id)?.correctedAt, now + 5000);
-  assert.equal(current(f, d).state, 'delivered');
-  assert.equal(sendCalls(f).length, 1);
-});
-test('a record card that reaches no owner goes nowhere else, and the message that went out stays sent, is not sent again and is still told to the agent', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  f.refused.oc_dm = Error('Bot has NO availability to this user.');
-  await judge(f, d);
-  await f.flush();
-  await f.messages.sweep();
-  await f.flush();
-  assert.equal(current(f, d).state, 'delivered');
-  assert.equal(sendCalls(f).length, 1);
-  assert.deepEqual([f.sends, f.replies], [[], []]);
-  assert.equal(f.store.messages.cards.primary(f.topic.id, d.id), undefined);
-  assert.equal(f.judgments.get(d.id)?.state, 'sent');
-  assert.deepEqual(
-    f.held.map((h) => h.text),
-    ['[Bridge] 你起草发到「产品讨论」的消息：助手判断后直接发出了'],
-  );
-});
-test('a judgment to ask puts the confirm card in the direct chat with the reason of the judgment, and nothing is sent', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const { delivery: d } = await invoke(f, 'send', { pane: 'pane', chatId: 'chat-2', text: '正文', mentions: [] });
-  const answer = await judge(f, d, { send: false, reason: '需求群里所有者常改' });
-  assert.deepEqual([answer.status, answer.body], [200, { state: 'awaiting' }]);
-  assert.equal(f.sends.length, 1);
-  assert.equal(f.sends[0].chatId, 'oc_dm');
-  assert.ok(json(f.sends[0].card).includes('助手：需求群里所有者常改'));
-  assert.deepEqual([f.replies, sendCalls(f)], [[], []]);
-  assert.equal(f.judgments.get(d.id)?.state, 'asked');
-  assert.deepEqual(f.messages.click(app, clickSend(f, d, undefined, 'om_dm_1')), toast('正在发送'));
-  await f.flush();
-  assert.equal(current(f, d).state, 'delivered');
-});
-test('a dry-run judgment is only recorded: the confirm card shows it either way, and nothing is sent', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const first = await draftOfSend(f),
-    second = await draftOfSend(f);
-  await judge(f, first, { dryRun: true });
-  await judge(f, second, { send: false, dryRun: true, reason: '拿不准' });
-  assert.ok(json(f.sends[0].card).includes(`助手判断（试运行）：可以直接发 · ${reason}`));
-  assert.ok(json(f.sends[1].card).includes('助手判断（试运行）：要问你 · 拿不准'));
-  assert.deepEqual([f.replies, sendCalls(f)], [[], []]);
-  assert.equal(current(f, first).state, 'awaiting');
-  assert.deepEqual(f.judgments.get(first.id)?.judgment, { send: true, reason, dryRun: true, at: now });
-  const [entry] = f.api.history().drafts.filter((x: any) => x.id === first.id);
-  assert.deepEqual(entry.judgment, { send: true, reason, dryRun: true, at: now });
-  assert.equal(entry.decidedBy, null);
-});
-test('a draft that nobody judged in time goes to the owner without a judgment line, and a late judgment is refused', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const d = await draftOfSend(f);
-  f.advance(299000);
-  await f.messages.sweep();
-  assert.deepEqual(f.sends, []);
-  f.advance(1000);
-  assert.deepEqual(f.api.judging(), { drafts: [] });
-  const late = await judge(f, d);
-  assert.deepEqual([late.status, late.body], [409, { error: 'not_judging' }]);
-  await f.messages.sweep();
-  assert.equal(f.sends.length, 1);
-  assert.equal(json(f.sends[0].card).includes('助手'), false);
-  assert.equal(f.judgments.get(d.id)?.state, 'asked');
-  await f.messages.sweep();
-  assert.equal(f.sends.length, 1);
-});
-test('after a restart, drafts past the time go to the owner at once and the others keep waiting for what is left of their time', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const old = await draftOfSend(f);
-  f.advance(200000);
-  const young = await draftOfSend(f);
-  f.advance(150000);
-  const restarted = new Messages(f.store.messages, f.deps);
-  await restarted.sweep();
-  assert.equal(f.sends.length, 1);
-  assert.equal(f.judgments.get(old.id)?.state, 'asked');
-  assert.equal(f.judgments.get(young.id)?.state, 'judging');
-  f.advance(150000);
-  await restarted.sweep();
-  assert.equal(f.sends.length, 2);
-});
-test('a card that cannot be posted when time ran out is tried again by the next sweep and the draft is not rejected', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const d = await draftOfSend(f);
-  f.advance(300000);
-  f.failReply(Error('没有连接'));
-  await f.messages.sweep();
-  await f.messages.sweep();
-  assert.equal(current(f, d).state, 'awaiting');
-  assert.equal(f.store.data.logs.filter((l) => l.message.includes('确认卡片没有发出去')).length, 1);
-  f.failReply(null);
-  await f.messages.sweep();
-  assert.equal(f.sends.length, 1);
-});
-test('a confirm card is posted once when a sweep runs while the judgment is still posting it', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const d = await draftOfSend(f);
-  const release = f.holdSends();
-  const judging = judge(f, d, { send: false });
-  const sweeping = f.messages.sweep();
-  release();
-  await Promise.all([judging, sweeping]);
-  await f.flush();
-  assert.equal(f.sends.length, 1);
-});
-test('a judgment is refused for a draft that was judged, and for one that is not known', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  const d = await draftOfSend(f);
-  assert.equal((await judge(f, d, { send: false })).status, 200);
-  const again = await judge(f, d);
-  assert.deepEqual([again.status, again.body], [409, { error: 'not_judging' }]);
-  const unknown = await f.api.judge({ id: 'nope', send: true, reason, dryRun: false });
-  assert.deepEqual([unknown.status, unknown.body], [404, { error: 'unknown_draft' }]);
-  for (const bad of [{ send: 'yes' }, { reason: '' }, { dryRun: 1 }, { id: 5 }])
-    assert.equal((await judge(f, d, bad)).status, 400);
-});
-test('when the direct send fails, the owner gets the pending card with the failure in the direct chat, and a retry is not judged again', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const d = await draftOfSend(f);
-  f.respond((method) => {
-    if (method === 'ownerSend') throw Error('boom');
-    return sent;
-  });
-  await judge(f, d);
-  await f.flush();
-  assert.equal(current(f, d).state, 'failed');
-  assert.deepEqual(f.replies, []);
-  assert.equal(f.sends.length, 1);
-  assert.ok(json(f.sends[0].card).includes('发送失败'));
-  assert.ok(json(f.sends[0].card).includes('"draft":"send"'));
-  assert.deepEqual(f.messages.holding(), []);
-  f.respond(() => sent);
-  f.messages.click(app, clickSend(f, d, undefined, 'om_dm_1'));
-  await f.flush();
-  assert.equal(current(f, d).state, 'delivered');
-  assert.equal(f.sends.length, 1);
-  assert.equal(f.updates.at(-1)!.messageId, 'om_dm_1');
-  const [entry] = f.api.history().drafts;
-  assert.equal(entry.decidedBy, 'owner');
-});
 test('each owner decision reaches the drafting agent once, including a failed send, and withdrawal stays silent', async (t) => {
   const f = fixture();
   t.after(f.close);
@@ -2033,140 +1678,6 @@ test('each owner decision reaches the drafting agent once, including a failed se
   );
 });
 
-// ---- the history of drafts
-
-test('the history tells each draft: its outcome, who decided, the judgment and the correction, newest first, narrowed by chat and limit', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  const make = async (text: string, chatId = 'chat-2') => {
-    f.advance(1000);
-    const d = (await invoke(f, 'send', { pane: 'pane', chatId, text, mentions: [] })).delivery;
-    return d;
-  };
-  f.respond((method, params) =>
-    method === 'ownerChat' ? { chatId: params.chatId, chatName: '群 ' + params.chatId, chatType: 'group' } : sent,
-  );
-  const plain = await make('原样发'),
-    edited = await make('草稿', 'chat-9'),
-    rejected = await make('不发'),
-    withdrawn = await make('撤回'),
-    waiting = await make('还在等'),
-    direct = await make('直接发'),
-    failed = await make('会失败');
-  for (const d of [plain, edited, rejected, withdrawn]) await judge(f, d, { send: false });
-  await judge(f, waiting, { send: false, dryRun: true });
-  await judge(f, direct);
-  f.messages.click(app, clickSend(f, plain, undefined, 'om_dm_1'));
-  f.messages.click(app, clickSend(f, edited, '改过', 'om_dm_2'));
-  f.messages.click(app, click(rejected, 'drop', undefined, 'om_dm_3'));
-  await invoke(f, 'withdraw', { pane: 'pane', draftId: withdrawn.id });
-  await f.flush();
-  f.messages.click(app, click(direct, 'correct', undefined, 'om_dm_6'));
-  await judge(f, failed, { send: false });
-  f.respond((method) => {
-    if (method === 'ownerChat') return { chatId: 'chat-2', chatName: '群 chat-2', chatType: 'group' };
-    throw Error('boom');
-  });
-  f.messages.click(app, clickSend(f, failed, undefined, 'om_dm_7'));
-  await f.flush();
-
-  const { drafts } = f.api.history();
-  const byText = Object.fromEntries(drafts.map((x: any) => [x.text, x]));
-  assert.deepEqual(
-    Object.entries(byText).map(([text, x]: [string, any]) => [text, x.outcome, x.decidedBy]),
-    [
-      ['会失败', 'failed', 'owner'],
-      ['直接发', 'sent', 'judge'],
-      ['还在等', 'awaiting', null],
-      ['撤回', 'withdrawn', 'owner'],
-      ['不发', 'rejected', 'owner'],
-      ['草稿', 'edited', 'owner'],
-      ['原样发', 'sent', 'owner'],
-    ],
-  );
-  assert.equal(byText['草稿'].sentText, '改过');
-  assert.equal('sentText' in byText['原样发'], false);
-  assert.deepEqual(byText['直接发'].judgment, { send: true, reason, dryRun: false, at: now + 7000 });
-  assert.equal(typeof byText['直接发'].correction.at, 'number');
-  assert.equal(byText['原样发'].correction, null);
-  assert.deepEqual(byText['原样发'].topic, { id: 't', title: '话题' });
-  assert.deepEqual(byText['草稿'].chat, { id: 'chat-9', name: '群 chat-9', type: 'group' });
-  assert.equal(byText['原样发'].createdAt, now + 1000);
-  assert.equal(typeof byText['原样发'].decidedAt, 'number');
-  assert.equal(byText['还在等'].decidedAt, null);
-  assert.deepEqual(
-    f.api.history('chat-9').drafts.map((x: any) => x.text),
-    ['草稿'],
-  );
-  assert.equal(f.api.history(undefined, '2').drafts.length, 2);
-  assert.equal(f.api.history(undefined, '9999').drafts.length, 7);
-});
-test('the history shows a draft of a task that was dropped, and one from before the judgment as decided by the owner', async (t) => {
-  const f = fixture();
-  t.after(f.close);
-  const a = await draftOfSend(f);
-  await draftOfSend(f);
-  f.messages.click(app, clickSend(f, a, undefined, 'om_dm_1'));
-  await f.flush();
-  f.tasks.end(f.store.links.idFor(f.topic.id)!, 'dropped', '不做了');
-  await f.flush();
-  assert.deepEqual(
-    f.api.history().drafts.map((x: any) => [x.outcome, x.decidedBy, x.judgment]),
-    [
-      ['dropped', 'owner', null],
-      ['sent', 'owner', null],
-    ],
-  );
-});
-test('the waiting list has the oldest draft first with what the judge needs to read, and not a draft that is no longer held', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
-  const reply = (await invoke(f, 'reply', { pane: 'pane', messageId: 'message-1', text: '收到', mentions: [] }))
-    .delivery;
-  f.advance(1000);
-  const other = await draftOfSend(f);
-  assert.deepEqual(f.api.judging().drafts, [
-    {
-      id: reply.id,
-      createdAt: now,
-      topic: { id: 't', title: '话题' },
-      chat: { id: 'chat-1', name: '示例小组', type: 'group' },
-      replyTo: { messageId: 'message-1', text: '原消息' },
-      thread: false,
-      text: '收到',
-      mentions: [],
-      attachments: [],
-    },
-    {
-      id: other.id,
-      createdAt: now + 1000,
-      topic: { id: 't', title: '话题' },
-      chat: { id: 'chat-2', name: '产品讨论', type: 'group' },
-      thread: false,
-      text: '正文',
-      mentions: [],
-      attachments: [],
-    },
-  ]);
-  await judge(f, reply, { send: false });
-  assert.deepEqual(
-    f.api.judging().drafts.map((x) => x.id),
-    [other.id],
-  );
-});
-test('the judgment is read from BRIDGE_DRAFT_JUDGE and BRIDGE_DRAFT_JUDGE_TIMEOUT_S: off unless on, five minutes unless said, anything else refused', () => {
-  assert.equal(judgeFrom({}), undefined);
-  assert.equal(judgeFrom({ BRIDGE_DRAFT_JUDGE: 'off' }), undefined);
-  assert.deepEqual(judgeFrom({ BRIDGE_DRAFT_JUDGE: 'on' }), { timeoutMs: 300000 });
-  assert.deepEqual(judgeFrom({ BRIDGE_DRAFT_JUDGE: 'on', BRIDGE_DRAFT_JUDGE_TIMEOUT_S: '90' }), { timeoutMs: 90000 });
-  assert.equal(judgeFrom({ BRIDGE_DRAFT_JUDGE_TIMEOUT_S: 'abc' }), undefined);
-  assert.throws(() => judgeFrom({ BRIDGE_DRAFT_JUDGE: 'yes' }), /BRIDGE_DRAFT_JUDGE/);
-  for (const bad of ['abc', '0', '-5', '1.5'])
-    assert.throws(() => judgeFrom({ BRIDGE_DRAFT_JUDGE: 'on', BRIDGE_DRAFT_JUDGE_TIMEOUT_S: bad }), /TIMEOUT_S/);
-});
-
 test('card destinations follow the app, replacement and physical removal of one holder', async (t) => {
   const f = fixture();
   t.after(f.close);
@@ -2192,16 +1703,13 @@ test('card destinations follow the app, replacement and physical removal of one 
 
 // ---- what is read of the tasks
 
-test('the drafts that wait for the owner, those that wait for the judgment and an unknown draft are found without reading any task whole, and the history reads only the journal of a task with drafts, once', async (t) => {
-  const f = fixture({ judge: true });
+test('listing drafts waiting for the owner reads no task whole', async (t) => {
+  const f = fixture();
   t.after(f.close);
   f.store.data.bindings.push(binding('dm', 'p2p'));
   const waiting = await draftOfSend(f);
   f.advance(1000);
   const dropped = await draftOfSend(f);
-  f.advance(1000);
-  const judged = await draftOfSend(f);
-  for (const d of [waiting, dropped]) await judge(f, d, { send: false });
   f.messages.click(app, click(dropped, 'drop', undefined, 'om_dm_2'));
   await f.flush();
   // The task of another topic, which has replies and no draft.
@@ -2214,21 +1722,11 @@ test('the drafts that wait for the owner, those that wait for the judgment and a
     (await f.messages.waitingDrafts()).items.map((x) => x.draftId),
     [waiting.id],
   );
-  assert.deepEqual(
-    f.api.judging().drafts.map((x) => x.id),
-    [judged.id],
-  );
-  assert.equal((await judge(f, { ...waiting, id: 'nope' })).status, 404);
   assert.deepEqual(read, []);
-  assert.deepEqual(
-    f.api.history().drafts.map((x) => x.outcome),
-    ['awaiting', 'rejected', 'awaiting'],
-  );
-  assert.deepEqual(read, [waiting.task]);
 });
 
 test('drafting a reply, showing its card and every click on it read no task whole', async (t) => {
-  const f = fixture({ judge: true });
+  const f = fixture();
   t.after(f.close);
   f.store.data.bindings.push(binding('dm', 'p2p'));
   const read = wholeReads(f.tasks);
@@ -2236,17 +1734,14 @@ test('drafting a reply, showing its card and every click on it read no task whol
   const drafted = async () =>
     (await invoke(f, 'reply', { pane: 'pane', messageId: 'message-1', text: '收到', mentions: [] })).delivery;
   const asked = await drafted(),
-    dropped = await drafted(),
-    direct = await drafted();
-  for (const d of [asked, dropped]) await judge(f, d, { send: false });
-  await judge(f, direct);
+    dropped = await drafted();
   await f.flush();
-  assert.equal(f.sends.length, 3);
-  // The card of a draft that the owner decides names the message that it answers; the record of one that went out already does not.
+  assert.equal(f.sends.length, 2);
+  // The card of a draft that the owner decides names the message that it answers.
   const quotes = (card: object) => json(card).includes('引用 赵六');
   assert.deepEqual(
     f.sends.map((x) => quotes(x.card)),
-    [true, true, false],
+    [true, true],
   );
 
   const press = async (...[d, action, text, card]: Parameters<typeof click>) => {
@@ -2263,38 +1758,21 @@ test('drafting a reply, showing its card and every click on it read no task whol
   await press(asked, 'edit', undefined, 'om_dm_1');
   await press(asked, 'send', '收到，今天改', 'om_dm_1');
   await press(dropped, 'drop', undefined, 'om_dm_2');
-  await press(direct, 'correct', undefined, 'om_dm_3');
   // A card is redrawn for each click, and once more for how a sending ends.
   assert.deepEqual(
     f.updates.map((u) => u.messageId),
-    ['om_dm_1', 'om_dm_1', 'om_dm_1', 'om_dm_1', 'om_dm_2', 'om_dm_3'],
+    ['om_dm_1', 'om_dm_1', 'om_dm_1', 'om_dm_1', 'om_dm_2'],
   );
   assert.deepEqual(
     f.updates.map((u) => quotes(u.card)),
-    [true, true, true, true, true, false],
+    [true, true, true, true, true],
   );
-  assert.deepEqual(
-    f.held.map((h) => h.key).sort(),
-    [`draft-dropped:${dropped.id}`, `draft-edited:${asked.id}`, `draft-judge:${direct.id}`].sort(),
-  );
+  assert.deepEqual(f.held.map((h) => h.key).sort(), [`draft-dropped:${dropped.id}`, `draft-edited:${asked.id}`].sort());
   assert.deepEqual(read, []);
   assert.deepEqual(
-    [asked, dropped, direct].map((d) => current(f, d).state),
-    ['delivered', 'rejected', 'delivered'],
+    [asked, dropped].map((d) => current(f, d).state),
+    ['delivered', 'rejected'],
   );
-});
-
-test('a sweep that hands a draft to the owner once its time for the judgment is up reads no task whole', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  f.store.data.bindings.push(binding('dm', 'p2p'));
-  await invoke(f, 'attach', { pane: 'pane', messageId: 'message-1' });
-  await invoke(f, 'reply', { pane: 'pane', messageId: 'message-1', text: '收到', mentions: [] });
-  f.advance(300000);
-  const read = wholeReads(f.tasks);
-  await f.messages.sweep();
-  assert.equal(f.sends.length, 1);
-  assert.deepEqual(read, []);
 });
 
 test('the start reads no task whole when no card has to move', async (t) => {
@@ -2392,26 +1870,24 @@ test('a draft that waits for the owner is listed whole: where it goes, its text 
     { ...left, version: versionNow(f, d), failure, editable: false },
   ]);
 });
-test('a draft is listed with the rest of what its card tells the owner, in the words of the card: that it goes into a thread, what every message starts with, the role on the docs, and what the judge made of it', async (t) => {
-  const f = fixture({ judge: true, prefix: true });
+test('a draft is listed with the rest of what its card tells the owner, in the words of the card: that it goes into a thread, what every message starts with and the role on the docs', async (t) => {
+  const f = fixture({ prefix: true });
   t.after(f.close);
   f.respond((method) => (method === 'ownerMessage' ? { ...message, inThread: true } : sent));
   await invoke(f, 'attach', { messageId: 'message-1' });
-  const { delivery: d } = await invoke(f, 'reply', { messageId: 'message-1', text: linked, docAccess: 'edit' });
-  await f.messages.judge(d.id, { send: true, reason: '只是报个进度', dryRun: true });
+  await invoke(f, 'reply', { messageId: 'message-1', text: linked, docAccess: 'edit' });
   const [item] = (await f.messages.waitingDrafts()).items;
-  const { thread, prefix, docAccess, judgment } = item;
+  const { thread, prefix, docAccess } = item;
   assert.deepEqual(
-    { thread, prefix, docAccess, judgment },
+    { thread, prefix, docAccess },
     {
       thread: true,
       prefix: '【Agent 消息】',
       docAccess: 'edit',
-      judgment: '助手判断（试运行）：可以直接发 · 只是报个进度',
     },
   );
   const lines = linesOf(f.sends.at(-1)!.card);
-  assert.ok(lines.includes(judgment!) && lines.includes(prefix + linked));
+  assert.ok(lines.includes(prefix + linked));
 });
 test('a draft whose text went out says for good whether it went out behind the prefix, on its card and in the list, also once the switch has changed', async (t) => {
   for (const before of [true, false]) {
@@ -2492,7 +1968,7 @@ test('a draft whose send got no result says for good that it may have gone out, 
     for (const where of ['web', 'card'] as const)
       for (const restart of [false, true])
         await t.test(`${name}, ended on the ${where}${restart ? ' after a restart' : ''}`, async (t) => {
-          const f = fixture({ judge: true, forMember: true });
+          const f = fixture();
           t.after(f.close);
           const d = await draftOfSend(f);
           answerSends(f, { ownerSend: error });
@@ -2508,7 +1984,7 @@ test('a draft whose send got no result says for good that it may have gone out, 
         });
 });
 test('an attachment whose send got no result is said to have gone out perhaps, next to what did go out and what did not, also once the draft is ended and after a restart', async (t) => {
-  const f = fixture({ judge: true, forMember: true });
+  const f = fixture();
   t.after(f.close);
   const first = await withFiles(f);
   answerSends(f, { ownerImage: noAnswer });
@@ -2555,7 +2031,7 @@ test('a later try that does not go out settles no send without a result before i
   for (const [method, before, hint, out, rest] of cases)
     for (const [name, error, reason] of laterTries)
       await t.test(`${method}: ${name}`, async (t) => {
-        const f = fixture({ judge: true, forMember: true });
+        const f = fixture();
         t.after(f.close);
         const d = await withFiles(f);
         answerSends(f, { [method]: noAnswer });
@@ -2573,7 +2049,7 @@ test('a later try that does not go out settles no send without a result before i
       });
 });
 test('a send without a result is settled once the message goes out after all, and what fails after it is told as it ended', async (t) => {
-  const f = fixture({ judge: true, forMember: true });
+  const f = fixture();
   t.after(f.close);
   const d = await withFiles(f);
   answerSends(f, { ownerSend: noAnswer });
@@ -2586,7 +2062,7 @@ test('a send without a result is settled once the message goes out after all, an
   assert.equal(current(f, d).state, 'delivered');
 });
 test('an attachment whose send the channel could not tell the end of is said with the reason that it gave, also after a restart', async (t) => {
-  const f = fixture({ judge: true, forMember: true });
+  const f = fixture();
   t.after(f.close);
   const d = await withFiles(f);
   answerSends(f, { ownerImage: coded('channel_unreachable', 'LOGIN_EXPIRED：登录已过期') });
@@ -2634,7 +2110,7 @@ test('a refusal is still one after a restart, whatever its explanation ends with
     }
 });
 test('the agent hears of a send without a result also after one that surely failed', async (t) => {
-  const f = fixture({ judge: true, forMember: true });
+  const f = fixture();
   t.after(f.close);
   const d = await draftOfSend(f);
   const said = [];
@@ -2672,7 +2148,7 @@ test('a draft of which a part went out says so also when the next try finds no m
   assert.equal(await failSend(f, d), `正文和附件已发出，这次没有做完：${noMachine}`);
 });
 test('a changed text does not settle the send of the one before it: when it is refused, the earlier one may still have gone out', async (t) => {
-  const f = fixture({ judge: true, forMember: true });
+  const f = fixture();
   t.after(f.close);
   const d = await draftOfSend(f);
   answerSends(f, { ownerSend: noAnswer });
@@ -2691,7 +2167,7 @@ test('a changed text does not settle the send of the one before it: when it is r
   });
 });
 test('a send that a stop of Bridge cut says that it may have gone out, wherever it was cut, and what went out before it', async (t) => {
-  const f = fixture({ judge: true, forMember: true });
+  const f = fixture();
   t.after(f.close);
   // What the draft says after a stop while the owner channel works on method.
   const cutAt = async (d: Delivery, method: string) => {
@@ -2720,7 +2196,7 @@ test('a send that a stop of Bridge cut says that it may have gone out, wherever 
   });
 });
 test('a send without a result of the release before, which wrote it down as one that failed, may have gone out too', async (t) => {
-  const f = fixture({ judge: true, forMember: true });
+  const f = fixture();
   t.after(f.close);
   // That release wrote down the reason alone.
   for (const [reason, method] of [
@@ -2771,23 +2247,19 @@ test('a text of the form that cannot go out does not hide on the card that an ea
   assert.ok(lines.includes(`${failure}\n这次没有发送：正文不能为空`));
 });
 test('a card that reaches Feishu only after its draft was ended on the web page says too that the send before may have gone out', async (t) => {
-  const f = fixture({ judge: true });
+  const f = fixture();
   t.after(f.close);
   const d = await draftOfSend(f);
-  f.refused.oc_dm = f.refused.ou_owner = Error('飞书拒收');
   answerSends(f, { ownerSend: noAnswer });
-  await judge(f, d);
-  await f.flush();
-  assert.equal(current(f, d).state, 'failed');
-  delete f.refused.oc_dm;
-  delete f.refused.ou_owner;
+  await failSend(f, d);
+  f.store.messages.cards.forgetTopic(f.topic.id);
   const release = f.holdSends();
-  const sweeping = f.messages.sweep();
+  const moving = f.messages.moveCards(app);
   await new Promise<void>((r) => setImmediate(r));
   await f.messages.decide(d.id, { action: 'drop' });
   await f.flush();
   release();
-  await sweeping;
+  await moving;
   await f.flush();
   assert.equal(linesOf(f.updates.at(-1)!.card).at(-1), '已在网页上取消发送，' + noResult);
 });
@@ -2838,8 +2310,8 @@ test('a draft whose record of what went out cannot be read is missing alone, and
   assert.equal(current(f, broken).state, 'rejected');
   assert.deepEqual((await f.messages.waitingDrafts()).unread, []);
 });
-test('发送 on the web page resolves once the message went out, and the card says that it was sent on the web page; a draft without a judgment is told to the agent as a click tells it', async (t) => {
-  const f = fixture({ judge: true, forMember: true });
+test('发送 on the web page resolves once the message went out, and the card says that it was sent on the web page; the result is told to the agent as a click tells it', async (t) => {
+  const f = fixture();
   t.after(f.close);
   const d = await draftOfSend(f);
   const end = holdSend(f);
@@ -3022,36 +2494,6 @@ test('发送 sends the rest once the text went out, without a text and with the 
     assert.deepEqual([current(f, d).state, methods], ['delivered', ['ownerImage', 'ownerFile']], name);
   }
 });
-test('a draft that the judgment still holds is neither listed nor decided on the web page, also before its record was seen; once its time is up it is both', async (t) => {
-  const f = fixture({ judge: true });
-  t.after(f.close);
-  const d = await draftOfSend(f);
-  assert.deepEqual(await listed(f), []);
-  for (const action of ['send', 'drop'])
-    await assert.rejects(f.messages.decide(d.id, { action }), { code: 'settled', message: /助手还在判断/ });
-  // A draft whose record the observer has not seen has no row of the judgment yet, only the mark that it was made with.
-  const unseen = f.tasks.create('另一件事');
-  f.store.data.topics.push({ ...f.topic, id: 'other' });
-  f.store.links.link('other', unseen.id);
-  const output = f.tasks.addOutput(unseen.id, { text: '正文', mentions: [] });
-  const to = { chatId: 'chat-2', chatName: '产品讨论', chatType: 'group', judging: true };
-  const delivering = f.tasks.deliver(output.id, { sink: 'as-owner', to });
-  const [early] = f.tasks.deliveriesTo('as-owner', ['awaiting']).filter((x) => x.task === unseen.id);
-  assert.deepEqual(await listed(f), []);
-  await assert.rejects(f.messages.decide(early.id, { action: 'send' }), settledCode);
-  await delivering;
-  await f.flush();
-  assert.equal(sendsOf(f).length, 0);
-
-  f.advance(300000);
-  assert.deepEqual((await listed(f)).sort(), [d.id, early.id].sort());
-  await f.messages.decide(d.id, { action: 'send', version: versionNow(f, d) });
-  await f.messages.sweep();
-  await f.flush();
-  assert.equal(sendsOf(f).length, 1);
-  // Only the other one is left to ask the owner about.
-  assert.equal(f.sends.length, 1);
-});
 test('a draft of a task that ended, or of a topic whose binding was removed, is not listed, and the web page is told that there is nothing left to decide', async (t) => {
   const f = fixture();
   t.after(f.close);
@@ -3118,30 +2560,40 @@ test('a draft without a card whose send on the web page failed is still the owne
   await f.flush();
   assert.equal(f.tasks.delivery(id)!.state, 'delivered');
 });
-test('a draft decided on the web page while a sweep posts its card gets that card drawn as decided', async (t) => {
-  const f = fixture({ judge: true });
+test('a draft decided on the web page while its missing card is being posted gets that card drawn as decided', async (t) => {
+  const f = fixture();
   t.after(f.close);
   const d = await draftOfSend(f);
-  f.advance(300000);
+  f.store.messages.cards.forgetTopic(f.topic.id);
+  f.sends.length = 0;
   const release = f.holdSends();
-  const sweeping = f.messages.sweep();
+  const moving = f.messages.moveCards(app);
   await new Promise<void>((r) => setImmediate(r));
   await f.messages.decide(d.id, { action: 'drop' });
   await f.flush();
   release();
-  await sweeping;
+  await moving;
   await f.flush();
   assert.equal(f.sends.length, 1);
   assert.ok(linesOf(f.updates.at(-1)!.card).includes('已在网页上取消发送'));
 });
 
-test('a held draft of an unbound topic cannot be judged while cleanup is pending', async (t) => {
-  const f = fixture({ judge: true });
+test('reconnecting restores a missing confirmation card once and keeps the existing card usable', async (t) => {
+  const f = fixture();
   t.after(f.close);
-  const d = await draftOfSend(f);
-  assert.equal(f.messages.holding().length, 1);
-  f.topic.going = true;
-  assert.deepEqual(f.api.judging(), { drafts: [] });
-  assert.equal((await judge(f, d)).status, 409);
-  assert.deepEqual(sendCalls(f), []);
+  const missing = await draftOfSend(f);
+  f.store.messages.cards.forgetTopic(f.topic.id);
+  const existing = await draftOfSend(f);
+  const send = clickSend(f, existing, undefined, 'om_dm_2');
+  await f.restart();
+  await Promise.all([f.messages.moveCards(app), f.messages.moveCards(app)]);
+  await f.messages.moveCards(app);
+  assert.deepEqual(
+    f.sends.slice(2).map(({ chatId }) => chatId),
+    ['ou_owner'],
+  );
+  f.messages.click(app, send);
+  f.messages.click(app, click(missing, 'drop', undefined, 'om_dm_3'));
+  await f.flush();
+  assert.deepEqual(f.held.map((h) => h.key).sort(), [`draft-confirmed:${existing.id}`, `draft-dropped:${missing.id}`]);
 });

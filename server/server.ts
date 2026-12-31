@@ -49,17 +49,15 @@ import { ApiDigests } from '../topics/api-digests.ts';
 import { ApiResident } from '../topics/api-resident.ts';
 import { TopicDetail } from '../topics/topic-detail.ts';
 import { FeishuLinks } from '../topics/feishu-links.ts';
-import { Messages, sinkName, judgeFrom } from '../messages/messages.ts';
+import { Messages, sinkName } from '../messages/messages.ts';
 import { ownerSink } from '../messages/owner-sink.ts';
 import { Routes } from '../messages/routes.ts';
 import { OfficialIds } from '../messages/official-ids.ts';
 import { OfficialLookup } from '../messages/official-lookup.ts';
 import { OwnerMessages } from '../feishu/owner-messages.ts';
-import { Judgments } from '../messages/draft-judgments.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
 import { ApiKnowledge, knowledgeImportLimit } from '../knowledge/api-knowledge.ts';
 import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
-import { ApiDrafts } from '../messages/api-drafts.ts';
 import { Outbox } from '../messages/outbox.ts';
 import { Settings } from '../settings/settings.ts';
 import { ownSettings } from '../settings/own-settings.ts';
@@ -224,8 +222,6 @@ const owner = () => clients.owner(),
 const outbox = new Outbox(path.join(dir, 'outbox'));
 // Whether what goes out through the owner channel starts with 【Agent 消息】 now.
 const agentPrefix = () => settings.isOn('agent-prefix');
-// Whether drafts wait for a judge's judgment before they go to the owner, and how long (see judgeFrom); a bad value stops Bridge from starting.
-const judge = judgeFrom(process.env);
 // Sending as the owner by Feishu's own API, with the login of the owner to the app of a topic (see routes.ts).
 const ownerAccount = (a: App) => platforms.ownerLogins.account(a);
 const ownerMessages = new OwnerMessages({
@@ -277,8 +273,6 @@ const tasks = new Tasks(path.join(dir, 'tasks.db'), {
   policy: taskPolicy,
   now: Date.now,
 });
-// What Bridge knows of the judgment of each draft, in the database of the task core.
-const judgments = new Judgments(path.join(dir, 'tasks.db'));
 // Knowledge bases, entries, and revision history, in tables of their own inside tasks.db.
 const knowledge = new KnowledgeStore(path.join(dir, 'tasks.db'));
 const apiKnowledge = new ApiKnowledge(store.knowledge, knowledge);
@@ -465,7 +459,7 @@ const apiTopics = new ApiTopics(store.topics, {
     events: scheduleEvents,
     chatName: (...args) => platforms.chatName(...args),
   }),
-  apiDigests = new ApiDigests(store.topics, { topics, tasks, judgments, channel }),
+  apiDigests = new ApiDigests(store.topics, { topics, tasks, channel }),
   apiResident = new ApiResident(store.topics, { residentSessions: topics.residentSessions }),
   topicDetail = new TopicDetail(store.topics, {
     tasks,
@@ -486,10 +480,7 @@ const messages = new Messages(store.messages, {
   outbox,
   agentPrefix,
   routes,
-  judgments,
-  ...(judge && { judge }),
 });
-const apiDrafts = new ApiDrafts(store.messages, { tasks, judgments, messages });
 const agentHistory = new AgentHistory(store.tasks, {
   topics,
   runs: schedules,
@@ -931,18 +922,6 @@ const server = http.createServer(async (req, res) => {
       const { status, body: answer } = await apiSetup.answerSecret(await body(req));
       return json(res, status, answer);
     }
-    // What a judge reads of the drafts and its judgment of them (see ApiDrafts), with the access key only, like the topics above.
-    if (p === '/api/drafts/judging' || p === '/api/drafts/history' || p === '/api/drafts/judge') {
-      if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
-      if (p === '/api/drafts/judging' && req.method === 'GET') return json(res, 200, apiDrafts.judging());
-      if (p === '/api/drafts/history' && req.method === 'GET')
-        return json(res, 200, apiDrafts.history(url.searchParams.get('chat'), url.searchParams.get('limit')));
-      if (p === '/api/drafts/judge' && req.method === 'POST') {
-        const { status, body: answer } = await apiDrafts.judge(await body(req));
-        return json(res, status, answer);
-      }
-      return json(res, 404, { error: '接口不存在' });
-    }
     // Batch import of knowledge entries, with the access key only: scripts backfill or sync entries by (base, externalKey).
     if (p === '/api/knowledge/import') {
       if (!bearer(req)) return json(res, 401, { error: '这个接口只接受访问密钥' });
@@ -1217,7 +1196,6 @@ const settling = updateTimer(5000, () => {
 const updatingRuntime = updateTimer(2000, () => {
   if (runtimeUpdates.plan && !updates.busy && updates.status()?.state !== 'switching') return runtimeUpdates.tick();
 });
-const judging = setInterval(() => void messages.sweep(), 5000);
 // Every 10 seconds: the sessions give inputs that wait to agents that were not reached, close what closed sessions hold and drop the old ones
 // (see Sessions.tick), the runs through the interface that took too long
 // or whose workspace is left are looked at (see ApiRuns.tick), and so are the background asks that saw nothing for long or whose workspace
@@ -1259,7 +1237,6 @@ function stop() {
   network.stop();
   clearInterval(settling);
   clearInterval(sweeping);
-  clearInterval(judging);
   clearInterval(updatingRuntime);
   clearInterval(runTicking);
   clearTimeout(firstSweep);

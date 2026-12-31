@@ -432,16 +432,3 @@ test('norn message --help is complete on its own and does not call Bridge', asyn
     await client.close();
   }
 });
-
-test('reply and send say that the helper judges the draft when Bridge held it for a judgment', async () => {
-  const client = await fakeClient((op) => ({ ...answers[op as keyof typeof answers], judging: true }));
-  try {
-    assert.deepEqual(await run(client.socket, ['send', 'c2', '--text', '正文']), {
-      code: 0,
-      out: '已提交。助手会判断直接发出还是交给所有者确认，结果会通知你。\n',
-      err: '',
-    });
-  } finally {
-    await client.close();
-  }
-});

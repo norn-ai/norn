@@ -30,7 +30,6 @@ import {
   localTime,
   loose,
   managedStore,
-  noJudgments,
   notice,
   promptsOf,
   promptsTo,
@@ -577,7 +576,6 @@ test('the live topics that a trusted caller reads leave out the resident', async
     await f.settle();
     const digests = new ApiDigests(f.store.topics, {
       channel,
-      judgments: noJudgments,
       topics: f.topics,
       tasks: f.tasks,
     });
@@ -660,7 +658,6 @@ test('what the resident brings in through norn message shows in the main flow of
       channel: () => 'fake-chat',
       channelOps: ownerChannel(call),
       send: async () => 'om_unused',
-      judgments: noJudgments,
       updateCard: f.deps.updateCard,
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
       agentPrefix: () => false,

@@ -14,7 +14,6 @@ import {
   coded,
   localTime,
   loose,
-  noJudgments,
   notice,
   promptsOf,
   promptsTo,
@@ -67,7 +66,6 @@ test('a digest for the resident reaches its agent at once, with the frame of dig
   try {
     const digests = new ApiDigests(f.store.topics, {
       channel,
-      judgments: noJudgments,
       topics: f.topics,
       tasks: f.tasks,
     });
@@ -302,9 +300,9 @@ test('two runs of failures of one resident session are each told once: a start t
     f.close();
   }
 });
-// Messages as the composition root makes them with the judgment on, over the topics of fixture f, whose tell gives the agent of a topic how
+// Messages as the composition root makes them, over the topics of fixture f, whose tell gives the agent of a topic how
 // a draft of it ended.
-function judgingMessages(f: Fixture) {
+function messagesFor(f: Fixture) {
   return new Messages(f.store.messages, {
     tasks: f.tasks,
     topics: f.topics,
@@ -313,8 +311,6 @@ function judgingMessages(f: Fixture) {
     channel: () => 'fake-chat',
     channelOps: ownerChannel(loose<Call>(async () => ({}))),
     send: async () => 'om_unused',
-    judgments: noJudgments,
-    judge: { timeoutMs: 60000 },
     updateCard: f.deps.updateCard,
     outbox: new Outbox(path.join(f.store.dir, 'outbox')),
     agentPrefix: () => false,
@@ -341,7 +337,7 @@ for (const [change, label] of [
       await f.topics.residentSessions.bindingChanged(f.b);
       await f.settle();
       f.rt.calls.length = 0;
-      await judgingMessages(f).tell(resident.id, deliveryOf('del-1'), 'confirmed');
+      await messagesFor(f).tell(resident.id, deliveryOf('del-1'), 'confirmed');
       await f.tick();
       assert.deepEqual(
         f.rt.calls.filter((c) => c[0] === 'start' || c[0] === 'prompt'),

@@ -365,7 +365,7 @@ Bridge 在这里不做判断：开什么、根消息写什么、聊天没有绑�
 | `agent` | Agent 的名字：`feishu-` 加话题 ID 的前 8 位（`topics/agent-name.ts`）。它不再是 Agent 在机器运行时里的引用；要读 Agent 的对话，用话题 ID 调 `GET /api/topics/detail` 拿到 `sessions`，再用 `GET /api/sessions/events` 读会话的事件，会话的记录都删掉以后详情里直接带 `transcript`。 |
 | `running` | Agent 现在是否在运行：会话层因为 Agent 空闲 2 小时把它关掉以后是 false，话题仍是打开的，下一条输入（例如一份摘要）会接着原来的对话把它再启动起来，之后又是 true。 |
 | `sources` | 从任务里读出的来源，最近 10 个 attach 进来的：所有者通道的消息 ID、聊天 ID 和名称、发送人、时间，是 thread 里的回复时有 `inThread`。 |
-| `drafts` | 最近 10 份以所有者身份起草的消息：聊天、回复的消息 `replyTo`、`thread`、交付状态、时间；发出去了的有 `sent`，内容是发出的消息、它所在 thread 的根和附件的所有者通道 ID，经飞书官方接口发出的没有这些 ID，所以没有 `sent`；多一个 `sentBy`（`judge` 或 `owner`），调用方能看出是不是判断方判断后发的，见 [以所有者身份发消息](messages.md)。 |
+| `drafts` | 最近 10 份以所有者身份起草的消息：聊天、回复的消息 `replyTo`、`thread`、交付状态、时间；发出去了的有 `sent`，内容是发出的消息、它所在 thread 的根和附件的所有者通道 ID，经飞书官方接口发出的没有这些 ID，所以没有 `sent`，见 [以所有者身份发消息](messages.md)。 |
 
 来源和草稿的文字最多 200 个字符，超出的截断。这个接口只读：没有任务的话题不会因此有任务。
 
@@ -571,14 +571,14 @@ type Place = {
 
 | `kind` | 是什么 | 其他字段 |
 | --- | --- | --- |
-| `draft` | 等所有者确认的草稿，见 [消息](messages.md) 的「待确认卡片」 | `version`（这一版草稿的标识，发送时原样带回来，见下面）、`to: {chatId, name, direct}`（`chatId` 是所有者通道的聊天 ID）、`text`、`prefix?`（发出时加在正文前面的字，例如「【Agent 消息】」，不在 `text` 里；预计经飞书官方接口发出的草稿没有，设置 `agent-prefix` 关闭时也没有）、`replyTo?: {sender, text, at}`（`at` 是原消息的时间，毫秒）、`thread?`（`true` 表示发在飞书话题里）、`attachments: {kind, name, size}[]`、`docAccess?`（`view` 或 `edit`：发出后给这个聊天开放正文里的文档的什么权限）、`notes?: string[]`（发出时的样子里正文看不出来的事，一项一句，和卡片上的一样，照原样显示：以哪个账号发送、飞书会标明由哪个应用发送，为什么走所有者通道，会 @ 谁）、`judgment?`（助手的判断，和卡片上的那一行一样）、`failure?`（上次发送没有成功时的说明，一句完整的话，和卡片上的一样，照原样显示，前面不要再加「发送失败」）、`editable`（正文还能不能改。正文已经发出、只差附件时是 false；经飞书官方接口发送、可能已经发出去时也是 false，这时只能原样再发或者不发） |
+| `draft` | 等所有者确认的草稿，见 [消息](messages.md) 的「待确认卡片」 | `version`（这一版草稿的标识，发送时原样带回来，见下面）、`to: {chatId, name, direct}`（`chatId` 是所有者通道的聊天 ID）、`text`、`prefix?`（发出时加在正文前面的字，例如「【Agent 消息】」，不在 `text` 里；预计经飞书官方接口发出的草稿没有，设置 `agent-prefix` 关闭时也没有）、`replyTo?: {sender, text, at}`（`at` 是原消息的时间，毫秒）、`thread?`（`true` 表示发在飞书话题里）、`attachments: {kind, name, size}[]`、`docAccess?`（`view` 或 `edit`：发出后给这个聊天开放正文里的文档的什么权限）、`notes?: string[]`（发出时的样子里正文看不出来的事，一项一句，和卡片上的一样，照原样显示：以哪个账号发送、飞书会标明由哪个应用发送，为什么走所有者通道，会 @ 谁）、`failure?`（上次发送没有成功时的说明，一句完整的话，和卡片上的一样，照原样显示，前面不要再加「发送失败」）、`editable`（正文还能不能改。正文已经发出、只差附件时是 false；经飞书官方接口发送、可能已经发出去时也是 false，这时只能原样再发或者不发） |
 | `permission` | Agent 的权限请求，见 [话题](topics.md) 的「审批与提问」 | `toolName`、`description?`、`preview`、`decisions`（可以选的操作：`allow`、`allow_always`、`deny`）、`notice?`（有一次回答没有结果、不能确定 Agent 有没有收到时写明这一点，和飞书卡片上的那一行是同一句） |
 | `question` | Agent 的提问 | `description?`、`questions: {question, header?, options: {label, description?}[], multiple}[]`、`notice?`（同上） |
 | `proposal` | 等所有者确认的定时任务，见 [自动化任务](automation.md) 的「确认卡片」 | `change`（`add` 或 `update`）、`current?: {id, name, schedule, cooldown?, task}`（修改时，修改前的样子，`id` 是 ID 的前 8 位）、`name`、`schedule`（时间的文字描述）、`mode`（怎么运行，例如「独立运行」）、`cooldown?`（收到外部事件时触发的任务的冷却时间）、`notes`（卡片上的灰色说明，一行一项：时区和 cron、每次运行在哪里、结果发到哪里等）、`next`（接下来几次运行，毫秒；不按时间触发的是空的）、`task`、`expiresAt` |
 | `blocked` | 停在终端里、只能到终端里处理的 Agent | `waitsOn?` |
 
 - 权限请求和提问包括话题的和后台会话（`norn task ask`、`norn task delegate`）的。话题的请求不管卡片发没发到飞书都列出。没有给出任何可选操作的权限请求、没有问题的提问只能在终端里回答，列成 `blocked`，`waitsOn` 写它在等什么；处理它得到 400。
-- 不列出：助手还在判断的草稿、任务已经结束的草稿、已过期的定时任务、正在处理的事，以及自动化任务的独立运行和接口运行里的请求（它们有自己的无人值守规则，见 [自动化任务](automation.md) 的「独立运行」）。
+- 不列出：任务已经结束的草稿、已过期的定时任务、正在处理的事，以及自动化任务的独立运行和接口运行里的请求（它们有自己的无人值守规则，见 [自动化任务](automation.md) 的「独立运行」）。
 - 草稿、请求和定时任务都从控制面自己的记录读，不问机器，所以机器断开连接时照样列出。停在终端里的 Agent 例外：机器断开连接持续一段时间后，会话层报它在等机器，就不再列。
 - 有读不出来的，只少它自己的条目，其他照常返回：一个会话、一份草稿的发送记录读不出来时少这一个的，一类整个读不出来时少这一类。`missing` 写明少了哪几类：「Agent 的请求」「待发消息」「定时任务提案」；网页要显示出来，不能让所有者以为只有这些。推不出关系图时条目都在，`root` 都等于 `node`，`missing` 里有「所在的任务」。原因记在日志里，一直读不出来时只记第一次。
 - 网页会每隔几秒读一次。列表只读在等所有者的会话和内存里的记录，不随会话和事件的总数变慢。

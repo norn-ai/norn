@@ -14,17 +14,15 @@ import { explained, label } from './send-words.ts';
 // without asking Feishu decides it (expected), so the card tells the way before the owner sends. Everything that the official way needs is
 // then found and uploaded (prepare) before anything of the draft goes out, so that a draft never goes out half by one way and half by the
 // other. When that fails nothing goes out: the owner confirmed another message than the channel would send (see ownerSink). The owner reads why a
-// draft goes through the channel when it would have gone by the official way otherwise; an app without a login, a draft that the judgment sent
-// and one that opens docs are the usual cases, and not worth a word.
+// draft goes through the channel when it would have gone by the official way otherwise.
 //
 // The owner can switch the official way off (the setting official-send). Then every app is as one without a login, and nothing but this module
 // knows of the setting. It is read anew each time that a way is found, so for a draft that waits a switch is what a login that ends or appears
 // is: the version of the draft changes, and its card has to be seen again (see Messages.checkShown). A draft that is under way keeps its way
 // (see boundRoute), and so does one that prepare works on.
 
-// Where a draft comes from: the app of its topic, if it is still there, whether the owner confirmed the draft rather than the judgment
-// sending it, and the message that it quotes.
-export type Origin = { app?: App; confirmed: boolean; quoted?: OwnerMessage };
+// The app of the topic, if still present, and the message that the draft quotes.
+export type Origin = { app?: App; quoted?: OwnerMessage };
 export type Draft = Origin & { to: Address; body: Body };
 // A way as a card tells of it: as whom Feishu sends the message, and the app, with its name, that Feishu says beside it.
 export type Expected =
@@ -77,8 +75,7 @@ export class Routes {
   #asMentioned(draft: Draft): Expected {
     const { app } = draft;
     const account = this.#account(app);
-    // Each message that an app sends as the owner has to be confirmed by them.
-    if (!app || !account || !draft.confirmed) return { by: 'channel' };
+    if (!app || !account) return { by: 'channel' };
     const reason = this.#obstacle({ ...draft, app }, account);
     if (reason) return { by: 'channel', reason: explained(reason) };
     return {

@@ -20,7 +20,6 @@ import { Commands } from '../capabilities/commands.ts';
 import { threadSink, threadSinkName } from '../topics/thread-sink.ts';
 import { Tasks } from '../tasks/task-core.ts';
 import { sinkName as ownerSinkName } from '../messages/messages.ts';
-import { Judgments } from '../messages/draft-judgments.ts';
 import { OfficialIds } from '../messages/official-ids.ts';
 import { OfficialLookup } from '../messages/official-lookup.ts';
 import { Routes } from '../messages/routes.ts';
@@ -161,8 +160,6 @@ export const inbound = {
   content: 'private prompt',
 } as NormalizedMessage;
 // An app as far as the tests need one.
-// The judgments of drafts that digests read: none, as before the judgment.
-export const noJudgments = new Judgments(':memory:');
 // The name of the owner channel that the fake channel of these tests has, and the function that says it.
 export const channel = () => 'fake-chat';
 export const allowed = { id: 'a', appId: 'cli_a', name: 'bot', enabled: true, allowedUsers: ['ou_user'] } as App;

@@ -1,6 +1,5 @@
 import { clip } from '../feishu/request-cards.ts';
 import { sinkName } from './messages.ts';
-import type { Judgments } from './draft-judgments.ts';
 import type { Delivery, DeliveryState, Input, TaskView } from '../tasks/task-types.ts';
 import { ownerRef } from '../capabilities/owner-channel.ts';
 import type { OwnerMessage } from '../capabilities/owner-channel.ts';
@@ -28,7 +27,6 @@ export type Draft = {
   text: string;
   // The ids of the owner channel of what went out, which a draft that went out by Feishu's own API does not have.
   sent?: { messageId: string; threadRoot?: string; attachments?: string[] };
-  sentBy?: 'judge' | 'owner';
 };
 export function sourcesOf(task: TaskView, channel: string | null, limits: Limits): Source[] {
   if (!channel) return [];
@@ -53,14 +51,14 @@ function sourceOf(input: Input, limits: Limits): Source {
 }
 
 // The messages the agent drafted as the owner, sent or not.
-export function draftsOf(task: TaskView, limits: Limits, judgments: Pick<Judgments, 'get'>): Draft[] {
+export function draftsOf(task: TaskView, limits: Limits): Draft[] {
   return task.deliveries
     .filter((delivery) => sinkOf(delivery) === sinkName)
     .slice(-limits.touched)
-    .map((delivery) => draftOf(delivery, limits, judgments));
+    .map((delivery) => draftOf(delivery, limits));
 }
 
-function draftOf(delivery: Delivery, limits: Limits, judgments: Pick<Judgments, 'get'>): Draft {
+function draftOf(delivery: Delivery, limits: Limits): Draft {
   const to = (delivery.target as { to: Address }).to;
   const draft: Draft = {
     chatId: to.chatId,
@@ -74,8 +72,6 @@ function draftOf(delivery: Delivery, limits: Limits, judgments: Pick<Judgments, 
   if (delivery.state === 'delivered') {
     const sent = sentOf(delivery.receipt as Receipt);
     if (sent) draft.sent = sent;
-    // A draft from before the judgment, and one that the owner confirmed, was sent by the owner.
-    draft.sentBy = judgments.get(delivery.id)?.state === 'sent' ? 'judge' : 'owner';
   }
   return draft;
 }
