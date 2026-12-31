@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { TaskStore } from './task-store.ts';
 import type {
@@ -115,18 +116,20 @@ export class Tasks {
     });
   }
   // Add an input unless its ref is already one of the task, in which case that one is returned.
-  #addInput(task: string, body: unknown, ref?: string): Input {
+  #addInput(task: string, body: unknown, ref?: string, recorded?: (db: DatabaseSync, at: number) => void): Input {
     if (ref !== undefined) {
       const old = this.#store.inputByRef(task, ref);
       if (old) return old;
     }
-    return this.#putInput(task, body, ref ?? null, null);
+    const input = this.#putInput(task, body, ref ?? null, null);
+    recorded?.(this.#store.database, input.at);
+    return input;
   }
   // Add an input, also to an ended task. A ref that is already an input of the task returns that input and changes nothing.
-  addInput(id: string, body: unknown, ref?: string): Input {
+  addInput(id: string, body: unknown, ref?: string, recorded?: (db: DatabaseSync, at: number) => void): Input {
     return this.#tx(() => {
       this.#task(id);
-      return this.#addInput(id, body, ref);
+      return this.#addInput(id, body, ref, recorded);
     });
   }
   // Record an output the task produced.

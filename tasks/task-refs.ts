@@ -31,6 +31,7 @@ type Store = View<ReturnType<typeof taskRefsState>>;
 
 // The records of the links. Each change is saved, apart from forgetTopic, which the composition root saves with the removal of the topic.
 export class TaskRefs {
+  onDelivering?: (ref: TaskRef & { deliveredAt: number }) => void;
   onDelivered?: (ref: TaskRef) => void;
   #store: Store;
 
@@ -80,7 +81,10 @@ export class TaskRefs {
   delivered(holder: string, keys: readonly string[], at: number) {
     const refs = this.of(holder).filter((ref) => keys.includes(ref.key));
     if (!refs.length) return;
-    for (const ref of refs) ref.deliveredAt = at;
+    for (const ref of refs) {
+      ref.deliveredAt = at;
+      this.onDelivering?.({ ...ref, deliveredAt: at });
+    }
     this.#store.save();
     for (const ref of refs) this.onDelivered?.(ref);
   }

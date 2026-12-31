@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { visibleTopics } from './storage.ts';
 import { uuid, enqueue } from '../store/core.ts';
 import { clip } from '../feishu/request-cards.ts';
@@ -253,6 +254,12 @@ type TopicActivity =
 
 // The topics of the bindings. The deps are kept as they are given, so that a test may replace one of them on the object it gave.
 export class Topics {
+  // Stage facts before saving the record. A replayed message never reaches the insertion callback.
+  onOpening?: (topic: Topic, source?: Message['source']) => void;
+  onClosing?: (topic: Topic) => void;
+  onMessageRecorded?: (db: DatabaseSync, topic: Topic, msg: Message, at: number) => void;
+  inputNote?: (topic: Topic, session: string, text: string, sender?: Message['sender']) => Promise<string | undefined>;
+
   onActivity?: (topicId: string, event: TopicActivity) => void | { retrying: true };
   #notifyActivity(t: Topic, event: TopicActivity) {
     try {
@@ -627,6 +634,7 @@ export class Topics {
       createdAt: this.now(),
     };
     this.store.data.topics.push(t);
+    this.onOpening?.(t, msg?.source);
     initialize?.(t.id);
     this.task(t);
     return t;
@@ -712,13 +720,15 @@ export class Topics {
   // What the agent of open topic t is told besides input (see turnNote of TopicsDeps), which is message msg when it came as one: nothing
   // unless input starts a turn that is for the owner, and nothing beside a command, which the agent takes only on its own.
   async #noteFor(t: Topic, input: SessionInput, msg?: Message) {
-    if (!this.deps.turnNote || input.text.startsWith('/')) return undefined;
-    if (!this.openedByOwner(t) || msg?.sender?.owner === false) return undefined;
+    if ((!this.deps.turnNote && !this.inputNote) || input.text.startsWith('/')) return undefined;
     const state = await this.sessionOf(t);
     if (!state || state.turn || state.status === 'working' || state.current.length || state.queued.length)
       return undefined;
     try {
-      return this.deps.turnNote(t.id, msg?.content);
+      const own =
+        this.openedByOwner(t) && msg?.sender?.owner !== false ? this.deps.turnNote?.(t.id, msg?.content) : undefined;
+      const note = await this.inputNote?.(t, state.session, msg?.content ?? input.text, msg?.sender);
+      return [own, note].filter(Boolean).join('\n') || undefined;
     } catch (e) {
       // The input matters more than what goes with it.
       this.store.log('消息投递', `${agentNameOf(t)}：没有附上要告诉 Agent 的内容，${brief(e)}`, 'error');
@@ -1552,7 +1562,9 @@ export class Topics {
       if (this.deps.tasks.state(task) !== 'open') this.deps.tasks.reopen(task, 'the owner wrote again');
       this.store.links.takeReport(t.id);
       const body = recordedInput(t.id, msg);
-      const input = this.deps.tasks.addInput(task, body, 'feishu:' + msg.messageId);
+      const input = this.deps.tasks.addInput(task, body, 'feishu:' + msg.messageId, (db, at) =>
+        this.onMessageRecorded?.(db, t, msg, at),
+      );
       if (body.source?.role === 'owner') this.#notifyActivity(t, { kind: 'owner', at: input.at, key: msg.messageId });
     } catch (e) {
       this.store.log('话题任务', `${agentNameOf(t)}：未能记录消息，${brief(e)}`, 'error');
@@ -1583,7 +1595,9 @@ export class Topics {
   }
 
   update(t: Topic, fields: Partial<Topic>) {
+    const closes = t.state !== 'closed' && fields.state === 'closed';
     Object.assign(t, fields);
+    if (closes) this.onClosing?.(t);
     this.store.save();
     if (fields.state === 'closed' || fields.going) this.#notifyActivity(t, { kind: 'closed' });
   }

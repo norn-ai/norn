@@ -351,6 +351,7 @@ export const cotPath = '/open-apis/im/v1/message_cot';
 // f.sendsOf(input) counts the sends of an input to the session layer; the same input sent to one session more than 10 times is refused
 // with the code send_limit, so that a loop that sends it without end fails its test instead of hanging it.
 export type TopicOptions = {
+  sharedDatabase?: boolean;
   binding?: Partial<Binding>;
   config?: Partial<AgentConfig>;
   project?: Partial<Project>;
@@ -424,6 +425,7 @@ type Fake = {
   readsDiagnostic?: (session: SessionCaller) => boolean;
 };
 export function topicFixture({
+  sharedDatabase,
   binding,
   config,
   project,
@@ -686,7 +688,7 @@ export function topicFixture({
   // The task core of the topics, on the clock of the topics: the thread sink posts where the topic talks through topics.post, which posts
   // into the topic's thread through the fixture's reply; tests may replace either. What goes out as the owner waits for the owner's
   // approval, as the policy of server.ts has it, and then goes nowhere, failing with fake.fail.ownerSend when a test sets it.
-  const tasks = new Tasks(':memory:', {
+  const tasks = new Tasks(sharedDatabase ? path.join(dir, 'tasks.db') : ':memory:', {
     sinks: {
       [threadSinkName]: threadSink({
         // The records of the latest store, which a restart builds again.
@@ -1868,10 +1870,10 @@ export const emptySession = { agents: [], panes: [], tabs: [], workspaces: [] };
 // follows; f.tick() is the 10-second tick of them; f.restartAsks(between) stops them and builds them again over the same records, as a
 // restart of the control plane does, running between before they start; f.later(ms) moves the clock of the topics, the sessions and the
 // asks on by ms.
-export async function askFixture(kind?: 'claude' | 'codex' | 'agy') {
+export async function askFixture(kind?: 'claude' | 'codex' | 'agy', sharedDatabase = false) {
   const clock = { offset: 0 };
   const now = () => Date.now() + clock.offset;
-  const f = await readyTopic({ now, ...(kind && { config: { kind } }) });
+  const f = await readyTopic({ sharedDatabase, now, ...(kind && { config: { kind } }) });
   const agent = f.rt.agents[0];
   f.store.data.agentConfigs.push({ ...routeConfig, id: 'c-review', name: '评审用', kind: 'codex' });
   f.store.data.bindings.push(
