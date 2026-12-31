@@ -22,8 +22,10 @@ export type PluginManifest = {
 };
 
 export type PluginPackage = { name: string; files: Record<string, string> };
-export type PluginInfo = {
-  manifest: PluginManifest;
+// An unreadable package has only its installation name. It never claims any commands or routes.
+export type PluginInfo = (
+  { manifest: PluginManifest; invalid?: false } | { manifest: { name: string }; invalid: true }
+) & {
   enabled: boolean;
   running: boolean;
   cursor: number;

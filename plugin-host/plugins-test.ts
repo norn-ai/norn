@@ -185,14 +185,15 @@ import {spawnSync} from 'node:child_process';${echo.replace('seen.push(e)', `if(
     assert.equal((await f.read('bad')).seen.at(-1).topicId, 'good');
   });
 }
-test('a broken upgrade rejects concurrent commands and restores the old package and routes', async (t) => {
+test('a broken upgrade serves waiting commands after rollback', async (t) => {
   const f = fixture(t);
   await f.open();
   const original = pack('echo', echo, { http: [{ prefix: 'example', auth: 'bearer' }] });
   await f.host.install(original);
   const changed = f.host.install(pack('echo', "throw Error('startup')"));
-  await assert.rejects(f.read());
+  const waiting = Promise.allSettled([f.read()]);
   await assert.rejects(changed);
+  assert.equal((await waiting)[0].status, 'fulfilled');
   assert.deepEqual(f.host.read('echo'), original);
   assert.equal((await f.host.http({ method: 'GET', path: '/api/example/test?q=1' })).status, 201);
   assert.deepEqual((await f.read()).argv, ['--help']);
@@ -264,4 +265,121 @@ test('every top-level API route of the server is reserved against plugin registr
   for (const prefix of prefixes) {
     await assert.rejects(f.host.install(pack('sample', echo, { http: [{ prefix, auth: 'bearer' }] })), prefix);
   }
+});
+
+test('invalid stored packages are reported individually and leave other registrations usable', async (t) => {
+  const f = fixture(t);
+  await f.open();
+  const save = f.host.journal.db.prepare('insert into plugin_packages(name,current) values(?,?)');
+  save.run('broken', '{');
+  save.run('reserved', JSON.stringify(pack('reserved', echo, { commands: ['task'] })));
+  save.run('conflict', JSON.stringify(pack('conflict', echo)));
+  f.settings.define({
+    source: 'other',
+    settings: [
+      {
+        key: 'plugin-conflict',
+        name: '其他',
+        about: '其他',
+        values: [
+          { value: 'on', label: '开' },
+          { value: 'off', label: '关' },
+        ],
+        default: 'on',
+      },
+    ],
+  });
+  await f.host.install(pack('echo', echo));
+  await f.host.stop();
+  await f.open();
+  assert.deepEqual((await f.read()).seen, []);
+  for (const name of ['broken', 'reserved', 'conflict']) {
+    const invalid = f.host.list().find((item) => item.manifest.name === name);
+    assert.ok(invalid?.lastError && !invalid.running);
+    assert.ok(f.alerts.some((text) => text.includes(name)));
+    await f.host.remove(name);
+  }
+  assert.equal(f.host.list().length, 1);
+});
+
+function gated(dir: string) {
+  const gate = path.join(dir, 'gate');
+  const code = `import fs from 'node:fs';
+ const file=${JSON.stringify(gate)};
+ if(fs.existsSync(file)){
+   await new Promise(resolve=>{
+     const watcher=fs.watch(file,()=>{watcher.close();resolve()});
+     fs.writeFileSync(file+'.started','');
+   });
+ }
+ ${echo}`;
+  return {
+    pkg: pack('echo', code, { http: [{ prefix: 'example', auth: 'bearer' }] }),
+    hold: () => fs.writeFileSync(gate, 'hold'),
+    entered: () => until(() => fs.existsSync(gate + '.started'), 'entry waiting'),
+    release: () => fs.writeFileSync(gate, 'go'),
+  };
+}
+
+test('registration returns before a blocked entry and calls wait for startup', async (t) => {
+  const f = fixture(t),
+    gate = gated(f.dir);
+  await f.open();
+  await f.host.install(gate.pkg);
+  await f.host.stop();
+  gate.hold();
+  let registered = false;
+  const starting = Promise.resolve(f.open()).then(() => {
+    registered = true;
+  });
+  await gate.entered();
+  const ready = registered;
+  const requests = Promise.allSettled([f.read(), f.host.http({ method: 'GET', path: '/api/example' })]);
+  f.publish('child');
+  gate.release();
+  await starting;
+  const [cmd, http] = await requests;
+  assert.ok(ready);
+  assert.equal(cmd.status, 'fulfilled');
+  assert.equal(http.status, 'fulfilled');
+  assert.equal(http.value.status, 201);
+  assert.equal((await f.read()).seen[0].topicId, 'child');
+});
+
+test('new and existing routes wait for a replacement within the original deadline', async (t) => {
+  const f = fixture(t),
+    gate = gated(f.dir);
+  await f.open();
+  await f.host.install(pack('echo', echo));
+  gate.hold();
+  const changed = f.host.install(gate.pkg);
+  await gate.entered();
+  const calls = Promise.allSettled([f.read(), f.host.http({ method: 'GET', path: '/api/example' })]);
+  gate.release();
+  await changed;
+  const [command, http] = await calls;
+  assert.equal(command.status, 'fulfilled');
+  assert.equal(http.status, 'fulfilled');
+  assert.equal(http.value.status, 201);
+});
+
+test('a confirmed version never rolls back on a later startup failure', async (t) => {
+  const f = fixture(t);
+  await f.open();
+  await f.host.install(pack('echo', echo));
+  const file = path.join(f.dir, 'broken');
+  const next = pack(
+    'echo',
+    `import fs from 'node:fs';if(fs.existsSync(${JSON.stringify(file)}))throw Error('temporary');${echo}`,
+  );
+  await f.host.install(next);
+  await f.host.stop();
+  fs.writeFileSync(file, '');
+  await f.open();
+  await until(() => f.alerts.length > 0, 'startup failure');
+  assert.deepEqual(f.host.read('echo'), next);
+  await assert.rejects(f.read());
+  fs.unlinkSync(file);
+  await until(() => f.host.list()[0].running, 'retry');
+  assert.deepEqual((await f.read()).seen, []);
 });

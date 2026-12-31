@@ -45,6 +45,9 @@ export class Plugins {
   readonly journal: PluginJournal;
   #deps: Options;
   #installed = new Map<string, Installed>();
+  #invalid = new Set<string>();
+  #replacing = new Map<string, PluginManifest>();
+  #starting = new Map<string, PluginProcess>();
   #changing = new Set<string>();
   #changes = new Map<string, Promise<unknown>>();
   #stopped = false;
@@ -55,6 +58,9 @@ export class Plugins {
     this.journal.db.exec(
       'create table if not exists plugin_packages(name text primary key, current text, previous text)',
     );
+    // Treat installations from before the activation marker as confirmed. They may already have migrated data.
+    if (!this.journal.db.prepare("select 1 from pragma_table_info('plugin_packages') where name='confirmed'").get())
+      this.journal.db.exec('alter table plugin_packages add column confirmed integer not null default 1');
     this.journal.wake = () => {
       if (!this.#stopped) for (const p of this.#installed.values()) this.#drain(p);
     };
@@ -64,6 +70,7 @@ export class Plugins {
       p.enabled = setting.value === 'on';
       this.#subscribe(p);
       const name = p.manifest.name;
+      if (!p.enabled) this.#starting.get(name)?.child.kill('SIGKILL');
       const disabled = p.enabled ? undefined : deps.disable(name);
       void enqueue(this.#changes, name, async () => {
         await this.#stop(p);
@@ -86,17 +93,34 @@ export class Plugins {
     this.#subscribe(p);
   }
 
-  async start() {
-    for (const row of this.journal.db.prepare('select current from plugin_packages').all()) {
-      this.#register({ manifest: checkPackage(JSON.parse(String(row.current)), []), enabled: true, failures: 0 });
+  #manifests(name?: string) {
+    return [...this.#installed.values()].map((p) => p.manifest).filter((m) => m.name !== name);
+  }
+
+  // Finish registration and replay before serving requests. Opening a package can take much longer,
+  // so only requests for that package wait for its process.
+  start() {
+    for (const row of this.journal.db.prepare('select name,current from plugin_packages order by name').all()) {
+      const name = String(row.name);
+      try {
+        const manifest = checkPackage(JSON.parse(String(row.current)), this.#manifests(name));
+        if (manifest.name !== name) throw Error('安装记录与包名不一致');
+        this.#register({ manifest, enabled: true, failures: 0 });
+      } catch (e) {
+        this.#invalid.add(name);
+        this.#report(name, '登记失败，' + brief(e));
+      }
     }
     this.#deps.store.connect(this.journal);
-    await Promise.all(
-      [...this.#installed.values()].map(async (p) => {
-        if (p.enabled) await this.#run(p);
-        else await this.#deps.disable(p.manifest.name);
-      }),
-    );
+    for (const name of this.#invalid) this.#disable(name);
+    for (const [name, p] of this.#installed) {
+      if (p.enabled) void enqueue(this.#changes, name, () => this.#run(p));
+      else this.#disable(name);
+    }
+  }
+
+  #disable(name: string) {
+    void this.#deps.disable(name).catch((e) => this.#report(name, brief(e)));
   }
 
   #report(name: string, message: string) {
@@ -116,21 +140,21 @@ export class Plugins {
   // a control-plane restart) keep its predecessor available until a runner has actually accepted it.
   async #rollback(p: Installed) {
     const name = p.manifest.name;
-    const saved = this.journal.db.prepare('select previous from plugin_packages where name=?').get(name);
+    const saved = this.journal.db
+      .prepare('select previous from plugin_packages where name=? and confirmed=0')
+      .get(name);
     if (!saved?.previous) return false;
     const pkg: PluginPackage = JSON.parse(String(saved.previous));
-    const manifest = checkPackage(
-      pkg,
-      this.list()
-        .map((x) => x.manifest)
-        .filter((m) => m.name !== name),
-    );
+    const manifest = checkPackage(pkg, this.#manifests(name));
+    if (manifest.name !== name) throw Error('上一版包名不一致');
     const restored: Installed = { manifest, enabled: true, failures: 0 };
     try {
       await this.#launch(restored, pkg);
       if (!p.enabled) throw unavailable();
       this.#register(restored);
-      this.journal.db.prepare('update plugin_packages set current=previous,previous=null where name=?').run(name);
+      this.journal.db
+        .prepare('update plugin_packages set current=previous,previous=null,confirmed=1 where name=?')
+        .run(name);
       this.#drain(restored);
       return true;
     } catch (e) {
@@ -143,6 +167,9 @@ export class Plugins {
     if (this.#stopped || !p.enabled || p.process || this.#installed.get(p.manifest.name) !== p) return;
     try {
       await this.#launch(p, this.read(p.manifest.name));
+      this.journal.db
+        .prepare('update plugin_packages set confirmed=1 where name=? and confirmed=0')
+        .run(p.manifest.name);
       this.#drain(p);
     } catch (e) {
       if (!this.#stopped && p.enabled) {
@@ -199,6 +226,7 @@ export class Plugins {
         this.#schedule(p);
       },
     );
+    this.#starting.set(name, child);
     try {
       await child.start(p.manifest, path.join(code, p.manifest.entry), dataDir);
       if (this.#stopped || !p.enabled || !child.child.connected) throw unavailable();
@@ -207,6 +235,8 @@ export class Plugins {
     } catch (e) {
       await child.stop();
       throw e;
+    } finally {
+      this.#starting.delete(name);
     }
   }
 
@@ -220,6 +250,7 @@ export class Plugins {
   }
   async stop() {
     this.#stopped = true;
+    for (const child of this.#starting.values()) child.child.kill('SIGKILL');
     this.#deps.settings.onChange = undefined;
     await Promise.allSettled(this.#changes.values());
     await Promise.all([...this.#installed.values()].map((p) => this.#stop(p)));
@@ -234,8 +265,11 @@ export class Plugins {
       ...this.journal.status(p.manifest.name),
     };
   }
-  list() {
-    return [...this.#installed.values()].map((p) => this.#info(p));
+  list(): PluginInfo[] {
+    const items = [...this.#installed.values()].map((p) => this.#info(p));
+    for (const name of this.#invalid)
+      items.push({ manifest: { name }, invalid: true, enabled: false, running: false, ...this.journal.status(name) });
+    return items;
   }
   read(name: string): PluginPackage {
     const row = this.journal.db.prepare('select current from plugin_packages where name=?').get(name);
@@ -243,21 +277,17 @@ export class Plugins {
     return JSON.parse(String(row.current));
   }
   owns(source: unknown) {
-    return typeof source === 'string' && this.#installed.has(source);
+    return typeof source === 'string' && (this.#installed.has(source) || this.#invalid.has(source));
   }
 
-  // Reserve routes during replacement. Calls see either a ready process or an explicit unavailable response.
+  // Reserve both sets of routes until the replacement or its predecessor is ready.
   async install(pkg: PluginPackage) {
     const { name } = pkg;
     if (this.#changing.size) throw Error('正在更换插件');
     const old = this.#installed.get(name);
-    const m = checkPackage(
-      pkg,
-      this.list()
-        .map((p) => p.manifest)
-        .filter((x) => x.name !== name),
-    );
-    if (!old && this.#deps.settings.list().some((s) => s.source === name)) throw Error('设置来源已被使用');
+    const m = checkPackage(pkg, this.#manifests(name));
+    if (!this.owns(name) && this.#deps.settings.list().some((s) => s.source === name)) throw Error('设置来源已被使用');
+    this.#replacing.set(name, m);
     this.#changing.add(name);
     try {
       return await enqueue(this.#changes, name, async () => {
@@ -265,13 +295,16 @@ export class Plugins {
         const candidate: Installed = { manifest: m, enabled: old?.enabled ?? true, failures: 0 };
         try {
           if (candidate.enabled) await this.#launch(candidate, pkg);
+          if (old && old.enabled !== candidate.enabled) throw unavailable();
           this.#register(candidate);
           this.journal.db
             .prepare(
-              `insert into plugin_packages(name,current) values(?,?)
-            on conflict(name) do update set previous=current,current=excluded.current`,
+              `insert into plugin_packages(name,current,confirmed) values(?,?,?)
+            on conflict(name) do update set previous=case when confirmed then current else previous end,
+            current=excluded.current,confirmed=excluded.confirmed`,
             )
-            .run(name, JSON.stringify(pkg));
+            .run(name, JSON.stringify(pkg), Number(!!candidate.process));
+          this.#invalid.delete(name);
           this.#drain(candidate);
           return this.#info(candidate);
         } catch (e) {
@@ -286,22 +319,27 @@ export class Plugins {
         }
       });
     } finally {
+      this.#replacing.delete(name);
       this.#changing.delete(name);
     }
   }
 
   async remove(name: string) {
     const p = this.#installed.get(name);
-    if (!p || this.#changing.size) throw Error('插件不存在或正在更换');
+    if ((!p && !this.#invalid.has(name)) || this.#changing.size) throw Error('插件不存在或正在更换');
     this.#changing.add(name);
     try {
-      p.enabled = false;
-      this.#subscribe(p);
-      await this.#deps.disable(name);
-      await enqueue(this.#changes, name, () => this.#stop(p));
+      if (p) {
+        p.enabled = false;
+        this.#subscribe(p);
+        this.#starting.get(name)?.child.kill('SIGKILL');
+        await this.#deps.disable(name);
+        await enqueue(this.#changes, name, () => this.#stop(p));
+      }
       this.#deps.settings.define({ source: name, settings: [] });
       this.journal.db.prepare('delete from plugin_packages where name=?').run(name);
       this.#installed.delete(name);
+      this.#invalid.delete(name);
     } finally {
       this.#changing.delete(name);
     }
@@ -331,17 +369,20 @@ export class Plugins {
   }
 
   // Capture the high water mark once. Later events must not starve a request on a busy installation.
-  async #ready(p: Installed | undefined) {
-    if (!p?.enabled || !p.process || this.#changing.has(p.manifest.name)) throw unavailable();
-    const name = p.manifest.name,
-      child = p.process;
+  async #ready(name: string, accepts: (manifest: PluginManifest) => boolean) {
     const end = performance.now() + 30000;
     const through = this.journal.through(name);
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(Object.assign(Error('等插件处理事件超时'), { timedOut: true })), 30000);
+      timer = setTimeout(() => reject(Object.assign(Error('等待插件超时'), { timedOut: true })), 30000);
     });
     try {
+      if (this.#stopped || this.#installed.get(name)?.enabled === false) throw unavailable();
+      const opening = this.#changes.get(name);
+      if (opening) await Promise.race([opening, expired]);
+      const p = this.#installed.get(name);
+      if (this.#stopped || !p?.enabled || !p.process || !accepts(p.manifest)) throw unavailable();
+      const child = p.process;
       while (this.journal.status(name).cursor < through) {
         this.#drain(p);
         if (!p.draining) throw unavailable();
@@ -363,10 +404,14 @@ export class Plugins {
       (manifest.commands ?? []).map((name) => ({ name, enabled })),
     );
   }
+  #routes() {
+    return [...this.#manifests(), ...this.#replacing.values()];
+  }
   async command(request: PluginCommand): Promise<CommandAnswer> {
-    const p = [...this.#installed.values()].find((p) => p.manifest.commands?.includes(request.name));
+    const accepts = (m: PluginManifest) => !!m.commands?.includes(request.name);
+    const p = this.#routes().find(accepts);
     if (!p) throw Error('未知命令：' + request.name);
-    const { child, ms } = await this.#ready(p);
+    const { child, ms } = await this.#ready(p.name, accepts);
     const answer = await child.call('command', request, ms);
     if (!answer || ![0, 1, 2].includes(answer.exitCode) || typeof answer.text !== 'string')
       throw Error('插件命令回答无效');
@@ -374,16 +419,22 @@ export class Plugins {
   }
   route(path: string) {
     if (!path.startsWith('/api/')) return;
-    for (const p of this.#installed.values()) {
-      const route = p.manifest.http?.find((r) => matches(r.prefix, path.slice(5)));
-      if (route) return { plugin: p, auth: route.auth };
+    for (const p of this.#routes()) {
+      const route = p.http?.find((r) => matches(r.prefix, path.slice(5)));
+      if (route) return { name: p.name, auth: route.auth };
     }
   }
   async http(request: PluginRequest): Promise<PluginResponse> {
     const route = this.route(request.path.split('?')[0]);
     if (!route) return { status: 404, body: { error: '接口不存在' } };
     try {
-      const { child, ms } = await this.#ready(route.plugin);
+      // Recheck ownership and authentication after the wait. A console request must not cross
+      // into a replacement route that now requires an access key.
+      const path = request.path.split('?')[0].slice(5);
+      const { child, ms } = await this.#ready(
+        route.name,
+        (m) => !!m.http?.some((r) => r.auth === route.auth && matches(r.prefix, path)),
+      );
       const result = await child.call('http', request, ms);
       if (!result || !Number.isInteger(result.status) || result.status < 200 || result.status > 599)
         throw Error('插件接口回答无效');

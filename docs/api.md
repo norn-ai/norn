@@ -846,7 +846,7 @@ type Place = {
 
 包、入口、版本、登记或更新无效时返回 400 和 `{error}`。每个插件自动登记总开关，使用 `POST /api/settings/set` 交 `{"key":"plugin-topic-counter","value":"off"}` 可停用示例插件。插件的设置由清单登记，`POST /api/settings/define` 不能覆盖其来源。
 
-插件可以登记 `/api/<前缀>` 及子路径，共用控制面的登录和跨站检查。`bearer` 只接受访问密钥，`authorized` 也接受管理台会话。请求方法、带查询串的路径和 JSON 对象原样交给插件，响应采用插件返回的状态码和 JSON。停用或换版期间返回 503，等待插件超时返回 504。
+插件可以登记 `/api/<前缀>` 及子路径，共用控制面的登录和跨站检查。`bearer` 只接受访问密钥，`authorized` 也接受管理台会话。请求方法、带查询串的路径和 JSON 对象原样交给插件，响应采用插件返回的状态码和 JSON。启动和换版期间等待就绪，停用或启动已失败时返回 503，等待和处理合计超过 30 秒返回 504。登记失败的包在列表中标为 `invalid: true`，`manifest` 只含 `name`，原因见 `lastError`。
 
 ## skill 的管理接口
 

@@ -1323,7 +1323,7 @@ function updateTimer(ms: number, work: () => void | Promise<void>) {
 // An update that restarted the control plane is ended by the control plane that starts after it, which writes how it ended into
 // update.json (see Updates.status). A switch to this release ends only once the launcher passed its trial, half a minute after the
 // control plane listens, so the update is looked at every 5 s until it no longer switches, also when nobody asks for the state.
-await plugins.start();
+plugins.start();
 const settling = updateTimer(5000, () => {
   if (updates.status()?.state !== 'switching') clearInterval(settling);
 });
