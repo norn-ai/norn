@@ -1385,8 +1385,7 @@ export class Topics {
   }
 
   // The member of the group on whose behalf the agent of topic t, or of a background ask, acts now, or nothing when it acts for an owner, so
-  // that what only an owner may have done waits for an owner or is refused: a draft in the owner's name goes to the owner's confirmation
-  // instead of the judgment (see Messages.held), the agent may neither ask, delegate nor resume a schedule, and what it opens is that
+  // that the agent may neither ask, delegate nor resume a schedule for a member, and what it opens is that
   // member's topic, or nothing where only the owners open topics (see AgentTasks). It is the opener when a member opened it. Otherwise it
   // goes by the turn under way of its session, as the session layer has it when the agent runs the command, against the messages that
   // someone other than an owner sent (see memberAmong):

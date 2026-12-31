@@ -5,7 +5,7 @@ import { isRecord, oneOf, text, uuid } from '../store/core.ts';
 import type { Project } from '../capabilities/contracts.ts';
 import type { LaunchKnowledgeBase } from '../capabilities/agent-spec.ts';
 
-// The knowledge base store of Bridge, living in tables of its own inside tasks.db (alongside the task core and draft judgments).
+// The knowledge base store of Bridge, living in tables of its own inside tasks.db (alongside the task core).
 // Knowledge entries and revision history stay out of state.json because state.json is rewritten whole on almost every event and polled
 // every few seconds by the console.
 

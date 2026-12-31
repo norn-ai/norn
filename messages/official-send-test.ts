@@ -515,15 +515,6 @@ test('the cards tell of everybody whom Feishu will notify, also in a message tha
   await f.send(id);
   assert.match(f.card(), /，@ 了 赵六、孙七"/);
 });
-test('a draft that the judgment sent says whom the reply mentioned', async (t) => {
-  const f = fixture(t, { judge: true });
-  f.message('m1');
-  await f.attach('m1');
-  const id = await f.draft('reply', { messageId: 'm1' });
-  await f.running.messages.judge(id, { send: true, reason: '只是进度', dryRun: false });
-  await f.flush();
-  assert.match(f.card(), /回复 @ 了 赵六/);
-});
 test('once the text of a reply went out, what is left of it mentions nobody', async (t) => {
   const f = fixture(t);
   f.message('m1');
@@ -1172,22 +1163,6 @@ test('a text that is taken fits on its card whatever is switched afterwards', as
       assert.ok(fits(newest(f)), JSON.stringify({ before, after }));
     }
   }
-});
-test('what the owner did not confirm goes through the channel, and nothing is said about it', async (t) => {
-  const f = fixture(t, { judge: true });
-  const judged = await f.draft('send', {});
-  await f.running.messages.judge(judged, { send: true, reason: '只是进度', dryRun: false });
-  await f.flush();
-  assert.equal(f.receipt(judged).notOfficial, undefined);
-  assert.doesNotMatch(f.card(), /官方接口|标明/);
-  const withDocs = await f.draft('send', { text: '见 https://example.com/doc', docAccess: 'view' });
-  await f.running.messages.judge(withDocs, { send: true, reason: '只是进度', dryRun: false });
-  await f.flush();
-  assert.deepEqual(f.receipt(withDocs).docs, [{ url: 'https://example.com/doc', title: '方案', granted: true }]);
-  assert.equal(f.channel.asked.at(-1)!.method, 'ownerDocAccess');
-  assert.doesNotMatch(f.card(), /官方接口|标明/);
-  nothingBy(f, 'official');
-  assert.deepEqual(f.feishu.steps, []);
 });
 test('a login that does not work any more sends through the channel and says so', async (t) => {
   const f = fixture(t, { logins: [login(appA, { invalid: true })] });
@@ -1955,7 +1930,6 @@ test('a send without an answer is never repeated on its own, and the owner reads
   assert.equal(f.feishu.seen.length, 1);
   f.advance(2 * 3600000);
   await f.restart();
-  await f.running.messages.sweep();
   await f.flush();
   assert.equal(f.feishu.seen.length, 1);
   assert.equal(await f.failure(id), failure);
@@ -2188,8 +2162,8 @@ test('the id that Feishu gave a sent message is never handed on as one of the ch
   const id = await f.draft('send', { attachments: files });
   await f.send(id);
   const task = f.running.tasks.get(f.deliveryOf(id).task);
-  const [draft] = draftsOf(task, { touched: 5, touchedChars: 100 }, f.running.judgments);
-  assert.deepEqual([draft.state, draft.sentBy, draft.sent], ['delivered', 'owner', undefined]);
+  const [draft] = draftsOf(task, { touched: 5, touchedChars: 100 });
+  assert.deepEqual([draft.state, draft.sent], ['delivered', undefined]);
   assert.doesNotMatch(JSON.stringify(draft), /om_/);
   assert.equal(f.receipt(id).messageId, undefined);
 });

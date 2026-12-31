@@ -31,7 +31,7 @@ import { upstreamBlock } from './upstream.ts';
 //   feishu/outbound-cards.ts): whom it goes to (the chat, by its id in the owner channel, and its name, or that of the other person of a
 //   direct chat), its text, what goes out in front of it (prefix), the message that it answers, if it answers one,
 //   and whether it goes into a thread, its attachments, the role on its docs that the chat gets, the notes on how it goes out and whom it
-//   mentions besides (see draftNotes there), the line on what the judge made of it, and why its last send failed when it did; and whether its
+//   mentions besides (see draftNotes there), and why its last send failed when it did; and whether its
 //   text can still change. since is when the agent drafted it;
 // - a permission or a question of its agent, whose session is session, that can be answered now (see topics/session-requests.ts), and whether
 //   the thread of its topic shows a card for it; without since when the session does not know when it opened;
@@ -52,7 +52,6 @@ export type DraftWait = {
   attachments: Omit<Attachment, 'id'>[];
   docAccess?: DocRole;
   notes?: string[];
-  judgment?: string;
   failure?: string;
   editable: boolean;
   since: number;

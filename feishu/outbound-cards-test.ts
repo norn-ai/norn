@@ -1,7 +1,7 @@
 // Tests of outbound-cards.ts (see package.json); run with node --test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sourceLine, sourceCard, draftCard, reasonLimit } from './outbound-cards.ts';
+import { sourceLine, sourceCard, draftCard } from './outbound-cards.ts';
 import type { Address, Body } from './outbound-cards.ts';
 import type { OwnerMessage } from '../machines/owner-channel.ts';
 import type { Delivery } from '../tasks/task-types.ts';
@@ -564,13 +564,12 @@ test('the card of a draft that moved to the private chat says so and has no butt
   assert.match(json, /话题：整理周报/);
   assert.doesNotMatch(json, /"draft"|"tag":"button"/);
 });
-test('the card that a moved draft leaves in the thread shows nothing of what the owner is asked to send: no text, no attachments or docs, no judgment and no failure', () => {
+test('the card that a moved draft leaves in the thread shows nothing of what the owner is asked to send: no text, no attachments or docs and no failure', () => {
   const card = draftCard(attached, 'moved', {
     topic: '整理周报',
     render: 1,
     now,
     failure: '所有者通道没有响应',
-    judgment: { send: false, reason: '要发给外部群', dryRun: true, at: now },
   });
   assert.deepEqual((card as any).body.elements, [
     heading('发到 示例小组'),
@@ -578,65 +577,6 @@ test('the card that a moved draft leaves in the thread shows nothing of what the
     plain('已移到私聊'),
   ]);
   const json = JSON.stringify(card);
-  for (const shown of ['方案见', '截图.png', '季度报告.pdf', 'docx/abc', '要发给外部群', '所有者通道没有响应'])
+  for (const shown of ['方案见', '截图.png', '季度报告.pdf', 'docx/abc', '所有者通道没有响应'])
     assert.equal(json.includes(shown), false, shown);
-});
-
-// ---- the cards of the judgment
-
-const judgedText = '这类通知所有者一直原样发出';
-const sentDraft = delivery(
-  'draft-direct',
-  { chatId: 'c', chatName: 'Review 群', chatType: 'group' },
-  { text: '请看一下', mentions: [] },
-  { state: 'delivered', receipt: { messageId: 'm', at: today, owner: '所有者' } },
-);
-const direct = { send: true, reason: judgedText, dryRun: false, at: today };
-const lines = (card: object) => JSON.stringify(card);
-
-test('the record card of a draft that the judgment sent shows what went out, to whom, why, and offers the correction', () => {
-  const card = lines(draftCard(sentDraft, 'direct', { topic: '整理周报', render: 3, now, judgment: direct }));
-  for (const line of [
-    '话题：整理周报',
-    '请看一下',
-    '已直接发给 Review 群 · 12:45',
-    `助手：${judgedText}`,
-    '这条该先问我',
-  ])
-    assert.ok(card.includes(line), line);
-  assert.match(card, /"draft":"correct","deliveryId":"draft-direct","render":3/);
-  assert.doesNotMatch(card, /"draft":"send"|"draft":"drop"/);
-});
-test('the record card after the correction keeps its text, says it was noted and has no button', () => {
-  const card = lines(draftCard(sentDraft, 'corrected', { topic: '整理周报', render: 4, now, judgment: direct }));
-  assert.ok(card.includes('已记下：这条该先问你'));
-  assert.ok(card.includes('请看一下'));
-  assert.doesNotMatch(card, /这条该先问我|"draft"|"tag":"button"/);
-});
-test('a confirm card says what the judgment was: the reason when it said to ask, both words for a dry run, nothing for a send or a timeout', () => {
-  const show = (judgment?: { send: boolean; reason: string; dryRun: boolean; at: number }) =>
-    lines(draftCard(privateDraft, 'pending', { topic: '整理周报', render: 1, now, ...(judgment && { judgment }) }));
-  assert.ok(show({ send: false, reason: '所有者常改', dryRun: false, at: today }).includes('助手：所有者常改'));
-  assert.ok(
-    show({ send: true, reason: '通知', dryRun: true, at: today }).includes('助手判断（试运行）：可以直接发 · 通知'),
-  );
-  assert.ok(
-    show({ send: false, reason: '没先例', dryRun: true, at: today }).includes('助手判断（试运行）：要问你 · 没先例'),
-  );
-  assert.equal(show(direct).includes('助手'), false);
-  assert.equal(show().includes('助手'), false);
-});
-test('a long reason is cut so that the card still fits, and the worst case that Messages measures is that long', () => {
-  const long = '理由'.repeat(500);
-  const card = lines(
-    draftCard(privateDraft, 'pending', {
-      topic: '整理周报',
-      render: 1,
-      now,
-      judgment: { ...direct, send: false, reason: long },
-    }),
-  );
-  assert.ok(card.length < long.length * 2);
-  assert.ok(card.includes('…'));
-  assert.equal(reasonLimit < 500, true);
 });

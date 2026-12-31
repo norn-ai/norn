@@ -4,7 +4,6 @@ import type { ButtonValue } from './request-cards.ts';
 import type { Mention, OwnerChat } from '../capabilities/owner-channel.ts';
 import type { OwnerMessage, Sent, DocGrant } from '../capabilities/owner-channel.ts';
 import type { Delivery } from '../tasks/task-types.ts';
-import type { Judgment } from '../messages/draft-judgments.ts';
 // Feishu cards (JSON 2.0) of the owner's channel in the thread of a topic (see Messages), which the bot posts without a header like the other
 // status cards of Bridge (see message-cards.ts): the card of a message that the agent brought in, and the card of a message that it drafted
 // to send as the owner. They name people and chats by their names only, never 他 or 她. A time shows as HH:mm on the day of now, else as
@@ -192,20 +191,8 @@ export function sourceCard(m: OwnerMessage, now: number): object {
 }
 // How the card of a draft shows it: as its delivery's state has it (pending while awaiting or failed, sent, dropped when the owner did not send
 // it, withdrawn when the agent took it back), or editing while the owner changes its text, or moved when the card was posted again in the owner's direct chat, which leaves this one with nothing but where the draft went.
-// direct and corrected are the record of a draft that the judgment sent (see Judgment): what went out, to whom, and the judge's reason, with the button 这条该先问我 on direct, which corrected replaces with a note that the click was recorded.
 // Every view names the topic of the draft (topic, its title) under the heading, since a card in the direct chat is not in the topic's thread.
-export type DraftView = 'pending' | 'sent' | 'dropped' | 'withdrawn' | 'editing' | 'moved' | 'direct' | 'corrected';
-// How many characters of the reason of a judgment a card shows; the card that Messages measures before it takes a draft has the longest.
-export const reasonLimit = 200;
-// The line that a confirm card has for the judgment of its draft, if any, and the web page too: the judge's reason when it said to ask, and
-// both the verdict and the reason of a dry run, which the owner is shown to decide whether to switch the judgment on. A judgment that sent
-// the draft, and a draft that nobody judged in time, have none.
-export function judgmentLine(j?: Judgment) {
-  if (!j) return;
-  const reason = clip(j.reason, reasonLimit);
-  if (j.dryRun) return `助手判断（试运行）：${j.send ? '可以直接发' : '要问你'} · ${reason}`;
-  if (!j.send) return `助手：${reason}`;
-}
+export type DraftView = 'pending' | 'sent' | 'dropped' | 'withdrawn' | 'editing' | 'moved';
 // How a draft will go out, as far as that shows before it does: by Feishu's own API as account, when Feishu will name app as the sender beside
 // it, or for the reason notOfficial by the owner channel, when the owner has to know (see Routes.expected).
 export type Outlook = { sentBy?: { app: string; account: string }; notOfficial?: string };
@@ -257,7 +244,6 @@ export function draftCard(
     prefix = false,
     sentBy,
     notOfficial,
-    judgment,
     onWeb = false,
   }: {
     topic: string;
@@ -270,7 +256,6 @@ export function draftCard(
     editable?: boolean;
     ended?: string;
     prefix?: boolean;
-    judgment?: Judgment;
     onWeb?: boolean;
   } & Outlook,
 ): object {
@@ -322,35 +307,15 @@ export function draftCard(
       update_multi: true,
     });
   }
-  if (view === 'direct' || view === 'corrected') {
-    const receipt = d.receipt as Receipt;
-    const record: object[] = [
-      heading(title),
-      topicLine,
-      ...other,
-      ...(mention ? [grey(mention)] : []),
-      quote(outgoingText(text, Boolean(receipt.prefixed))),
-      ...carried(body),
-      plain(`已直接发给 ${to.chatName} · ${wallTime(receipt.at, now)}`),
-      plain(`助手：${clip(judgment?.reason ?? '', reasonLimit)}`),
-    ];
-    if (body.docAccess) record.push(plain(opened(body.docAccess, receipt)));
-    if (view === 'direct')
-      record.push(buttonRow([click('这条该先问我', 'default', { draft: 'correct', deliveryId, render })]));
-    else record.push(plain('已记下：这条该先问你'));
-    return untitled(title, record, { update_multi: true });
-  }
   // The card left in a thread once the draft moved to the owner's direct chat says only that: the people of the chat of the thread must not
-  // read what the owner is asked to send, so it has neither the text nor what it carries, the judgment or the failure.
+  // read what the owner is asked to send, so it has neither the text nor what it carries or the failure.
   if (view === 'moved')
     return untitled(title, [heading(title), topicLine, plain('已移到私聊')], { update_multi: true });
-  const verdict = judgmentLine(judgment);
   const elements: object[] = [
     heading(title),
     topicLine,
     grey(about),
     ...other,
-    ...(verdict ? [plain(verdict)] : []),
     ...failed,
     quote(outgoingText(text, view === 'sent' ? Boolean((d.receipt as Receipt).prefixed) : prefix)),
     ...carried(body),

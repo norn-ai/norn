@@ -20,7 +20,7 @@ Agent 在白天意外退出时，会话不结束：会话变成 `suspended`，�
 
 ## 回复发在哪里
 
-常驻 Agent 不开飞书话题。它的回复、COT、审批卡片、提示，`norn message` 的来源卡片和任务结束的提示，以及 `norn schedule` 的确认卡片，都发在私聊的主消息流里（都经 `Topics.post`）。由通知起的会话没有私聊里的根消息，往根消息的线程里回复会被飞书拒绝。草稿的确认卡片和助手判断后直接发出的记录卡片不经 `Topics.post`，和别的话题一样发在应用的所有者单聊的顶层（见 [话题](topics.md) 的「所有者的单聊」）。见 [以所有者身份发消息](messages.md)、[自动化任务](automation.md)。
+常驻 Agent 不开飞书话题。它的回复、COT、审批卡片、提示，`norn message` 的来源卡片和任务结束的提示，以及 `norn schedule` 的确认卡片，都发在私聊的主消息流里（都经 `Topics.post`）。由通知起的会话没有私聊里的根消息，往根消息的线程里回复会被飞书拒绝。草稿的确认卡片不经 `Topics.post`，和别的话题一样发在应用的所有者单聊的顶层（见 [话题](topics.md) 的「所有者的单聊」）。见 [以所有者身份发消息](messages.md)、[自动化任务](automation.md)。
 
 这些消息引用这一轮所回答的所有者消息：有进行中的 COT 时是 COT 下的那条，没有时是这一轮回答的那条（`resident.replyTo`）。一轮回答的是它开始时认领的输入里第一条不是命令的所有者消息：所有者发的 `/compact` 这类命令不开新的一轮时，要等机器的安静计时结算，这期间所有者又发了一条消息，开始的那一轮会把命令和这条消息一起认领（见 [会话层](sessions.md) 的「输入和结果」），这一轮回答的是这条消息，不是命令。不是由所有者消息开始的一轮（例如 Bridge 交给它的开头、通知、它问过的话题的回复）没有 COT，回复作为普通消息发出，Bridge 交给它的内容也不在私聊里提示。哪些回复发到私聊和工作话题一样：每一轮只发最终回复，中途说的话进这一轮的 COT，没有 COT 的一轮只记在任务的输出里；这一轮停下而没有说哪段是最终回复时，最后说的那段照常发出（见 [话题](topics.md) 的「回复转发」）。COT 在私聊主消息流里，规则不因此不同。所有者的消息并进这样的一轮时，这一轮从此回答这条消息：回复引用它，COT 开在它下面，和由它开始的一轮一样。这包括 Agent 正在做这一轮时发来的消息，也包括在这一轮开始之前发来、等着并进来的消息，例如会话还没开好时发来的第一条消息，它会并进开头那一轮（`ResidentSessions.sent` 记下这条在等的消息，只在内存里；控制面在这之间重启的话，这一轮的回复作为普通消息发出）。所有者的消息没有开始处理时，私聊里的提示引用的是这条消息本身。
 
@@ -36,7 +36,7 @@ Bridge 记下常驻话题发出的消息 ID（最近 500 条，`resident.posted`
 - Agent 起草的消息的结果（见 [以所有者身份发消息](messages.md)）。
 - 受信任的自动化程序留下的通知（`POST /api/resident/notice`，见下面「给常驻 Agent 留通知」）。
 
-这些东西和所有者的消息一样马上交，不打断 Agent 正在做的事。2026-12-22 之前，除所有者的消息外，这些东西都等 Agent 空闲再交；那天一个 Agent 在后台任务的通知之间一直没有停下来，交给它的东西等了半个多小时，所有者因此定了每条输入都马上交（见 [会话层](sessions.md) 的「输入和结果」）。同一个 ID 的东西只收一次：摘要用调用方给的键，通知用通知的键，草稿的结果用交付的 ID，会话层认出重复的就不再交，所以飞书把同一条消息投递两次、接口被重试都不会交两遍。
+这些东西和所有者的消息一样马上交，不打断 Agent 正在做的事。2026-12-22 之前，除所有者的消息外，这些东西都等 Agent 空闲再交；那天一个 Agent 在后台任务的通知之间一直没有停下来，交给它的东西等了半个多小时，所有者因此定了每条输入都马上交（见 [会话层](sessions.md) 的「输入和结果」）。同一个 ID 的东西只收一次：摘要用调用方给的键，通知用通知的键，草稿的结果用结果类型和交付 ID，会话层认出重复的就不再交，所以飞书把同一条消息投递两次、接口被重试都不会交两遍。
 
 以前的限制都没有了：等着的通知和摘要最多 20 条、再多就丢掉最早的，和「只有通知和摘要时不唤起会话、04:00 过了以后只留给下一个会话」。现在东西一直排在会话的收件箱里，再多也不丢；有通知来而会话没开着时，会开会话。
 
@@ -166,7 +166,7 @@ Agent 没有开始处理一条所有者的消息，或者交给它的时候出�
 
 `ResidentSessions` 起会话（`#start`）：`residentConfig` 检查配置，项目有仓库时在能力层的工作目录记录里记下一个随机分支名（见 [话题](topics.md) 的「分支」），经能力层的 `AgentSpecs.agentSpec` 准备工作目录（工作目录 ID 是话题的 ID）（这几步是 `#prepare`），再经 `Lifecycle.openSession` 打开会话：第一个会话以话题的 ID 为会话 ID，带 `startRetryAfter`（10 分钟），不设 `idleExitAfter`。开好之后，话题还要这个会话（没有结束、私聊还开着常驻 Agent、配置没在启动时变过）才记下它、读会话的事件（见 [话题](topics.md) 的「话题和会话」），交开头、`carry` 和 `pending`；不要了就关掉它。
 
-话题往聊天里发的东西都经 `Topics.post`（`Messages` 发在话题里的来源卡片、草稿记录和任务提示也是）：工作话题回复到话题里（`Platforms.reply`），常驻会话发到主消息流，引用 `resident.replyTo` 或 COT 的那条消息（`Platforms.quote`），没有时是普通消息（`Platforms.send`），并记下消息 ID；回复的 thread sink、提示、审批卡片都调用它。
+话题往聊天里发的东西都经 `Topics.post`（`Messages` 发在话题里的来源卡片和任务提示也是）：工作话题回复到话题里（`Platforms.reply`），常驻会话发到主消息流，引用 `resident.replyTo` 或 COT 的那条消息（`Platforms.quote`），没有时是普通消息（`Platforms.send`），并记下消息 ID；回复的 thread sink、提示、审批卡片都调用它。
 
 每日换新由 `ResidentSessions.tick` 里的 `#renewIfDue` 做，读话题记录都在话题的队列里：到 `renewAt` 时由 `#renewDaily` 先 `#configure`（按现在的配置准备启动参数、`Sessions.configure`），再 `#askHandoff` 调用 `Sessions.renew`（带 `handoff`），会话收下后记下交接的输入 ID 和请求的时间；话题读到这个 ID 的 `turn.started` 时标记交接，`renewed` 事件到时（`ResidentSessions.renewed`）记下下一个 04:00、清掉这些标记并交开头。过了 `handoffDeadline` 还没换成，交接还排着或者正在这一轮里时，`#giveUpHandoff` 再调用一次 `Sessions.renew`（不带 `handoff`）。控制面重启后，`ResidentSessions.start` 在 `Lifecycle.settleOpen` 之前，在话题的队列里由 `#recordWaitingHandoff` 用 `#waitingHandoff`（`Sessions.get` 的 `queued`、`current` 里以 `renew:` 开头的输入）找出会话收下了、话题还没记下的交接并记下。换配置和项目由 `#reconfigure` 做，用的是同样的 `#configure` 和 `#askHandoff`。常驻会话不会像普通话题那样被下一条消息重新开始（`Lifecycle.restarts` 为假）：会话结束后下一条消息建一个新话题。
 

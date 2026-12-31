@@ -3,24 +3,18 @@ import test from 'node:test';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Messages } from './messages.ts';
-import { Judgments } from './draft-judgments.ts';
 import { Outbox } from './outbox.ts';
 import type { Call } from '../machines/operations.ts';
-import type { Binding } from '../feishu/contracts.ts';
 import type { Topic } from '../topics/contracts.ts';
-import type { NormalizedMessage } from '@larksuite/channel';
 import {
-  allowed,
   assert,
   commandsOf,
   cotLog,
   loose,
-  noJudgments,
   promptsTo,
   readyTopic,
   refOf,
   residentFixture,
-  route,
   taskView,
   type TopicFixture,
   noLogins,
@@ -51,7 +45,6 @@ test('what the agent attaches and drafts through norn message lands in the same 
       channel: () => 'fake-chat',
       channelOps: ownerChannel(call),
       send: async () => 'om_unused',
-      judgments: noJudgments,
       updateCard: f.deps.updateCard,
       outbox: new Outbox(path.join(f.store.dir, 'outbox')),
       agentPrefix: () => false,
@@ -67,80 +60,8 @@ test('what the agent attaches and drafts through norn message lands in the same 
     f.close();
   }
 });
-test('the record of a draft that the judgment sent from a group topic goes to the owner direct chat, not the thread, and a reply to it there, bound or not, goes to that topic', async () => {
-  const f = await readyTopic();
-  try {
-    const chat = { chatId: 'oc_prod', chatName: '产品讨论', chatType: 'group' };
-    const messages = new Messages(f.store.messages, {
-      tasks: f.tasks,
-      topics: f.topics,
-      app: f.deps.app,
-      owner: () => f.m,
-      channel: () => 'fake-chat',
-      channelOps: ownerChannel(loose<Call>(async (_m, method) => (method === 'ownerChat' ? chat : {}))),
-      send: f.deps.send,
-      judgments: new Judgments(':memory:'),
-      judge: { timeoutMs: 60000 },
-      updateCard: f.deps.updateCard,
-      outbox: new Outbox(path.join(f.store.dir, 'outbox')),
-      agentPrefix: () => false,
-      routes: noLogins.routes,
-    });
-    const commands = commandsOf(f, [messages]);
-    // The agent of the topic drafts text, the judgment sends it, and the message id of the record card is returned.
-    const sendDirectly = async (text: string) => {
-      const answer = await commands.run(f.m, 'messages', 'send', { agent: 'a1', chatId: 'oc_prod', text });
-      const id = (answer as { delivery: { id: string } }).delivery.id;
-      await messages.judge(id, { send: true, reason: '这类通知所有者一直原样发出', dryRun: false });
-      for (let i = 0; i < 4; i++) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        await f.tasks.settled();
-      }
-      return f.store.messages.cards.primary(f.t.id, id)!;
-    };
-    const reply = (messageId: string, card: string, content: string, chatId = 'oc_owner') =>
-      ({
-        senderType: 'user',
-        senderId: 'ou_user',
-        chatId,
-        chatType: 'p2p',
-        rawContentType: 'text',
-        messageId,
-        rootId: card,
-        replyToMessageId: card,
-        content,
-      }) as NormalizedMessage;
-    const inThread = () => JSON.stringify(f.replies);
-
-    // The app has no binding of a direct chat: the record goes to its owner by open_id.
-    const unboundCard = await sendDirectly('周报已更新');
-    assert.deepEqual(
-      f.posted.map(([appId, chatId]) => [appId, chatId]),
-      [['a', 'ou_user']],
-    );
-    assert.ok(JSON.stringify(f.posted[0][2]).includes('已直接发给 产品讨论'));
-    assert.equal(inThread().includes('周报已更新'), false);
-    assert.equal(inThread().includes('已直接发给'), false);
-    assert.equal(f.topics.handleUnbound(allowed, reply('om_2', unboundCard, '这条以后先问我')), true);
-    await f.settle();
-    assert.ok(f.t.messageIds.includes('om_2'));
-
-    // With a bound direct chat of the app, the record goes there, and a reply in it goes to the topic rather than opening one.
-    const dm: Binding = { ...route, id: 'dm', chatId: 'oc_dm', chatType: 'p2p' };
-    f.store.data.bindings.push(dm);
-    const boundCard = await sendDirectly('周报已发出');
-    assert.deepEqual(f.posted.at(-1)!.slice(0, 2), ['a', 'oc_dm']);
-    assert.equal(inThread().includes('周报已发出'), false);
-    await f.topics.handle(allowed, dm, reply('om_3', boundCard, '这条也该先问我', 'oc_dm'));
-    await f.settle();
-    assert.equal(f.store.data.topics.length, 1);
-    assert.ok(f.t.messageIds.includes('om_3'));
-  } finally {
-    f.close();
-  }
-});
-// Messages as the composition root makes them with the judgment on, over the topics of fixture f.
-function judgingMessages(f: TopicFixture) {
+// Messages as the composition root makes them, over the topics of fixture f.
+function messagesFor(f: TopicFixture) {
   return new Messages(f.store.messages, {
     tasks: f.tasks,
     topics: f.topics,
@@ -149,8 +70,6 @@ function judgingMessages(f: TopicFixture) {
     channel: () => 'fake-chat',
     channelOps: ownerChannel(loose<Call>(async () => ({}))),
     send: async () => 'om_unused',
-    judgments: noJudgments,
-    judge: { timeoutMs: 60000 },
     updateCard: f.deps.updateCard,
     outbox: new Outbox(path.join(f.store.dir, 'outbox')),
     agentPrefix: () => false,
@@ -197,7 +116,7 @@ test('draft results reach both a normal topic and a resident session without dig
     const [topic, ref] = await freeTopic(work, '起草一条回复');
     work.replies.length = 0;
     work.api.length = 0;
-    await judgingMessages(work).tell(topic.id, deliveryOf('del-work-1'), 'confirmed');
+    await messagesFor(work).tell(topic.id, deliveryOf('del-work-1'), 'confirmed');
     await work.commit();
     const prompt = promptsTo(work, ref).at(-1)!;
     assert.equal(prompt, told('所有者确认后发出了'));
@@ -212,10 +131,10 @@ test('draft results reach both a normal topic and a resident session without dig
   const resident = residentFixture();
   try {
     const [session, ref] = await freeTopic(resident, '起草一条回复');
-    await judgingMessages(resident).tell(session.id, deliveryOf('del-resident-1'), 'judge');
+    await messagesFor(resident).tell(session.id, deliveryOf('del-resident-1'), 'edited');
     await resident.commit();
     const prompt = promptsTo(resident, ref).at(-1)!;
-    assert.equal(prompt, told('助手判断后直接发出了'));
+    assert.equal(prompt, told('所有者改过后发出了'));
     assert.ok(!prompt.includes('以下是助手整理的飞书消息摘要'));
   } finally {
     resident.close();
@@ -228,7 +147,7 @@ test('draft results still reach an open topic after its task ended, dedupe after
     const taskId = work.topics.task(topic);
     work.tasks.end(taskId, 'achieved', '已完成');
     assert.equal(work.tasks.get(taskId).state, 'achieved');
-    const messages = judgingMessages(work);
+    const messages = messagesFor(work);
     const delivery = deliveryOf('del-ended-1');
     await messages.tell(topic.id, delivery, 'confirmed');
     await work.commit();
@@ -252,7 +171,7 @@ test('a topic whose session closed is not started again for a draft result', asy
   const work = residentFixture({});
   try {
     const [topic] = await freeTopic(work, '起草一条回复');
-    const messages = judgingMessages(work);
+    const messages = messagesFor(work);
     await work.sessions.close(topic.session!);
     await work.settle();
     assert.equal(topic.state, 'closed');
@@ -272,7 +191,7 @@ test('draft results and other things for a busy agent each reach it at once, in 
   const work = residentFixture({});
   try {
     const [topic, ref] = await freeTopic(work, '跟进需求');
-    const messages = judgingMessages(work);
+    const messages = messagesFor(work);
     await startTurn(work, ref);
     const before = promptsTo(work, ref).length;
     // A draft result, two digests and another draft result come while the agent works, then twelve more draft results, more than the

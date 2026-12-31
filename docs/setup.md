@@ -92,8 +92,6 @@ npm start
 | `BIND` | `0.0.0.0` | 监听地址 |
 | `BRIDGE_HOSTS` | 空 | 允许访问的额外域名或 IP，逗号分隔，不含端口 |
 | `BRIDGE_STATE` | `state` | 状态目录 |
-| `BRIDGE_DRAFT_JUDGE` | `off` | 以所有者名义起草的消息是否先交给助手判断（见 [以所有者身份发消息](messages.md)的「助手判断」）：`on` 或 `off`，其他值 Bridge 不会启动 |
-| `BRIDGE_DRAFT_JUDGE_TIMEOUT_S` | `300` | 判断没有到达时，草稿等多少秒后交给所有者确认；正整数，只在 `BRIDGE_DRAFT_JUDGE=on` 时看 |
 | `BRIDGE_URL` | 空 | 管理台对外地址，例如 `http://host:8080`，生成客户端配置时作为控制面地址，也是「收到外部事件时」触发的自动化任务的接收地址的开头（`<BRIDGE_URL>/hooks/<任务 ID>`）。只能是 http(s) 地址，不带路径、查询参数和 `#`，末尾的 `/` 会去掉；格式不对时 Bridge 不会启动 |
 | `BRIDGE_RELEASE_REPO` | `norn-ai/norn` | 更新时从哪个 GitHub 仓库的 release 取发布版（见 [发布和更新](releases.md)），给 fork 用 |
 | `BRIDGE_GITHUB_URL` | `https://github.com` | GitHub 的地址，更新时从这里的 release 页面和下载地址取发布版，给测试和 GitHub Enterprise 用 |

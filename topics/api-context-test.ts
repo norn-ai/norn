@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Tasks } from '../tasks/task-core.ts';
-import { Judgments } from '../messages/draft-judgments.ts';
 import { ApiDigests } from './api-digests.ts';
 import { agentNameOf } from './agent-name.ts';
 import {
@@ -15,7 +14,6 @@ import {
   channel,
   freePort,
   type Json,
-  noJudgments,
   readyTopic,
   route,
   routeConfig,
@@ -53,8 +51,7 @@ async function contextFixture() {
   t3.title = '接管 · review';
   t3.adopted = { kind: 'claude' };
   f.store.links.forgetTopic(t3.id);
-  const digests = (judgments = noJudgments, own = tasks) =>
-    new ApiDigests(f.store.topics, { topics: f.topics, tasks: own, judgments, channel });
+  const digests = (own = tasks) => new ApiDigests(f.store.topics, { topics: f.topics, tasks: own, channel });
   f.rt.requests['a2'] = [bash];
   f.rt.stream('a2').open(bash.id as number);
   await f.commit();
@@ -135,7 +132,7 @@ test('the context of the live topics: title, goal, chat, the machine and pane of
       to: { chatId: '7001', chatName: '火山发文平台映射', chatType: 'group', replyTo: '7301', thread: true },
     });
     const before = tasks.list().length,
-      { topics } = await f.digests(noJudgments, tasks).context(),
+      { topics } = await f.digests(tasks).context(),
       at = f.at;
     assert.deepEqual(topics, [
       {
@@ -171,7 +168,6 @@ test('the context of the live topics: title, goal, chat, the machine and pane of
             at: at(7),
             text: '@赵六 改好了',
             sent: { messageId: '7302', threadRoot: '7300' },
-            sentBy: 'owner',
           },
         ],
       },
@@ -209,7 +205,6 @@ test('a live topic whose agent was closed for sitting idle is in the context as 
     const digests = new ApiDigests(f.store.topics, {
       topics: f.topics,
       tasks: f.tasks,
-      judgments: noJudgments,
       channel,
     });
     const runningOf = async () => (await digests.context()).topics.map((topic) => [topic.id, topic.running]);
@@ -222,28 +217,6 @@ test('a live topic whose agent was closed for sitting idle is in the context as 
   }
 });
 
-test('the context says whether a draft that went out was sent by the judgment or by the owner', async () => {
-  const f = await contextFixture();
-  try {
-    const { taskLog: tasks, task } = f,
-      judgments = new Judgments(':memory:'),
-      to = { chatId: '7001', chatName: '群', chatType: 'group' };
-    const send = async (text: string) => {
-      const d = await tasks.deliver(tasks.addOutput(task.id, { text, mentions: [] }).id, { sink: 'as-owner', to });
-      judgments.hold(d.id, task.id, 1);
-      return d;
-    };
-    const byJudge = await send('判断发的');
-    judgments.judge(byJudge.id, { send: true, reason: '通知', dryRun: false, at: 2 }, 'sent');
-    const byOwner = await send('所有者点的');
-    judgments.judge(byOwner.id, { send: false, reason: '要问', dryRun: false, at: 2 }, 'asked');
-    const [c] = (await f.digests(judgments, tasks).context()).topics;
-    const sentBy = (text: string) => c.drafts.find((d) => d.text === text)?.sentBy;
-    assert.deepEqual([sentBy('判断发的'), sentBy('所有者点的')], ['judge', 'owner']);
-  } finally {
-    f.close();
-  }
-});
 test('the context keeps the latest 10 sources and 10 drafts of a topic, each text cut to what routing needs; a draft not sent has no ids, and a draft with images names their messages too', async () => {
   const f = await contextFixture();
   try {
@@ -294,7 +267,7 @@ test('the context keeps the latest 10 sources and 10 drafts of a topic, each tex
     );
     await slow.decide(sent.id, true);
     f.store.links.link(f.store.data.topics[0].id, s.id);
-    let [c] = (await f.digests(noJudgments, slow).context()).topics;
+    let [c] = (await f.digests(slow).context()).topics;
     assert.deepEqual(
       c.drafts.map((d) => [d.text, d.state, d.sent]),
       [
@@ -304,7 +277,7 @@ test('the context keeps the latest 10 sources and 10 drafts of a topic, each tex
     );
     assert.equal(awaiting.state, 'awaiting');
     f.store.links.link(f.store.data.topics[0].id, task.id);
-    [c] = (await f.digests(noJudgments, tasks).context()).topics;
+    [c] = (await f.digests(tasks).context()).topics;
     assert.equal('exchanges' in c, false, 'the conversation is read from the agent, not from Bridge');
     assert.deepEqual(
       c.sources.map((x) => x.messageId),
@@ -320,7 +293,7 @@ test('one live topic is read with a longer stretch than the list shows: the late
   const f = await contextFixture();
   try {
     await longConversation(f, 12);
-    const digests = f.digests(noJudgments, f.taskLog),
+    const digests = f.digests(f.taskLog),
       answer: Answer = await digests.topic(f.t1.id);
     assert.equal(answer.status, 200);
     const topic = answer.body.topic;
@@ -345,7 +318,7 @@ test('one topic of more than 20 sources and drafts shows the latest 20 of each',
   const f = await contextFixture();
   try {
     await longConversation(f, 23);
-    const { body }: Answer = await f.digests(noJudgments, f.taskLog).topic(f.t1.id),
+    const { body }: Answer = await f.digests(f.taskLog).topic(f.t1.id),
       { topic } = body;
     assert.deepEqual(
       [topic.sources.length, topic.sources[0].messageId, topic.drafts.length, topic.drafts[0].text],
@@ -358,7 +331,7 @@ test('one topic of more than 20 sources and drafts shows the latest 20 of each',
 test('reading one topic refuses what is not a live topic: 404 unknown_topic, 409 topic_not_live for one that ended, 400 invalid_request without an id; a topic without a task is read without making one', async () => {
   const f = await contextFixture();
   try {
-    const digests = f.digests(noJudgments, f.taskLog),
+    const digests = f.digests(f.taskLog),
       before = f.taskLog.list().length;
     assert.deepEqual(await digests.topic('gone'), {
       status: 404,

@@ -15,7 +15,6 @@ import { AgentRefs } from '../tasks/agent-refs.ts';
 import { TaskRefs, taskRefsState } from '../tasks/task-refs.ts';
 import { TopicViews } from '../topics/topic-views.ts';
 import { Messages } from '../messages/messages.ts';
-import { Judgments } from '../messages/draft-judgments.ts';
 import { Outbox } from '../messages/outbox.ts';
 import { AgentKnowledge } from '../knowledge/agent-knowledge.ts';
 import { KnowledgeStore } from '../knowledge/knowledge.ts';
@@ -112,7 +111,6 @@ async function world() {
     outbox: new Outbox(path.join(f.dir, 'outbox')),
     agentPrefix: () => false,
     routes: noLogins.routes,
-    judgments: new Judgments(':memory:'),
   });
   const agentHistory = new AgentHistory(f.store.tasks, {
     topics: f.topics,

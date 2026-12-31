@@ -19,7 +19,7 @@ export type ButtonValue = {
   adopt?: boolean;
   schedule?: 'confirm' | 'cancel';
   proposal?: string;
-  draft?: 'send' | 'edit' | 'drop' | 'cancel' | 'correct';
+  draft?: 'send' | 'edit' | 'drop' | 'cancel';
   deliveryId?: string;
   version?: string;
 };

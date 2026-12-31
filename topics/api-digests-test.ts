@@ -8,7 +8,6 @@ import {
   channel,
   coded,
   cotLog,
-  noJudgments,
   promptsTo,
   readyTopic,
   residentFixture,
@@ -31,7 +30,7 @@ async function endTurnWithoutReply(f: { endTurn: (ref: string) => void; commit: 
 // f.answered() takes the request away.
 async function digestFixture(options?: TopicOptions) {
   const f = await readyTopic(options);
-  const digests = new ApiDigests(f.store.topics, { topics: f.topics, tasks: f.tasks, judgments: noJudgments, channel });
+  const digests = new ApiDigests(f.store.topics, { topics: f.topics, tasks: f.tasks, channel });
   await endTurnWithoutReply(f, 'a1');
   f.rt.calls.length = 0;
   f.replies.length = 0;
@@ -186,7 +185,7 @@ test('a repeated key changes nothing, while the digest waits, once it was given 
       body: { topicId: f.t.id, key: 'route:7', created: false, pending: 1 },
     });
     const { store, topics } = await f.restart();
-    const restarted = new ApiDigests(store.topics, { topics, tasks: f.tasks, judgments: noJudgments, channel });
+    const restarted = new ApiDigests(store.topics, { topics, tasks: f.tasks, channel });
     assert.deepEqual(await restarted.answer({ topicId: f.t.id, key: 'route:7', text: '第三次' }), {
       status: 200,
       body: { topicId: f.t.id, key: 'route:7', created: false, pending: 1 },
@@ -363,7 +362,6 @@ test('a digest that Bridge gave a session just before it stopped is taken back o
     const digests = new ApiDigests(f.store.topics, {
       topics: f.topics,
       tasks: f.tasks,
-      judgments: noJudgments,
       channel,
     });
     await digests.accessChanged(binding);
@@ -474,7 +472,6 @@ test('a digest for a session of the resident agent reaches the resident even whe
     const digests = new ApiDigests(f.store.topics, {
       topics: f.topics,
       tasks: f.tasks,
-      judgments: noJudgments,
       channel,
     });
     const answer = await digests.answer({ topicId: t.id, key: 'k1', text: '群里有人问周报' });

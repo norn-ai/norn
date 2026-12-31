@@ -5,10 +5,8 @@ import {
   sourceCard,
   draftCard,
   draftNotes,
-  judgmentLine,
   linksIn,
   oversized,
-  reasonLimit,
   channelOf,
   personToMention,
 } from '../feishu/outbound-cards.ts';
@@ -19,11 +17,9 @@ import { clip } from '../feishu/request-cards.ts';
 import type { TopicRoute } from '../topics/task-routing.ts';
 import type { Store } from './storage.ts';
 import type { ChannelOperations } from '../capabilities/owner-channel.ts';
-import type { Judgments, DraftRow } from './draft-judgments.ts';
 import type { App } from '../feishu/contracts.ts';
 import type { Machine } from '../capabilities/contracts.ts';
 import type { Mention } from '../capabilities/owner-channel.ts';
-import type { Topic } from '../topics/contracts.ts';
 import type { Topics } from '../topics/topics.ts';
 import type { Caller, Commands } from '../capabilities/commands.ts';
 import type { Platforms } from '../feishu/platform.ts';
@@ -74,10 +70,6 @@ export const sinkName = 'as-owner';
 const webNote = 'on the web page';
 // The note of the end of a draft whose confirm card Feishu refused, which its agent hears of as it drafts (see Messages.draft).
 const cardRefusedNote = 'card refused';
-// Where a draft goes, as the target of its delivery keeps it for the sink: the address of the message, and judging when the draft waits for
-// the judgment before it waits for the owner, as decided once while the agent drafted it (see Messages.held), which a record of the draft
-// that is seen again after a restart goes by.
-type DraftAddress = Address & { judging?: true };
 // A request of norn message as the client of the agent's machine passes it on: the agent's reference, whatever the op; attach and
 // reply name a message by its id in the owner channel (messageId; that of reply is an input of the topic's task), send a chat (chatId), and reply and send
 // carry the text, with @<name> in it for each of mentions, the images and files that go out after it (attachments, their bytes as base64) and
@@ -96,9 +88,9 @@ export type MessageRequest = {
 // delivery whose card it posted or that it withdrew.
 export type Answers = {
   attach: { input: Input & { body: OwnerMessage } };
-  reply: { delivery: Delivery; judging?: true };
-  send: { delivery: Delivery; judging?: true };
-  withdraw: { delivery: Delivery; judging?: undefined };
+  reply: { delivery: Delivery };
+  send: { delivery: Delivery };
+  withdraw: { delivery: Delivery };
 };
 export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers[K] } };
 // tasks is the task core, whose sink as-owner is that of ownerSink; topics are those of the bindings (see topics.ts); app(id) returns an app or
@@ -111,9 +103,7 @@ export type MessageOps = { [K in Op]: { request: MessageRequest; answer: Answers
 // switched now; and routes says which way a draft will go out.
 type Deps = {
   tasks: Tasks;
-  topics: Pick<Topics, 'callerId' | 'withTask' | 'actingMember' | 'postFor' | 'tellDraft'>;
-  judgments: Judgments;
-  judge?: { timeoutMs: number };
+  topics: Pick<Topics, 'callerId' | 'withTask' | 'postFor' | 'tellDraft'>;
   app: (id: string) => App;
   owner: () => Machine | null;
   channel: () => string | null;
@@ -125,8 +115,6 @@ type Deps = {
   routes: Pick<Routes, 'open' | 'expected' | 'unclear' | 'login'>;
   now?: () => number;
 };
-// An error with a code, which the route of the judgment answers with.
-const coded = (code: string, message: string) => Object.assign(Error(message), { code });
 const toast = (type: string, content: string) => ({ toast: { type, content } });
 // Why a draft is refused whose card Feishu would not take (see Messages.cardFits).
 const cardTooLong = '正文太长，确认卡片放不下，请缩短';
@@ -152,7 +140,7 @@ function forClient(answer: Answers[Op]): Answers[Op] {
   return { ...answer, delivery: { ...delivery, target: { ...delivery.target, to } as Delivery['target'] } };
 }
 // How a draft ended, or that its send did not succeed, as its agent is told (see Messages.tell).
-type DraftOutcome = 'judge' | 'confirmed' | 'edited' | 'dropped' | 'failed';
+type DraftOutcome = 'confirmed' | 'edited' | 'dropped' | 'failed';
 // What a drawing of the card of a draft shows besides the draft (see Messages.cardOf).
 type DrawOptions = { notBegun?: string; onWeb?: boolean };
 // The reasons with which the release before wrote down a send that got no answer as one that failed. They are what that release wrote, and
@@ -165,10 +153,8 @@ const draftText = (d: Delivery) => `发到「${(d.target as { to: Address }).to.
 // replace an open form, whose submission then finds the draft not sent.
 export class Messages {
   declare store: Store;
-  declare deps: Omit<Required<Deps>, 'judge'> & Pick<Deps, 'judge'>;
-  declare unposted: Set<string>;
-  declare sweeping: boolean;
-  declare posting: Set<string>;
+  declare deps: Required<Deps>;
+  readonly #moving = new Set<string>();
   declare renders: number;
   declare refused: Map<string, string>;
   declare editing: Set<string>;
@@ -179,9 +165,6 @@ export class Messages {
     this.renders = 0;
     this.refused = new Map();
     this.editing = new Set();
-    this.unposted = new Set();
-    this.sweeping = false;
-    this.posting = new Set();
     this.markUnanswered();
     deps.tasks.observe('thread-cards', (r) => this.view(r));
   }
@@ -227,9 +210,9 @@ export class Messages {
         case 'attach':
           return this.attach(task, request as MessageRequest, owner);
         case 'reply':
-          return this.reply(task, { ...t, id }, request as MessageRequest, owner);
+          return this.reply(task, t.title, request as MessageRequest, owner);
         case 'send':
-          return this.send(task, { ...t, id }, request as MessageRequest, owner);
+          return this.send(task, t.title, request as MessageRequest, owner);
         case 'withdraw':
           return this.withdraw(task, request as MessageRequest);
       }
@@ -253,13 +236,8 @@ export class Messages {
     await this.deps.tasks.settled();
     return { input };
   }
-  // Drafts a reply to input messageId of the task of topic t, in the chat of that message, and inside its thread when it is a reply in one.
-  async reply(
-    task: string,
-    t: Readonly<Pick<Topic, 'id' | 'title' | 'opener'>>,
-    request: MessageRequest,
-    owner: Machine,
-  ): Promise<Answers['reply']> {
+  // A reply goes to the chat of the source message, inside its thread when the source is itself a reply there.
+  async reply(task: string, title: string, request: MessageRequest, owner: Machine): Promise<Answers['reply']> {
     const messageId = this.id(request.messageId, '消息'),
       replied = { replyTo: messageId, ...this.channelNow() },
       source = this.quoted(task, replied);
@@ -275,10 +253,9 @@ export class Messages {
       ...(inThread && { thread: true }),
       ...(await this.addition(task, source, owner)),
     };
-    const judging = await this.held(t);
     const quoted = this.quoted(task, address);
-    const delivery = await this.draft(task, address, body, { topic: t.title, judging }, files, quoted);
-    return { delivery, ...(judging && { judging }) };
+    const delivery = await this.draft(task, address, body, title, files, quoted);
+    return { delivery };
   }
   // What source, the message that a reply of task answers, lacks of what sending the reply by Feishu's own API takes, for the address of the
   // draft: a message from before the owner logged in came without it, and so does one from an older channel. The message is read again for
@@ -311,12 +288,7 @@ export class Messages {
     }
   }
   // Drafts a message to chat chatId, which it reads through the owner's channel.
-  async send(
-    task: string,
-    t: Readonly<Pick<Topic, 'id' | 'title' | 'opener'>>,
-    request: MessageRequest,
-    owner: Machine,
-  ): Promise<Answers['send']> {
+  async send(task: string, title: string, request: MessageRequest, owner: Machine): Promise<Answers['send']> {
     const chatId = this.id(request.chatId, '聊天'),
       { files, ...body } = this.checked(request),
       channel = this.channelNow();
@@ -326,9 +298,8 @@ export class Messages {
     } catch (e) {
       throw Error(failure(owner, e));
     }
-    const judging = await this.held(t);
-    const delivery = await this.draft(task, { ...chat, ...channel }, body, { topic: t.title, judging }, files);
-    return { delivery, ...(judging && { judging }) };
+    const delivery = await this.draft(task, { ...chat, ...channel }, body, title, files);
+    return { delivery };
   }
   // Takes back draft draftId of the task while it waits for the owner, who did not change its text and is not doing it. Its card is redrawn
   // from the journal, which records the decision as withdrawn. A draft that was sent, is being sent, failed after the owner's 发送, or was not
@@ -377,27 +348,24 @@ export class Messages {
     const { bot, ...more } = to.addition;
     return { ...more, ...source, sender: { ...(bot !== undefined && { bot }), ...source.sender } };
   }
-  // Adds body as an output of task, with files as its attachments, and delivers it to as-owner at address, whose policy leaves it awaiting;
-  // its card, which shows the title of topic, is drawn from the journal: held for the judgment first when judging says so (see held). A card
-  // that would not fit is refused before anything is recorded, and so is a text of which nobody can tell for sure whom it mentions, when the
-  // draft would go out by Feishu's own API (see Routes.unclear). The bytes of files go into the outbox, and out again when no draft is made; a
-  // card that Feishu refuses rejects the delivery again (see view), which removes them.
+  // The task records the draft as an output awaiting approval. Its journal drives the confirmation card.
+  // Check the card size and official mentions before saving attachments. If the card cannot be posted,
+  // rejecting the delivery also removes the attachments (see view).
   async draft(
     task: string,
-    address: Address,
+    to: Address,
     body: Body,
-    { topic, judging }: { topic: string; judging: boolean },
+    title: string,
     files: { kind: Attachment['kind']; name: string; bytes: Buffer }[] = [],
     quoted?: OwnerMessage,
   ): Promise<Delivery> {
-    const to: DraftAddress = { ...address, ...(judging && { judging: true }) };
     const target = { sink: sinkName, to },
       sized = files.map((f) => ({ kind: f.kind, name: f.name, size: f.bytes.length }));
     const whole = { ...body, ...(files.length && { attachments: sized.map((a) => ({ ...a, id: anyId })) }) };
     const app = this.appOfTask(task);
-    const unclear = this.deps.routes.unclear({ app, confirmed: true, quoted, to, body: whole });
+    const unclear = this.deps.routes.unclear({ app, quoted, to, body: whole });
     if (unclear) throw Error(unclear);
-    if (!this.cardFits(to, whole, { title: topic, app }, quoted)) throw Error(`${cardTooLong}后重新提交`);
+    if (!this.cardFits(to, whole, { title, app }, quoted)) throw Error(`${cardTooLong}后重新提交`);
     const attachments: Attachment[] = sized.map((a, i) => ({ ...a, id: this.deps.outbox.put(files[i].bytes) }));
     const { tasks } = this.deps;
     let delivery;
@@ -450,8 +418,6 @@ export class Messages {
       // The owner can switch the prefix on until the draft is sent.
       prefix: true,
       ...saysHow,
-      // The card that a judgment to ask or a dry run gives has one more line; measure the longest.
-      ...(this.deps.judge && { judgment: { send: false, reason: '字'.repeat(reasonLimit), dryRun: true, at: now } }),
     });
     return fits(card);
   }
@@ -499,18 +465,18 @@ export class Messages {
   }
   // What a record changes where the topic talks (see Topics.post): a task that ended or reopened gets a notice with the reason; an input that is a message gets its source card. The cards of
   // deliveries are for the owners alone (see post): an awaiting delivery gets its draft card, or a redrawn one when a retry made it await again;
-  // delivered, failed and rejected deliveries redraw it as sent, pending with the reason, and dropped; one that the judgment sent gets its record.
+  // delivered, failed and rejected deliveries redraw it as sent, pending with the reason, and dropped.
   async show(r: JournalRecord): Promise<void> {
-    const latest = latestForTask(this.store.routes(), this.store.links, r.task);
-    if (!latest) return;
     const ended =
       r.type === 'task.ended'
         ? (r.data.outcome === 'achieved' ? '任务已完成：' : '任务已放弃：') + String(r.data.reason)
         : r.type === 'task.reopened'
           ? '任务已重新打开'
           : '';
-    if (ended) return void (await this.deps.topics.postFor(latest.id, { card: notice(ended) }));
-    if (r.type === 'input.added') {
+    if (ended || r.type === 'input.added') {
+      const latest = latestForTask(this.store.routes(), this.store.links, r.task);
+      if (!latest) return;
+      if (ended) return void (await this.deps.topics.postFor(latest.id, { card: notice(ended) }));
       const prefix = this.refOf('');
       if (!prefix || typeof r.data.ref !== 'string' || !r.data.ref.startsWith(prefix)) return;
       const input = this.deps.tasks.inputByRef(r.task, r.data.ref);
@@ -520,15 +486,11 @@ export class Messages {
     }
     const d = this.recorded(r);
     if (!d || !('sink' in d.target) || d.target.sink !== sinkName) return;
-    // A card that an earlier topic of the task posted stays in its own thread, which is where it is redrawn; a new one goes to the latest topic.
-    const t =
-      this.store
-        .routes()
-        .find((x) => this.store.links.idFor(x.id) === r.task && this.store.cards.primary(x.id, d.id)) ?? latest;
+    const t = this.topicOf(r.task, d.id);
+    if (!t) return;
     const to = d.target.to as Address,
       { text } = d.body as Body;
     if (r.type === 'delivery.delivered' || r.type === 'delivery.rejected') this.editing.delete(d.id);
-    const judged = this.deps.judgments.get(d.id);
     if (r.type === 'delivery.awaiting') {
       // The owner decided on the web page before this record came up here: no card asks for it any more.
       if (d.state === 'delivered' || d.state === 'rejected') return;
@@ -536,10 +498,6 @@ export class Messages {
       // A draft that failed awaits again only while the decision to send it again is applied (see settle). One without a card, which Feishu
       // refused while the owner sent it on the web page, is not posted for that moment.
       if (!this.isFirstAwaiting(r, d)) return;
-      // The first time the draft awaits, it is held for a judgment when that was decided as the agent drafted it (see draft), also for a
-      // record that is seen again after a restart; a draft that the judgment already has is not.
-      if ((d.target.to as DraftAddress).judging) return this.deps.judgments.hold(d.id, d.task, d.createdAt);
-      if (judged) return;
       try {
         await this.postPending(t, d);
       } catch (e) {
@@ -551,28 +509,16 @@ export class Messages {
       }
     } else if (r.type === 'delivery.delivered') {
       this.store.log('消息', `以 ${(d.receipt as Receipt).owner} 的身份发到 ${to.chatName}：${clip(text, 40)}`);
-      if (judged?.state === 'sent' && !this.store.cards.primary(t.id, d.id)) await this.postRecord(t, d);
-      else await this.drawDecided(t, d);
-      void this.tell(t.id, d, judged?.state === 'sent' ? 'judge' : this.edited(d) ? 'edited' : 'confirmed');
+      await this.drawDecided(t, d);
+      void this.tell(t.id, d, this.edited(d) ? 'edited' : 'confirmed');
     } else if (r.type === 'delivery.failed') {
       this.store.log('消息', `发到 ${to.chatName}：${this.outcomeOf(d, 'failed').said}`, 'error');
-      // The judgment sent it and the send failed: the owner has to decide now, with the pending card that shows why.
-      if (judged?.state === 'sent' && !this.store.cards.primary(t.id, d.id)) {
-        this.deps.judgments.setState(d.id, 'asking');
-        await this.ask(this.deps.judgments.get(d.id)!);
-      } else await this.draw(t, d, 'pending');
+      await this.draw(t, d, 'pending');
       void this.tell(t.id, d, 'failed');
     } else if (r.type === 'delivery.rejected') {
       await this.drawDecided(t, d);
       if (r.data.decision === 'rejected' && r.data.note !== cardRefusedNote) void this.tell(t.id, d, 'dropped');
     }
-  }
-  // Whether a draft that the agent of topic t makes now waits for the judgment before it waits for the owner: when the judgment is on and the
-  // agent does not act for a member (see Topics.actingMember). What a member's topic, or a turn for a member, drafts in the owner's name
-  // always goes to the owner's confirmation. reply and send decide it once, as the agent drafts, record it with the draft (see draft) and
-  // tell the agent so (judging), so that what the agent is told and where the draft goes agree, whatever the agent does meanwhile.
-  async held(t: Pick<Topic, 'id' | 'opener'>): Promise<boolean> {
-    return Boolean(this.deps.judge) && !(await this.deps.topics.actingMember(t));
   }
   // Whether record r is the first time that delivery d awaits, as opposed to a retry of a draft that failed. Every time comes after the record
   // of the output that d hands over, so what is before that one need not be read.
@@ -583,10 +529,6 @@ export class Messages {
     }
     return true;
   }
-  // The delivery of draft row, if it is still there.
-  deliveryOf(row: DraftRow): Delivery | undefined {
-    return this.deps.tasks.delivery(row.delivery);
-  }
   // The topic that shows delivery id of task: the one that holds its card, else the latest topic of the task (see show).
   topicOf(task: string, id: string): TopicRoute | undefined {
     const topics = this.store.routes();
@@ -595,23 +537,6 @@ export class Messages {
       latestForTask(topics, this.store.links, task)
     );
   }
-  // Whether the judgment decides on draft d now, which no owner sees yet: it waits, held for the judgment, and its time is not up. A draft that
-  // was made to be held is so from the start, before its record came up here (see show). With the judgment off nobody can judge, so the time of
-  // a draft that was held before it went off is up at once.
-  judging(d: Delivery): boolean {
-    const { judge, judgments } = this.deps;
-    if (d.state !== 'awaiting' || !judge || this.deps.now() >= d.createdAt + judge.timeoutMs) return false;
-    if (!this.topicOf(d.task, d.id)) return false;
-    const row = judgments.get(d.id);
-    return row ? row.state === 'judging' : Boolean((d.target as { to: DraftAddress }).to.judging);
-  }
-  // The drafts that a judgment can still decide, the oldest first.
-  holding(): DraftRow[] {
-    return this.deps.judgments.inStates('judging').filter((row) => {
-      const d = this.deliveryOf(row);
-      return d !== undefined && this.judging(d);
-    });
-  }
   // Why draft d does not wait for the decision of an owner, as an owner who decides on it is told, or nothing when it does wait: awaiting it,
   // or failed and waiting to be sent again.
   notWaiting(d: Delivery): string | undefined {
@@ -619,7 +544,6 @@ export class Messages {
     if (d.state === 'delivered') return '这条消息已经发送';
     if (d.state === 'rejected') return '这条消息已取消发送';
     if (this.deps.tasks.state(d.task) !== 'open') return '这个任务已经结束，草稿不能再发送';
-    if (this.judging(d)) return '助手还在判断这条草稿，没有交给所有者确认';
   }
   // Why the last send of draft d did not succeed, as its card and the web page tell the owner, whole (see failedSend).
   failureOf(d: Delivery): string | undefined {
@@ -631,7 +555,6 @@ export class Messages {
     const d = this.deps.tasks.delivery(id)!;
     return {
       app: this.appOf(this.topicOf(d.task, id)),
-      confirmed: this.deps.judgments.get(id)?.state !== 'sent',
       quoted: this.quoted(d.task, (d.target as { to: Address }).to),
     };
   }
@@ -712,8 +635,8 @@ export class Messages {
     return boundPrefix(progress) ?? (this.deps.agentPrefix() && this.wayOf(d, progress).by === 'channel');
   }
   // The drafts that wait for the decision of an owner (see notWaiting), whether or not their card reached Feishu, each with the topic that
-  // shows it (see topicOf) and what the card tells: whom it goes to, all that it says and what it answers, what it carries, what the judge made
-  // of it, and why its last send failed; and since when it waits: when the agent drafted it.
+  // shows it (see topicOf) and what the card tells: whom it goes to, all that it says and what it answers, what it carries,
+  // and why its last send failed; and since when it waits: when the agent drafted it.
   waitingDrafts(): Promise<Found<DraftWait>> {
     const drafts = this.deps.tasks.deliveriesTo(sinkName, ['awaiting', 'failed']);
     return foundIn(drafts, draftText, (d) => {
@@ -724,7 +647,6 @@ export class Messages {
       const { text, attachments = [], docAccess } = d.body as Body;
       const quoted = this.quoted(d.task, to);
       const progress = this.progress(d);
-      const judgment = judgmentLine(this.deps.judgments.get(d.id)?.judgment ?? undefined);
       const failure = this.failureOf(d);
       const notes = Object.values(
         draftNotes(d, { ...this.outlook(this.wayOf(d, progress)), quoted, textOut: Boolean(progress.text) }),
@@ -742,80 +664,12 @@ export class Messages {
         attachments: attachments.map(({ kind, name, size }) => ({ kind, name, size })),
         ...(docAccess && { docAccess }),
         ...(notes.length && { notes }),
-        ...(judgment && { judgment }),
         ...(failure !== undefined && { failure }),
         editable: this.editable(d, progress),
         since: d.createdAt,
       };
       return [draft];
     });
-  }
-  // Applies a judgment to the draft with delivery id: to send it goes out as the owner, with a record card for the owners (see postRecord); to ask, or
-  // as a dry run, the owner gets the confirm card. Rejects with code unknown_draft for a draft that Bridge never made as the owner, and
-  // not_judging for one that is not held any more (judged, up, or taken back). Resolves to the state of the delivery.
-  async judge(id: string, { send, reason, dryRun }: { send: boolean; reason: string; dryRun: boolean }) {
-    const row = this.deps.judgments.get(id);
-    if (!row)
-      throw this.known(id) ? coded('not_judging', '这条草稿没有在等判断') : coded('unknown_draft', '没有这条草稿');
-    const d = this.deliveryOf(row);
-    if (!d || !this.judging(d)) throw coded('not_judging', '这条草稿已经不在等判断');
-    const sendNow = send && !dryRun;
-    this.deps.judgments.judge(id, { send, reason, dryRun, at: this.deps.now() }, sendNow ? 'sent' : 'asking');
-    if (sendNow) return (await this.deps.tasks.decide(id, true)).state;
-    await this.ask(this.deps.judgments.get(id)!);
-    return 'awaiting';
-  }
-  // Whether delivery id is a draft that was made as the owner; a draft from before the judgment has no row.
-  known(id: string): boolean {
-    const d = this.deps.tasks.delivery(id);
-    return d !== undefined && 'sink' in d.target && d.target.sink === sinkName;
-  }
-  // Posts the confirm card of the draft in row, which needs the owner, and records that it is posted. A card that cannot be posted is logged
-  // once and tried again by the next sweep; the draft stays as it is. A call for a draft whose card is being posted returns at once: the card
-  // is only recorded when its send returns, so without this a sweep that runs meanwhile would post a second card. Never rejects.
-  async ask(row: DraftRow): Promise<void> {
-    if (this.posting.has(row.delivery)) return;
-    this.posting.add(row.delivery);
-    try {
-      await this.askOnce(row);
-    } finally {
-      this.posting.delete(row.delivery);
-    }
-  }
-  async askOnce(row: DraftRow): Promise<void> {
-    const d = this.deliveryOf(row),
-      t = this.topicOf(row.task, row.delivery);
-    // Sent on the web page, and not there yet: only the end of the send tells whether the owner has to be asked (see sweep).
-    if (d?.state === 'sending') return;
-    if (!d || !t || (d.state !== 'awaiting' && d.state !== 'failed') || this.store.cards.primary(t.id, d.id)) {
-      this.deps.judgments.setState(row.delivery, 'asked');
-      return;
-    }
-    try {
-      await this.postPending(t, d);
-      this.deps.judgments.setState(row.delivery, 'asked');
-      this.unposted.delete(d.id);
-    } catch (e) {
-      if (!this.unposted.has(d.id)) this.store.log('消息', `确认卡片没有发出去：${brief(e)}`, 'error');
-      this.unposted.add(d.id);
-    }
-  }
-  // Moves the drafts along that time moves, which the server calls every few seconds: held drafts that are up go to the owner, and so does a draft
-  // whose card could not be posted before. A draft that is not waiting any more is let go (see askOnce). The state is on disk, so a restart
-  // keeps the time.
-  async sweep(): Promise<void> {
-    if (this.sweeping) return;
-    this.sweeping = true;
-    try {
-      for (const row of this.deps.judgments.inStates('judging', 'asking')) {
-        const d = this.deliveryOf(row);
-        if (row.state === 'judging' && !(d && this.judging(d))) this.deps.judgments.setState(row.delivery, 'asking');
-        const now = this.deps.judgments.get(row.delivery)!;
-        if (now.state === 'asking') await this.ask(now);
-      }
-    } finally {
-      this.sweeping = false;
-    }
   }
   // The confirm card of draft d in topic t, posted where the owner sees it (see post). When the owner decided on the web page before the card
   // was there, it shows that at once.
@@ -825,17 +679,6 @@ export class Messages {
     if (!now || now.state === d.state) return;
     if (now.state === 'failed') await this.draw(t, now, 'pending');
     else if (now.state !== 'sending') await this.drawDecided(t, now);
-  }
-  // The record of a draft that the judgment sent, where the owners see it and nobody else does (see post): it shows the text that went out in
-  // the owner's name, where it went and why the judge sent it, which the people of the topic's group must not read. The owner has nothing to
-  // decide, and can say that it should have been asked. A record that reaches no owner is only logged: the message already went out, and
-  // nothing about the send is retried or undone. Never rejects.
-  async postRecord(t: TopicRoute, d: Delivery): Promise<void> {
-    try {
-      await this.post(t, d.id, this.cardOf(t, d, 'direct'));
-    } catch (e) {
-      this.store.log('消息', `直接发出的记录卡片没有发给所有者：${brief(e)}`, 'error');
-    }
   }
   // Whether the owner changed the text of draft d before it went out.
   edited(d: Delivery): boolean {
@@ -852,7 +695,6 @@ export class Messages {
   // more than one that failed, and has to reach an agent that heard of such a one before (see tell). When the progress of d cannot be read,
   // nobody knows what went out, and that is all there is to say.
   outcomeOf(d: Delivery, how: DraftOutcome): { name: DraftOutcome | 'unanswered'; said: string } {
-    if (how === 'judge') return { name: how, said: '助手判断后直接发出了' };
     if (how === 'confirmed') return { name: how, said: '所有者确认后发出了' };
     if (how === 'edited') return { name: how, said: '所有者改过后发出了' };
     try {
@@ -868,13 +710,13 @@ export class Messages {
       return { name: how, said: brief(e) };
     }
   }
-  // Tells the agent of topic t how draft d ended, with the judgment on: an input of its session under draft-<name>:<delivery id> (see
+  // Tells the agent of topic t how draft d ended: an input of its session under draft-<name>:<delivery id> (see
   // outcomeOf), of which a session takes one, which the agent gets at once, without a word in the thread: that Bridge told the agent tells
   // the owner nothing to do, and what the agent replies to it shows there (see Topics.tell). The resident gets it whether its session is
   // open or not (see ResidentSessions.tell). Which other topics get it is theirs to say (see Topics.tellDraft). Never rejects.
   async tell(topicId: string, d: Delivery, how: DraftOutcome) {
     const t = this.store.routes().find((x) => x.id === topicId);
-    if (!t || !this.deps.judge) return;
+    if (!t) return;
     const to = (d.target as { to: Address }).to;
     const { name, said } = this.outcomeOf(d, how);
     const ended = how === 'failed' ? `${clip(said, 400)}，等所有者处理` : said;
@@ -885,8 +727,7 @@ export class Messages {
       this.store.log('消息', `草稿的结果没有告诉 Agent：${brief(e)}`, 'error');
     }
   }
-  // Posts card, the card of delivery id of topic t (its confirm card, or the record of a send that the judgment made), where the owners of the
-  // topic's app see it and notice it: at the top level of the direct chat of each of them with the bot (see ownerChats), never in the thread
+  // Post the confirmation card to each owner's direct chat with the bot (see ownerChats), never in the thread
   // of the topic or in a group, whose people must not read what goes out in the owner's name, and records where it went: the first copy as
   // the card of the delivery, the others as its copies (see MessageCards.ids), so that a click on any copy finds it and a reply to any copy reaches
   // the topic (see Topics.draftCardTopic). A copy that Feishu refuses, as for an owner outside the availability of the app, is logged and the
@@ -906,41 +747,40 @@ export class Messages {
     for (const e of refused) this.store.log('消息', `卡片没有发给其中一位所有者：${brief(e)}`, 'error');
     this.store.cards.recordDelivery(t.id, id, posted);
   }
-  // At start, once app a is connected: the cards of drafts that still wait for the owner and sit in a thread, as an earlier version posted
-  // them, are posted again in the direct chats of the owners (see post), and the old ones say that they moved (see 'moved' in draftCard).
-  // Drafts that were decided have nothing left to click, so their cards stay. A card that cannot be posted stays where it is, to be moved by a
-  // later start. Running it again moves nothing, since a card that moved is recorded in the owner chat list. Never rejects.
+  // When an app connects, restore missing cards and move old thread cards to the owner's direct chat.
+  // Let the observer finish posting new drafts first. A later connection retries any card that failed.
   async moveCards(a: App): Promise<void> {
     if (!this.store.ownerChats(a).length) return;
-    const waiting = this.deps.tasks.deliveriesTo(sinkName, ['awaiting']);
-    for (const t of this.store.routes().filter((x) => x.appId === a.id)) {
-      const task = this.store.links.idFor(t.id);
-      for (const { id } of waiting.filter((d) => d.task === task)) {
-        const old = this.store.cards.primary(t.id, id);
-        if (!old || this.store.cards.ownerChat(t.id).includes(id)) continue;
-        // Moving the cards before this one took a while, in which the owner may have decided the draft.
-        const d = this.deps.tasks.delivery(id);
-        if (d?.state !== 'awaiting') continue;
-        try {
-          await this.postPending(t, d);
-        } catch (e) {
-          this.store.log('消息', `确认卡片没有移到私聊：${brief(e)}`, 'error');
-          continue;
-        }
-        try {
-          await this.deps.updateCard(a, old, this.cardOf(t, d, 'moved'));
-        } catch (e) {
-          this.store.log('消息', `旧的确认卡片未能更新：${brief(e)}`, 'error');
-        }
+    const { tasks } = this.deps;
+    const waiting = tasks.deliveriesTo(sinkName, ['awaiting', 'failed']);
+    await tasks.settled();
+    for (const { id } of waiting) {
+      const d = tasks.delivery(id);
+      if (!d || this.notWaiting(d) || this.#moving.has(id)) continue;
+      const t = this.topicOf(d.task, id);
+      if (!t || t.appId !== a.id || this.store.cards.ownerChat(t.id).includes(id)) continue;
+      const old = this.store.cards.primary(t.id, id);
+      this.#moving.add(id);
+      try {
+        await this.postPending(t, d);
+      } catch (e) {
+        this.store.log('消息', `确认卡片没有发到私聊：${brief(e)}`, 'error');
+        continue;
+      } finally {
+        this.#moving.delete(id);
+      }
+      if (!old) continue;
+      try {
+        await this.deps.updateCard(a, old, this.cardOf(t, d, 'moved'));
+      } catch (e) {
+        this.store.log('消息', `旧的确认卡片未能更新：${brief(e)}`, 'error');
       }
     }
   }
   // The card of delivery d of topic t as view, with why its last send did not succeed above its text, and why the one that the owner asked
-  // for now did not begin (notBegun); onWeb says that the owner decided it on the web page. It also shows what the judgment made of the
-  // draft.
+  // for now did not begin (notBegun); onWeb says that the owner decided it on the web page.
   cardOf(t: TopicRoute, d: Delivery, view: DraftView, options: DrawOptions = {}): object {
     const { notBegun, onWeb } = options;
-    const judgment = this.deps.judgments.get(d.id)?.judgment;
     const progress = this.progress(d);
     const failure = [this.failureOf(d), notBegun && `这次没有发送：${notBegun}`].filter(Boolean).join('\n');
     const stoppedSending = onWeb ? '已在网页上取消发送' : '已取消发送';
@@ -957,7 +797,6 @@ export class Messages {
       editable: this.editable(d, progress),
       ...(failure && { failure }),
       ...(view === 'dropped' && { ended: endedUnsent(d, progress, { unsent, stoppedSending }) }),
-      ...(judgment && { judgment }),
       ...(onWeb && { onWeb }),
     });
   }
@@ -1015,12 +854,11 @@ export class Messages {
   click(a: App, evt: Click): CardActionResponse {
     const v = evt.action?.value || {},
       found = typeof v.deliveryId === 'string' ? this.find(a, v.deliveryId, evt.messageId) : undefined;
-    if (!found || !v.draft || !['send', 'edit', 'drop', 'cancel', 'correct'].includes(v.draft))
+    if (!found || !v.draft || !['send', 'edit', 'drop', 'cancel'].includes(v.draft))
       return toast('info', '这张卡片已失效');
     const { topic, delivery: d } = found;
     // Feishu can deliver the click before the reply that posted the card returned its message id.
     this.store.cards.recordClick(topic.id, d.id, evt.messageId);
-    if (v.draft === 'correct') return this.correct(topic, d);
     const notWaiting = this.notWaiting(d);
     if (notWaiting !== undefined) return toast('info', notWaiting);
     if (v.draft !== 'edit') this.editing.delete(d.id);
@@ -1072,18 +910,12 @@ export class Messages {
     const d = await this.settle(id, action === 'send', { text, version }, webNote);
     if (d.state === 'failed') throw refused('failed', this.failureOf(d) ?? '');
   }
-  // A click of 这条该先问我 on the record of a draft that the judgment sent: the owner's correction, which the judgment reads from then on. It
-  // changes nothing about the draft, which went out. Clicking again records nothing new.
-  correct(t: TopicRoute, d: Delivery): CardActionResponse {
-    if (this.deps.judgments.get(d.id)?.state !== 'sent') return toast('info', '这张卡片已失效');
-    this.deps.judgments.correct(d.id, this.deps.now());
-    void this.draw(t, d, 'corrected');
-    return toast('info', '已记下');
-  }
   // The draft with delivery id, which waits for the decision of an owner, and its topic; throws settled when there is none (see notWaiting).
   waiting(id: string): { topic: TopicRoute; delivery: Delivery } {
-    const delivery = this.known(id) ? this.deps.tasks.delivery(id) : undefined;
-    const topic = delivery && this.topicOf(delivery.task, id);
+    const delivery = this.deps.tasks.delivery(id);
+    if (!delivery || !('sink' in delivery.target) || delivery.target.sink !== sinkName)
+      throw refused('settled', '没有这条草稿');
+    const topic = this.topicOf(delivery.task, id);
     if (!topic) throw refused('settled', '没有这条草稿');
     const notWaiting = this.notWaiting(delivery);
     if (notWaiting !== undefined) throw refused('settled', notWaiting);
@@ -1217,18 +1049,6 @@ export class Messages {
     if (typeof value !== 'string' || !value.trim()) throw Error(`缺少${label} ID`);
     return value.trim();
   }
-}
-
-// Whether drafts are held for a judgment, and for how long, by BRIDGE_DRAFT_JUDGE (on or off, which is the default) and
-// BRIDGE_DRAFT_JUDGE_TIMEOUT_S (seconds, 300 by default) of env. Off is undefined. A bad value stops Bridge from starting, so that a typo does
-// not leave drafts held for ever or never.
-export function judgeFrom(env: NodeJS.ProcessEnv): { timeoutMs: number } | undefined {
-  const value = env.BRIDGE_DRAFT_JUDGE?.trim() || 'off';
-  if (value !== 'on' && value !== 'off') throw Error(`BRIDGE_DRAFT_JUDGE 只能是 on 或 off，现在是 ${value}`);
-  if (value === 'off') return undefined;
-  const seconds = env.BRIDGE_DRAFT_JUDGE_TIMEOUT_S?.trim() || '300';
-  if (!/^[1-9][0-9]*$/.test(seconds)) throw Error(`BRIDGE_DRAFT_JUDGE_TIMEOUT_S 应为正整数的秒数，现在是 ${seconds}`);
-  return { timeoutMs: Number(seconds) * 1000 };
 }
 
 // Only a draft produced after the input can stand in for its reply. Use journal order because an input and

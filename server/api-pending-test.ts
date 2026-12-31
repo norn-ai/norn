@@ -6,7 +6,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { ApiPending } from './api-pending.ts';
 import { ownerChannel } from '../capabilities/owner-channel.ts';
 import { machineRuntime } from '../machines/machine-runtime.ts';
-import { Judgments } from '../messages/draft-judgments.ts';
 import { Messages } from '../messages/messages.ts';
 import { Outbox } from '../messages/outbox.ts';
 import { AgentSchedules } from '../schedules/agent-schedules.ts';
@@ -72,7 +71,6 @@ async function pendingFixture() {
     channelOps: ownerChannel(call),
     send: async () => 'om_card',
     updateCard: async () => {},
-    judgments: new Judgments(':memory:'),
     outbox: new Outbox(path.join(f.dir, 'outbox')),
     agentPrefix: () => false,
     routes: noLogins.routes,

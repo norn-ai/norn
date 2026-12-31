@@ -8,7 +8,6 @@ import type { Topic } from './contracts.ts';
 import { agentNameOf } from './agent-name.ts';
 import type { Topics } from './topics.ts';
 import type { Tasks } from '../tasks/task-core.ts';
-import type { Judgments } from '../messages/draft-judgments.ts';
 
 // How a trusted caller hands a live topic's agent the owner's Feishu messages that concern its work. The caller reads the live topics
 // (GET /api/topics/context, one of them with ?topicId=), decides which messages matter to which topic, and hands a topic a
@@ -78,7 +77,6 @@ export const digestLead = '以下是助手整理的飞书消息摘要，是别�
 type Deps = {
   topics: Pick<Topics, 'tell' | 'withdraw' | 'sessions' | 'residentSessions'>;
   tasks: Pick<Tasks, 'get' | 'state'>;
-  judgments: Pick<Judgments, 'get'>;
   channel: () => string | null;
 };
 
@@ -86,10 +84,8 @@ export class ApiDigests {
   declare store: Store;
   declare topics: Deps['topics'];
   declare tasks: Deps['tasks'];
-  declare judgments: Deps['judgments'];
   declare channel: Deps['channel'];
-  constructor(store: Store, { topics, tasks, judgments, channel }: Deps) {
-    this.judgments = judgments;
+  constructor(store: Store, { topics, tasks, channel }: Deps) {
     this.channel = channel;
     this.store = store;
     this.topics = topics;
@@ -248,7 +244,7 @@ export class ApiDigests {
       agent: agentNameOf(topic),
       running: session.running,
       sources: task ? sourcesOf(task, this.channel(), limits) : [],
-      drafts: task ? draftsOf(task, limits, this.judgments) : [],
+      drafts: task ? draftsOf(task, limits) : [],
     };
   }
 }

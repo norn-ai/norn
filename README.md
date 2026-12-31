@@ -8,7 +8,7 @@ norn 让人和编程 Agent 在飞书的话题里一起干活。你在飞书里�
 
 - **在飞书里给 Agent 派活。** 群聊或私聊里的一条消息就是一个任务，norn 为它开一个话题，选好项目和 Agent，在项目的工作目录（通常是这个话题自己的 Git worktree）里启动 Agent。话题里的后续消息都交给同一个 Agent。
 - **私聊管家。** 你和机器人的私聊里常驻一个 Agent。小事它直接查、直接回答；要动手的事它另开话题交给合适的 Agent，那个话题结束或卡住时再告诉你结果。它每天换一个新会话，换之前写一段交接。
-- **Agent 以你的身份发消息，但要你点头。** Agent 查到问题原因、需要同事配合时，可以起草一条以你的名义发出的回复，你在卡片上确认后才发出。也可以打开「助手判断」，让一个判断者决定哪些草稿可以直接发。
+- **Agent 以你的身份发消息，但要你点头。** Agent 查到问题原因、需要同事配合时，可以起草一条以你的名义发出的回复，你在卡片上确认后才发出。
 - **定时和自动触发的任务。** 每天几点、每个工作日、每 5 分钟，或者群里有别的机器人发消息时，自动启动 Agent 做一件事，例如巡检告警、整理日报。
 - **团队知识库。** Agent 在干活前查、在发现被确认的事实或被纠正的做法时写，知识跟着项目走，不靠每个 Agent 自己记。
 - **Skill 平台。** 部署、排障、团队约定这类做法作为 skill 存在 norn 里，常用的预先装到每台机器，其余的 Agent 按需搜索和阅读。
@@ -96,7 +96,7 @@ npm start
 | [goals.md](docs/goals.md) | 跨话题的任务、待办和 `norn goal` |
 | [tasks.md](docs/tasks.md) | 任务和 `norn task`：结束、另开话题、向别的聊天提请求 |
 | [sessions.md](docs/sessions.md) | 会话层：持久的 Agent 会话、输入和结果、消费方，以及机器端的持久事件流 |
-| [messages.md](docs/messages.md) | 以所有者身份发消息：来源、草稿、确认卡片、助手判断 |
+| [messages.md](docs/messages.md) | 以所有者身份发消息：来源、草稿、确认卡片、结果通知 |
 | [automation.md](docs/automation.md) | 自动化任务和 `norn schedule` |
 | [knowledge.md](docs/knowledge.md) | 知识库和 `norn knowledge` |
 | [skills.md](docs/skills.md) | Skill 平台和 `norn skill` |
