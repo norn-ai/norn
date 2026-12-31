@@ -52,10 +52,10 @@ test('an agent that Bridge starts while the feature is on reads the entry instea
     methods: {
       runtimeStatus: () => ({}),
       commandWatch: () => ({ watched: before.watched() }),
-      beforeCommand: async (m, { caller, ...body }) =>
-        (await commands.run(m, 'hooks', 'before', body, caller)) as { stop: string | null },
-      commandStopped: async (m, { caller, ...body }) =>
-        (await commands.run(m, 'hooks', 'stopped', body, caller)) as { recorded: boolean },
+      checkCommand: async (m, { caller, ...body }) =>
+        (await commands.run(m, 'hooks', 'check', body, caller)) as { stops: boolean },
+      stopCommand: async (m, { caller, ...body }) =>
+        (await commands.run(m, 'hooks', 'stop', body, caller)) as { reason: string | null },
     },
   });
   const commands = new Commands({
@@ -182,7 +182,7 @@ test('the control plane tells machines what to watch only while the owner has th
     assert.equal(await watched(), null);
     await api('settings/set', { key: 'knowledge-before-command', value: 'on' });
     assert.deepEqual(await watched(), words);
-    for (const method of ['beforeCommand', 'commandStopped'] as const)
+    for (const method of ['checkCommand', 'stopCommand'] as const)
       await assert.rejects(
         center.call(method, { caller: { agent: 'w1:p1' }, entries: [id], context: 'c' }),
         /不属于 Bridge 的任何会话/,

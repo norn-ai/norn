@@ -5,10 +5,9 @@ import type { ControlApi, Identity, Peer } from './link.ts';
 
 // Stops an agent before it runs a command when the control plane has something for it to read first. The control plane names the commands
 // that it watches; a hook of every agent that Bridge started asks here before each shell command (see the socket in client.ts); and only when
-// the command matches does this ask the control plane, which answers with what the agent reads instead of running it. The control plane hears
-// in a second request that the agent gets this, since the command may run by then without waiting for the answer. The command stays
-// on the machine: the control plane gets the IDs of what matched. Whatever goes wrong lets the command run, and nothing is logged,
-// since a line for each command of each agent would say what they do.
+// the command matches does this ask the control plane, first whether there is something to read, and then for the text, which the control
+// plane counts as read when it gives it. The command stays on the machine: the control plane gets the IDs of what matched. Whatever goes
+// wrong lets the command run, and nothing is logged, since a line for each command of each agent would say what they do.
 
 // A command that the control plane watches: the words that stand next to each other in it, and the ID of what there is to read, which
 // several commands can share.
@@ -81,10 +80,10 @@ export class CommandWatch {
     const peer = this.#peer();
     if (!caller || !peer) return null;
     const about = { caller, entries, context };
-    const answer = await before(deadline, (timeoutMs) => peer.call('beforeCommand', about, { timeoutMs }));
-    if (!answer?.stop) return null;
-    const told = await before(deadline, (timeoutMs) => peer.call('commandStopped', about, { timeoutMs }));
-    return told?.recorded ? answer.stop : null;
+    const found = await before(deadline, (timeoutMs) => peer.call('checkCommand', about, { timeoutMs }));
+    if (!found?.stops) return null;
+    const stop = await before(deadline, (timeoutMs) => peer.call('stopCommand', about, { timeoutMs }));
+    return stop?.reason ?? null;
   }
 
   #compact(context: string) {

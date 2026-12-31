@@ -6,9 +6,10 @@ import type { KnowledgeEntry, KnowledgeStore } from './knowledge.ts';
 
 // Hands an agent the entries that it has to read before it runs a command. An entry names such commands (see commandsOf in knowledge.ts).
 // The clients of the machines watch for them (see machines/command-watch.ts): they take the list of watched(), match it where the
-// agent runs, and ask here only once a command matches, with the IDs of the entries and never with the command. The answer is what the agent
-// reads instead of running the command, or nothing, and then the command runs. Only a second request, that the agent gets this answer, counts
-// the entries as read: a client that waited too long for the answer has let the command run.
+// agent runs, and ask here only once a command matches, with the IDs of the entries and never with the command. The first request asks
+// whether the agent has any of them left to read, and changes nothing, since a client that waited too long for the answer has let the command
+// run. The second stops the command: it counts the entries as read and answers with their text, so that what the agent reads and what
+// counts as read are the same, also when an entry changed in between.
 //
 // An agent that has read an entry is not stopped for it again for repeatMs, so that running the command once more is all it takes. It
 // counts as not having read it once the entry changed or the agent works in another context, a new conversation or one that was
@@ -41,20 +42,20 @@ export class BeforeCommand {
   }
 
   // Registers the two requests of a machine whose agent is about to run a command that matches. No norn command sends them: the client of the
-  // machine does, for the agent (see ControlApi.beforeCommand and commandStopped).
+  // machine does, for the agent (see ControlApi.checkCommand and stopCommand).
   register(commands: Commands) {
-    commands.register('hooks', 'before', {
+    commands.register('hooks', 'check', {
+      needs: 'session',
+      words: '运行命令前的检查',
+      run: async (caller, body) => ({ stops: (await this.#unread(caller, body)).length > 0 }),
+    });
+    commands.register('hooks', 'stop', {
       needs: 'session',
       words: '运行命令前的检查',
       run: async (caller, body) => {
-        const entries = await this.#unread(caller, body);
-        return { stop: entries.length ? stopText(entries) : null };
+        const entries = await this.#unread(caller, body, { given: true });
+        return { reason: entries.length ? stopText(entries) : null };
       },
-    });
-    commands.register('hooks', 'stopped', {
-      needs: 'session',
-      words: '运行命令前的检查',
-      run: async (caller, body) => ({ recorded: (await this.#unread(caller, body, { given: true })).length > 0 }),
     });
   }
 

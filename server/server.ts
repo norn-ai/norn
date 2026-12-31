@@ -737,10 +737,10 @@ const clients = new Clients(store.machines, {
     goals: command('goals'),
     settings: command('settings'),
     commandWatch: (m) => ({ watched: m.enabled ? beforeCommand.watched() : null }),
-    beforeCommand: async (m, { caller, ...body }) =>
-      (await command('hooks')(m, { op: 'before', body, caller })) as { stop: string | null },
-    commandStopped: async (m, { caller, ...body }) =>
-      (await command('hooks')(m, { op: 'stopped', body, caller })) as { recorded: boolean },
+    checkCommand: async (m, { caller, ...body }) =>
+      (await command('hooks')(m, { op: 'check', body, caller })) as { stops: boolean },
+    stopCommand: async (m, { caller, ...body }) =>
+      (await command('hooks')(m, { op: 'stop', body, caller })) as { reason: string | null },
     // Their refusals keep their code, which the relay passes on to its runtime, and say nothing secret.
     forward: (m, params) => network.forward(m, params),
     listAgents: (m) => network.listAgents(m),

@@ -97,7 +97,7 @@ async function client(t: test.TestContext) {
     call: async (method: string) =>
       method === 'commandWatch'
         ? { watched: [{ id: 'e1', words: ['deployctl', 'release'] }] }
-        : { stop: f.stop, recorded: true },
+        : { stops: true, reason: f.stop },
   } as unknown as Peer<ControlApi>;
   const watch = new CommandWatch({ peer: () => peer });
   await watch.refresh();

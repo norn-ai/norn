@@ -13,13 +13,13 @@ const release: WatchedCommand = { id: 'e1', words: ['deployctl', 'release'] };
 const failure = (code: string) => Object.assign(Error(code), { code });
 
 // A control plane that watches watched and stops every command that it is asked about, until a test puts something else in the place of what
-// its functions do; asked holds what it was asked about commands, and stopped what it was told of those that agents read about instead.
+// its functions do; asked holds the commands that it was asked about, and stopped those that it was asked to stop.
 function fixture({ watched = [release], waitMs = 200 }: { watched?: WatchedCommand[] | null; waitMs?: number } = {}) {
   const f = {
     watched,
     watch: async (): Promise<WatchedCommand[] | null> => f.watched,
-    before: async (): Promise<string | null> => '先看条目',
-    record: async (): Promise<boolean> => true,
+    check: async (): Promise<boolean> => true,
+    stop: async (): Promise<string | null> => '先看条目',
     connected: true,
     asked: [] as { ids: string[]; context: string }[],
     stopped: [] as { ids: string[]; context: string }[],
@@ -27,17 +27,17 @@ function fixture({ watched = [release], waitMs = 200 }: { watched?: WatchedComma
   const peer: Peer<ControlApi> = {
     call: (async (method: string, params: any) => {
       if (method === 'commandWatch') return { watched: await f.watch() };
-      assert.ok(method === 'beforeCommand' || method === 'commandStopped', method);
+      assert.ok(method === 'checkCommand' || method === 'stopCommand', method);
       // The caller and the entries go to the control plane, and nothing of the command.
       assert.deepEqual(Object.keys(params).sort(), ['caller', 'context', 'entries']);
       assert.deepEqual(params.caller, { process: 'p1' });
       const about = { ids: params.entries, context: params.context };
-      if (method === 'commandStopped') {
+      if (method === 'stopCommand') {
         f.stopped.push(about);
-        return { recorded: await f.record() };
+        return { reason: await f.stop() };
       }
       f.asked.push(about);
-      return { stop: await f.before() };
+      return { stops: await f.check() };
     }) as Peer<ControlApi>['call'],
   };
   const watch_ = new CommandWatch({ peer: () => (f.connected ? peer : null), waitMs });
@@ -268,22 +268,22 @@ test('whatever goes wrong lets the command run: an event of an unknown format, n
   const never = () => new Promise<never>(() => {});
   assert.equal(await f.run('claude', match, never), null);
   assert.equal(await f.run('claude', match, async () => Promise.reject(Error('没有这个 Agent'))), null);
-  f.before = never;
+  f.check = never;
   assert.equal(await f.run('claude', match), null);
-  f.before = async () => Promise.reject(Error('数据库坏了'));
+  f.check = async () => Promise.reject(Error('数据库坏了'));
   assert.equal(await f.run('claude', match), null);
-  f.before = async () => '先看条目';
-  f.record = never;
+  f.check = async () => true;
+  f.stop = never;
   assert.equal(await f.run('claude', match), null);
-  f.record = async () => Promise.reject(Error('数据库坏了'));
+  f.stop = async () => Promise.reject(Error('数据库坏了'));
   assert.equal(await f.run('claude', match), null);
-  f.record = async () => false;
+  f.stop = async () => null;
   assert.equal(await f.run('claude', match), null);
   f.connected = false;
   assert.equal(await f.run('claude', match), null);
 });
 
-test('the control plane learns that an agent reads something instead of running its command only when that is so: not when nothing is against the command, and not when the time was up before, whatever still arrives then', async () => {
+test('the control plane is asked to stop a command only while the command still waits: not when there is nothing to read before it, and not when the time was up before, whatever still arrives then', async () => {
   const f = fixture({ waitMs: 100 });
   await f.watch_.refresh();
   const match = f.claude('deployctl release');
@@ -291,15 +291,15 @@ test('the control plane learns that an agent reads something instead of running 
   assert.deepEqual(f.stopped, f.asked);
   assert.equal(f.stopped.length, 1);
 
-  f.before = async () => null;
+  f.check = async () => false;
   assert.equal(await f.run('claude', match), null);
   assert.equal(f.stopped.length, 1);
 
   // The control plane answers after the command went on.
-  const answer = Promise.withResolvers<string>();
-  f.before = () => answer.promise;
+  const answer = Promise.withResolvers<boolean>();
+  f.check = () => answer.promise;
   assert.equal(await f.run('claude', match), null);
-  answer.resolve('先看条目');
+  answer.resolve(true);
   await setImmediate();
   assert.equal(f.stopped.length, 1);
 
@@ -312,7 +312,7 @@ test('the control plane learns that an agent reads something instead of running 
   assert.deepEqual([f.asked.length, f.stopped.length], [asked, 1]);
 
   // Each step is in time by itself, but all of them share one limit.
-  f.before = () => setTimeout(60, '先看条目');
+  f.check = () => setTimeout(60, true);
   assert.equal(await f.run('claude', match, () => setTimeout(60, { process: 'p1' })), null);
   await setTimeout(60);
   assert.equal(f.stopped.length, 1);

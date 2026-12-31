@@ -254,14 +254,14 @@ socket 的创建：所在目录不存在时以权限 0700 创建，socket 本身
 - 客户端连上控制面时和之后每 20 秒调用一次 `commandWatch`，得到关注的命令清单；回答是 `null` 表示控制面现在什么都不关注。没有得到回答时沿用上一次的清单，旧控制面不认识这个方法时按什么都不关注处理。
 - 运行时每次启动 Agent 之前问一次客户端要不要 hook（`RuntimeContext.watchesCommands`，客户端这时重新要一次清单，最多等 3 秒），要的话把 hook 带进启动参数（见 [话题](topics.md) 的「执行命令之前的 hook」）。清单是空的也带，因为之后会有新的命令。
 - hook 把 Agent 给它的事件原样发到本机 socket 的 `POST /hooks/<Agent 种类>`，请求头 `x-norn-field: <名称>=<值>` 带着定位字段。事件里各种 Agent 的格式不同，由 `machines/agent-hooks.ts` 读成「命令」和「上下文」，拒绝也由它写成各自的格式。
-- 匹配在客户端做（`machines/command-watch.ts`）。没有匹配时立刻回答 204，没有正文，Agent 照常运行命令。匹配时客户端用 `caller` 找出是哪个 Agent，再调用控制面的 `beforeCommand`，参数是调用者、匹配到的编号和上下文，没有命令。控制面回答要看的内容，或者 `null` 表示放行，这一步不留记录。有要看的内容时，客户端用同样的参数调用 `commandStopped`，控制面记下 Agent 看到了，回答 `recorded: true`，客户端这才把拒绝交给 Agent；回答 `false` 表示已经没有要看的（例如 Agent 同时运行的另一条命令刚被拦下），命令放行。
-- 找调用者和这两次调用合起来最多等 4 秒。超时、出错、没有连上控制面、事件超过 8 MiB 或者格式不认识时，都回答 204，后面的步骤不再做。分成两次调用是因为超时以后命令已经放行，这时才到的 `beforeCommand` 不能算 Agent 看过。只剩一种例外：控制面记下了，而 `commandStopped` 的回答没有及时回来，这一次会算成看过。这条路上的失败不写日志，因为每条命令一行的日志会写出 Agent 在做什么。
+- 匹配在客户端做（`machines/command-watch.ts`）。没有匹配时立刻回答 204，没有正文，Agent 照常运行命令。匹配时客户端用 `caller` 找出是哪个 Agent，再调用控制面的 `checkCommand`，参数是调用者、匹配到的编号和上下文，没有命令。控制面只回答还有没有没看过的内容（`stops`），不给内容，也不留记录。有的话，客户端用同样的参数调用 `stopCommand`，控制面登记这次给出的内容，并把它作为拒绝的理由（`reason`）返回，客户端交给 Agent。登记和给出在同一步，所以两次调用之间内容变了，Agent 看到的和登记的仍然是同一份；`reason` 是 `null` 表示已经没有要看的（例如 Agent 同时运行的另一条命令刚拿到），命令放行。
+- 找调用者和这两次调用合起来最多等 4 秒。超时、出错、没有连上控制面、事件超过 8 MiB 或者格式不认识时，都回答 204，后面的步骤不再做。分成两次调用是因为超时以后命令已经放行，这时才到的 `checkCommand` 不能算 Agent 看过。只剩一种例外：控制面登记了，而 `stopCommand` 的回答没有及时回来，这一次会算看过，最多少提醒一次。这条路上的失败不写日志，因为每条命令一行的日志会写出 Agent 在做什么。
 - 上下文是 Agent 自己的对话编号，子 Agent 的另加它的编号。Claude 和 Codex 压缩对话之后还会运行一次 hook，客户端给这次压缩一个随机的标识，加在编号后面，控制面看到的就是一个新的上下文。标识不会重复，所以客户端重启前后的两次压缩也不会混在一起。它只在客户端的内存里，最多记 1000 个对话；客户端重启以后，到下一次压缩之前，上下文又只是对话编号，压缩之前看过的条目在 4 小时内仍然算看过。
 - 匹配的工作量和命令的长度成正比：Agent 会用一条命令写整个文件，而客户端匹配时不能做别的事。
 
 #### 客户端到 Bridge 的请求
 
-握手之后客户端可以调用 Bridge 的 `schedules`（转发 `norn schedule` 的请求，见上面「本机命令的 socket」，以及 [自动化任务](automation.md) 的「`norn schedule` 的请求」）和 `skills`（转发 `norn skill` 的读请求，`{op, body}`，Bridge 只回答 `list`、`search` 和 `read`，见 [Skill](skills.md)），跨机器调用的 `forward`、`listAgents` 和 `notice`（见上面「跨机器调用 Agent」），以及 `commandWatch`、`beforeCommand` 和 `commandStopped`（见上面「Agent 执行命令之前」）。
+握手之后客户端可以调用 Bridge 的 `schedules`（转发 `norn schedule` 的请求，见上面「本机命令的 socket」，以及 [自动化任务](automation.md) 的「`norn schedule` 的请求」）和 `skills`（转发 `norn skill` 的读请求，`{op, body}`，Bridge 只回答 `list`、`search` 和 `read`，见 [Skill](skills.md)），跨机器调用的 `forward`、`listAgents` 和 `notice`（见上面「跨机器调用 Agent」），以及 `commandWatch`、`checkCommand` 和 `stopCommand`（见上面「Agent 执行命令之前」）。
 
 Bridge 按这条连接在登记里找到机器，交给处理函数的是状态里这台机器当前的记录，不读请求里写的机器；握手之前的请求得到「客户端还没有完成握手」，机器已被移除时得到「机器连接不存在」。协议版本不一致的客户端会被拒绝，管理台显示「客户端被拒绝」和原因，而不是显示在线、这台机器上的命令却用不了（见下面「这些机器侧方法随着功能一个个加上」）。
 

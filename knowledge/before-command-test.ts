@@ -74,10 +74,10 @@ function fixture(t: test.TestContext) {
   let now = wired();
   const request = (op: string, entries: string[], { process = 'p1', context = 'conversation-1' }: Agent = {}) =>
     now.commands.run(machine, 'hooks', op, { entries, context }, { process }) as Promise<any>;
-  const before = async (entries: string[], agent?: Agent): Promise<string | null> =>
-    (await request('before', entries, agent)).stop;
-  const stopped = async (entries: string[], agent?: Agent): Promise<boolean> =>
-    (await request('stopped', entries, agent)).recorded;
+  const check = async (entries: string[], agent?: Agent): Promise<boolean> =>
+    (await request('check', entries, agent)).stops;
+  const stop = async (entries: string[], agent?: Agent): Promise<string | null> =>
+    (await request('stop', entries, agent)).reason;
   t.after(() => {
     stops.close();
     ks.close();
@@ -88,14 +88,11 @@ function fixture(t: test.TestContext) {
     clock,
     setting,
     watched: () => now.before.watched(),
-    before,
-    stopped,
+    check,
+    stop,
     // What the agent in process reads instead of running a command that matches entries, null when the command runs: the two requests of
     // the client in a row (see CommandWatch.answer).
-    ask: async (entries: string[], agent?: Agent) => {
-      const stop = await before(entries, agent);
-      return stop !== null && (await stopped(entries, agent)) ? stop : null;
-    },
+    ask: async (entries: string[], agent?: Agent) => ((await check(entries, agent)) ? stop(entries, agent) : null),
     // Bridge starts anew on the same database.
     restart: () => {
       stops.close();
@@ -135,30 +132,60 @@ test('a matching command is stopped with the title, the ID and the body of the e
   assert.equal(await f.ask([id]), null);
 });
 
-test('an entry counts as read only once the machine says that the agent got it: asking alone records nothing and stops the next command too', async (t) => {
+test('an entry counts as read only once a command was stopped for it: checking alone records nothing', async (t) => {
   const f = fixture(t);
   const { id } = f.add('合并发布');
-  assert.ok(await f.before([id]));
-  assert.ok(await f.before([id]));
+  assert.equal(await f.check([id]), true);
+  assert.equal(await f.check([id]), true);
   assert.deepEqual(f.recorded(), []);
+  assert.ok(await f.stop([id]));
+  assert.equal(await f.check([id]), false);
+});
 
-  // Of two commands that an agent runs at once, both asked about before either was stopped, only the first is.
-  assert.deepEqual(await Promise.all([f.stopped([id]), f.stopped([id])]), [true, false]);
-  assert.equal(f.recorded().length, 1);
-  assert.equal(await f.before([id]), null);
+test('what the agent reads is what counts as read: an entry changed between the two requests of its machine is shown as it is now', async (t) => {
+  const f = fixture(t);
+  const [changed, gone] = [f.add('合并发布', { body: '逐个机房发。' }), f.add('发布前看告警')];
+  assert.equal(await f.check([changed.id, gone.id]), true);
+  f.clock.now += 1;
+  f.ks.updateEntry(changed.id, { body: '一次发完。' }, owner);
+  f.ks.supersedeEntry(gone.id, { reason: '不对了' }, owner);
+  const reason = await f.stop([changed.id, gone.id]);
+  assert.match(reason!, /一次发完。/);
+  assert.ok(!reason!.includes('逐个机房发。') && !reason!.includes('发布前看告警'));
+  assert.deepEqual(
+    f.recorded().map((x) => x.entryId),
+    [changed.id],
+  );
+  assert.equal(await f.check([changed.id, gone.id]), false);
+});
+
+test('of two commands that an agent runs at once, each entry is shown for one only, and a command that has none left runs', async (t) => {
+  const f = fixture(t);
+  const [first, both, second] = [f.add('合并发布'), f.add('发布前看告警'), f.add('发布后通知')];
+  const commands = [
+    [first.id, both.id],
+    [both.id, second.id],
+    [first.id, both.id],
+  ];
+  assert.deepEqual(await Promise.all(commands.map((x) => f.check(x))), [true, true, true]);
+  const reasons = await Promise.all(commands.map((x) => f.stop(x)));
+  for (const { id, title } of [first, both, second])
+    assert.equal(reasons.filter((x) => x?.includes(id) || x?.includes(title)).length, 1, title);
+  assert.equal(reasons.filter((x) => x === null).length, 1);
+  assert.equal(f.recorded().length, 3);
 });
 
 test('an agent is not given an entry any more that went, or once the setting is off, between the two requests of its machine', async (t) => {
   const f = fixture(t);
   const { id } = f.add('合并发布');
-  assert.ok(await f.before([id]));
+  assert.equal(await f.check([id]), true);
   f.setting.on = false;
-  assert.equal(await f.stopped([id]), false);
+  assert.equal(await f.stop([id]), null);
   f.setting.on = true;
   f.ks.supersedeEntry(id, { reason: '不对了' }, owner);
-  assert.equal(await f.stopped([id]), false);
+  assert.equal(await f.stop([id]), null);
   const theirs = f.add('别人的约定', { base: '别的团队' });
-  assert.equal(await f.stopped([theirs.id]), false);
+  assert.equal(await f.stop([theirs.id]), null);
   assert.deepEqual(f.recorded(), []);
 });
 

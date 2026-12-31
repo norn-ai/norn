@@ -121,9 +121,9 @@ export type CommandEnvelope = { op: string; body: unknown; caller?: Identity };
 // Still 24: clients forward norn setting as settings. A client from before rejects /settings/<op> on its socket, but the norn command of
 // its machine comes from the same release and lacks norn setting too. It connects as before and follows the running release from the hello,
 // which brings both. An older control plane answers the command with unknown_method.
-// Still 24: a client asks what commands the control plane watches (commandWatch) and, before an agent runs one that matches, what the agent
-// has to read first (beforeCommand), and says when the agent gets it (commandStopped). A client from before sends none of them and gives
-// its agents no hook, so their commands run as before. An older control plane answers commandWatch with unknown_method, which the client
+// Still 24: a client asks what commands the control plane watches (commandWatch) and, before an agent runs one that matches, whether the
+// agent has something to read first (checkCommand), and then for what that is (stopCommand). A client from before sends none of them and
+// gives its agents no hook, so their commands run as before. An older control plane answers commandWatch with unknown_method, which the client
 // takes for watching nothing, so it never sends the others.
 export const protocol = 24;
 
@@ -364,13 +364,14 @@ export type ControlApi = {
   knowledge: { params: CommandEnvelope; result: unknown };
   // The commands that the control plane watches (see command-watch.ts), or null while it watches none.
   commandWatch: { params: {}; result: { watched: WatchedCommand[] | null } };
-  // An agent of the machine is about to run a command that matches the watched ones with the IDs entries, in the conversation context: stop
-  // is what it has to read instead of running it, or null when the command runs. Nothing is recorded, since the client may have let the
-  // command run before the answer comes.
-  beforeCommand: { params: MatchedCommand; result: { stop: string | null } };
-  // The client is about to give the agent the stop that beforeCommand answered to the same params, which counts as read from then on. Without
-  // recorded, there is nothing left to read, as after another command that the agent ran at the same time, and the command runs.
-  commandStopped: { params: MatchedCommand; result: { recorded: boolean } };
+  // An agent of the machine is about to run a command that matches the watched ones with the IDs entries, in the conversation context: stops
+  // says whether it has something to read instead of running it. Nothing is recorded, since the client may have let the command run before
+  // the answer comes.
+  checkCommand: { params: MatchedCommand; result: { stops: boolean } };
+  // The client stops the command that checkCommand answered with stops to the same params: reason is what the agent reads instead of running
+  // it, and counts as read from then on. It is null when there is nothing left to read, as after another command that the agent ran at the
+  // same time, and then the command runs.
+  stopCommand: { params: MatchedCommand; result: { reason: string | null } };
 };
 // What the control plane gets of a command of an agent that matches (see command-watch.ts), and never the command itself.
 type MatchedCommand = { caller: Identity; entries: string[]; context: string };
