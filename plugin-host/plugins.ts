@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import { enqueue, publicText } from '../store/core.ts';
@@ -25,12 +26,14 @@ type Options = {
   disable: (name: string) => Promise<void>;
   alert: (message: string) => void;
   eventMs?: number;
+  retryWait?: (ms: number, signal: AbortSignal) => Promise<void>;
 };
 type Installed = {
   manifest: PluginManifest;
   enabled: boolean;
   process?: PluginProcess;
   draining?: Promise<void>;
+  retry?: AbortController;
   restart?: NodeJS.Timeout;
   failures: number;
 };
@@ -241,6 +244,7 @@ export class Plugins {
   }
 
   async #stop(p: Installed) {
+    p.retry?.abort();
     clearTimeout(p.restart);
     p.restart = undefined;
     const child = p.process;
@@ -261,7 +265,7 @@ export class Plugins {
     return {
       manifest: p.manifest,
       enabled: p.enabled,
-      running: Boolean(p.process),
+      running: !!p.process?.child.connected && !p.process.child.killed,
       ...this.journal.status(p.manifest.name),
     };
   }
@@ -347,7 +351,7 @@ export class Plugins {
 
   #drain(p: Installed) {
     const child = p.process;
-    if (!p.enabled || !child || p.draining || this.#stopped) return;
+    if (!p.enabled || !child?.child.connected || child.child.killed || p.draining || this.#stopped) return;
     const name = p.manifest.name;
     const event = this.journal.next(name);
     if (!event) return;
@@ -360,11 +364,23 @@ export class Plugins {
         failure = brief(e) || '处理失败';
       }
       if (this.#stopped || !p.enabled || this.#changing.has(name)) return;
-      const advanced = this.journal.finish(name, event.cursor, failure);
-      if (advanced && failure) this.#report(name, '跳过事件 ' + event.cursor + '，已连续失败 5 次。' + failure);
+      const wait = this.journal.finish(name, event.cursor, failure);
+      if (wait) {
+        // Keep this reader occupied so that newly committed events and arriving requests cannot bypass the delay.
+        const retry = (p.retry = new AbortController());
+        try {
+          if (this.#deps.retryWait) await this.#deps.retryWait(wait, retry.signal);
+          else await delay(wait, undefined, { signal: retry.signal });
+        } catch (e) {
+          if (!retry.signal.aborted) throw e;
+        } finally {
+          p.retry = undefined;
+        }
+      } else if (failure) this.#report(name, '跳过事件 ' + event.cursor + '，已连续失败 5 次。' + failure);
     })().finally(() => {
       p.draining = undefined;
-      if (p.process === child && child.child.connected && !child.child.killed) this.#drain(p);
+      // A crashed process may have been replaced during the delay.
+      this.#drain(p);
     });
   }
 

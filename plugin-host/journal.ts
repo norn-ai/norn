@@ -97,6 +97,7 @@ export class PluginJournal {
       .run(name, error);
   }
 
+  // A positive result is the delay before the next attempt. Zero means the cursor advanced.
   // Failed deliveries retain both their identity and their attempt count across process and host restarts.
   finish(name: string, cursor: number, error?: string) {
     return this.transaction(() => {
@@ -105,7 +106,8 @@ export class PluginJournal {
         const row = this.db
           .prepare('update plugin_deliveries set failures=failures+1 where name=? and cursor=? returning failures')
           .get(name, cursor);
-        if (Number(row?.failures) < 5) return false;
+        const backoff = [1000, 2000, 5000, 10000][Number(row?.failures) - 1];
+        if (backoff) return backoff;
         this.db.prepare('insert into plugin_skips values(?,?,?,?)').run(name, cursor, error, Date.now());
         this.db.prepare('update plugin_positions set skipped=?,skippedError=? where name=?').run(cursor, error, name);
       }
@@ -120,7 +122,7 @@ export class PluginJournal {
           'delete from plugin_events where cursor=? and not exists(select 1 from plugin_deliveries where cursor=?)',
         )
         .run(cursor, cursor);
-      return true;
+      return 0;
     });
   }
 }

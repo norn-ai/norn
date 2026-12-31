@@ -36,7 +36,7 @@ const echo = `export default async () => {
     async http(request){return {status:201,body:request}}
   }
 }`;
-function fixture(t: TestContext) {
+function fixture(t: TestContext, options: Partial<ConstructorParameters<typeof Plugins>[0]> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plugins-'));
   const settings = new Settings(path.join(dir, 'tasks.db'), { own: [], log() {} });
   const alerts: string[] = [];
@@ -58,6 +58,8 @@ function fixture(t: TestContext) {
       disable: async () => {},
       alert: (message) => alerts.push(message),
       eventMs: 400,
+      retryWait: async () => {},
+      ...options,
     });
     return host.start();
   }
@@ -172,7 +174,7 @@ for (const [name, fail] of [
       pack(
         'bad',
         `import fs from 'node:fs';
-import {spawnSync} from 'node:child_process';${echo.replace('seen.push(e)', `if(e.topicId==='bad'){fs.appendFileSync(${file},'x');${fail}} else seen.push(e)`)}`,
+${echo.replace('seen.push(e)', `if(e.topicId==='bad'){fs.appendFileSync(${file},'x');${fail}} else seen.push(e)`)}`,
       ),
     );
     await f.host.install(pack('echo', echo));
@@ -383,3 +385,55 @@ test('a confirmed version never rolls back on a later startup failure', async (t
   await until(() => f.host.list()[0].running, 'retry');
   assert.deepEqual((await f.read()).seen, []);
 });
+
+test('failed deliveries wait one, two, five and ten seconds before skipping', async (t) => {
+  const delays: number[] = [];
+  const f = fixture(t, {
+    retryWait: async (ms) => {
+      delays.push(ms);
+    },
+  });
+  await f.open();
+  await f.host.install(
+    pack('echo', echo.replace('seen.push(e)', "if(e.topicId==='bad')throw Error('temporary');seen.push(e)")),
+  );
+  f.publish('bad');
+  f.publish('next');
+  assert.equal((await f.read()).seen[0].topicId, 'next');
+  assert.deepEqual(delays, [1000, 2000, 5000, 10000]);
+  assert.equal(f.alerts.length, 1);
+});
+for (const operation of ['disable', 'replace', 'stop']) {
+  test(operation + ' interrupts a pending event retry', async (t) => {
+    let waiting = false,
+      aborted = false;
+    const f = fixture(t, {
+      retryWait: (_, signal) =>
+        new Promise<void>((resolve) => {
+          waiting = true;
+          signal.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+              resolve();
+            },
+            { once: true },
+          );
+        }),
+    });
+    await f.open();
+    await f.host.install(pack('echo', echo.replace('seen.push(e)', "throw Error('temporary')")));
+    f.publish('pending');
+    await until(() => waiting || !!f.alerts.length, 'first failure');
+    assert.ok(waiting);
+    if (operation === 'replace') await f.host.install(pack('echo', echo));
+    if (operation === 'disable') f.settings.set('plugin-echo', 'off', 'test');
+    if (operation === 'stop') {
+      await f.host.stop();
+      await f.open();
+    }
+    await until(() => aborted, 'cancelled retry');
+    if (operation === 'replace') assert.equal((await f.read()).seen[0].topicId, 'pending');
+    assert.equal(f.alerts.length, 0);
+  });
+}
