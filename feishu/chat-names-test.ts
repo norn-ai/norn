@@ -129,7 +129,6 @@ test('a group that is renamed in Feishu is renamed in its binding, from the chat
     ];
     f.store.save();
     await startSynced(f.platforms, f.a);
-    assert.deepEqual(Object.keys(f.raw), ['im.chat.updated_v1']);
     f.store.data.logs = [];
     await f.raw['im.chat.updated_v1'](chatEvent('oc_g1', { name: '新群名' }));
     assert.deepEqual(

@@ -391,6 +391,8 @@ test('what keeps a background ask from starting tells the asker once and leaves 
       const told = handedOver(f);
       assert.equal(told.length, 1, `${what}: at once, while the asking agent is busy`);
       assert.match(told[0], startFailed(id, detail), what);
+      const failed = (await f.asks.view()).find((x) => x.id === id)!;
+      assert.match(failed.error!, detail, what);
       assert.deepEqual(await f.sessions.list({ labels: { plugin: 'ask' } }), [], what);
       assert.equal(askOf(f, id).state, 'failed', what);
       await f.tick();

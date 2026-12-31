@@ -94,10 +94,38 @@ export function promptOf(msg: { content: string }, list: Attachment[]) {
 }
 // The text of content, the content of a message, with the markup of its attachments as spaces.
 export const withoutAttachments = (content: string) => content.replace(markup, ' ');
-// The title of a topic that message msg opens: the first 24 characters of its content with whitespace collapsed and the markup of its
-// attachments left out; without any text, the kind of its first attachment.
+// Feishu renders rich text links as [label](URL), sometimes with the URL itself as the label.
+function topicText(content: string) {
+  let first: URL | undefined;
+  const text = content
+    .replace(/\[([^\]\n]*)\]\((https?:\/\/[^\s)]+)\)/gi, (_, label, url) => label + ' ' + url)
+    .replace(/<?https?:\/\/[^\s<>"，。！？；、（）【】]+>?/gi, (link) => {
+      const url = URL.parse(link.replace(/^<|>$/g, ''));
+      if (!url) return link;
+      first ??= url;
+      return ' ';
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!first) return text;
+  const words = text.replace(/^[，。！？；、,;]+\s*|\s*[，；、,;]+$/g, '');
+  if (words) return words;
+  const last = first.pathname.split('/').filter(Boolean).at(-1);
+  if (!last) return first.hostname;
+  try {
+    return (
+      first.hostname +
+      '/' +
+      decodeURIComponent(last)
+        .replace(/[\s\p{Cc}]+/gu, ' ')
+        .trim()
+    );
+  } catch {
+    return first.hostname;
+  }
+}
 export function titleOf(msg: { content: string; resources?: ResourceDescriptor[] }) {
-  const list = attachmentsOf(msg),
-    text = (list.length ? withoutAttachments(msg.content) : msg.content).replace(/\s+/g, ' ').trim();
+  const list = attachmentsOf(msg);
+  const text = topicText(list.length ? withoutAttachments(msg.content) : msg.content);
   return [...text].slice(0, 24).join('') || (list.length ? kinds[list[0].type] : '');
 }

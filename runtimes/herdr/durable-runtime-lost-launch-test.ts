@@ -1,5 +1,6 @@
 // A start whose answers are lost, or that herdr is slow to get ready, leaves one agent or none.
 import test from 'node:test';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { agent } from './fake-herdr-events.ts';
 import {
@@ -148,7 +149,7 @@ test('an agent that does not get ready in time after a live handoff of herdr is 
   assert.equal(await start, 'runtime_unreachable');
   const now = Date.now();
   t.mock.method(Date, 'now', () => now + 90000);
-  await assert.rejects(resume(f, 'op'), { code: 'start_failed', message: 'launch_timeout' });
+  await assert.rejects(resume(f, 'op'), { code: 'start_failed', message: /等待 Agent.*超时.*launch_timeout/ });
   assert.deepEqual(f.state.closed, ['term1']);
 });
 for (const [spec, launch] of Object.entries({
@@ -298,4 +299,70 @@ test('an agent that does not get ready in time is closed, so that it does not ke
   ready.resolve();
   assert.equal(await start, 'start_failed');
   assert.deepEqual(f.state.closed, ['term1']);
+});
+
+test('a project-owned Codex configuration explains why launch preparation failed, including after a restart', async (t) => {
+  const f = await setup(t);
+  const dir = f.spec.cwd + '/PRIVATE_VALUE';
+  mkdirSync(dir + '/.codex', { recursive: true });
+  writeFileSync(dir + '/.codex/config.toml', '# private');
+  const start = () => f.runtime.start({ ...f.spec, cwd: dir, instructions: 'PRIVATE_PROMPT' }, 'op');
+  for (const attempt of [
+    start,
+    async () => {
+      await f.restart();
+      return start();
+    },
+  ]) {
+    await assert.rejects(attempt, (e: Error & { code: string }) => {
+      assert.equal(e.code, 'start_failed');
+      assert.match(e.message, /准备启动参数.*config\.toml.*已存在/);
+      assert.doesNotMatch(e.message, /PRIVATE|[\r\n]/);
+      return true;
+    });
+  }
+});
+for (const [code, reason] of [
+  ['agent_pane_busy', /Herdr.*拒绝.*agent_pane_busy/],
+  ['timeout', /等待 Agent.*超时.*timeout/],
+  ['PRIVATE_TOKEN=secret', /Herdr.*拒绝/],
+] as const) {
+  test('a launch failure preserves its stage and safe reason across retries for ' + code, async (t) => {
+    const f = await setup(t);
+    f.state.before = (method) =>
+      method === 'agent.start_in_new_workspace'
+        ? { error: { code, message: 'PRIVATE_TOKEN=secret codex --model private\nBearer hidden' } }
+        : undefined;
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(f.runtime.start(f.spec, 'op'), (e: Error & { code: string }) => {
+        assert.equal(e.code, 'start_failed');
+        assert.match(e.message, reason);
+        assert.doesNotMatch(e.message, /PRIVATE|secret|codex|--model|Bearer|hidden|[\r\n]/i);
+        return true;
+      });
+    }
+  });
+}
+test('a failed cleanup cannot replace the original launch rejection', async (t) => {
+  const f = await setup(t);
+  f.state.before = (method) => {
+    if (method !== 'agent.start_in_new_workspace') return;
+    f.state.before = (next) => (next === 'session.snapshot' ? null : undefined);
+    return { error: { code: 'agent_pane_busy' } };
+  };
+  await assert.rejects(f.runtime.start(f.spec, 'op'), { code: 'start_failed', message: /agent_pane_busy/ });
+});
+test('a preparation error gives the filesystem reason without the path or the prompt', async (t) => {
+  const f = await setup(t);
+  const cwd = f.spec.cwd + '/PRIVATE_PATH';
+  mkdirSync(cwd + '/.codex/config.toml', { recursive: true });
+  await assert.rejects(
+    f.runtime.start({ ...f.spec, cwd, instructions: 'PRIVATE_PROMPT' }, 'op'),
+    (e: Error & { code: string }) => {
+      assert.equal(e.code, 'start_failed');
+      assert.match(e.message, /准备启动参数.*EISDIR/);
+      assert.doesNotMatch(e.message, /PRIVATE|[\r\n]/);
+      return true;
+    },
+  );
 });

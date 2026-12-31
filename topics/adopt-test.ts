@@ -1470,3 +1470,68 @@ test('/release keeps the unread machine tail in the task log, posts its final an
   assert.equal(topic!.state, 'closed');
   assert.ok(!text.includes('消息没有发给 Agent'));
 });
+
+for (const when of ['tick', 'restart', 'late click']) {
+  test('an unchosen /adopt expires on ' + when + ' and cannot take over an agent', async (t) => {
+    const f = await adopting();
+    t.after(() => f.close());
+    await f.send({ messageId: 'om_cmd', content: '/adopt' });
+    const topic = f.topic('om_cmd')!;
+    const card = topic.adopted!.picker!;
+    t.mock.method(Date, 'now', () => topic.createdAt + 60 * 60 * 1000);
+    if (when === 'restart') await f.restart();
+    if (when === 'tick') await f.tick();
+    if (when === 'late click') f.pick(card, claudeChoice);
+    await f.settled();
+    assert.equal(f.topic('om_cmd')!.state, 'closed');
+    const update = f.updated.find(([, id]) => id === card)!;
+    assert.match(JSON.stringify(update[2]), /过期.*\/adopt/);
+    assert.doesNotMatch(JSON.stringify(update[2]), /select_static/);
+    assert.match(f.pick(card, claudeChoice).toast.content, /\/adopt/);
+    await f.settled();
+    assert.ok(!f.agentOf('w2:p1').claimed);
+  });
+}
+test('expiry during an accepted selection leaves one adopted agent and a success card', async (t) => {
+  const f = await adopting();
+  t.after(() => f.close());
+  await f.send({ messageId: 'om_cmd', content: '/adopt' });
+  const topic = f.topic('om_cmd')!;
+  const card = topic.adopted!.picker!;
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  f.rt.on.claim = async (params, run) => {
+    entered.resolve();
+    await finish.promise;
+    return run(params);
+  };
+  f.pick(card, claudeChoice);
+  await entered.promise;
+  t.mock.method(Date, 'now', () => topic.createdAt + 60 * 60 * 1000);
+  f.topics.adoption.tick();
+  finish.resolve();
+  await f.settled();
+  assert.equal(refOf(f, topic), 'w2:p1');
+  assert.match(JSON.stringify(f.updated), /已接管/);
+  assert.doesNotMatch(JSON.stringify(f.updated), /过期/);
+});
+test('an expired /adopt stays closed while Feishu is offline and its card is updated after reconnecting', async (t) => {
+  const f = await adopting();
+  t.after(() => f.close());
+  await f.send({ messageId: 'om_cmd', content: '/adopt' });
+  const topic = f.topic('om_cmd')!;
+  const card = topic.adopted!.picker!;
+  t.mock.method(Date, 'now', () => topic.createdAt + 60 * 60 * 1000);
+  const update = f.deps.updateCard;
+  f.deps.updateCard = async () => {
+    throw Object.assign(Error(), { code: 'app_not_connected' });
+  };
+  await f.tick();
+  f.pick(card, claudeChoice);
+  await f.settled();
+  f.deps.updateCard = update;
+  await f.restart();
+  assert.equal(f.topic('om_cmd')!.state, 'closed');
+  assert.ok(!f.agentOf('w2:p1').claimed);
+  assert.match(JSON.stringify(f.updated.find(([, id]) => id === card)), /过期.*\/adopt/);
+});

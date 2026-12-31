@@ -686,6 +686,8 @@ export class Platforms {
     channel.onRawEvent('im.chat.updated_v1', (raw) => {
       if (current()) this.renamed(a, raw);
     });
+    // Opening the direct chat needs no action. Acknowledge it so the SDK does not report a missing handler.
+    channel.onRawEvent('im.chat.access_event.bot_p2p_chat_entered_v1', () => {});
     channel.on('error', () => {
       if (current()) {
         rt.error = '飞书连接异常';
