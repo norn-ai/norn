@@ -115,3 +115,19 @@ test('an attachment is written as <message id>-<position>.<extension>: an image 
   );
   assert.deepEqual(limits, { image: 10 * 1024 * 1024, file: 30 * 1024 * 1024 });
 });
+
+test('topic titles prefer the surrounding text and link labels, even after long URLs', () => {
+  const link = 'https://docs.example.org/manual/intro?view=full#top';
+  assert.equal(titleOf({ content: link + '\n读一下 ' + link + ' 和 [指南](https://example.org)' }), '读一下 和 指南');
+  assert.equal(titleOf({ content: link + '，帮忙检查' }), '帮忙检查');
+  assert.equal(
+    titleOf({ ...imageMessage, content: imageMessage.content + ' ' + link + ' ' + '💡'.repeat(25) }),
+    '💡'.repeat(24),
+  );
+});
+test('a link alone names its host and last path component without credentials, query or fragment', () => {
+  const link = 'https://user:pass@docs.example.org/manual/%E6%8C%87%E5%8D%97/?view=full#top';
+  for (const content of [link, '[' + link + '](' + link + ')', '<' + link + '> https://example.com'])
+    assert.equal(titleOf({ content }), 'docs.example.org/指南');
+  assert.equal(titleOf({ content: 'HTTP://EXAMPLE.ORG/?q=x' }), 'example.org');
+});
