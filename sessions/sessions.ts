@@ -1,3 +1,4 @@
+import type { DatabaseSync } from 'node:sqlite';
 import { position } from '../machines/agent-runtime.ts';
 import { enqueue, uuid } from '../store/core.ts';
 import { SessionStore } from './session-store.ts';
@@ -362,6 +363,16 @@ function keptSpec(spec: SessionSpec): SessionSpec {
 }
 
 export class Sessions {
+  // These synchronous observers share the transaction that admits inputs or records their outcome.
+  onOutcome?: (
+    db: DatabaseSync,
+    caller: SessionCaller,
+    at: number,
+    event: Extract<SessionEventBody, { type: 'turn.ended' | 'failed' }>,
+    reply?: FinalReply,
+  ) => void;
+  allowInput?: (caller: SessionCaller, id: string) => boolean;
+
   #deps: Deps;
   #store: SessionStore;
   #now: () => number;
@@ -608,7 +619,14 @@ export class Sessions {
   // the turn or keeps it for later, and it ends with the turn that the runtime lists it in, at the latest the turn that answers after it was
   // typed (see AgentRuntime.deliver), whose final reply its consumer gets. While the agent waits on a request or on its terminal, the input
   // waits. Which of the texts of an input with a full one the agent gets is decided as the input goes to it (see deliver).
-  async send(id: SessionId, input: SessionInput, options: { replyTo?: Consumer } = {}) {
+  async send(
+    id: SessionId,
+    input: SessionInput,
+    options: {
+      replyTo?: Consumer;
+      accept?: (db: DatabaseSync, state: SessionState, at: number, renewing: boolean) => void;
+    } = {},
+  ) {
     const isText =
       typeof input?.text === 'string' &&
       [input.full, input.note].every((extra) => ['string', 'undefined'].includes(typeof extra));
@@ -619,6 +637,7 @@ export class Sessions {
       if (ending(s)) throw coded('closed', `会话已经结束：${id}`);
       if (this.#store.input(id, input.id)) return false;
       const now = this.#now();
+      options.accept?.(this.#store.database, this.#stateOf(s), now, !!s.renew);
       this.#addInput(s, {
         session: id,
         id: input.id,
@@ -1455,7 +1474,17 @@ export class Sessions {
 
   // Records event of session s, and hands it to the consumers of the inputs that it is an outcome of and to the sessions that subscribed to it.
   #emit(s: SessionRecord, event: SessionEventBody) {
-    const seq = this.#store.append(s.id, this.#now(), event);
+    const at = this.#now();
+    const seq = this.#store.append(s.id, at, event);
+    if (event.type === 'turn.ended' || event.type === 'failed') {
+      this.onOutcome?.(
+        this.#store.database,
+        { session: s.id, labels: s.spec.labels ?? {} },
+        at,
+        event,
+        event.type === 'turn.ended' && event.final ? this.replyAt(s.id, event.final) : undefined,
+      );
+    }
     this.#handOn(s, event, seq);
     return seq;
   }
@@ -2125,6 +2154,15 @@ export class Sessions {
       if (s.requests.length) return;
       // While a renew waits, the turn under way is the last of its conversation, and nothing goes into it.
       if (s.renew && (s.inTurn || this.#store.inputs(id, ['current']).length)) return;
+      // Visibility may have changed while a request or an offline machine held the inbox.
+      if (this.allowInput) {
+        const caller = { session: id, labels: s.spec.labels ?? {} };
+        const denied = queued.filter((input) => !this.allowInput!(caller, input.id));
+        if (denied.length) {
+          this.#change(() => this.#fail(s, denied, 'withdrawn'));
+          continue;
+        }
+      }
       const handoff = queued.findIndex((input) => input.id === s.renew?.handoff);
       const turn = handoff === 0 ? [queued[0]] : nextTurn(handoff > 0 ? queued.slice(0, handoff) : queued);
       const delivery = uuid();

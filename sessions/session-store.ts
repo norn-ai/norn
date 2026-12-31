@@ -264,6 +264,9 @@ function consumerEventOf(row: Row): SessionEvent {
 
 export class SessionStore {
   #db: DatabaseSync;
+  get database() {
+    return this.#db;
+  }
   // In memory, since the last call of takeReaders: the sessions that got events and the external consumers that were handed events or
   // subscribed, which is what can give an external consumer something new to read (see consumerEvents).
   #eventsAddedTo = new Set<string>();
