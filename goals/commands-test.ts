@@ -765,6 +765,24 @@ test('lead requires an owner speaking in a private topic, joins once, names plac
   assert.deepEqual(store.ids(f.t.id), [id]);
 });
 
+test('a decision of a background session is its own, also when the resident asked for it', async (t) => {
+  const { f, run, store } = await setup(t);
+  f.store.residents.create(f.t.id);
+  const id = (await run('new', spec)).goals[0].id;
+  await f.ask({ chat: undefined });
+  await f.settle();
+  const convention = '发布先灰度一台';
+  for (const [agent, by] of [
+    ['a1', 'resident'],
+    ['a2', 'agent'],
+  ]) {
+    const question = () => store.read(id).todos.find((todo) => todo.text === agent + ' 先发哪台')!;
+    await run('todo', { who: 'owner', text: agent + ' 先发哪台' });
+    await run('done', { todo: question().id, answer: '先发一台', convention }, agent);
+    assert.equal(question().done!.decided!.by, by);
+  }
+});
+
 test('a background session cannot lead on behalf of its private origin', async (t) => {
   const { f, run } = await setup(t);
 

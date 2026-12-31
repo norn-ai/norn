@@ -276,6 +276,22 @@ test('checking for a wake never reads through all recorded changes', (t) => {
   }
 });
 
+test('a check and a wake read the todos of a goal once each, however many of them are new questions', (t) => {
+  const { f } = database(t);
+  const noon = new Date(2026, 11, 7, 12).getTime() / minute;
+  const target = { kind: 'resident' as const, id: 'chat:b', goals: [f.id], own: ['R'], led: [] };
+  f.at(noon);
+  assert.deepEqual(f.store.wakesDue([target]), []);
+  for (let i = 0; i < 5; i++) f.add('问题' + i, { kind: 'owner' });
+  f.at(noon + 3);
+  const calls = t.mock.method(DatabaseSync.prototype, 'prepare');
+  const reads = () => calls.mock.calls.filter((call) => /from goal_todos\b/i.test(String(call.arguments[0]))).length;
+  assert.deepEqual(f.store.wakesDue([target]), [target]);
+  assert.equal(reads(), 1);
+  assert.ok(f.store.prepareWake(target)!.text.includes('问题4'));
+  assert.equal(reads(), 2);
+});
+
 test('a digest escapes every quoted line and counts omitted whole changes and todos', () => {
   const f = fixture();
   f.lead();

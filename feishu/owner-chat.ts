@@ -3,9 +3,9 @@ import type { App, Binding } from '../feishu/contracts.ts';
 // Where Bridge reaches the owners of an app in person, each app on its own: no app stands in for another, since every bot has its own
 // owners (its allowlist, see isOwner in access.ts) and its own direct chats with them.
 
-// The enabled bindings of direct chats (p2p) of the app with Bridge's id appId.
-export function directBindings(bindings: readonly Binding[], appId: string): Binding[] {
-  return bindings.filter((b) => b.appId === appId && b.chatType === 'p2p' && b.enabled);
+// The enabled bindings of direct chats (p2p) of the app with Bridge's id appId, or of all apps without one.
+export function directBindings(bindings: readonly Binding[], appId?: string): Binding[] {
+  return bindings.filter((b) => b.chatType === 'p2p' && b.enabled && (appId === undefined || b.appId === appId));
 }
 
 // The direct chats of the owners of app a, where Bridge tells them what is for them alone, as the ids that the bot posts to (see

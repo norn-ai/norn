@@ -7,6 +7,7 @@ import { firstInterval, leadWake, residentWake, type News, type Pace } from './w
 export type Activity = { kind: 'turn' | 'link' | 'owner'; at: number; key: string; text?: string };
 export type AcceptedAt = (session: string, input: string) => number | null | undefined;
 type Title = (topicId: string) => string;
+type TodosOf = (goalId: string) => Todo[];
 
 // Whoever is woken for goals: the lead of a goal for that goal, whose id is its id, or the resident of a direct chat for the open goals of the
 // chat that no session leads, whose id is residentId. What happens in own, the topics of whoever is woken, is its own doing and wakes
@@ -74,9 +75,9 @@ function asked(change: Change) {
 // per change, from which the wakes are made.
 export class WakeRecords {
   #db: DatabaseSync;
-  #todos: (id: string) => Todo[];
+  #todos: TodosOf;
   #acceptedAt?: AcceptedAt;
-  constructor(db: DatabaseSync, todos: (id: string) => Todo[], acceptedAt?: AcceptedAt) {
+  constructor(db: DatabaseSync, todos: TodosOf, acceptedAt?: AcceptedAt) {
     this.#acceptedAt = acceptedAt;
     this.#db = db;
     this.#todos = todos;
@@ -214,9 +215,19 @@ export class WakeRecords {
     this.#db.prepare('delete from goal_wake_targets where target=?').run(source);
   }
 
+  // The todos for one check or one wake, which reads those of a goal once however often it asks for them.
+  #todosOnce(): TodosOf {
+    const read = new Map<string, Todo[]>();
+    return (id) => {
+      const todos = read.get(id) ?? this.#todos(id);
+      read.set(id, todos);
+      return todos;
+    };
+  }
+
   // Nothing here writes unless the clock was set back: a time that lies ahead counts as now, since it would hold the wakes back until the
   // clock caught up with it.
-  #facts(target: WakeTarget, now: number): Facts | undefined {
+  #facts(target: WakeTarget, now: number, todosOf: TodosOf): Facts | undefined {
     const row = this.#db.prepare('select * from goal_wake_targets where target=?').get(target.id);
     if (!row) return;
     const goals = JSON.stringify(target.goals);
@@ -226,7 +237,7 @@ export class WakeRecords {
       .get(goals, own)!;
     if (Math.max(Number(row.at), Number(row.overviewAt), Number(news.last)) > now) {
       this.#turnBack(target.id, goals, now);
-      return this.#facts(target, now);
+      return this.#facts(target, now, todosOf);
     }
     const progress = this.#db
       .prepare(
@@ -247,7 +258,7 @@ export class WakeRecords {
         news: {
           first: Number(news.first),
           last: Number(news.last),
-          asked: target.kind === 'resident' ? this.#questions(goals, own)[0]?.at : undefined,
+          asked: target.kind === 'resident' ? this.#questions(goals, own, todosOf)[0]?.at : undefined,
         },
       }),
       progress: Boolean(progress),
@@ -262,22 +273,22 @@ export class WakeRecords {
     });
   }
   // The questions to the owner among what nobody was told of, the oldest first, without those that are answered by now.
-  #questions(goals: string, own: string) {
+  #questions(goals: string, own: string, todosOf: TodosOf) {
     return this.#db
       .prepare(
         `select goalId,asked,at from goal_changes where ${untold} and ${foreign} and asked is not null order by id`,
       )
       .all(goals, own)
       .map((row) => ({ goal: String(row.goalId), todo: String(row.asked), at: Number(row.at) }))
-      .filter(({ goal, todo }) => this.#todos(goal).some((t) => t.id === todo && waitsOnOwner(t)));
+      .filter(({ goal, todo }) => todosOf(goal).some((t) => t.id === todo && waitsOnOwner(t)));
   }
 
-  #wake(target: WakeTarget, now: number): Wake | undefined {
-    const facts = this.#facts(target, now);
+  #wake(target: WakeTarget, now: number, todosOf: TodosOf): Wake | undefined {
+    const facts = this.#facts(target, now, todosOf);
     if (!facts) return;
     const { pace, news, progress } = facts;
     if (target.kind === 'lead') {
-      const work = () => workOf(this.#todos(target.id));
+      const work = () => workOf(todosOf(target.id));
       const interval = leadWake(pace, { news, progress, work }, now);
       let reminders = 0;
       if (!news) reminders = progress ? 1 : pace.reminders + 1;
@@ -290,7 +301,8 @@ export class WakeRecords {
     this.#db.prepare('update goal_wake_targets set overviewAt=? where target=?').run(now, target.id);
   }
   due(targets: WakeTarget[], now: number) {
-    return targets.filter((target) => this.#wake(target, now));
+    const todosOf = this.#todosOnce();
+    return targets.filter((target) => this.#wake(target, now, todosOf));
   }
 
   #commit<T>(write: () => T) {
@@ -307,7 +319,7 @@ export class WakeRecords {
   }
 
   // The goals of the wake of target, with the latest of their changes that nobody was told of.
-  #news({ goals, own, led }: WakeTarget, title: Title, all: boolean): GoalNews[] {
+  #news({ goals, own, led }: WakeTarget, title: Title, todosOf: TodosOf, all: boolean): GoalNews[] {
     const args = [JSON.stringify(goals), JSON.stringify(own)] as const;
     const changes = Map.groupBy(
       this.#db
@@ -337,24 +349,25 @@ export class WakeRecords {
         return who + ' ' + row.text;
       }),
       total: totals.get(id) ?? 0,
-      todos: this.#todos(id).filter((todo) => !todo.done),
+      todos: todosOf(id).filter((todo) => !todo.done),
     }));
   }
 
   // The input of the wake of target that is due now, for session. Until the session took it, it keeps its ID, never its text: each attempt says
   // what is so then.
   prepare(target: WakeTarget, now: number, title: Title, session?: string) {
-    const wake = this.#wake(target, now);
+    const todosOf = this.#todosOnce();
+    const wake = this.#wake(target, now, todosOf);
     if (!wake) return;
     const resident = target.kind === 'resident';
-    const goals = this.#news(target, title, !resident || wake.overview);
+    const goals = this.#news(target, title, todosOf, !resident || wake.overview);
     let text: string;
     if (resident) {
-      const questions = this.#questions(JSON.stringify(target.goals), JSON.stringify(target.own));
+      const questions = this.#questions(JSON.stringify(target.goals), JSON.stringify(target.own), todosOf);
       const fresh = new Set(questions.map((question) => question.todo));
       text = residentPrompt(goals, { overview: wake.overview, fresh, now });
     } else text = leadPrompt(goals[0], now);
-    const open = target.goals.flatMap((id) => this.#todos(id)).filter((todo) => !todo.done);
+    const open = target.goals.flatMap(todosOf).filter((todo) => !todo.done);
     const draft = this.#db
       .prepare(
         `insert into goal_wake_drafts(target,input,session,goals,through,todos,interval,reminders,overview)

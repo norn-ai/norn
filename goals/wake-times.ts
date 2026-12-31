@@ -59,10 +59,12 @@ export function residentWake(pace: Pace, { news, progress }: { news?: News; prog
   if (overviewDue(pace.overviewAt, now) && now >= after(soon))
     return { interval: news || progress ? interval : pace.interval, overview: true };
   if (!news) return;
-  const due = after(news.asked === undefined ? wait : soon);
+  // Whichever comes first, so that questions which others follow as soon as they are answered do not start the patience anew.
+  const dueForAll = Math.max(after(wait), news.first);
+  const dueForQuestion = news.asked === undefined ? Infinity : Math.max(after(soon), news.asked);
+  const due = Math.min(dueForAll, dueForQuestion);
   if (now < due) return;
-  const dueFor = now - Math.max(due, news.asked ?? news.first);
-  if (now - news.last < quiet && dueFor < patience) return;
+  if (now - news.last < quiet && now - due < patience) return;
   return { interval, overview: false };
 }
 

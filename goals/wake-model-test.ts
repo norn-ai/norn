@@ -6,7 +6,8 @@ import { colleague, residentGoals } from '../testing/resident-goals.ts';
 
 // Changes, turns, days, failures, restarts and changes of who is responsible, in an order that a seed picks. Whatever the order, the resident
 // is told every change of its goals once in a turn that got through, never one of its own, nothing at night, one overview a day at most, and
-// nothing while it works.
+// nothing while it works. While it is free and the owner answers, no change waits longer than the half hour between two wakes and the ten
+// minutes that a wake waits for the quiet, even when the changes never stop.
 
 // Mulberry32: a run repeats with its seed.
 function randomOf(seed: number) {
@@ -18,7 +19,7 @@ function randomOf(seed: number) {
   };
 }
 
-type Mark = { goal: string; own: boolean; told: boolean };
+type Mark = { goal: string; own: boolean; told: boolean; at: number };
 
 for (const seed of [1, 2, 3, 4, 5, 6]) {
   test('every change is told once and nothing at night, seed ' + seed, async (t) => {
@@ -47,7 +48,7 @@ for (const seed of [1, 2, 3, 4, 5, 6]) {
     };
     const mark = (goal: string, own = false) => {
       const text = `<${++made}>`;
-      marks.set(text, { goal, own, told: false });
+      marks.set(text, { goal, own, told: false, at: f.clock.now });
       waiting++;
       return text;
     };
@@ -272,6 +273,35 @@ for (const seed of [1, 2, 3, 4, 5, 6]) {
       const missing = [...marks].filter(([, x]) => !x.told && !x.own).map(([text]) => text);
       assert.deepEqual(missing, []);
       assert.ok(seen >= 8, 'the run woke the resident often enough to say something: ' + seen);
+
+      steps.push('never quiet');
+      const later = new Date(f.clock.now);
+      later.setDate(later.getDate() + 1);
+      later.setHours(10, 30, 0, 0);
+      await pass((later.getTime() - f.clock.now) / 60000);
+      await endTurn();
+      // Every question here is answered before it is due for long, and another one is open by then.
+      const open: { goal: string; id: string; at: number }[] = [];
+      const put = () => {
+        const goal = pick(goals);
+        const text = mark(goal);
+        g.ask(goal, text, topics.get(goal));
+        open.push({ goal, id: g.db.read(goal).todos.find((x) => x.text === text)!.id, at: f.clock.now });
+      };
+      const settle = () => {
+        const { goal, id } = open.shift()!;
+        g.db.finish({ owner: true }, goal, id, mark(goal));
+      };
+      put();
+      for (let i = 0; i < 160; i++) {
+        await pass(1.5);
+        await endTurn();
+        const late = [...marks].filter(([, x]) => !x.told && !x.own && f.clock.now - x.at > 42 * 60000);
+        assert.deepEqual(late, [], 'told in time');
+        if (open.length > 1 && f.clock.now - open[0].at > 5 * 60000) settle();
+        else if (open.length < 2) put();
+        else change();
+      }
     } catch (e) {
       e.message += '\nsteps: ' + steps.join(', ');
       throw e;

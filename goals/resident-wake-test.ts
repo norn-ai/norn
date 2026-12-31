@@ -78,6 +78,22 @@ test('goals that keep changing do not put off a question for ever', async (t) =>
   assert.ok(g.wakes().at(-1)!.includes('要不要回滚'));
 });
 
+test('questions that are answered while others come do not put off the other changes for ever', async (t) => {
+  const g = await residentGoals(t);
+  const goal = g.goal('发布新版');
+  await g.tick(3);
+  await g.endTurn();
+  // Something changes every minute, there is always a new question, and none stays open for longer than four minutes.
+  for (let minute = 0; minute <= 40; minute++) {
+    const [oldest, ...others] = g.db.read(goal).todos.filter((todo) => !todo.done);
+    if (minute % 3 === 0) g.ask(goal, '问题' + minute);
+    else if (minute % 3 === 1 && others.length) g.db.finish({ owner: true }, goal, oldest.id, '可以');
+    else g.change(goal, '进展' + minute);
+    await g.tick(1);
+  }
+  assert.equal(g.wakes().length, 2);
+});
+
 test('at night nothing reaches the resident; in the morning one input has all that gathered', async (t) => {
   const g = await residentGoals(t);
   const goal = g.goal('发布新版');
@@ -496,6 +512,45 @@ test('each resident hears of the goals of its own direct chat', async (t) => {
   assert.deepEqual(told('a'), ['甲', '乙']);
   assert.deepEqual(told('a2'), ['丙', '丁']);
 });
+
+for (const [others, enabled, told] of [
+  ['the only direct chat', false, ['甲', '乙', '丙', '丁', '戊']],
+  ['one of two direct chats', true, ['甲']],
+] as const)
+  test(
+    'the resident of ' + others + ' hears of goals that nothing says whose they are only when nobody else can own them',
+    async (t) => {
+      const g = await residentGoals(t);
+      const { bindings } = g.f.store.data;
+      const bind = (id: string, appId: string, fields: Partial<Binding>) => {
+        const b = { ...g.f.b, resident: undefined, id, appId, chatId: 'oc_' + id, name: id, ...fields } as Binding;
+        bindings.push(b);
+        return b;
+      };
+      const chat = bind('另一个单聊', 'a2', {});
+      const group = bind('另一个群', 'a2', { chatType: 'group' });
+      const apart = bind('没有单聊的群', 'a3', { chatType: 'group' });
+      const topics = {
+        甲: g.workTopic('甲'),
+        乙: undefined,
+        丙: 'cleared',
+        丁: g.workTopic('丁', apart, { ...otherApp, id: 'a3' }),
+        戊: g.workTopic('戊', group, otherApp),
+      };
+      chat.enabled = enabled;
+      for (const [name, topic] of Object.entries(topics)) g.goal(name, topic);
+      await g.tick(3);
+      assert.deepEqual(
+        Object.keys(topics).filter((name) =>
+          g
+            .wakes()
+            .join()
+            .includes('任务「' + name),
+        ),
+        told,
+      );
+    },
+  );
 
 test('merged goals tell their changes once, under the goal that stays', async (t) => {
   const g = await residentGoals(t);
